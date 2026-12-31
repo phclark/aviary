@@ -1,0 +1,16 @@
+{
+  "name": "Kestrel",
+  "bundle": "studio.hobby.kestrel.blood",
+  "category": "public.app-category.photography",
+  "documents": [
+    { "name": "Photo", "endings": ["jpg", "jpeg", "png", "webp", "heic", "tif", "tiff"], "role": "Viewer" }
+  ],
+  "commands": {
+    "verify": [
+      ["{exe}", "{app}/proof/scene.png", "--size", "1376x862", "--shot", "{proof}/open.png"],
+      ["{exe}", "{app}/proof/scene.png", "--size", "780x500", "--look", "Honey", "--set", "Contrast=18", "--shot", "{proof}/small.png"],
+      ["{exe}", "{app}/proof/scene.png", "--do", "Crop;Ratio Square;Apply", "--shot", "{proof}/crop.png"],
+      ["{exe}", "{app}/proof/scene.png", "--look", "Honey", "--export", "{proof}/export.jpg"]
+    ]
+  }
+}

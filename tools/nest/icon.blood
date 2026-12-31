@@ -27,21 +27,41 @@ fn tile(bird: str) -> str fails { Oops } {
     move out
 }
 
-fn png(picture: str, side: u32) -> Vec<u8> fails { Oops } {
-    try {
-        let p = svg.render(std.bytes.of_str(picture).view_of(), side.to_u64(), side.to_u64())?
-        image.png_encode(image.Image { w: side, h: side, pixels: move p.pixels })?
-    } catch { _ => fail Oops { why: "app.svg cannot be drawn. Keep to shapes, paths and gradients" } }
+fn drawn(picture: str, side: u32) -> Vec<u8> fails { Oops } {
+    let p = try { svg.render(std.bytes.of_str(picture).view_of(), side.to_u64(), side.to_u64())? } catch { _ => fail Oops { why: "app.svg cannot be drawn. Keep to shapes, paths and gradients" } }
+    move p.pixels
 }
 
-/// A Windows icon that holds a PNG for each size.
+fn png(picture: str, side: u32) -> Vec<u8> fails { Oops } {
+    let pixels = drawn(picture, side)?
+    try { image.png_encode(image.Image { w: side, h: side, pixels: move pixels })? } catch { _ => fail Oops { why: "the icon cannot be written as PNG" } }
+}
+
+/// A plain bitmap the way icons hold one: rows from the bottom, blue first, then an empty mask.
+fn bitmap(picture: str, side: u32) -> Vec<u8> fails { Oops } {
+    let px = drawn(picture, side)?
+    let n = side.to_u64()
+    let out = std.bytes.Bytes.with_capacity(40 + n * n * 5)
+    out.push_u32_le(40u32); out.push_u32_le(side); out.push_u32_le(side * 2u32)
+    out.push_u16_le(1u16); out.push_u16_le(32u16)
+    for _ in 0..6u64 { out.push_u32_le(0u32) }
+    for y in 0..n { for x in 0..n {
+        let at = ((n - 1 - y) * n + x) * 4
+        out.push_byte(px[at + 2]); out.push_byte(px[at + 1]); out.push_byte(px[at]); out.push_byte(px[at + 3])
+    } }
+    for _ in 0..(n + 31) / 32 * 4 * n { out.push_byte(0u8) }
+    std.bytes.Bytes.into_vec(move out)
+}
+
+/// A Windows icon. Only the largest picture is a PNG, because some programs read the small ones as
+/// plain bitmaps only.
 fn ico(picture: str) -> Vec<u8> fails { Oops } {
     let sizes: [u32; 6] = [16u32, 24u32, 32u32, 48u32, 64u32, 256u32]
     let out = std.bytes.Bytes.new()
     out.push_u16_le(0u16); out.push_u16_le(1u16); out.push_u16_le(sizes.len().to_u16())
     let body = std.bytes.Bytes.new()
     for s in sizes {
-        let one = png(picture, s)?
+        let one = if s == 256u32 { png(picture, s)? } else { bitmap(picture, s)? }
         out.push_byte(if s == 256u32 { 0u8 } else { s.to_u8() }); out.push_byte(if s == 256u32 { 0u8 } else { s.to_u8() })
         out.push_byte(0u8); out.push_byte(0u8)
         out.push_u16_le(1u16); out.push_u16_le(32u16)
@@ -63,5 +83,5 @@ test "a Windows icon lists every size where its picture starts" {
     let i = ico(tile("<svg viewBox=\"0 0 64 64\"><path fill=\"#fff\" d=\"M0 0h64v64z\"/></svg>")?)?
     assert i[4] == 6u8 && i[6] == 16u8
     let at = i[18].to_u64() + i[19].to_u64() * 256
-    assert at == 102 && i[at] == 137u8 && i[at + 1] == 'P'
+    assert at == 102 && i[at] == 40u8 && i[at + 4] == 16u8
 }
