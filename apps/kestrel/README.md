@@ -23,7 +23,7 @@ The apps are not signed by a registered developer, so Windows SmartScreen and ma
 
 ## Build
 
-From the top folder, on Windows with Git, or on a Mac with Apple's command line tools:
+From the top folder, on Windows with Git and [LLVM](https://releases.llvm.org) 16 or newer, or on a Mac with Apple's command line tools:
 
 ```sh
 ./nest setup

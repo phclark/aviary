@@ -97,6 +97,13 @@ fn Repo.closure(r: Repo, name: str) -> Vec<str> {
     move out
 }
 
+/// These targets and everything they are built from, each once.
+fn Repo.under_all(r: Repo, names: [str]) -> Vec<str> {
+    let out: Vec<str> = []
+    for n in names { for c in r.closure(n) { if !out.contains(c) { out.push(c.clone()) } } }
+    move out
+}
+
 /// The targets a change to these files can reach: their owners and everything built on them.
 fn Repo.reached(r: Repo, paths: [str]) -> Vec<str> {
     let hit: Vec<str> = []

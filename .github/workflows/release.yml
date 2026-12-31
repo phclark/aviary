@@ -1,0 +1,132 @@
+# Tests and packages one app on both systems, then publishes one release with both files.
+# Start it by pushing the tag <app>-v<version>, or by hand with an app and its version.
+name: release
+
+on:
+  push:
+    tags: ["*-v*"]
+  workflow_dispatch:
+    inputs:
+      app:
+        description: Folder name in apps, such as kestrel
+        required: true
+        type: string
+      version:
+        description: The version in apps/<app>/VERSION, such as 2.0.0
+        required: true
+        type: string
+
+permissions:
+  contents: read
+
+concurrency:
+  # One release at a time. A second one waits.
+  group: release
+  cancel-in-progress: false
+
+defaults:
+  run:
+    shell: bash
+
+jobs:
+  plan:
+    runs-on: ubuntu-24.04
+    timeout-minutes: 5
+    outputs:
+      app: ${{ steps.name.outputs.app }}
+      name: ${{ steps.name.outputs.name }}
+      version: ${{ steps.name.outputs.version }}
+      tag: ${{ steps.name.outputs.tag }}
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          fetch-depth: 0
+          persist-credentials: false
+      - name: Check the app, the version and the commit
+        id: name
+        env:
+          GH_TOKEN: ${{ github.token }}
+          TAG: ${{ github.event_name == 'push' && github.ref_name || format('{0}-v{1}', inputs.app, inputs.version) }}
+        run: |
+          stop() { echo "::error::$1"; exit 1; }
+          [[ "$TAG" =~ ^([a-z][a-z0-9]*)-v((0|[1-9][0-9]*)\.(0|[1-9][0-9]*)\.(0|[1-9][0-9]*))$ ]] || stop "A release is named <app>-v<x.y.z>."
+          app=${BASH_REMATCH[1]} version=${BASH_REMATCH[2]}
+          [ -f "apps/$app/nest.json" ] || stop "There is no app called $app."
+          [ "$(tr -d '[:space:]' < "apps/$app/VERSION")" = "$version" ] || stop "apps/$app/VERSION does not say $version."
+          commit=$(git rev-parse "$GITHUB_SHA^{commit}")
+          git merge-base --is-ancestor "$commit" origin/main || stop "This commit is not on main."
+          if gh release view "$TAG" --repo "$GITHUB_REPOSITORY" >/dev/null 2>&1; then stop "$TAG is already released."; fi
+          tagged=$(git rev-parse -q --verify "refs/tags/$TAG^{commit}" || true)
+          [ -z "$tagged" ] || [ "$tagged" = "$commit" ] || stop "The tag $TAG is on another commit."
+          name=$(jq -r .name "apps/$app/nest.json")
+          [[ "$name" =~ ^[A-Za-z][A-Za-z0-9]*$ ]] || stop "The name in apps/$app/nest.json must be letters and digits."
+          { echo "app=$app"; echo "name=$name"; echo "version=$version"; echo "tag=$TAG"; } >> "$GITHUB_OUTPUT"
+
+  package:
+    name: package (${{ matrix.system }})
+    needs: plan
+    strategy:
+      matrix:
+        include:
+          - { system: windows-x64, runner: windows-2025 }
+          - { system: macos-arm64, runner: macos-15 }
+    runs-on: ${{ matrix.runner }}
+    timeout-minutes: 60
+    env:
+      APP: ${{ needs.plan.outputs.app }}
+    steps:
+      # No cache here: what people download is built only from pinned, checked downloads.
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+      - uses: actions/setup-python@6d4fd22b20465ccc0f7354476588e8df7c9ca0e0 # v7.1.0
+        if: hashFiles(format('apps/{0}/**/requirements.txt', needs.plan.outputs.app)) != ''
+        with:
+          python-version: "3.12"
+      - run: ./nest prepare "$APP"
+      - run: ./nest check --only "$APP"
+      - run: ./nest test --deep "$APP"
+      - run: ./nest package "$APP"
+      - uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
+        with:
+          name: ${{ matrix.system }}
+          path: dist/${{ needs.plan.outputs.name }}-${{ needs.plan.outputs.version }}-${{ matrix.system }}.zip
+          if-no-files-found: error
+          retention-days: 7
+
+  publish:
+    # Runs only when both systems succeeded.
+    needs: [plan, package]
+    runs-on: ubuntu-24.04
+    timeout-minutes: 10
+    permissions:
+      contents: write
+    env:
+      GH_TOKEN: ${{ github.token }}
+      GH_REPO: ${{ github.repository }}
+      NAME: ${{ needs.plan.outputs.name }}
+      VERSION: ${{ needs.plan.outputs.version }}
+      TAG: ${{ needs.plan.outputs.tag }}
+    steps:
+      - uses: actions/download-artifact@9000827ccba6bdab643e8b6fd33ac0654aef8333 # v8.0.2
+        with:
+          path: files
+          merge-multiple: true
+      - name: Write the checksums
+        working-directory: files
+        run: |
+          windows="$NAME-$VERSION-windows-x64.zip" macos="$NAME-$VERSION-macos-arm64.zip"
+          test -s "$windows" && test -s "$macos"
+          sha256sum "$windows" "$macos" > SHA256SUMS.txt
+          cat SHA256SUMS.txt
+      - name: Publish
+        working-directory: files
+        run: |
+          printf '%s\n' \
+            "Windows: unpack the zip and start $NAME.exe." \
+            "Mac with Apple Silicon: unpack the zip, move $NAME.app to Applications and open it. It has no Apple notarization, so the first time macOS asks you to allow it in System Settings, Privacy & Security." \
+            "The app is provided as it is, without support." > "$RUNNER_TEMP/notes.md"
+          # A draft stays out of sight until every file is there.
+          gh release create "$TAG" --draft --target "$GITHUB_SHA" --title "$NAME $VERSION" --notes-file "$RUNNER_TEMP/notes.md" \
+            "$NAME-$VERSION-windows-x64.zip" "$NAME-$VERSION-macos-arm64.zip" SHA256SUMS.txt
+          gh release edit "$TAG" --draft=false

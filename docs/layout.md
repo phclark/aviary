@@ -8,7 +8,10 @@
 | `packages/drop` | Windows helper library for files dropped on a window |
 | `packages/update` | Finds, checks and installs new releases |
 | `assets` | Fonts and icons every app ships |
-| `tools` | The task runner, git hooks and packaging |
-| `.agents` | Skills for coding agents, linked into `.claude` |
+| `tools/nest` | The task runner: checks, tests, builds and packages. Start it with `./nest` |
+| `tools/hooks` | Git hooks |
+| `docs` | This page and the [design](design.md) |
+| `.agents` | Skills for coding agents. `./nest setup` links them into `.claude` |
+| `.github/workflows` | Checks for every change, and releases |
 
 Code used by two apps belongs in `packages`. Kestrel and Swift use only Blood, its first-party packages and what the system provides. Starling still runs on Python until its Blood version matches it.

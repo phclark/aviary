@@ -1,0 +1,35 @@
+# update
+
+Finds a new release of the app, downloads and checks it in the background and installs it when the person quits.
+
+```blood
+let u = update.Updater.open(home)   // the first thing in main. home holds `assets` and ends with /
+if u.step() { redraw() }            // every turn of the main loop, also while nothing else happens
+u.words()                           // one line for the person, or nothing
+u.accept()                          // they chose to update, while u.state is .Offered
+u.close(restart)                    // the window is gone, their work is saved
+```
+
+`u.state` is `Quiet`, `Offered`, `Loading`, `Ready` or `Failed`. Show nothing for `Quiet`. In `Ready`, offer **Restart now** and call `close(true)` after the window closed. An ordinary quit calls `close(false)`, which installs it too. Start `step` again soon while `Loading`, because it does a small part of the work each time.
+
+`open` also puts back the old version when a swap was cut short, so call it before anything reads `assets`.
+
+## What it promises
+
+- It asks at most once a day, only in a packaged app, and says nothing when there is no connection. The time of the last check is in `Aviary/<app>/update-check` in the person's application data folder.
+- It asks GitHub for the public list of releases, as `aviary-updater`. It sends nothing about the person, their computer or their version.
+- It only takes HTTPS addresses of GitHub and its file hosts. It checks each redirect before it follows it.
+- It installs a file only when its SHA-256 is in `SHA256SUMS.txt`, no entry lands outside the app's folder, and the app, version and system inside are the expected ones. On a Mac the signature has to be whole too.
+- Any failure leaves the old version working. It replaces only the parts that the new version brings, so other files in the folder stay.
+
+The checksum comes from the same release as the file. It catches damage, not someone who controls the repository.
+
+## How
+
+Downloads run in the system's own `curl`, because Blood's TLS is not meant for production yet. A download lives in `.update` in the app's folder on Windows, and in `.<Name>-update` beside the app on a Mac. There the new version is unpacked and then swapped in by renaming. The next start clears it.
+
+Two cases need a new start of the app: after a crash in the middle of a swap, the first start puts the old version back and the second can update again. If the person has no right to change the folder, the app says so and names the page with the download.
+
+## Try it
+
+`AVIARY_UPDATE_URL` replaces the address of the release list. It has to be the full address. With it set, plain HTTP to this computer is allowed too and the once-a-day limit is off. The tests start a small server of their own: `./nest test update`.
