@@ -59,7 +59,7 @@ class Check:
         self.env = dict(os.environ, STARLING_TEST_PROFILE=str(self.profile))
         self.env.pop("AVIARY_UPDATE_URL", None)
         if server:
-            self.env["AVIARY_UPDATE_URL"] = server.url
+            self.env["AVIARY_UPDATE_URL"] = server.list
         self.server = server
 
     def start(self, app=None):

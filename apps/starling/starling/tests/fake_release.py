@@ -57,6 +57,7 @@ def serve(archive=None, version="9.9.9", digest=None):
 
     server = ThreadingHTTPServer(("127.0.0.1", 0), Handler)
     state.url = f"http://127.0.0.1:{server.server_port}"
+    state.list = f"{state.url}/repos/{REPO}/releases?per_page=30"
     state.releases = [entry(state.url, version, [name, "SHA256SUMS.txt"])]
     Thread(target=server.serve_forever, daemon=True).start()
     try:

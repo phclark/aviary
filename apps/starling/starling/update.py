@@ -63,10 +63,16 @@ class Release:
         return f"{PAGE}/tag/starling-v{self.version}"
 
 
-def local_server():
-    """A local address from AVIARY_UPDATE_URL, for tests only."""
-    url = os.environ.get("AVIARY_UPDATE_URL", "").rstrip("/")
+def local_list():
+    """A local address for the list of releases from AVIARY_UPDATE_URL, for tests only."""
+    url = os.environ.get("AVIARY_UPDATE_URL", "")
     return url if urlsplit(url).hostname in ("127.0.0.1", "localhost") else ""
+
+
+def local_server():
+    """The server that holds the local list, without a path."""
+    at = urlsplit(local_list())
+    return f"{at.scheme}://{at.netloc}" if at.netloc else ""
 
 
 def enabled():
@@ -169,7 +175,7 @@ def check(root):
     try:
         if not due(root):
             return None
-        url = f"{local_server() or API}/repos/{REPO}/releases?per_page=30"
+        url = local_list() or f"{API}/repos/{REPO}/releases?per_page=30"
         return newest(json.loads(read(url, 8 * 1024**2)))
     except Exception:  # noqa: BLE001 - an update check never interrupts music
         return None

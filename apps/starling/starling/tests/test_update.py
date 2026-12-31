@@ -51,7 +51,7 @@ def published(tmp_path, monkeypatch):
         lambda *args, **kwargs: type("Result", (), {"returncode": 0}),
     )
     with serve(archive) as server:
-        monkeypatch.setenv("AVIARY_UPDATE_URL", server.url)
+        monkeypatch.setenv("AVIARY_UPDATE_URL", server.list)
         yield server
 
 
@@ -136,7 +136,7 @@ def test_download_and_swap(tmp_path, app, published):
 def test_wrong_checksum_leaves_nothing(tmp_path, app, monkeypatch):
     archive = pack(package(tmp_path / "made" / update.APP, "9.9.9"), tmp_path / "a.zip")
     with serve(archive, digest="0" * 64) as server:
-        monkeypatch.setenv("AVIARY_UPDATE_URL", server.url)
+        monkeypatch.setenv("AVIARY_UPDATE_URL", server.list)
         with pytest.raises(update.UpdateError, match="checksum"):
             update.prepare(update.check(tmp_path), app)
     assert update.launcher(app).read_text() == "program " + update.VERSION
