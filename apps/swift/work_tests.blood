@@ -157,7 +157,7 @@ test "playing follows the clock and skips pictures it can no longer show in time
             let b = fork { listen(hears, clock) }
             let _ = sees.try_send(.Show { round: 1, clip: p.clips[0].clone(), t: 1.0, size: Size { w: 320, h: 180 }, original: false })
             match stills.recv_timeout(5_000_000_000) { .Ok(s) => assert s.round == 1 && s.picture.w == 320, .Err(_) => assert false }
-            let _ = sees.try_send(.Play { round: 2, project: p.clone(), from: 0.5, size: Size { w: 320, h: 180 }, original: false })
+            let _ = sees.try_send(.Play { round: 2, project: p.clone(), from: 0.5, size: Size { w: 320, h: 180 } })
             let _ = hears.try_send(.Play { round: 2, project: p.clone(), from: 0.5 })
             let last = 0.0
             let n: u64 = 0

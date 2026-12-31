@@ -14,7 +14,7 @@ const QUEUE: u64 = 6
 enum See {
     /// One picture, for a playhead that is standing still.
     Show { round: u64, clip: Clip, t: f64, size: Size, original: bool }
-    Play { round: u64, project: Project, from: f64, size: Size, original: bool }
+    Play { round: u64, project: Project, from: f64, size: Size }
     /// Stops playing. `close` also lets go of the files.
     Rest { close: bool }
 }
@@ -64,13 +64,13 @@ fn watch(inbox: std.sync.Channel<See>, stills: std.sync.Channel<Shot>, shots: st
         match ask {
             .Rest { close } => if close { shelf.clear() }
             .Show { round, clip, t, size, original } => { let _ = stills.try_send(Shot { round, at: t, i: 0, picture: shelf.frame(clip, size, t, original, false) }) }
-            .Play { round, project, from, size, original } => roll(mut shelf, round, project, from, size, original, inbox, shots, clock)
+            .Play { round, project, from, size } => roll(mut shelf, round, project, from, size, inbox, shots, clock)
         }
     }
     shelf.clear()
 }
 
-priv fn roll(mut shelf: Shelf, round: u64, p: Project, from: f64, z: Size, original: bool, inbox: std.sync.Channel<See>, shots: std.sync.Channel<Shot>, clock: Clock) needs { reel.Win, reel.Mac, std.Unsafe, std.sys.Fs, desk.Wic, desk.ImageIO, std.tasks.Tasks } {
+priv fn roll(mut shelf: Shelf, round: u64, p: Project, from: f64, z: Size, inbox: std.sync.Channel<See>, shots: std.sync.Channel<Shot>, clock: Clock) needs { reel.Win, reel.Mac, std.Unsafe, std.sys.Fs, desk.Wic, desk.ImageIO, std.tasks.Tasks } {
     let starts = p.starts()
     let length = starts[starts.len() - 1]
     let n = (from * FPS + HAIR).floor().to_u64()
@@ -84,10 +84,10 @@ priv fn roll(mut shelf: Shelf, round: u64, p: Project, from: f64, z: Size, origi
         let (i, local) = moment(starts, t)
         n += 1
         let c = p.clips[i]
-        let level = if original { 1.0 } else { c.level(local) }
+        let level = c.level(local)
         if c.photo() && same.0 == i && same.1 == level { continue }
         same = (if c.photo() { i } else { std.u64.MAX }, level)
-        let picture = shelf.frame(c, z, local, original, false)
+        let picture = shelf.frame(c, z, local, false, false)
         while shots.len() >= QUEUE { if inbox.len() > 0 { return }; pause_ms(3) }
         let _ = shots.try_send(Shot { round, at: t, i, picture: move picture })
         made += 1

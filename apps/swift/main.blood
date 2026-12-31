@@ -1,0 +1,557 @@
+/// The program: opens the window, hands slow work to helpers, plays the movie and answers dialogs.
+namespace swift
+
+/// Command-line options. Everything after the files is for checks that photograph and time the window.
+struct Launch {
+    files: Vec<str> = []
+    w: f32 = 1376.0, h: f32 = 862.0
+    /// Where the draft is kept, so checks never touch the person's own.
+    home: str = ""
+    shot: str = "", export: str = "", short: u64 = 1080
+    /// Menu rows and a few other actions to run one after another, such as "Seek 3.2;Split;Set Speed=150".
+    steps: Vec<str> = []
+    /// F9 photographs the window to this path plus a number.
+    snap: str = ""
+    time: bool = false
+}
+
+fn launch(args: [str]) -> Launch {
+    let o = Launch {}
+    let i: u64 = 0
+    while i < args.len {
+        let next = if i + 1 < args.len { args[i + 1].clone() } else { "" }
+        let used: u64 = 2
+        match args[i] {
+            "--size" => {
+                let part = next.split("x")
+                if part.len() == 2 { o.w = (part[0].parse_i64() ?? 1376).to_f32(); o.h = (part[1].parse_i64() ?? 862).to_f32() }
+            }
+            "--home" => o.home = move next
+            "--shot" => o.shot = move next
+            "--do" => for part in next.split(";") { o.steps.push(part.trim()) }
+            "--export" => o.export = move next
+            "--short" => o.short = if next == "720" { 720 } else { 1080 }
+            "--snap" => o.snap = move next
+            "--time" => { o.time = true; used = 1 }
+            _ => { o.files.push(args[i].clone()); used = 1 }
+        }
+        i += used
+    }
+    move o
+}
+
+test "command-line options are read in any order" {
+    let o = launch(["--size", "780x500", "a b.mp4", "--do", "Seek 3.2; Split", "c.png", "--time"])
+    assert o.w == 780.0 && o.files == ["a b.mp4", "c.png"] && o.steps == ["Seek 3.2", "Split"] && o.time
+}
+
+const DIALS: [(str, Dial); 15] = [
+    ("In", .Begin), ("Out", .End), ("Start", .Start), ("Duration", .Duration), ("Speed", .Speed), ("Volume", .Volume), ("Fade", .Fade), ("Text size", .Letters)
+    ("Position", .Height), ("Scale", .Scale), ("Horizontal", .Across), ("Vertical", .Down), ("Hue", .Hue), ("Strength", .Depth), ("Brightness", .Light)
+]
+
+/// Finds what a check asked for: a menu row by its label, or one of a few others.
+fn App.named(s: App, step: str) -> Vec<Msg> {
+    let menus = s.menus()
+    for i in 0..menus.len() {
+        if step == "Menu ${menus[i].title}" { return [Msg.Menu { step: .Toggle { i } }] }
+        for k in 0..menus[i].items.len() { if menus[i].items[k].label == step { if menus[i].items[k].msg is .Some(m) { return [m.clone()] } } }
+    }
+    for d in DIALS { if step.starts_with("Set ${d.0}=") { let n = step[(d.0.len() + 5)..step.len()].parse_i64() ?? 0; return [Msg.Turn { dial: d.1, slide: .Begin { n } }, Msg.Turn { dial: d.1, slide: .End }] } }
+    for n in LOOKS { if step == "Look ${n}" { return [Msg.Look { name: n.clone() }] } }
+    if step.starts_with("Seek ") { return [Msg.Seek { t: std.num.parse_f64(step[5..step.len()]) ?? 0.0 }] }
+    if step.starts_with("Title ") { return [Msg.Title { text: step[6..step.len()].clone() }] }
+    if step.starts_with("Color ") { return [Msg.Paint { color: step[6..step.len()].clone() }] }
+    if step.starts_with("Tile ") { return [Msg.Tile { i: (step[5..step.len()].parse_i64() ?? 0).to_u64(), clicks: 1u32, extend: false }] }
+    match step {
+        "Fold Trim" => [Msg.Fold { group: .Trim }], "Fold Playback" => [Msg.Fold { group: .Playback }], "Fold Sound" => [Msg.Fold { group: .Sound }]
+        "Escape" => [Msg.Escape], "Enter" => [Msg.Enter], "Add Selected" => [Msg.AddPicked], "Save" => [Msg.Answer { reply: .Yes }], "Discard" => [Msg.Answer { reply: .No }]
+        "Sample" => [Msg.Sample], "Resume" => [Msg.Resume]
+        _ => []
+    }
+}
+
+/// Why files are being looked at.
+enum Why {
+    Add
+    Sample
+    Project { p: Project, path: str, draft: bool }
+}
+
+/// The helpers' inboxes and what comes back.
+struct Desks {
+    sees: std.sync.Channel<See>, stills: std.sync.Channel<Shot>, shots: std.sync.Channel<Shot>
+    hears: std.sync.Channel<Hear>, clock: Clock
+    fetches: std.sync.Channel<Fetch>, waves: std.sync.Channel<Fetch>, found: std.sync.Channel<Found>, halt: std.sync.Atomic<u64>
+    orders: std.sync.Channel<Order>, made: std.sync.Channel<Made>, progress: Progress
+}
+
+/// The main loop's own notes, which the window's contents never need.
+struct Desk {
+    folder: str, home: str, handle: u64 = 0
+    why: Why = .Add, round: u64 = 0, waves: u64 = 0
+    /// The next picture of the playing movie, waiting for its moment.
+    next: Option<Shot> = .None
+    stale_at: u64 = 0, leaving: bool = false
+    /// For checks: pictures shown while playing, and how late they were.
+    shown: u64 = 0, late: f64 = 0.0, worst: f64 = 0.0
+}
+
+fn media_files() -> desk.Files {
+    let e: Vec<str> = []
+    for x in MOVIES { e.push(x.clone()) }
+    for x in PHOTOS { e.push(x.clone()) }
+    for x in SOUNDS { e.push(x.clone()) }
+    for x in PROJECTS { e.push(x.clone()) }
+    desk.Files { label: "Videos, photos and audio", endings: move e }
+}
+fn kind_files(label: str, kinds: [str]) -> desk.Files { let e: Vec<str> = []; for x in kinds { e.push(x.clone()) }; desk.Files { label: label.clone(), endings: move e } }
+
+/// Where Swift keeps the draft between runs.
+fn draft_home(given: str) -> str needs { std.sys.Env } {
+    if given.len() > 0 { return if given.ends_with("/") || given.ends_with("\\") { given.clone() } else { "${given}/" } }
+    if std.os.target() is .Windows { return "${(std.sys.Env.var_non_empty("APPDATA") ?? ".").replace("\\", "/")}/Swift/" }
+    "${std.sys.Env.var_non_empty("HOME") ?? "."}/Library/Application Support/Swift/"
+}
+
+/// The draft to offer: the newer of Swift's own and the one from before version 2.
+fn draft_path(home: str) -> Option<str> needs { std.sys.Fs } {
+    let best: Option<str> = .None
+    let at: i64 = 0
+    for p in ["${home}draft.json", "${home}../Vela Native/recovery.json"] {
+        let when = try { std.sys.Fs.stat(p)?.modified.ns } catch { _ => { continue } }
+        if best is .Some(_) && when <= at { continue }
+        if read_project(p) is .Some(d) { if d.clips.len() + d.tracks.len() > 0 { best = .Some(p.clone()); at = when } }
+    }
+    best
+}
+
+fn read_project(path: str) -> Option<Project> needs { std.sys.Fs } {
+    try {
+        let text = read_file(path)?.to_str()?
+        let p = std.json.decode<Project>(text)?
+        p.settle()
+        .Some(move p)
+    } catch { _ => .None }
+}
+
+fn write_project(path: str, p: Project) -> bool needs { std.sys.Fs } {
+    try { std.sys.Fs.write_atomic(path, std.bytes.of_str(std.json.encode(p)).view_of())?; true } catch { _ => false }
+}
+
+fn is_absolute(p: str) -> bool { p.starts_with("/") || p.starts_with("\\\\") || (p.len() > 2 && p.byte(1) == 58u8) }
+
+/// Starts looking at files. A lone project opens instead.
+fn App.bring(mut s: App, mut d: Desk, k: Desks, paths: Vec<str>) {
+    if paths.len() == 0 || s.loading is .Some(_) { return }
+    if paths.len() == 1 && one_of(paths[0], PROJECTS) { s.leave(.Open { path: paths[0].clone() }); return }
+    let some: Vec<str> = []
+    // Whatever isn't a known kind may be a folder, which the helper finds out.
+    for p in paths { if !one_of(p, PROJECTS) { some.push(p.clone()) } }
+    s.fetch_for(mut d, k, move some, .Add)
+}
+
+priv fn App.fetch_for(mut s: App, mut d: Desk, k: Desks, move paths: Vec<str>, move why: Why) {
+    s.pause()
+    s.finish()
+    d.round += 1
+    d.why = move why
+    s.stop = false
+    s.loading = .Some((0, paths.len()))
+    let _ = k.fetches.try_send(.Bring { round: d.round, paths: move paths })
+}
+
+/// Opens a project, asking for any file that isn't where it was.
+fn App.load(mut s: App, mut d: Desk, k: Desks, path: str, draft: bool) needs { std.sys.Fs, desk.Win, desk.Mac } {
+    let p = match read_project(path) { .Some(p) => move p, .None => { s.asking = .Some(.Tell { title: "This project can't be opened", text: "${tail(path)} is missing or isn't a Swift project." }); return } }
+    let paths: Vec<str> = []
+    let moved: Vec<(str, str)> = []
+    let count = p.clips.len()
+    for i in 0..(count + p.tracks.len()) {
+        let old = if i < count { p.clips[i].path.clone() } else { p.tracks[i - count].path.clone() }
+        let now = ""
+        for m in moved { if m.0 == old { now = m.1.clone() } }
+        if now.len() == 0 {
+            now = old.clone()
+            let here = is_absolute(old) && (std.sys.Fs.exists(old) ?? false)
+            if !here {
+                let ours = "${d.folder}sample/${tail(old)}"
+                let part = folder_of(old)
+                if (part.ends_with("sample/") || part.ends_with("sample\\")) && (std.sys.Fs.exists(ours) ?? false) { now = ours }
+                else {
+                    let found = desk.open_files("Locate ${tail(old)}", media_files(), false)
+                    if found.len() == 0 { s.say("The project wasn't opened"); return }
+                    now = found[0].clone()
+                }
+            }
+            moved.push((old.clone(), now.clone()))
+            paths.push(now.clone())
+        }
+        if i < count { p.clips[i].path = now } else { p.tracks[i - count].path = now }
+    }
+    s.fetch_for(mut d, k, move paths, .Project { p: move p, path: path.clone(), draft })
+}
+
+priv fn App.know(mut s: App, mut d: Desk, k: Desks, move a: Asset) {
+    if s.known(a.item.path) is .Some(_) { return }
+    if a.item.kind == "audio" { d.waves += 1; let _ = k.waves.try_send(.Wave { path: a.item.path.clone(), length: a.item.length }) }
+    s.media.push(Media { item: a.item.clone(), picture: shell.Pixels { w: a.picture.w, h: a.picture.h, rgba: a.picture.rgba.clone() } })
+    s.media_round += 1
+}
+
+/// Takes in finished work. Returns whether anything visible changed.
+fn App.hear(mut s: App, mut d: Desk, k: Desks, move found: Found) -> bool {
+    match found {
+        .One { round, done, of } => { if round == d.round && s.loading is .Some(_) { s.loading = .Some((done, of)) } }
+        .Wave { path, peaks } => { d.waves -= 1; if s.known(path) is .Some(i) { s.media[i].peaks = peaks.clone(); s.media_round += 1 } }
+        .All { round, assets, failed } => {
+            if round != d.round { return false }
+            s.loading = .None
+            let halted = s.stop
+            s.stop = false
+            let trouble = ""
+            for i in 0..std.num.min(failed.len(), 8) { trouble = "${trouble}${if i > 0 { "\n" } else { "" }}${shell.short(tail(failed[i]), 56)}" }
+            match std.mem.replace(mut d.why, Why.Add) {
+                .Add => {
+                    if halted { return true }
+                    let items: Vec<Clip> = []
+                    for a in assets { items.push(a.item.clone()); s.know(mut d, k, Asset { item: a.item.clone(), picture: shell.Pixels { w: a.picture.w, h: a.picture.h, rgba: a.picture.rgba.clone() } }) }
+                    s.append(items)
+                    if failed.len() > 0 { s.asking = .Some(.Tell { title: if failed.len() == 1 { "This file can't be opened" } else { "${failed.len()} files can't be opened" }, text: move trouble }) }
+                    else if items.len() == 0 { s.say("No media found") }
+                }
+                .Sample => {
+                    if halted || failed.len() > 0 || assets.len() < 5 { s.say("The sample couldn't be opened"); return true }
+                    s.media = []
+                    s.take(Project {}, "")
+                    let items: Vec<Clip> = []
+                    for a in assets { if items.len() < 5 { items.push(a.item.clone()) }; s.know(mut d, k, Asset { item: a.item.clone(), picture: shell.Pixels { w: a.picture.w, h: a.picture.h, rgba: a.picture.rgba.clone() } }) }
+                    s.append(items)
+                    s.undo = []
+                    s.kept = s.p.clone()
+                    s.stale = false
+                    s.name = "Alpine Escape"
+                    s.seek(3.2, true)
+                }
+                .Project { p, path, draft } => {
+                    if halted { return true }
+                    if failed.len() > 0 { s.asking = .Some(.Tell { title: "This project can't be opened", text: "These files can't be used:\n${trouble}" }); return true }
+                    s.media = []
+                    s.take(p.clone(), if draft { "" } else { path })
+                    for a in assets { s.know(mut d, k, Asset { item: a.item.clone(), picture: shell.Pixels { w: a.picture.w, h: a.picture.h, rgba: a.picture.rgba.clone() } }) }
+                    if !draft { s.kept = s.p.clone() }
+                    if s.info.w >= 1100.0 { s.side = .Clip }
+                    s.stale = true
+                    s.seek(0.0, true)
+                }
+            }
+        }
+    }
+    true
+}
+
+/// Shows the movie's next picture when its moment has come, and moves the playhead.
+fn App.roll_on(mut s: App, mut d: Desk, k: Desks) -> bool {
+    let time = k.clock.time(s.round)
+    let now = time ?? s.t
+    let changed = false
+    loop {
+        if d.next is .None { if k.shots.try_recv() is .Ok(shot) { d.next = .Some(move shot) } else { break } }
+        let due = if d.next is .Some(n) { n.round != s.round || n.at <= now + 0.002 } else { false }
+        if !due { break }
+        match std.mem.replace(mut d.next, Option<Shot>.None) {
+            .None => ()
+            .Some(n) => if n.round == s.round {
+                if time is .Some(_) { let gap = now - n.at; d.shown += 1; d.late += gap; d.worst = std.num.max(d.worst, gap) }
+                s.shown.fresh = .Some(move n.picture)
+                changed = true
+            }
+        }
+    }
+    if time is .None { return changed }
+    if now >= s.length { s.t = s.length; s.pause(); s.choose(false, s.active()); return true }
+    if now > s.t { s.t = now }
+    s.track = false
+    s.index = s.active()
+    s.follow = true
+    true
+}
+
+/// Keeps the playhead inside the visible part of the timeline.
+fn App.keep_up(mut s: App) {
+    if !s.follow || s.pull.hold == .Seek { return }
+    s.follow = false
+    let span = std.num.max(0.08, s.length / s.view.zoom)
+    if s.t < s.view.left || s.t > s.view.left + span { s.view.left = std.num.clamp(s.t - span * 0.15, 0.0, std.num.max(0.0, s.length - span)) }
+}
+
+/// The rows of the Mac's menu bar, in the same order as their messages.
+fn native_rows(menus: Vec<shell.Menu<Msg>>) -> (Vec<desk.MenuRow>, Vec<Option<Msg>>) {
+    let rows: Vec<desk.MenuRow> = []
+    let msgs: Vec<Option<Msg>> = []
+    for i in 0..menus.len() { for k in 0..menus[i].items.len() {
+        let it = menus[i].items[k]
+        // Only Command keys, because plain letters in a menu would swallow typing.
+        let (key, shift) = match it.keys { .Main { ch } => (shell.small_letter(ch), false), .MainShift { ch } => (shell.small_letter(ch), true), _ => ("", false) }
+        rows.push(desk.MenuRow { menu: menus[i].title.clone(), label: it.label.clone(), key, shift, on: it.on, tick: it.tick == .Some(true) })
+        msgs.push(it.msg.clone())
+    } }
+    (move rows, move msgs)
+}
+
+fn same_rows(a: Vec<desk.MenuRow>, b: Vec<desk.MenuRow>) -> bool {
+    if a.len() != b.len() { return false }
+    for i in 0..a.len() { if a[i].label != b[i].label || a[i].on != b[i].on || a[i].tick != b[i].tick { return false } }
+    true
+}
+
+/// Saves the project. False when the person cancelled or the disk refused.
+fn App.save(mut s: App, choose: bool) -> bool needs { std.sys.Fs, desk.Win, desk.Mac } {
+    let path = s.path.clone()
+    if path.len() == 0 || choose || !path.ends_with(".swiftproj") {
+        let name = if s.name.len() > 0 { s.name.clone() } else { "Untitled" }
+        path = match desk.save_file("Save project", kind_files("Swift project", ["swiftproj"]), "${name}.swiftproj") { .Some(p) => p.clone(), .None => { return false } }
+        if uses(s.p, path) { s.asking = .Some(.Tell { title: "Choose a different name", text: "${tail(path)} is one of the movie's own files." }); return false }
+    }
+    if !write_project(path, s.p) { s.asking = .Some(.Tell { title: "The project couldn't be saved", text: "Check that the disk has room and the folder allows changes." }); return false }
+    s.path = path.clone()
+    s.name = stem(path)
+    s.kept = s.p.clone()
+    s.say("Project saved")
+    true
+}
+
+fn App.work(mut s: App, mut d: Desk, k: Desks, move job: Job) needs { std.sys.Fs, std.Unsafe, desk.Win, desk.Mac, desk.WinLaunch, desk.MacLaunch } {
+    match job {
+        .Open => s.bring(mut d, k, desk.open_files("Open media", media_files(), true))
+        .OpenFolder => if desk.open_folder("Open a folder of media") is .Some(path) { s.bring(mut d, k, [path.clone()]) }
+        .AddAudio => s.bring(mut d, k, desk.open_files("Add audio", kind_files("Audio", SOUNDS), true))
+        .OpenProject => { let got = desk.open_files("Open project", kind_files("Swift projects", PROJECTS), false); if got.len() > 0 { s.leave(.Open { path: got[0].clone() }) } }
+        .Load { path } => s.load(mut d, k, path, false)
+        .Resume => if draft_path(d.home) is .Some(path) { s.load(mut d, k, path, true) }
+        .Sample => { let files: Vec<str> = []; for n in ["0.mp4", "1.mp4", "2.mp4", "3.mp4", "wind.mp3", "4.mp4", "5.mp4"] { files.push("${d.folder}sample/${n}") }; s.fetch_for(mut d, k, move files, .Sample) }
+        .Save { choose, next } => if s.save(choose) { if next is .Some(n) { s.go_on(n.clone()) } }
+        .Quit => d.leaving = true
+        .Play => {
+            s.round += 1
+            d.next = .None
+            d.shown = 0
+            d.late = 0.0
+            d.worst = 0.0
+            let _ = k.sees.try_send(.Play { round: s.round, project: s.p.clone(), from: s.t, size: s.fine() })
+            let _ = k.hears.try_send(.Play { round: s.round, project: s.p.clone(), from: s.t })
+        }
+        .Rest => {
+            let _ = k.hears.try_send(.Rest)
+            let _ = k.sees.try_send(.Rest { close: false })
+            // The preview asks again, so it ends on exactly the frame under the playhead.
+            s.shown.asked = .None
+            d.next = .None
+            loop { if k.shots.try_recv() is .Ok(_) { } else { break } }
+        }
+        .Forget => {
+            let _ = k.sees.try_send(.Rest { close: true })
+            s.shown.asked = .None
+            s.shown.back = .None
+            s.shown.film_key = .None
+        }
+        .Send => {
+            let name = "${if s.name.len() > 0 { s.name.clone() } else { "Movie" }}.mp4"
+            if desk.save_file("Export video", kind_files("MP4 video", ["mp4"]), name) is .Some(path) {
+                if uses(s.p, path) { s.sending.open = false; s.asking = .Some(.Tell { title: "Choose a different name", text: "${tail(path)} is one of the movie's own files, and would be lost." }); return }
+                s.order(k, path, s.sending.short)
+            }
+        }
+        .Launch { path } => if !desk.launch(path) { s.say("No app on this computer opens it") }
+    }
+}
+
+priv fn App.order(mut s: App, k: Desks, path: str, short: u64) {
+    s.sending.open = false
+    s.sending.short = short
+    s.making = true
+    s.made = 0
+    s.stop = false
+    k.progress.part.store(0, .Relaxed)
+    k.progress.stop.store(false, .Relaxed)
+    let _ = k.orders.try_send(Order { project: s.p.clone(), path: path.clone(), short, kbps: s.kbps() })
+}
+
+fn say(s: str) needs { std.sys.Stdio } { std.sys.Stdio.write_out("${s}\n") ?? () }
+
+fn run(k: Desks) needs { std.Unsafe, std.tasks.Tasks, desk.Win, desk.Mac, desk.WinLaunch, desk.MacLaunch, ui.WindowHost, std.sys.Env, std.sys.Fs, std.sys.Stdio } {
+    let args = std.os.args()
+    let o = launch(args.view_of())
+    let d = Desk { folder: desk.home(), home: draft_home(o.home) }
+    std.sys.Fs.make_dir_all(d.home) ?? ()
+    let s = App { info: ui.WindowInfo { w: o.w, h: o.h } }
+    s.can_resume = draft_path(d.home) is .Some(_)
+    s.has_sample = std.sys.Fs.exists("${d.folder}sample/0.mp4") ?? false
+    let r = ui.app.Runner<ui.app.Main, Msg>.open()
+    defer r.close()
+    r.set_quit_policy(.Ask)
+    r.font(16u8, "${d.folder}assets/fonts/Manrope-500.ttf", 0u8)
+    r.font(17u8, "${d.folder}assets/fonts/Manrope-600.ttf", 0u8)
+    r.font(18u8, "${d.folder}assets/fonts/Manrope-700.ttf", 0u8)
+    let id = ui.app.Main {}
+    let tries: u64 = 0
+    let begun = false
+    let sized: (f32, f32, f32) = (0.0, 0.0, 0.0)
+    let sized_at: u64 = 0
+    let snaps: u64 = 0
+    let calm: u64 = 0
+    let step: u64 = 0
+    let hold: u64 = 0
+    let bar: Vec<desk.MenuRow> = []
+    let bar_msgs: Vec<Option<Msg>> = []
+    while r.next(mut s, |s, mut sh| {
+        sh.window_with(ui.app.Main {}, if s.ready() { "${if s.name.len() > 0 { s.name.clone() } else { "Untitled" }} - Swift" } else { "Swift" }, ui.app.WindowSpec {
+            kind: .Standard { initial_size: ui.Size.new(o.w, o.h), min: .Some(ui.Size.new(780.0, 500.0)), close: .Ask }, capacity: 4096
+        })
+        sh.on_close(Msg.Quit)
+        sh.on_change(|info| Msg.Window { info })
+        sh.on_quit(Msg.Quit)
+    }, draw, |mut s, move msg, mut c| { let was = s.full; s.act(move msg); if s.full != was { c.fullscreen() } }) {
+        r.sample_clock()
+        s.now = r.now_ns()
+        let changed = false
+        if r.window(id) is .Some(info) { if info != s.info { s.info = info; changed = true } } else { continue }
+        if d.handle == 0 && tries < 200 {
+            tries += 1
+            d.handle = desk.window_named("Swift")
+            if d.handle != 0 { let _ = desk.watch_drops(d.folder, d.handle) }
+        }
+        if !begun { begun = true; s.bring(mut d, k, o.files); changed = true }
+        let dropped = desk.take_drops(d.handle)
+        if dropped.len() > 0 && s.asking is .None && !s.sending.open { s.bring(mut d, k, dropped); changed = true }
+        loop { if k.found.try_recv() is .Ok(found) { if s.hear(mut d, k, move found) { changed = true } } else { break } }
+        loop { if k.stills.try_recv() is .Ok(shot) { s.shown.got = shot.round; if !s.playing && s.ready() { s.shown.fresh = .Some(move shot.picture); changed = true } } else { break } }
+        loop {
+            if k.made.try_recv() is .Ok(m) {
+                s.making = false
+                s.stop = false
+                changed = true
+                match m {
+                    .Done { path } => if o.export.len() > 0 { say("exported ${path}"); d.leaving = true } else { s.asking = .Some(.Made { path }) }
+                    .Failed { why } => { if o.export.len() > 0 { say("export failed: ${why}"); d.leaving = true }; s.asking = .Some(.Tell { title: "The movie wasn't exported", text: why }) }
+                    .Stopped => s.say("Export stopped")
+                }
+            } else { break }
+        }
+        if s.making { let n = k.progress.part.load(.Relaxed); if n != s.made { s.made = n; changed = true }; if s.stop { k.progress.stop.store(true, .Relaxed) } }
+        if s.stop && s.loading is .Some(_) { k.halt.store(d.round, .Relaxed) }
+        k.clock.muted.store(s.muted, .Relaxed)
+        while s.jobs.len() > 0 {
+            let job = std.mem.replace(mut s.jobs[0], Job.Rest)
+            let _ = try s.jobs.remove(0)
+            changed = true
+            s.work(mut d, k, move job)
+        }
+        if s.playing { if s.roll_on(mut d, k) { changed = true } }
+        if s.draft is .Some(_) && s.now - s.draft_at > SETTLE && s.pull.hold == .None && !s.sliding { s.finish(); changed = true }
+        s.keep_up()
+        let size = (s.info.w, s.info.h, s.info.scale)
+        if size != sized { sized = size; sized_at = s.now }
+        let settled = s.now - sized_at > 120_000_000
+        if s.sight() is .Some(want) {
+            let late = if s.shown.asked is .Some(a) { a != want } else { true }
+            if late && (settled || s.shown.asked is .None) {
+                s.shown.sent += 1
+                let _ = k.sees.try_send(.Show { round: s.shown.sent, clip: want.clip.clone(), t: want.t, size: want.size, original: want.original })
+                s.shown.asked = .Some(want.clone())
+            }
+        }
+        if s.stale && d.stale_at == 0 { d.stale_at = s.now }
+        if d.stale_at != 0 && (s.now - d.stale_at > 500_000_000 || d.leaving) {
+            d.stale_at = 0
+            s.stale = false
+            if s.ready() { if write_project("${d.home}draft.json", s.p) { s.can_resume = true } else { s.say("The draft couldn't be saved") } }
+        }
+        if std.os.target() is .MacOs && d.handle != 0 {
+            let (rows, msgs) = native_rows(s.menus())
+            if !same_rows(rows, bar) { desk.set_menus(d.handle, rows); bar = move rows }
+            bar_msgs = move msgs
+            for i in desk.take_picks(d.handle) { if i < bar_msgs.len() { if bar_msgs[i].clone() is .Some(m) { s.act(move m); changed = true } } }
+        }
+        if s.note.len() > 0 && s.now > s.note_until { s.note = ""; changed = true }
+        let _ = r.with_window(id) { mut sh =>
+            if s.shown.art_scale != s.info.scale { s.stock(mut sh, d.folder); changed = true }
+            if s.sync(mut sh, settled) { changed = true }
+        }
+        if changed { r.invalidate(id) }
+        let waiting = s.loading is .Some(_) || s.making || d.waves > 0 || s.shown.got != s.shown.sent
+        r.set_idle_wait_ms(if s.playing { 3 } else if waiting { 8 } else { 40 })
+        if d.leaving && !s.making { r.request_quit() }
+        if s.snap && !changed {
+            s.snap = false
+            snaps += 1
+            if o.snap.len() > 0 { let _ = r.with_window(id) { mut sh => let _ = sh.screenshot("${o.snap}${snaps}.png") } }
+        }
+        // Checks wait until everything asked for has finished and been drawn.
+        if hold > 0 { if s.now < hold { continue }; hold = 0 }
+        calm = if (changed && !s.playing) || (waiting && !s.playing) || !settled || s.stale { 0 } else { calm + 1 }
+        let checking = o.shot.len() > 0 || o.steps.len() > 0 || o.export.len() > 0 || o.time
+        if !checking || calm < 6 || d.leaving { continue }
+        calm = 0
+        step += 1
+        if step <= o.steps.len() {
+            let name = o.steps[step - 1]
+            r.invalidate(id)
+            if name.starts_with("Wait ") { hold = s.now + (name[5..name.len()].parse_i64() ?? 0).to_u64() * 1_000_000; continue }
+            if name.starts_with("Shot ") { let _ = r.with_window(id) { mut sh => let _ = sh.screenshot(name[5..name.len()].clone()) }; continue }
+            if name == "Report" { say("shown ${d.shown} average ${plain(hundredth(if d.shown > 0 { d.late * 1000.0 / d.shown.to_f64() } else { 0.0 }))} ms late worst ${plain(hundredth(d.worst * 1000.0))} ms at ${clock(s.t)}"); continue }
+            if name == "State" { say(std.json.encode(s.p)); continue }
+            let msgs = s.named(name)
+            if msgs.len() == 0 { say("No step called ${name}"); r.request_quit() }
+            for m in msgs { s.act(m.clone()) }
+            continue
+        }
+        if step == o.steps.len() + 1 { r.invalidate(id); continue }
+        if o.shot.len() > 0 && step == o.steps.len() + 2 { let _ = r.with_window(id) { mut sh => let _ = sh.screenshot(o.shot) } }
+        if o.export.len() > 0 && !s.making { s.order(k, o.export, o.short); continue }
+        r.request_quit()
+    }
+}
+
+fn work_and_run() needs { std.Unsafe, std.tasks.Tasks, reel.Win, reel.Mac, desk.Win, desk.Mac, desk.WinLaunch, desk.MacLaunch, desk.Wic, desk.ImageIO, ui.WindowHost, std.sys.Env, std.sys.Fs, std.sys.Stdio } {
+    let k = Desks {
+        sees: std.sync.Channel.unbounded<See>(), stills: std.sync.Channel.unbounded<Shot>(), shots: std.sync.Channel.new<Shot>(QUEUE + 2)
+        hears: std.sync.Channel.unbounded<Hear>(), clock: Clock.new()
+        fetches: std.sync.Channel.unbounded<Fetch>(), waves: std.sync.Channel.unbounded<Fetch>(), found: std.sync.Channel.unbounded<Found>(), halt: std.sync.Atomic.new(0u64)
+        orders: std.sync.Channel.unbounded<Order>(), made: std.sync.Channel.unbounded<Made>()
+        progress: Progress { part: std.sync.Atomic.new(0u64), stop: std.sync.Atomic.new(false) }
+    }
+    let font = "${desk.home()}assets/fonts/Manrope-700.ttf"
+    scope {
+        let a = fork { watch(k.sees, k.stills, k.shots, k.clock, font) }
+        let b = fork { listen(k.hears, k.clock) }
+        let c = fork { fetch(k.fetches, k.found, k.halt) }
+        let e = fork { fetch(k.waves, k.found, k.halt) }
+        let f = fork { write_movies(k.orders, k.made, k.progress, font) }
+        run(k)
+        k.halt.store(std.u64.MAX, .Relaxed)
+        k.sees.close()
+        k.hears.close()
+        k.fetches.close()
+        k.waves.close()
+        k.orders.close()
+        a.join_ok()
+        b.join_ok()
+        c.join_ok()
+        e.join_ok()
+        f.join_ok()
+    }
+    k.sees.release()
+    k.stills.release()
+    k.shots.release()
+    k.hears.release()
+    k.fetches.release()
+    k.waves.release()
+    k.found.release()
+    k.orders.release()
+    k.made.release()
+}
+
+pub fn main() needs { std.sys.Env, std.sys.Fs, std.sys.Stdio } {
+    provide { std.tasks.PoolTasks } { provide { std.Unsafe } { provide { reel.Win, reel.Mac, desk.Win, desk.Mac, desk.WinLaunch, desk.MacLaunch, desk.Wic, desk.ImageIO, ui.WindowHost } { work_and_run() } } }
+}

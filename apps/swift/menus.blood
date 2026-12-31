@@ -1,0 +1,109 @@
+/// Every action, by menu. The bar, the Mac's own menu, right-clicks and all shortcuts come from here.
+namespace swift
+
+priv fn key(c: str) -> u32 { c.byte(0).to_u32() }
+
+fn App.menus(s: App) -> Vec<shell.Menu<Msg>> {
+    let mac = std.os.target() is .MacOs
+    let any = s.ready()
+    let some = s.selected() is .Some(_) && !s.board
+    let film = some && !s.track
+    let clips = s.p.clips.len() > 0 && !s.board
+    let c = s.selected() ?? Clip {}
+    let file: Vec<shell.Item<Msg>> = [
+        shell.entry("Open Media…", shell.Keys.Main { ch: key("o") }, true, Msg.Open)
+        shell.entry("Open Folder…", shell.Keys.MainShift { ch: key("o") }, true, Msg.OpenFolder)
+        shell.entry("Add Audio…", .None, true, Msg.AddAudio)
+        shell.gap<Msg>()
+        shell.entry("New Project", shell.Keys.Main { ch: key("n") }, any, Msg.New)
+        shell.entry("Open Project…", .None, true, Msg.OpenProject)
+        shell.entry("Save Project", shell.Keys.Main { ch: key("s") }, any, Msg.Save { choose: false })
+        shell.entry("Save Project As…", shell.Keys.MainShift { ch: key("s") }, any, Msg.Save { choose: true })
+        shell.gap<Msg>()
+        shell.entry("Export Video…", shell.Keys.Main { ch: key("e") }, s.p.clips.len() > 0 && !s.making, Msg.Export)
+    ]
+    file.push(shell.gap<Msg>())
+    file.push(shell.entry(if mac { "Close Window" } else { "Exit" }, shell.Keys.Main { ch: key("w") }, true, Msg.Quit))
+    let edit: Vec<shell.Item<Msg>> = [
+        shell.entry("Undo", shell.Keys.Main { ch: key("z") }, s.undo.len() > 0 || s.draft is .Some(_), Msg.Undo)
+        shell.entry("Redo", if mac { shell.Keys.MainShift { ch: key("z") } } else { shell.Keys.Main { ch: key("y") } }, s.redo.len() > 0, Msg.Redo)
+        shell.gap<Msg>()
+        shell.entry("Split", shell.Keys.Plain { ch: key("s") }, some, Msg.Split)
+        shell.entry("Duplicate", shell.Keys.Main { ch: key("d") }, some, Msg.Duplicate)
+        shell.entry("Delete", shell.Keys.Named { key: .Delete }, some, Msg.Delete)
+        shell.gap<Msg>()
+        shell.entry("Move Earlier", .None, film && s.index > 0, Msg.Earlier)
+        shell.entry("Move Later", .None, film && s.index + 1 < s.p.clips.len(), Msg.Later)
+    ]
+    let clip: Vec<shell.Item<Msg>> = [
+        shell.option("Clip Settings", shell.Keys.Plain { ch: key("i") }, some, s.side == .Clip, Msg.Settings)
+        shell.option(if c.photo() { "Duration" } else { "Speed" }, .None, some, s.ruled() == .Some(Dial.Speed) || s.ruled() == .Some(Dial.Duration), Msg.Use { tool: .Speed })
+        shell.option("Volume", .None, some && c.audio, s.ruled() == .Some(Dial.Volume), Msg.Use { tool: .Volume })
+        shell.option("Fade", .None, some, s.ruled() == .Some(Dial.Fade), Msg.Use { tool: .Fade })
+        shell.gap<Msg>()
+        shell.option("Text", .None, film, s.side == .Text, Msg.Use { tool: .Text })
+        shell.option("Frame", .None, film, s.side == .Frame, Msg.Use { tool: .Frame })
+        shell.option("Look", .None, film, s.side == .Look, Msg.Use { tool: .Look })
+        shell.gap<Msg>()
+        shell.entry("Rotate Right", .None, film, Msg.Rotate { by: 1 })
+        shell.entry("Rotate Left", .None, film, Msg.Rotate { by: 3 })
+        shell.option("Flip", .None, film, film && c.mirror, Msg.Flip)
+        shell.option("Fill Frame", .None, film, film && c.fill, Msg.Fill)
+        shell.gap<Msg>()
+        shell.entry("Reset Clip", .None, some, Msg.ResetClip)
+    ]
+    let look: Vec<shell.Item<Msg>> = [
+        shell.entry(if s.playing { "Pause" } else { "Play" }, shell.Keys.Named { key: .Space }, clips, Msg.Play)
+        shell.entry("Previous Frame", shell.Keys.Named { key: .Left }, clips, Msg.Step { by: -1 })
+        shell.entry("Next Frame", shell.Keys.Named { key: .Right }, clips, Msg.Step { by: 1 })
+        shell.entry("Previous Clip", .None, clips && s.p.clips.len() > 1, Msg.Jump { by: -1 })
+        shell.entry("Next Clip", .None, clips && s.p.clips.len() > 1, Msg.Jump { by: 1 })
+        shell.option("Mute Preview", shell.Keys.Plain { ch: key("m") }, true, s.muted, Msg.Mute)
+        shell.gap<Msg>()
+        shell.option("All Media", .None, s.media.len() > 0, s.board, Msg.Board)
+        shell.option("Compare with Original", .None, clips, s.comparing, Msg.Compare { on: !s.comparing })
+        shell.option("Hide Controls", shell.Keys.Plain { ch: key("h") }, any && !s.board, s.quiet, Msg.Hide)
+        shell.option("Full Screen", shell.Keys.Named { key: .F { n: 11u8 } }, true, s.full, Msg.Full)
+        shell.gap<Msg>()
+        shell.entry("Zoom In Timeline", shell.Keys.Plain { ch: key("=") }, any && !s.board, Msg.Zoom { by: 2.0 })
+        shell.entry("Zoom Out Timeline", shell.Keys.Plain { ch: key("-") }, any && !s.board, Msg.Zoom { by: 0.5 })
+        shell.entry("Fit Timeline", shell.Keys.Plain { ch: key("0") }, any && !s.board, Msg.Fit)
+    ]
+    let shape: Vec<shell.Item<Msg>> = []
+    for n in SHAPES { shape.push(shell.option("${n} Movie", .None, any && !s.board, s.p.shape == n, Msg.Shape { name: n.clone() })) }
+    look.push(shell.gap<Msg>())
+    for r in shape { look.push(r.clone()) }
+    [
+        shell.Menu<Msg> { title: "File", items: move file }
+        shell.Menu<Msg> { title: "Edit", items: move edit }
+        shell.Menu<Msg> { title: "Clip", items: move clip }
+        shell.Menu<Msg> { title: "View", items: move look }
+    ]
+}
+
+/// The left end of the menu titles in the header.
+fn menu_left(p: Plan) -> f32 { if p.compact { 106.0 } else { 130.0 } }
+
+fn App.sheet_area(s: App, menus: Vec<shell.Menu<Msg>>, i: u64) -> shell.Area {
+    let p = s.plan()
+    shell.sheet(menus[i], shell.titles(menus, menu_left(p), p.header / 2.0)[i], s.menu, p.w, p.h)
+}
+
+test "every action has a menu row, and no name or shortcut is used twice" {
+    let s = App { p: Project { clips: [Clip { path: "a.mp4" }, Clip { path: "b.mp4" }] } }
+    s.settle()
+    let menus = s.menus()
+    assert menus.len() == 4 && menus[0].title == "File"
+    let used: Vec<str> = []
+    let labels: Vec<str> = []
+    for i in 0..4u64 { for k in 0..menus[i].items.len() {
+        let it = menus[i].items[k]
+        if it.msg is .None { continue }
+        assert !labels.contains(it.label)
+        labels.push(it.label.clone())
+        if it.keys is .None { continue }
+        assert !used.contains(it.keys.label())
+        used.push(it.keys.label())
+    } }
+    for need in ["Open Media…", "Open Folder…", "Add Audio…", "Open Project…", "Save Project As…", "Export Video…", "Split", "Clip Settings", "Text", "Look", "All Media", "Full Screen", "Portrait Movie"] { assert labels.contains(need) }
+}
