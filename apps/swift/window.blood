@@ -70,7 +70,7 @@ test "the preview shows a clip as it is being changed, at the window's own size"
 
 /// Brings everything up to date and says whether anything changed. `settled` is false while the
 /// window is being resized, when the old pictures stretch rather than being made again.
-fn App.sync(mut s: App, mut sh: ui.Window, settled: bool) -> bool needs { ui.WindowHost } {
+fn App.sync(mut s: App, mut sh: ui.Window, settled: bool) -> bool needs { ui.WindowHost, std.tasks.Tasks } {
     let changed = false
     match std.mem.replace(mut s.shown.fresh, Option<shell.Pixels>.None) {
         .None => ()
@@ -107,7 +107,7 @@ fn App.sync(mut s: App, mut sh: ui.Window, settled: bool) -> bool needs { ui.Win
     changed
 }
 
-priv fn App.sync_glass(mut s: App, mut sh: ui.Window, p: Plan, f: Foot) -> bool needs { ui.WindowHost } {
+priv fn App.sync_glass(mut s: App, mut sh: ui.Window, p: Plan, f: Foot) -> bool needs { ui.WindowHost, std.tasks.Tasks } {
     if s.quiet { return false }
     let changed = false
     let still = !s.playing

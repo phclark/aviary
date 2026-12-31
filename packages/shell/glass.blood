@@ -128,42 +128,80 @@ priv fn edge(x: f32, y: f32, w: f32, h: f32, r: f32) -> f32 {
 
 /// One panel with its shadow, sheen and hairline. The result covers `box` plus `HALO` on each side.
 /// `media` is where the picture sits in the window. `scale` is physical pixels per point.
-pub fn Backdrop.panel(b: Backdrop, box: Area, radius: f32, media: Area, scale: f32) -> Pixels {
+pub fn Backdrop.panel(b: Backdrop, box: Area, radius: f32, media: Area, scale: f32) -> Pixels needs { std.tasks.Tasks } {
     let halo = HALO
     let w = ((box.w + halo * 2.0) * scale).ceil().to_u64()
     let h = ((box.h + halo * 2.0) * scale).ceil().to_u64()
     let p = Pixels.new(w, h)
     let slope = 0.32 * box.w
     let span = slope * slope + box.h * box.h
-    for py in 0..h {
-        let y = (py.to_f32() + 0.5) / scale - halo
-        for px in 0..w {
-            let x = (px.to_f32() + 0.5) / scale - halo
-            let d = edge(x, y, box.w, box.h, radius)
-            let cover = std.num.clamp(0.5 - d * scale, 0.0, 1.0)
-            let i = (py * w + px) * 4
-            // Shadow sits 3 points low and fades over the halo.
-            let s = edge(x, y - 3.0, box.w, box.h, radius)
-            let fall = std.num.clamp(1.0 - s / (halo - 3.0), 0.0, 1.0)
-            let shade = 0.16 * fall * fall
-            if cover <= 0.0 {
-                p.rgba[i + 3] = (shade * 255.0 + 0.5).to_u8()
-                continue
+    // Where each column falls in the small backdrop: the entry on its left and how far past it.
+    let from = Vec.with_capacity<u64>(w)
+    let part = Vec.with_capacity<f32>(w)
+    for px in 0..w {
+        let u = std.num.clamp((box.x + (px.to_f32() + 0.5) / scale - halo - media.x) / media.w * b.w.to_f32() - 0.5, 0.0, (b.w - 1).to_f32())
+        from.push(u.to_u64() * 3)
+        part.push(u - u.floor())
+    }
+    let size = w * h * 4
+    let rows = std.num.max(8, h / 24 + 1)
+    std.tasks.par_for_chunks_mut(mut p.rgba.items.slice_mut(0, size), rows * w * 4) { chunk, mut to =>
+        // One row of the backdrop, blended for this height and dimmed. The last entry repeats.
+        let row = Vec.filled<f32>((b.w + 1) * 3, 0.0)
+        for line in 0..(to.len / (w * 4)) {
+            let py = chunk * rows + line
+            let y = (py.to_f32() + 0.5) / scale - halo
+            let g = std.num.clamp((box.y + y - media.y) / media.h * b.h.to_f32() - 0.5, 0.0, (b.h - 1).to_f32())
+            let top = g.to_u64() * b.w * 3
+            let low = std.num.min(b.h - 1, g.to_u64() + 1) * b.w * 3
+            let down = g - g.floor()
+            for i in 0..(b.w * 3) { row[i] = (b.rgb[top + i] * (1.0 - down) + b.rgb[low + i] * down) * 0.26 + GRAPHITE[i % 3] * 0.74 }
+            for k in 0..3u64 { row[b.w * 3 + k] = row[(b.w - 1) * 3 + k] }
+            let level = y > radius && y < box.h - radius
+            let deep = y > 2.0 && y < box.h - 2.0
+            for px in 0..w {
+                let x = (px.to_f32() + 0.5) / scale - halo
+                // Most of a panel is far from its edge, where only the picture and the sheen matter.
+                if deep && x > 2.0 && x < box.w - 2.0 && (level || x > radius && x < box.w - radius) {
+                    let i = (line * w + px) * 4
+                    let t = std.num.clamp((x * slope + y * box.h) / span, 0.0, 1.0)
+                    let at = from[px]
+                    let f = part[px]
+                    let light = 0.067 * (1.0 - t)
+                    let dim = 1.0 - 0.086 * t
+                    for k in 0..3u64 {
+                        let v = row[at + k] + (row[at + 3 + k] - row[at + k]) * f
+                        to[i + k] = ((v + (255.0 - v) * light) * dim + 0.5).to_u8()
+                    }
+                    to[i + 3] = 255u8
+                    continue
+                }
+                let d = edge(x, y, box.w, box.h, radius)
+                let cover = std.num.clamp(0.5 - d * scale, 0.0, 1.0)
+                let i = (line * w + px) * 4
+                // Shadow sits 3 points low and fades over the halo.
+                let s = edge(x, y - 3.0, box.w, box.h, radius)
+                let fall = std.num.clamp(1.0 - s / (halo - 3.0), 0.0, 1.0)
+                let shade = 0.16 * fall * fall
+                if cover <= 0.0 {
+                    to[i + 3] = (shade * 255.0 + 0.5).to_u8()
+                    continue
+                }
+                let c = b.at((box.x + x - media.x) / media.w, (box.y + y - media.y) / media.h)
+                let t = std.num.clamp((x * slope + y * box.h) / span, 0.0, 1.0)
+                let line = 0.227 * std.num.clamp(1.0 - (d + 0.5).abs() * scale, 0.0, 1.0)
+                // Hairlines keep a full physical pixel on low-density screens.
+                let rim = if scale < 1.5 { 0.227 * std.num.clamp(1.0 - (d * scale + 0.5).abs(), 0.0, 1.0) } else { line }
+                let alpha = cover + shade * (1.0 - cover)
+                for k in 0..3u64 {
+                    let v = c[k] * 0.26 + GRAPHITE[k] * 0.74
+                    v = v + (255.0 - v) * 0.067 * (1.0 - t)
+                    v = v * (1.0 - 0.086 * t)
+                    v = v + (255.0 - v) * rim
+                    to[i + k] = std.num.clamp(v * cover / alpha + 0.5, 0.0, 255.0).to_u8()
+                }
+                to[i + 3] = (alpha * 255.0 + 0.5).to_u8()
             }
-            let c = b.at((box.x + x - media.x) / media.w, (box.y + y - media.y) / media.h)
-            let t = std.num.clamp((x * slope + y * box.h) / span, 0.0, 1.0)
-            let line = 0.227 * std.num.clamp(1.0 - (d + 0.5).abs() * scale, 0.0, 1.0)
-            // Hairlines keep a full physical pixel on low-density screens.
-            let rim = if scale < 1.5 { 0.227 * std.num.clamp(1.0 - (d * scale + 0.5).abs(), 0.0, 1.0) } else { line }
-            let alpha = cover + shade * (1.0 - cover)
-            for k in 0..3u64 {
-                let v = c[k] * 0.26 + GRAPHITE[k] * 0.74
-                v = v + (255.0 - v) * 0.067 * (1.0 - t)
-                v = v * (1.0 - 0.086 * t)
-                v = v + (255.0 - v) * rim
-                p.rgba[i + k] = std.num.clamp(v * cover / alpha + 0.5, 0.0, 255.0).to_u8()
-            }
-            p.rgba[i + 3] = (alpha * 255.0 + 0.5).to_u8()
         }
     }
     move p

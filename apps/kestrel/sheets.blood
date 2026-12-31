@@ -7,9 +7,8 @@ fn board(mut v: ui.View<Msg>, s: App, p: Plan) {
     let clear = ui.Style { bg: .Some(ui.Color.clear()) }
     let wheel = v.style(clear)
     v.stack("board wheel", ui.Box { w: .Fill, h: .Fill }) { mut v =>
-        v.col("area", ui.Box { w: shell.pt(p.w), h: shell.pt(p.h), style: wheel }) { mut v =>
-            v.on_input_masked(ui.InputMask.of(.Wheel), |move ev| if ev.kind is .Wheel { dy, precise, .. } { ui.Reply<Msg>.Send(Msg.Scroll { by: if precise { dy } else { dy * 1.5 } }) } else { ui.Reply<Msg>.Pass })
-        }
+        v.col("area", ui.Box { w: shell.pt(p.w), h: shell.pt(p.h), style: wheel }) { mut _v => }
+        v.on_input_masked(ui.InputMask.of(.Wheel), |move ev| if ev.kind is .Wheel { dy, precise, .. } { ui.Reply<Msg>.Send(Msg.Scroll { by: if precise { dy } else { dy * 1.5 } }) } else { ui.Reply<Msg>.Pass })
     }
     let y = p.header + 4.0
     let n = s.photos.len()

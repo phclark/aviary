@@ -135,19 +135,18 @@ priv fn photo(mut v: ui.View<Msg>, s: App, p: Plan) {
 fn touchable(mut v: ui.View<Msg>, key: str, a: shell.Area) {
     let clear = v.style(ui.Style { bg: .Some(ui.Color.clear()) })
     v.stack(key, shell.at(a)) { mut v =>
-        v.col("area", ui.Box { w: shell.pt(a.w), h: shell.pt(a.h), style: clear }) { mut v =>
-            v.on_input_masked(ui.InputMask.pointer().without(.Leave).with(.Wheel), |move ev| {
-                let touch: Option<Touch> = match ev.kind {
-                    .Down { button, clicks } => if button == .Left { .Some(Touch.Down { clicks }) } else if button == .Right { .Some(Touch.Menu) } else { .None }
-                    .Move => .Some(Touch.Move)
-                    .Up { button } => if button == .Left { .Some(Touch.Up) } else { .None }
-                    .Cancel => .Some(Touch.Up)
-                    .Wheel { dy, precise, .. } => .Some(Touch.Wheel { by: if precise { dy / 60.0 } else { dy / 40.0 } })
-                    _ => .None
-                }
-                if touch is .Some(t) { ui.Reply<Msg>.Send(Msg.Touch { touch: t, x: ev.x, y: ev.y }) } else { ui.Reply<Msg>.Pass }
-            })
-        }
+        v.col("area", ui.Box { w: shell.pt(a.w), h: shell.pt(a.h), style: clear }) { mut _v => }
+        v.on_input_masked(ui.InputMask.pointer().without(.Leave).with(.Wheel), |move ev| {
+            let touch: Option<Touch> = match ev.kind {
+                .Down { button, clicks } => if button == .Left { .Some(Touch.Down { clicks }) } else if button == .Right { .Some(Touch.Menu) } else { .None }
+                .Move => .Some(Touch.Move)
+                .Up { button } => if button == .Left { .Some(Touch.Up) } else { .None }
+                .Cancel => .Some(Touch.Up)
+                .Wheel { dy, precise, .. } => .Some(Touch.Wheel { by: if precise { dy / 60.0 } else { dy / 40.0 } })
+                _ => .None
+            }
+            if touch is .Some(t) { ui.Reply<Msg>.Send(Msg.Touch { touch: t, x: ev.x, y: ev.y }) } else { ui.Reply<Msg>.Pass }
+        })
     }
 }
 
@@ -248,11 +247,10 @@ priv fn header(mut v: ui.View<Msg>, s: App, p: Plan, menus: Vec<shell.Menu<Msg>>
         let clear = v.style(ui.Style { bg: .Some(ui.Color.clear()) })
         let c = action(p, 2.0)
         v.stack("compare hold", shell.at(c)) { mut v =>
-            v.col("area", ui.Box { w: shell.pt(c.w), h: shell.pt(c.h), style: clear }) { mut v =>
-                v.on_drag(|ev: ui.DragEvent| -> Option<Msg> {
-                    match ev.kind { .Start => .Some(.Compare { on: true }), .Move => .None, .End => .Some(.Compare { on: false }), .Cancel => .Some(.Compare { on: false }) }
-                })
-            }
+            v.col("area", ui.Box { w: shell.pt(c.w), h: shell.pt(c.h), style: clear }) { mut _v => }
+            v.on_drag(|ev: ui.DragEvent| -> Option<Msg> {
+                match ev.kind { .Start => .Some(.Compare { on: true }), .Move => .None, .End => .Some(.Compare { on: false }), .Cancel => .Some(.Compare { on: false }) }
+            })
         }
     }
     glass(mut v, "export glass", s, 3, p.export, 10.0)

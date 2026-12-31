@@ -32,7 +32,8 @@ Package {
             "CMSampleBufferGetDataBuffer", "CMBlockBufferGetDataLength", "CMBlockBufferCopyDataBytes"
             "CVPixelBufferLockBaseAddress", "CVPixelBufferUnlockBaseAddress"
             "CVPixelBufferGetBaseAddressOfPlane", "CVPixelBufferGetBytesPerRowOfPlane", "CVPixelBufferGetWidth"
-            "CVPixelBufferGetHeight", "CVBufferGetAttachment", "CVBufferSetAttachment", "CVPixelBufferCreate"
+            "CVPixelBufferGetHeight"
+            "formatDescriptions", "CMFormatDescriptionGetExtension", "boolValue", "CVPixelBufferGetPixelFormatType", "CVBufferGetAttachment", "CVBufferSetAttachment", "CVPixelBufferCreate"
             "CMBlockBufferCreateWithMemoryBlock", "CMBlockBufferReplaceDataBytes"
             "CMAudioFormatDescriptionCreate", "CMAudioSampleBufferCreateReadyWithPacketDescriptions"
         ]

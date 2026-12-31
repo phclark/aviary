@@ -1,0 +1,55 @@
+namespace update
+
+fn listing(entries: [(str, bool, str)]) -> str {
+    let out: Vec<str> = []
+    for (tag, draft, files) in entries {
+        let assets = ["{\"name\":\"${f}\",\"size\":10,\"browser_download_url\":\"https://github.com/x/${tag}/${f}\"}" for f in files.split(",")]
+        out.push("{\"tag_name\":\"${tag}\",\"draft\":${draft},\"prerelease\":false,\"assets\":[${std.text.join(assets, ",")}]}")
+    }
+    "[${std.text.join(out, ",")}]"
+}
+
+fn seen(list: str, have: str) -> str { if move pick(list, "wren", "Wren", "windows-x64", have) is .Some(f) { f.version.clone() } else { "none" } }
+
+test "the highest complete release of this app is offered" {
+    let list = listing([
+        ("wren-v2.9.0", false, "Wren-2.9.0-windows-x64.zip,SHA256SUMS.txt")
+        ("wren-v2.10.0", false, "Wren-2.10.0-windows-x64.zip,Wren-2.10.0-macos-arm64.zip,SHA256SUMS.txt")
+        ("wren-v3.0.0", true, "Wren-3.0.0-windows-x64.zip,SHA256SUMS.txt")
+        ("wren-v2.12.0", false, "Wren-2.12.0-macos-arm64.zip,SHA256SUMS.txt")
+        ("wren-v2.13.0", false, "Wren-2.13.0-windows-x64.zip")
+        ("lark-v9.0.0", false, "Lark-9.0.0-windows-x64.zip,SHA256SUMS.txt")
+        ("wren-v4.0", false, "Wren-4.0-windows-x64.zip,SHA256SUMS.txt")
+    ])
+    assert seen(list, "2.0.0") == "2.10.0"
+    assert seen(list, "2.10.0") == "none"
+    assert seen("not json", "2.0.0") == "none" && seen("[]", "2.0.0") == "none" && seen("{\"message\":\"rate limit\"}", "2.0.0") == "none"
+}
+
+test "versions compare by number" {
+    assert newer("2.10.0", "2.9.9") && newer("3.0.0", "2.99.99") && newer("2.0.1", "2.0.0")
+    assert !newer("2.0.0", "2.0.0") && !newer("1.9.0", "2.0.0") && !newer("2.0", "1.0.0") && !newer("2.0.0-beta", "1.0.0") && !newer("03.0.0", "1.0.0")
+}
+
+test "only GitHub is asked, and only over HTTPS" {
+    for ok in ["https://github.com/a/b", "https://api.github.com/repos", "https://release-assets.githubusercontent.com/x?y=1"] { assert allowed(ok, false) }
+    let at = "@"
+    for no in ["http://github.com/a", "https://github.com.evil.org/a", "https://evilgithub.com/a", "https://github.com${at}evil.org/a", "https://evil.org/github.com", "file:///c:/x", "", "https://githubusercontent.com.evil.org/", "https://github.com/a b", "http://127.0.0.1:80/x", "https://evil.org\\@github.com/x"] { assert !allowed(no, false) }
+    assert allowed("http://127.0.0.1:8123/x", true) && !allowed("http://10.0.0.1/x", true) && !allowed("http://127.0.0.1.evil.org/", true)
+}
+
+test "names that leave the folder are refused" {
+    for ok in ["Wren/Wren.exe", "Wren/assets/icons/sun.svg", "Wren/assets/", "Wren/.hidden"] { assert inside(ok, "Wren") }
+    for no in ["Wren/../x", "../Wren/x", "/Wren/x", "C:/Wren/x", "Wren/a/../../x", "Wren\\x", "Wren/a\\..\\x", "Other/x", "Wren", "Wren//x", "Wren/x.", "Wren/ /x", "Wren/x:stream", "Wren/nul", "Wren/COM1.txt", "Wren/./x"] { assert !inside(no, "Wren") }
+}
+
+test "a checksum is read for the exact file" {
+    let a = "a1b2c3d4e5f6a7b8a1b2c3d4e5f6a7b8a1b2c3d4e5f6a7b8a1b2c3d4e5f6a7b8"
+    let sums = "${a}  Other.zip\n${std.text.ascii_lower_str(a).replace("a", "F")}  Wren.zip\nshort  Bad.zip\n"
+    assert sum_of(sums, "Wren.zip") is .Some(s) && s == a.replace("a", "f")
+    assert sum_of(sums, "Bad.zip").is_none() && sum_of(sums, "en.zip").is_none()
+}
+
+test "a check is due once a day" {
+    assert due(100_000, 0) && !due(100_000, 50_000) && due(186_400, 100_000) && due(5, 100_000)
+}

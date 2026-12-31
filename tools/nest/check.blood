@@ -1,0 +1,113 @@
+/// Checking and testing, several targets at a time.
+namespace nest
+
+/// Blood already spreads one check over the processor, so a few at once keep it busy.
+const AT_ONCE: u64 = 4
+
+/// The words a test run prints when a target has no tests of its own.
+fn no_tests(out: str) -> bool { out.contains("no matching tests") }
+
+fn Repo.python_for(r: Repo, t: Target) -> str needs { std.sys.Fs } {
+    if r.python != "" { return r.python.clone() }
+    let own = "${r.root}/${t.dir}/.venv/${if windows() { "Scripts/python.exe" } else { "bin/python" }}"
+    if there(own) { own } else if windows() { "python" } else { "python3.12" }
+}
+
+/// The names a command in nest.json may use.
+fn Repo.fill(r: Repo, t: Target, a: App) -> Vec<(str, str)> needs { std.sys.Fs } {
+    let arch = if windows() { "windows-x64" } else { "macos-arm64" }
+    [("python", r.python_for(t)), ("root", r.root.clone()), ("app", r.at(t.dir)), ("out", "${r.root}/out/${a.id}"), ("dist", "${r.root}/dist"), ("version", a.version.clone()), ("zip", "${r.root}/dist/${a.name}-${a.version}-${arch}.zip")]
+}
+
+/// Runs what a Python app lists under `step`. A step it does not list passes with nothing done.
+fn Repo.listed(r: Repo, t: Target, step: str) -> Ran needs { std.sys.Fs, std.sys.Process } fails { Oops } {
+    let a = r.app(t.name)?
+    let total: u64 = 0
+    for one in a.commands(step, r.fill(t, a))? {
+        let ran = run(one, r.at(t.dir))
+        total += ran.ms
+        if !ran.ok { return Ran { ok: false, out: "${std.text.join(one, " ")}\n${ran.out}", ms: total } }
+    }
+    Ran { ok: true, out: "", ms: total }
+}
+
+fn Repo.check_one(r: Repo, name: str) -> Ran needs { std.sys.Fs, std.sys.Process } fails { Oops } {
+    if r.find(name) is .Some(t) { if t.kind is .Python { return r.listed(t, "check")? } }
+    let at = r.view(name)?
+    run([r.blood.clone(), "check"], at)
+}
+
+fn Repo.test_one(r: Repo, name: str) -> Ran needs { std.sys.Fs, std.sys.Process } fails { Oops } {
+    if r.find(name) is .Some(t) { if t.kind is .Python { return r.listed(t, "test")? } }
+    let at = r.view(name)?
+    let ran = run([r.blood.clone(), "test", name.clone()], at)
+    if !ran.ok && no_tests(ran.out) { return run([r.blood.clone(), "check"], at) }
+    move ran
+}
+
+/// Runs `check` or `test` on every name and prints a line for each. Returns the names that failed.
+fn Repo.each(r: Repo, step: str, names: [str]) -> Vec<str> needs { std.sys.Fs, std.sys.Process, std.sys.Stdio, std.tasks.Tasks } {
+    let good = std.tasks.for_n_bounded(names.len, AT_ONCE) { i =>
+        let name = names[i].clone()
+        let ran = try { if step == "check" { r.check_one(name)? } else { r.test_one(name)? } } catch { Oops { why } => Ran { ok: false, out: move why, ms: 0 } }
+        if ran.ok { say("ok    ${step} ${name}  ${seconds(ran.ms)}") }
+        else { say("FAIL  ${step} ${name}\n${indent(ran.out.trim())}\n      again: ./nest ${step} ${if step == "check" { r.dir_of(name) } else { name }}") }
+        ran.ok
+    }
+    [names[i].clone() for i in 0..names.len if !good[i]]
+}
+
+fn Repo.dir_of(r: Repo, name: str) -> str { if r.find(name) is .Some(t) { t.dir.clone() } else { name.clone() } }
+
+fn indent(text: str) -> str { std.text.join(["      ${l}" for l in text.lines()], "\n") }
+
+/// Prints broken rules. True when there are none.
+fn report(flaws: [Flaw]) -> bool needs { std.sys.Stdio } {
+    for f in flaws { say("FAIL  rule  ${f.at} ${f.what}\n      fix: ${f.fix}") }
+    if flaws.len == 0 { say("ok    rules") }
+    flaws.len == 0
+}
+
+/// The rules for `paths`, then a check of the targets in `names`.
+fn Repo.check(r: Repo, paths: [str], names: [str]) -> bool needs { Sys } fails { Oops } {
+    let kept = report(r.flaws(paths, names)?)
+    r.each("check", names).is_empty() && kept
+}
+
+/// Files that differ from `since`, or from the last commit when it is empty, with new files.
+fn Repo.changed(r: Repo, since: str) -> Vec<str> needs { std.sys.Process } fails { Oops } {
+    let base = if since == "" { "HEAD" } else { since.clone() }
+    let out = must(["git", "-c", "core.quotepath=off", "diff", "--name-only", base, "--"], r.root)?.lines()
+    for f in must(["git", "-c", "core.quotepath=off", "ls-files", "-o", "--exclude-standard"], r.root)?.lines() { out.push(f.clone()) }
+    move out
+}
+
+/// Turns what was typed into paths inside the checkout. A target's name stands for its folder.
+fn Repo.paths(r: Repo, typed: [str]) -> Vec<str> needs { std.sys.Fs } fails { Oops } {
+    let out: Vec<str> = []
+    for t in typed {
+        if r.find(t) is .Some(one) { for f in r.files { if under(f, one.dir) { out.push(f.clone()) } }; continue }
+        let p = slashes(t)
+        if under(p, r.root) { p = if p.len() == r.root.len() { "." } else { p[r.root.len() + 1..p.len()].clone() } }
+        while p.starts_with("./") { p = p[2..p.len()].clone() }
+        while p.len() > 1 && p.ends_with("/") { p = p[0..p.len() - 1].clone() }
+        let n = out.len()
+        for f in r.files { if p == "." || under(f, p) { out.push(f.clone()) } }
+        if out.len() == n { fail Oops { why: "${t} is not a file, folder, app or package here" } }
+    }
+    move out
+}
+
+fn Repo.names(r: Repo) -> Vec<str> { [t.name.clone() for t in r.targets] }
+
+/// The targets that hold these paths, without the ones built on them.
+fn Repo.owners(r: Repo, paths: [str]) -> Vec<str> {
+    let out: Vec<str> = []
+    for p in paths { if r.owner(p) is .Some(t) { if !out.contains(t.name) { out.push(t.name.clone()) } } }
+    move out
+}
+
+test "a run without tests is told apart from a failed one" {
+    assert no_tests("refused : no matching tests\nlisted=0 picked=0 executed=0 passed=0 failed=0 skipped=0 refused=1")
+    assert !no_tests("refused request: [load] rejected syntax_error\nlisted=0 picked=0 executed=0 passed=0 failed=0 skipped=0 refused=1")
+}

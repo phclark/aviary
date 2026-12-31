@@ -1,0 +1,39 @@
+namespace shell
+
+priv struct Desk { at: MenuAt = MenuAt {}, menus: Vec<Menu<MenuStep>> = [] }
+
+priv fn desk() -> Desk {
+    let rows: Vec<Item<MenuStep>> = [entry("Open", .None, true, MenuStep.Close)]
+    let more: Vec<Item<MenuStep>> = [entry("Undo", .None, true, MenuStep.Close)]
+    Desk { menus: [Menu<MenuStep> { title: "File", items: move rows }, Menu<MenuStep> { title: "Edit", items: move more }] }
+}
+
+priv fn paint(s: Desk, mut v: ui.View<MenuStep>) {
+    v.stack("root", ui.Box { w: pt(400.0), h: pt(300.0) }) { mut v =>
+        let spots = titles(s.menus, 20.0, 20.0)
+        menu_bar(mut v, s.menus, spots, s.at, |step| step)
+        if s.at.open is .Some(i) {
+            menu_sheet(mut v, s.menus[i], sheet(s.menus[i], spots[i], s.at, 400.0, 300.0), s.at, ui.ImageId.none(), 0xffffff, 400.0, 300.0, |step| step)
+        }
+    }
+}
+
+priv fn react(mut s: Desk, move step: MenuStep, move cmds: ui.Cmds<MenuStep>) -> ui.Cmds<MenuStep> { s.at.go(step, choices(s.menus)); cmds }
+
+test "a press opens a menu, sliding along the titles switches it, and a press outside closes it" {
+    let s = desk()
+    let spots = titles(s.menus, 20.0, 20.0)
+    let sh = ui.Window.headless(.Dark)
+    let text = ui.OutlineText {}
+    let w = ui.Scene.open<MenuStep>(128u64, 400.0, 300.0)
+    w.prefer(.Instant)
+    let _ = w.step_with(s, mut sh, text, paint)
+    let (fx, ex, y) = (spots[0].x + 9.0, spots[1].x + 9.0, spots[0].y + 9.0)
+    for ev in [ui.Input.Move { x: fx, y }, .Down { x: fx, y }, .Up { x: fx, y }] { w.input_with(mut s, ev, paint, react); let _ = w.step_with(s, mut sh, text, paint) }
+    assert s.at.open == .Some(0)
+    w.input_with(mut s, .Move { x: ex, y }, paint, react)
+    let _ = w.step_with(s, mut sh, text, paint)
+    assert s.at.open == .Some(1)
+    for ev in [ui.Input.Move { x: 390.0, y: 290.0 }, .Down { x: 390.0, y: 290.0 }] { w.input_with(mut s, ev, paint, react); let _ = w.step_with(s, mut sh, text, paint) }
+    assert s.at.open is .None
+}

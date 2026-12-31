@@ -20,6 +20,43 @@ fn colors(f: reel.Frame) -> image.Image {
 
 fn say(s: str) needs { std.sys.Stdio } { try { std.sys.Stdio.write_out("${s}\n")? } catch { _ => () } }
 
+/// Maker expects video-range BT.709. The sample is full-range BT.601.
+/// Change matrix once per 2x2 chroma sample, without rounding through RGB.
+fn video709(f: reel.Frame) -> Vec<u8> {
+    let raw = f.y.clone()
+    raw.push_bytes(f.uv.view_of())
+    if f.hd && !f.wide { return move raw }
+    let (black, yr, cr) = if f.wide { (0.0f32, 255.0f32, 255.0f32) } else { (16.0f32, 219.0f32, 224.0f32) }
+    for y in 0..(f.h / 2) { for x in 0..(f.w / 2) {
+        let i = y * f.w + x * 2
+        let u = (f.uv[i].to_f32() - 128.0) / cr
+        let v = (f.uv[i + 1].to_f32() - 128.0) / cr
+        let (dy, cb, cv) = if f.hd { (0.0f32, u, v) } else {
+            (-0.118188 * u - 0.212685 * v, 1.018640 * u + 0.114618 * v, 0.075049 * u + 1.025327 * v)
+        }
+        for j in [0u64, 1, f.w, f.w + 1] {
+            let k = y * 2 * f.w + x * 2 + j
+            let l = (f.y[k].to_f32() - black) / yr + dy
+            raw[k] = std.num.clamp(16.0 + l * 219.0, 16.0, 235.0).round().to_u8()
+        }
+        raw[f.y.len() + i] = std.num.clamp(128.0 + cb * 224.0, 16.0, 240.0).round().to_u8()
+        raw[f.y.len() + i + 1] = std.num.clamp(128.0 + cv * 224.0, 16.0, 240.0).round().to_u8()
+    } }
+    move raw
+}
+
+test "full-range black, white and red reach the writer as video-range BT.709" {
+    let p = reel.Frame { w: 2, h: 2, wide: true, y: Vec.filled<u8>(4, 0u8), uv: Vec.filled<u8>(2, 128u8) }
+    p.y[1] = 255u8
+    let grey = video709(p)
+    assert grey[0] == 16u8 && grey[1] == 235u8 && grey[4] == 128u8 && grey[5] == 128u8
+    p.y[0] = 76u8
+    p.uv[0] = 85u8
+    p.uv[1] = 255u8
+    let red = video709(p)
+    assert red[0] == 62u8 && red[4] == 102u8 && red[5] == 240u8
+}
+
 /// Plays four seconds of silence and shows each picture when the sound card
 /// says that moment has been heard. Reports how far apart they were.
 fn follow(movie: str) needs { std.Unsafe, reel.Win, reel.Mac, std.sys.Fs, std.sys.Stdio } {
@@ -76,6 +113,7 @@ fn run(movie: str, sound: str, folder: str) needs { std.Unsafe, reel.Win, reel.M
     }
     let pcm: Vec<f32> = []
     if reel.Tape.open(sound) is .Some(t) {
+        defer reel.Tape.close(move t)
         while t.read(mut pcm) {}
         let raw = Vec.with_capacity<u8>(pcm.len() * 2)
         for v in pcm { raw.push_u16_le((std.num.clamp(v, -1.0, 1.0) * 32767.0).round().to_i16().to_u16()) }
@@ -123,8 +161,7 @@ fn run(movie: str, sound: str, folder: str) needs { std.Unsafe, reel.Win, reel.M
             let ok = true
             for n in 0..90u64 {
                 if !f.next(mut p) { break }
-                let raw = p.y.clone()
-                raw.push_bytes(p.uv.view_of())
+                let raw = video709(p)
                 ok = m.picture(raw.view_of()) && ok
                 ok = m.sound(pcm.view_of()[n * 3200..(n + 1) * 3200], n * 1600) && ok
             }

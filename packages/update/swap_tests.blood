@@ -1,0 +1,86 @@
+namespace update
+
+fn put(path: str, text: str) needs { std.sys.Fs } fails { std.sys.IoError } {
+    std.sys.Fs.make_dir_all(std.path.parent(path) ?? ".")?
+    std.sys.Fs.write_atomic(path, text)?
+}
+
+fn got(path: str) -> str needs { std.sys.Fs } { std.sys.Fs.read_text(path) ?? "-" }
+
+/// An installed version 1 with a file of the person's own, and version 2 unpacked beside it.
+fn installed(at: str) -> Place needs { std.sys.Fs } fails { std.sys.IoError } {
+    let p = Place { base: at.clone(), side: "${at}/.update", main: "Wren.exe", start: "${at}/Wren.exe" }
+    for (f, t) in [("Wren.exe", "one"), ("assets/a.txt", "one"), ("LICENSE", "one"), ("holiday.jpg", "mine")] { put("${at}/${f}", t)? }
+    for (f, t) in [("Wren.exe", "two"), ("assets/a.txt", "two"), ("assets/b.txt", "two"), ("LICENSE", "two"), ("extra.dll", "two")] { put("${at}/.update/new/${f}", t)? }
+    move p
+}
+
+fn whole(at: str, v: str) -> bool needs { std.sys.Fs } {
+    let extra = if v == "two" { "two" } else { "-" }
+    got("${at}/Wren.exe") == v && got("${at}/assets/a.txt") == v && got("${at}/LICENSE") == v && got("${at}/extra.dll") == extra && got("${at}/assets/b.txt") == extra && got("${at}/holiday.jpg") == "mine"
+}
+
+test "a swap brings in every part and keeps the person's files" {
+    provide { std.sys.Host } {
+        let t = std.r#test.TempDir.with_prefix("aviary-swap")?
+        defer { let _ = try std.r#test.TempDir.close(move t) }
+        let at = t.path().replace("\\", "/")
+        let p = installed(at)?
+        assert swap(p) && whole(at, "two")
+        assert got("${at}/.update/old/Wren.exe") == "one"
+        settle(p)
+        assert !there(p.side) && whole(at, "two")
+    }
+}
+
+test "a swap cut short at any part is undone at the next start" {
+    provide { std.sys.Host } {
+        for stop in 0..4u64 {
+            let t = std.r#test.TempDir.with_prefix("aviary-cut")?
+            defer { let _ = try std.r#test.TempDir.close(move t) }
+            let at = t.path().replace("\\", "/")
+            let p = installed(at)?
+            assert !swap(p, stop)
+            assert there("${at}/Wren.exe")
+            settle(p)
+            assert whole(at, "one") && !there(p.side)
+        }
+    }
+}
+
+test "a swap cut short between two renames is undone too" {
+    provide { std.sys.Host } {
+        let t = std.r#test.TempDir.with_prefix("aviary-half")?
+        defer { let _ = try std.r#test.TempDir.close(move t) }
+        let at = t.path().replace("\\", "/")
+        let p = installed(at)?
+        put("${p.side}/swap", "LICENSE\nassets\nextra.dll\nWren.exe")?
+        std.sys.Fs.make_dir_all("${p.side}/old")?
+        std.sys.Fs.rename("${at}/assets", "${p.side}/old/assets")?
+        settle(p)
+        assert whole(at, "one") && !there(p.side)
+    }
+}
+
+test "a part that cannot move leaves the old version whole" {
+    provide { std.sys.Host } {
+        let t = std.r#test.TempDir.with_prefix("aviary-stuck")?
+        defer { let _ = try std.r#test.TempDir.close(move t) }
+        let at = t.path().replace("\\", "/")
+        let p = installed(at)?
+        // Something in the way of the old license's resting place.
+        put("${p.side}/old/assets/in-the-way", "x")?
+        assert !swap(p) && whole(at, "one")
+        settle(p)
+        assert whole(at, "one") && !there(p.side)
+    }
+}
+
+test "each system's app folder is recognised" {
+    let win = Release { app: "wren", name: "Wren", version: "1.0.0", system: "windows-x64" }
+    let mac = Release { app: "wren", name: "Wren", version: "1.0.0", system: "macos-arm64" }
+    assert place("C:\\Apps\\Wren/", win) is .Some(p) && p.base == "C:/Apps/Wren" && p.start == "C:/Apps/Wren/Wren.exe"
+    assert place("/Applications/My Wren.app/Contents/Resources/", mac) is .Some(q) && q.base == "/Applications" && q.main == "My Wren.app" && q.start == "/Applications/My Wren.app"
+    assert place("/private/var/folders/x/AppTranslocation/1/d/Wren.app/Contents/Resources/", mac).is_none()
+    assert place("/home/me/out/", mac).is_none()
+}

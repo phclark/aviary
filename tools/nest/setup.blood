@@ -1,0 +1,64 @@
+/// Preparing a fresh checkout, and saying what a computer lacks.
+namespace nest
+
+/// Folders Claude Code reads from `.claude`, each linked to the shared one in `.agents`.
+const LINKS: [str; 2] = ["skills", "docs"]
+
+/// True when `.claude/<name>` shows what `.agents/<name>` holds.
+fn linked(root: str, name: str) -> bool needs { std.sys.Fs } {
+    try {
+        let a = std.sys.Fs.list("${root}/.agents/${name}")?
+        a.len() > 0 && std.sys.Fs.list("${root}/.claude/${name}")? == a
+    } catch { std.sys.IoError { .. } => false }
+}
+
+fn link(root: str, name: str) needs { std.sys.Fs, std.sys.Process, std.sys.Env } fails { Oops } {
+    if linked(root, name) { return }
+    let at = "${root}/.claude/${name}"
+    if there(at) {
+        let full = try { let s = std.sys.Fs.stat(at)?; s.kind is .File || (s.kind is .Dir && std.sys.Fs.list(at)?.len() > 0) } catch { std.sys.IoError { .. } => false }
+        if full { fail Oops { why: ".claude/${name} exists and is not a link. Move its files to .agents/${name}, remove it, and run setup again" } }
+        erase(at)?
+    }
+    try { std.sys.Fs.make_dir_all("${root}/.claude")? } catch { std.sys.IoError { kind, .. } => fail Oops { why: "cannot make .claude: ${kind.message()}" } }
+    if windows() {
+        // A junction needs no special rights, unlike a symbolic link.
+        let shell = std.sys.Env.var("ComSpec") ?? "cmd.exe"
+        let c = std.sys.Command.win_shell(shell, "mklink /J \"${at.replace("/", "\\")}\" \"${root.replace("/", "\\")}\\.agents\\${name}\"")
+        try { let _ = std.sys.Process.run_status(c)? } catch { std.sys.IoError { kind, .. } => fail Oops { why: "cannot start ${shell}: ${kind.message()}" } }
+    } else {
+        try { std.sys.Fs.symlink("../.agents/${name}", at)? } catch { std.sys.IoError { kind, .. } => fail Oops { why: "cannot link .claude/${name}: ${kind.message()}" } }
+    }
+    if !linked(root, name) { fail Oops { why: ".claude/${name} could not be linked to .agents/${name}" } }
+}
+
+fn setup(root: str) -> u8 needs { Sys } fails { Oops } {
+    let _ = must(["git", "config", "core.hooksPath", "tools/hooks"], root)?
+    say("ok    git hooks from tools/hooks")
+    for name in LINKS { link(root, name)?; say("ok    .claude/${name} shows .agents/${name}") }
+    doctor(root)?
+}
+
+/// Prints one line for each thing a computer needs. 1 when something is missing.
+fn doctor(root: str) -> u8 needs { Sys } fails { Oops } {
+    let good = true
+    let r = Repo.open(root)?
+    let v = run([r.blood.clone(), "--version"], root)
+    if !told(v.ok && v.out.contains("blood ${BLOOD} "), "Blood ${BLOOD} at ${r.blood}", "run ./nest setup, which downloads it") { good = false }
+    let c = run(["clang", "--version"], root)
+    if !told(c.ok, "clang", if windows() { "install LLVM 16 or newer and open a new terminal" } else { "run xcode-select --install" }) { good = false }
+    let h = run(["git", "config", "core.hooksPath"], root)
+    if !told(h.out.trim() == "tools/hooks", "git hooks", "run ./nest setup") { good = false }
+    let mail = run(["git", "config", "user.email"], root).out.trim()
+    if !told(mail == "" || mail.ends_with("noreply.github.com"), "git identity keeps your address private", "git config user.email with your GitHub noreply address") { good = false }
+    for name in LINKS { if !told(linked(root, name), ".claude/${name}", "run ./nest setup") { good = false } }
+    for t in r.targets {
+        if t.kind is .Python { let p = run([r.python_for(t), "--version"], root); if !told(p.ok && p.out.contains("Python 3.12"), "Python 3.12 for ${t.name}", "install it, or set NEST_PYTHON to its path") { good = false } }
+    }
+    if good { 0u8 } else { 1u8 }
+}
+
+fn told(ok: bool, what: str, fix: str) -> bool needs { std.sys.Stdio } {
+    if ok { say("ok    ${what}") } else { say("FAIL  ${what}\n      fix: ${fix}") }
+    ok
+}

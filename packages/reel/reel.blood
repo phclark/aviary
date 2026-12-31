@@ -22,9 +22,9 @@ pub struct Frame {
 /// A movie being read for its pictures.
 pub struct Film { priv h: u64 = 0, priv w: u64 = 0, priv tall: u64 = 0, priv x: u64 = 0, priv y: u64 = 0, priv rows: u64 = 0, priv hd: bool = false, priv wide: bool = false, priv turn: u64 = 0, priv lead: f64 = 0.0, priv extra: u64 = 0, priv asset: u64 = 0, priv track: u64 = 0 }
 /// A file being read for its sound.
-pub struct Tape { priv h: u64 = 0, priv extra: u64 = 0, priv skip: u64 = 0, priv from: f64 = -1.0, priv lead: f64 = 0.0, priv slow: bool = false, priv asset: u64 = 0, priv track: u64 = 0 }
+pub struct Tape { priv h: u64 = 0, priv extra: u64 = 0, priv skip: u64 = 0, priv from: f64 = -1.0, priv lead: f64 = 0.0, priv end: f64 = 0.0, priv slow: bool = false, priv asset: u64 = 0, priv track: u64 = 0 }
 /// The default sound output.
-pub struct Speaker { priv h: u64 = 0, priv feed: u64 = 0, priv clock: u64 = 0, priv size: u64 = 0, priv sent: u64 = 0, priv going: bool = false, priv lost: u64 = 0 }
+pub struct Speaker { priv h: u64 = 0, priv feed: u64 = 0, priv clock: u64 = 0, priv size: u64 = 0, priv sent: u64 = 0, priv going: bool = false, priv lost: u64 = 0, priv heard_time: f64 = 0.0 }
 /// A movie being written.
 pub struct Maker { priv path: str = "", priv h: u64 = 0, priv film: u64 = 0, priv tape: u64 = 0, priv w: u64 = 0, priv tall: u64 = 0, priv sent: u64 = 0, priv extra: u64 = 0 }
 
@@ -97,7 +97,7 @@ pub fn Tape.close(move t: Tape) needs { Win, Mac, std.Unsafe } {
 /// number to use one of the other outputs in the system's order.
 pub fn Speaker.open(pick: u64) -> Option<Speaker> needs { Win, Mac, std.Unsafe } {
     if std.os.target() is .Windows { return win_speaker(pick) }
-    if std.os.target() is .MacOs { return mac_speaker() }
+    if std.os.target() is .MacOs { return mac_speaker(pick) }
     .None
 }
 
@@ -111,7 +111,7 @@ pub fn Speaker.play(mut s: Speaker, pcm: [f32]) -> u64 needs { Win, Mac, std.Uns
 /// Seconds of queued sound the listener has heard. Below zero means the device is gone.
 pub fn Speaker.heard(mut s: Speaker) -> f64 needs { Win, Mac, std.Unsafe } {
     if std.os.target() is .Windows { return win_heard(mut s) }
-    if std.os.target() is .MacOs { return mac_heard(s) }
+    if std.os.target() is .MacOs { return mac_heard(mut s) }
     -1.0
 }
 

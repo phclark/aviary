@@ -170,17 +170,16 @@ pub fn menu_bar<Msg: std.Clone>(mut v: ui.View<Msg>, menus: Vec<Menu<Msg>>, spot
         let style = v.style(ui.Style {
             radius: 8.0, bg: .Some(if on { veil(0xffffff, 0.16) } else { ui.Color.clear() }), hover_bg: .Some(veil(0xffffff, if on { 0.16 } else { 0.10 }))
         })
-        v.stack("menu ${i}", at(a)) { mut v =>
-            v.button_box("press", "", pt(a.w), pt(a.h), style, send(.Toggle { i }))
-            v.describe_label("${menus[i].title} menu${if on { ", open" } else { "" }}")
-            if m.open is .Some(_) {
-                v.on_input_masked(ui.InputMask.of(.Move), |move ev| {
-                    if ev.kind is .Move { if !on { return ui.Reply<Msg>.Send(send(.Over { i })) } }
-                    ui.Reply<Msg>.Pass
-                })
-            }
-        }
+        // Under the button, because text on top of it would hide pointer moves.
         words(mut v, "menu title ${i}", a, menus[i].title, 14.0, .Semi, ink(TEXT), .Center)
+        v.stack("menu ${i}", at(a)) { mut v =>
+            v.col("title", ui.Box { w: pt(a.w), h: pt(a.h) }) { mut v =>
+                v.button_box("press", "", pt(a.w), pt(a.h), style, send(.Toggle { i }))
+                v.describe_label("${menus[i].title} menu${if on { ", open" } else { "" }}")
+            }
+            // Always attached: one that only appears with the open menu would miss the first move.
+            v.on_input_masked(ui.InputMask.of(.Move), |move ev| if ev.kind is .Move && m.open is .Some(_) && !on { ui.Reply<Msg>.Send(send(.Over { i })) } else { ui.Reply<Msg>.Pass })
+        }
     }
 }
 
@@ -190,9 +189,8 @@ pub fn menu_sheet<Msg: std.Clone>(mut v: ui.View<Msg>, menu: Menu<Msg>, a: Area,
     // The titles stay reachable, so the pointer can slide from one menu to the next.
     let top = if m.place is .Some(_) { 0.0f32 } else { a.y - 6.0 }
     v.stack("menu away", at(Area { x: 0.0, y: top, w, h })) { mut v =>
-        v.col("area", ui.Box { w: pt(w), h: pt(std.num.max(1.0, h - top)), style: clear }) { mut v =>
-            v.on_input_masked(ui.InputMask.of(.Down).with(.Wheel), |move ev| if ev.kind is .Down { ui.Reply<Msg>.Send(send(.Close)) } else { ui.Reply<Msg>.Take })
-        }
+        v.col("area", ui.Box { w: pt(w), h: pt(std.num.max(1.0, h - top)), style: clear }) { mut _v => }
+        v.on_input_masked(ui.InputMask.of(.Down).with(.Wheel), |move ev| if ev.kind is .Down { ui.Reply<Msg>.Send(send(.Close)) } else { ui.Reply<Msg>.Take })
     }
     // Under full brightness the glass alone would make the rows hard to read.
     picture(mut v, "menu glass", a.inset(-HALO), glass)

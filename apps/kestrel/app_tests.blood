@@ -2,7 +2,7 @@
 namespace kestrel
 
 /// Three photos, the first one open.
-priv fn sample() -> App {
+fn sample() -> App {
     let s = App { photos: [], photo: 1, want: 1, full: shell.Pixels.new(400, 300), base: shell.Pixels.new(400, 300), next_id: 4 }
     for i in 1..4u64 {
         let z = Size { w: 400 * i, h: 300 }

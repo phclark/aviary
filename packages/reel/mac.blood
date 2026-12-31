@@ -59,6 +59,10 @@ pub shareable extern service Mac {
     @objc("URLAssetWithURL:options:") fn asset(cls: Thing, url: Thing, options: u64) -> Option<Thing>
     @objc("duration") fn duration(asset: Thing) -> Moment
     @objc("tracksWithMediaType:") fn tracks(asset: Thing, kind: Thing) -> Option<Thing>
+    @objc("formatDescriptions") fn descriptions(track: Thing) -> Thing
+    @objc("boolValue") fn boolean(value: Thing) -> bool
+    fn property(description: Thing, key: Thing) -> Option<Thing> = "CMFormatDescriptionGetExtension"
+    fn pixel_type(image: u64) -> u32 = "CVPixelBufferGetPixelFormatType"
     @objc("naturalSize") fn extent(track: Thing) -> Extent
     @objc("preferredTransform") fn turning(track: Thing) -> Turning
 
@@ -138,6 +142,7 @@ pub shareable extern service Mac {
     fn new_sound(a: u64, block: u64, format: u64, n: i64, move at: Moment, packets: u64, mut out: u64) -> i32 = "CMAudioSampleBufferCreateReadyWithPacketDescriptions"
 }
 
+const NV12_FULL: u32 = 0x34323066u32
 const NV12_VIDEO: u32 = 0x34323076u32
 
 priv fn text(s: str) -> Thing needs { Mac } {
@@ -191,9 +196,17 @@ test "camera turns come from the track's transform" {
     assert quarter(Turning { a: 0.0, b: -1.0, c: 1.0, d: 0.0, x: 0.0, y: 0.0 }) == 3
 }
 
-priv fn film_settings() -> Thing needs { Mac } {
+priv fn full_range(track: Thing) -> bool needs { Mac } {
+    let formats = Mac.descriptions(track)
+    if Mac.count(formats) == 0 { return false }
+    let key = named(c"kCMFormatDescriptionExtension_FullRangeVideo")
+    if Mac.property(Mac.at(formats, 0), key) is .Some(value) { return Mac.boolean(value) }
+    false
+}
+
+priv fn film_settings(wide: bool) -> Thing needs { Mac } {
     let d = table()
-    Mac.set(d, whole(NV12_VIDEO.to_i64()), named(c"kCVPixelBufferPixelFormatTypeKey"))
+    Mac.set(d, whole((if wide { NV12_FULL } else { NV12_VIDEO }).to_i64()), named(c"kCVPixelBufferPixelFormatTypeKey"))
     d
 }
 
@@ -230,20 +243,21 @@ fn mac_film(path: str) -> Option<Film> needs { Mac } {
     defer Mac.drain(token)
     let .Some(a) = asset(path) else { return .None }
     let .Some(t) = asset_track(a, c"AVMediaTypeVideo") else { return .None }
-    let .Some(pair) = begin(a, t, film_settings(), 0.0) else { return .None }
-    .Some(Film { h: pair.0, extra: pair.1, asset: Mac.retain(a).raw, track: Mac.retain(t).raw, turn: quarter(Mac.turning(t)) })
+    let wide = full_range(t)
+    let .Some(pair) = begin(a, t, film_settings(wide), 0.0) else { return .None }
+    .Some(Film { wide, h: pair.0, extra: pair.1, asset: Mac.retain(a).raw, track: Mac.retain(t).raw, turn: quarter(Mac.turning(t)) })
 }
 
 fn mac_film_seek(mut f: Film, at: f64) -> bool needs { Mac } {
     let token = Mac.pool()
     defer Mac.drain(token)
-    Mac.stop_reading(Thing { raw: f.h })
+    if f.h != 0 { Mac.stop_reading(Thing { raw: f.h }) }
     drop_thing(f.extra)
     drop_thing(f.h)
     f.h = 0
     f.extra = 0
     // A little early, so the picture on screen at `at` is always included.
-    let .Some(pair) = begin(Thing { raw: f.asset }, Thing { raw: f.track }, film_settings(), at - 0.15) else { return false }
+    let .Some(pair) = begin(Thing { raw: f.asset }, Thing { raw: f.track }, film_settings(f.wide), at - 0.15) else { return false }
     f.h = pair.0
     f.extra = pair.1
     true
@@ -266,9 +280,13 @@ fn mac_next(mut f: Film, mut out: Frame) -> bool needs { Mac } {
         out.w = w
         out.h = h
         out.turn = f.turn
-        out.wide = false
+        out.wide = Mac.pixel_type(b) == NV12_FULL
         out.hd = h >= 720
-        if Mac.note(b, named(c"kCVImageBufferYCbCrMatrixKey"), 0) is .Some(m) { out.hd = (Mac.utf8(m).to_str() ?? "") != "ITU_R_601_4" }
+        if Mac.note(b, named(c"kCVImageBufferYCbCrMatrixKey"), 0) is .Some(m) {
+            // ISO matrix 5 (BT.470BG) has the same coefficients as BT.601.
+            let tag = Mac.utf8(m).to_str() ?? ""
+            out.hd = tag != "ITU_R_601_4" && tag != "YCbCrMatrix#5"
+        }
         if out.y.len() != w * h { out.y = Vec.filled<u8>(w * h, 0u8); out.uv = Vec.filled<u8>(w * h / 2, 0u8) }
         if Mac.hold(b, 1) != 0i32 { return false }
         let top = Mac.plane(b, 0)
@@ -290,26 +308,32 @@ fn mac_film_close(move f: Film) needs { Mac } {
     for raw in [f.extra, f.h, f.track, f.asset] { drop_thing(raw) }
 }
 
-fn mac_tape(path: str) -> Option<Tape> needs { Mac } {
+fn mac_tape(path: str) -> Option<Tape> needs { Mac, std.sys.Fs } {
     let token = Mac.pool()
     defer Mac.drain(token)
     let .Some(a) = asset(path) else { return .None }
     let .Some(t) = asset_track(a, c"AVMediaTypeAudio") else { return .None }
+    // Never trim an asset the system has already trimmed, including MP4 edits.
+    let timing = timing_of(path, SOUN)
+    let padded = timing.encoded > 0.0 && (Mac.seconds(Mac.duration(a)) - timing.encoded).abs() < 0.5 / HZ.to_f64()
+    let lead = if padded { timing.start } else { 0.0 }
+    let end = if padded { timing.end } else { 0.0 }
     let .Some(pair) = begin(a, t, pcm_settings(), 0.0) else { return .None }
-    .Some(Tape { h: pair.0, extra: pair.1, from: 0.0, asset: Mac.retain(a).raw, track: Mac.retain(t).raw })
+    .Some(Tape { h: pair.0, extra: pair.1, from: lead, lead, end, asset: Mac.retain(a).raw, track: Mac.retain(t).raw })
 }
 
 fn mac_wind(mut t: Tape, at: f64) -> bool needs { Mac } {
     let token = Mac.pool()
     defer Mac.drain(token)
-    Mac.stop_reading(Thing { raw: t.h })
+    if t.h != 0 { Mac.stop_reading(Thing { raw: t.h }) }
     drop_thing(t.extra)
     drop_thing(t.h)
     t.h = 0
     t.extra = 0
-    t.from = at
+    t.from = std.num.max(at, 0.0) + t.lead
     t.skip = 0
-    let .Some(pair) = begin(Thing { raw: t.asset }, Thing { raw: t.track }, pcm_settings(), at - 0.25) else { return false }
+    if t.end > 0.0 && t.from >= t.end { return false }
+    let .Some(pair) = begin(Thing { raw: t.asset }, Thing { raw: t.track }, pcm_settings(), t.from - 0.25) else { return false }
     t.h = pair.0
     t.extra = pair.1
     true
@@ -325,8 +349,14 @@ fn mac_read(mut t: Tape, mut out: Vec<f32>) -> bool needs { Mac } {
     let b = Mac.block(s)
     if b == 0 { return true }
     let pairs = Mac.block_size(b) / 8
+    let stamp = Mac.seconds(Mac.stamp(s))
+    // The decoder can supply the entire final packet even with a bounded reader.
+    if t.end > 0.0 {
+        if stamp >= t.end { return false }
+        pairs = std.num.min(pairs, ((t.end - stamp) * HZ.to_f64()).round().to_u64())
+    }
     if t.from >= 0.0 {
-        t.skip = (std.num.max(t.from - Mac.seconds(Mac.stamp(s)), 0.0) * HZ.to_f64()).round().to_u64()
+        t.skip = (std.num.max(t.from - stamp, 0.0) * HZ.to_f64()).round().to_u64()
         t.from = -1.0
     }
     let drop = std.num.min(t.skip, pairs)
@@ -345,7 +375,8 @@ fn mac_tape_close(move t: Tape) needs { Mac } {
     for raw in [t.extra, t.h, t.track, t.asset] { drop_thing(raw) }
 }
 
-fn mac_speaker() -> Option<Speaker> needs { Mac } {
+fn mac_speaker(pick: u64) -> Option<Speaker> needs { Mac } {
+    if pick != 0 { return .None }
     let token = Mac.pool()
     defer Mac.drain(token)
     let e = Mac.init(Mac.alloc(Mac.engine_class()))
@@ -371,6 +402,7 @@ priv fn played(s: Speaker) -> u64 needs { Mac } {
 }
 
 fn mac_play(mut s: Speaker, pcm: [f32]) -> u64 needs { Mac } {
+    if pcm.len < 2 { return 0 }
     let token = Mac.pool()
     defer Mac.drain(token)
     // The player's clock runs on through a gap in the sound. `lost` takes those gaps out again.
@@ -396,14 +428,17 @@ fn mac_play(mut s: Speaker, pcm: [f32]) -> u64 needs { Mac } {
     n
 }
 
-fn mac_heard(s: Speaker) -> f64 needs { Mac } {
+fn mac_heard(mut s: Speaker) -> f64 needs { Mac } {
     let token = Mac.pool()
     defer Mac.drain(token)
     let e = Thing { raw: s.h }
     if !Mac.running(e) { return -1.0 }
     let at = played(s)
-    let heard = std.num.min(at - std.num.min(at, s.lost), s.sent).to_f64() / HZ.to_f64()
-    std.num.max(0.0, heard - Mac.latency(Mac.outlet(e)))
+    // Let the last queued sample reach the output. Clamping before subtracting
+    // latency would leave the clock permanently short at the end of a clip.
+    let heard = (at - std.num.min(at, s.lost)).to_f64() / HZ.to_f64() - Mac.latency(Mac.outlet(e))
+    s.heard_time = std.num.max(s.heard_time, std.num.min(heard, s.sent.to_f64() / HZ.to_f64()))
+    s.heard_time
 }
 
 fn mac_hush(move s: Speaker) needs { Mac } {
@@ -438,6 +473,7 @@ priv fn aac_settings() -> Thing needs { Mac } {
     Mac.set(d, Mac.number(Mac.number_class(), HZ.to_f64()), named(c"AVSampleRateKey"))
     Mac.set(d, whole(2), named(c"AVNumberOfChannelsKey"))
     Mac.set(d, whole(192000), named(c"AVEncoderBitRateKey"))
+    Mac.set(d, named(c"AVAudioBitRateStrategy_Constant"), named(c"AVEncoderBitRateStrategyKey"))
     d
 }
 
@@ -452,8 +488,11 @@ fn mac_maker(path: str, w: u64, h: u64, kbps: u64) -> Option<Maker> needs { Mac 
     if !Mac.can(m, looks, video) || !Mac.can(m, sounds, audio) { return .None }
     let .Some(film) = Mac.input(Mac.input_class(), video, looks) else { return .None }
     let .Some(tape) = Mac.input(Mac.input_class(), audio, sounds) else { return .None }
-    Mac.live(film, false)
-    Mac.live(tape, false)
+    // One producer pushes pictures and sound in lockstep. Offline interleaving
+    // can block video waiting for audio the same thread has yet to submit.
+    // Still wait for each input below, never discard a frame under pressure.
+    Mac.live(film, true)
+    Mac.live(tape, true)
     let .Some(gate) = Mac.adaptor(Mac.adaptor_class(), film, 0) else { return .None }
     Mac.add_input(m, film)
     Mac.add_input(m, tape)
@@ -474,6 +513,7 @@ priv fn wanted(m: Maker, input: u64) -> bool needs { Mac } {
 }
 
 fn mac_picture(mut m: Maker, nv12: [u8]) -> bool needs { Mac } {
+    if nv12.len != m.w * m.tall * 3 / 2 { return false }
     let token = Mac.pool()
     defer Mac.drain(token)
     if !wanted(m, m.film) { return false }
@@ -504,6 +544,7 @@ fn mac_sound(m: Maker, pcm: [f32], from: u64) -> bool needs { Mac } {
     let token = Mac.pool()
     defer Mac.drain(token)
     if pcm.len == 0 { return true }
+    if pcm.len % 2 != 0 { return false }
     if !wanted(m, m.tape) { return false }
     let bytes = pcm.len * 4
     let b: u64 = 0

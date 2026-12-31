@@ -8,3 +8,6 @@ __pycache__/
 build/
 .DS_Store
 Thumbs.db
+.claude/skills
+.claude/docs
+.claude/settings.local.json

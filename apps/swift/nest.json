@@ -1,0 +1,9 @@
+{
+  "name": "Swift",
+  "bundle": "studio.hobby.swift.blood",
+  "category": "public.app-category.video",
+  "documents": [
+    { "name": "Swift project", "endings": ["swiftproj", "vela"], "role": "Editor" },
+    { "name": "Movie", "endings": ["mp4", "mov", "m4v"], "role": "Viewer" }
+  ]
+}

@@ -22,7 +22,7 @@ test "a flat picture stays flat through the blur" {
 test "glass is opaque inside, clear at the corners and dark over a white picture" {
     let b = Backdrop.of(flat(400, 300, 255u8, 255u8, 255u8))
     let box = Area { x: 40.0, y: 40.0, w: 120.0, h: 80.0 }
-    let p = b.panel(box, 18.0, Area { x: 0.0, y: 0.0, w: 400.0, h: 300.0 }, 2.0)
+    let p = provide { std.tasks.PoolTasks } { b.panel(box, 18.0, Area { x: 0.0, y: 0.0, w: 400.0, h: 300.0 }, 2.0) }
     assert p.w == 280 && p.h == 200
     let mid = (100 * p.w + 140) * 4
     assert p.rgba[mid + 3] == 255u8
