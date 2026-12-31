@@ -256,8 +256,12 @@ fn mac_film_seek(mut f: Film, at: f64) -> bool needs { Mac } {
     drop_thing(f.h)
     f.h = 0
     f.extra = 0
-    // A little early, so the picture on screen at `at` is always included.
-    let .Some(pair) = begin(Thing { raw: f.asset }, Thing { raw: f.track }, film_settings(f.wide), at - 0.15) else { return false }
+    // AVAssetReader accepts ranges past the end but returns no pictures.
+    // Start a little early so the last picture is available there too.
+    let asset = Thing { raw: f.asset }
+    let end = Mac.seconds(Mac.duration(asset))
+    let target = if end > 0.0 { std.num.min(at, end) } else { at }
+    let .Some(pair) = begin(asset, Thing { raw: f.track }, film_settings(f.wide), target - 0.15) else { return false }
     f.h = pair.0
     f.extra = pair.1
     true

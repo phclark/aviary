@@ -140,6 +140,12 @@ fn write_project(path: str, p: Project) -> bool needs { std.sys.Fs } {
 
 fn is_absolute(p: str) -> bool { p.starts_with("/") || p.starts_with("\\\\") || (p.len() > 2 && p.byte(1) == 58u8) }
 
+/// Finder can send another document while a dialog is running. Leave it
+/// queued until opening it can use the usual unsaved-work question.
+fn App.can_receive_document(s: App) -> bool {
+    s.jobs.len() == 0 && s.loading is .None && s.asking is .None && !s.sending.open && !s.making
+}
+
 /// Starts looking at files. A lone project opens instead.
 fn App.bring(mut s: App, mut d: Desk, k: Desks, paths: Vec<str>) {
     if paths.len() == 0 || s.loading is .Some(_) { return }
@@ -288,12 +294,26 @@ fn native_rows(menus: Vec<shell.Menu<Msg>>) -> (Vec<desk.MenuRow>, Vec<Option<Ms
     let msgs: Vec<Option<Msg>> = []
     for i in 0..menus.len() { for k in 0..menus[i].items.len() {
         let it = menus[i].items[k]
+        // AppKit already supplies Enter/Exit Full Screen with its system shortcut.
+        if it.msg is .Some(Msg.Full) { continue }
         // Only Command keys, because plain letters in a menu would swallow typing.
         let (key, shift) = match it.keys { .Main { ch } => (shell.small_letter(ch), false), .MainShift { ch } => (shell.small_letter(ch), true), _ => ("", false) }
         rows.push(desk.MenuRow { menu: menus[i].title.clone(), label: it.label.clone(), key, shift, on: it.on, tick: it.tick == .Some(true) })
         msgs.push(it.msg.clone())
     } }
     (move rows, move msgs)
+}
+
+test "the Mac View menu leaves full screen to AppKit and keeps its other actions aligned" {
+    let s = App {}
+    let (rows, msgs) = native_rows(s.menus())
+    assert rows.len() == msgs.len()
+    let found = false
+    for i in 0..rows.len() {
+        assert rows[i].label != "Full Screen"
+        if rows[i].label == "Fit Timeline" { found = msgs[i] is .Some(Msg.Fit) }
+    }
+    assert found
 }
 
 fn same_rows(a: Vec<desk.MenuRow>, b: Vec<desk.MenuRow>) -> bool {
@@ -383,6 +403,7 @@ fn run(k: Desks, mut u: update.Updater) -> bool needs { std.Unsafe, std.tasks.Ta
     std.sys.Fs.make_dir_all(d.home) ?? ()
     let s = App { info: ui.WindowInfo { w: o.w, h: o.h } }
     s.can_resume = draft_path(d.home) is .Some(_)
+    let documents = desk.watch_documents()
     let r = ui.app.Runner<ui.app.Main, Msg>.open()
     defer r.close()
     r.set_quit_policy(.Ask)
@@ -420,6 +441,10 @@ fn run(k: Desks, mut u: update.Updater) -> bool needs { std.Unsafe, std.tasks.Ta
             if d.handle != 0 { let _ = desk.watch_drops(d.folder, d.handle) }
         }
         if !begun { begun = true; s.bring(mut d, k, o.files); changed = true }
+        if documents && !d.leaving && s.can_receive_document() {
+            let files = desk.take_documents()
+            if files.len() > 0 { s.bring(mut d, k, files); changed = true }
+        }
         let dropped = desk.take_drops(d.handle)
         if dropped.len() > 0 && s.asking is .None && !s.sending.open { s.bring(mut d, k, dropped); changed = true }
         loop { if k.found.try_recv() is .Ok(found) { if s.hear(mut d, k, move found) { changed = true } } else { break } }
