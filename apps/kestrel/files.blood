@@ -111,11 +111,11 @@ fn layered(b: [u8]) -> Option<shell.Pixels> {
 test "a flattened Photoshop file is read, plain or packed" {
     let head: Vec<u8> = [56u8, 66u8, 80u8, 83u8, 0u8, 1u8, 0u8, 0u8, 0u8, 0u8, 0u8, 0u8, 0u8, 3u8, 0u8, 0u8, 0u8, 1u8, 0u8, 0u8, 0u8, 3u8, 0u8, 8u8, 0u8, 3u8, 0u8, 0u8, 0u8, 0u8, 0u8, 0u8, 0u8, 0u8, 0u8, 0u8, 0u8, 0u8]
     let plain = head.clone()
-    plain.push_bytes(&[0u8, 0u8, 1u8, 2u8, 3u8, 4u8, 5u8, 6u8, 7u8, 8u8, 9u8])
+    plain.push_bytes([0u8, 0u8, 1u8, 2u8, 3u8, 4u8, 5u8, 6u8, 7u8, 8u8, 9u8])
     let p = layered(plain.view_of()) ?? shell.Pixels.new(0, 0)
     assert p.w == 3 && p.h == 1 && p.rgba == [1u8, 4u8, 7u8, 255u8, 2u8, 5u8, 8u8, 255u8, 3u8, 6u8, 9u8, 255u8]
     let packed = head.clone()
-    packed.push_bytes(&[0u8, 1u8, 0u8, 2u8, 0u8, 4u8, 0u8, 2u8, 254u8, 9u8, 2u8, 4u8, 5u8, 6u8, 254u8, 7u8])
+    packed.push_bytes([0u8, 1u8, 0u8, 2u8, 0u8, 4u8, 0u8, 2u8, 254u8, 9u8, 2u8, 4u8, 5u8, 6u8, 254u8, 7u8])
     let q = layered(packed.view_of()) ?? shell.Pixels.new(0, 0)
     assert q.w == 3 && q.rgba == [9u8, 4u8, 7u8, 255u8, 9u8, 5u8, 7u8, 255u8, 9u8, 6u8, 7u8, 255u8]
 }

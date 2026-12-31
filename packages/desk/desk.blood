@@ -1,6 +1,9 @@
-/// What the apps ask of the system. Each call goes to win.blood or mac.blood, and the build drops
+/// What the apps ask of the system. Each call goes to the file for that system, and the build drops
 /// the half that does not belong to its target.
 namespace desk
+
+/// The files a dialog offers: a name for people and endings without dots.
+pub struct Files { label: str, endings: Vec<str> }
 
 /// This program's window by its title, or 0 before it exists.
 pub fn window_named(title: str) -> u64 needs { Win, Mac } {
@@ -9,17 +12,24 @@ pub fn window_named(title: str) -> u64 needs { Win, Mac } {
     0
 }
 
-/// Asks for a photo to open. Nothing when the person cancels.
-pub fn open_photo() -> Option<str> needs { Win, Mac } {
-    if std.os.target() is .Windows { return win_open_photo() }
-    if std.os.target() is .MacOs { return mac_open_photo() }
+/// Asks for one or more files. Empty when the person cancels.
+pub fn open_files(title: str, kinds: Files, several: bool) -> Vec<str> needs { Win, Mac } {
+    if std.os.target() is .Windows { return win_open_files(title, kinds, several) }
+    if std.os.target() is .MacOs { return mac_open_files(title, kinds, several) }
+    []
+}
+
+/// Asks for a folder. Nothing when the person cancels.
+pub fn open_folder(title: str) -> Option<str> needs { Win, Mac, std.Unsafe } {
+    if std.os.target() is .Windows { return win_open_folder(title) }
+    if std.os.target() is .MacOs { return mac_open_folder(title) }
     .None
 }
 
-/// Asks where to save a JPEG, offering `name`. The system confirms before replacing a file.
-pub fn save_photo(name: str) -> Option<str> needs { Win, Mac } {
-    if std.os.target() is .Windows { return win_save_photo(name) }
-    if std.os.target() is .MacOs { return mac_save_photo(name) }
+/// Asks where to save, offering `name`. The system confirms before replacing a file.
+pub fn save_file(title: str, kinds: Files, name: str) -> Option<str> needs { Win, Mac } {
+    if std.os.target() is .Windows { return win_save_file(title, kinds, name) }
+    if std.os.target() is .MacOs { return mac_save_file(title, kinds, name) }
     .None
 }
 
@@ -30,16 +40,45 @@ pub fn home() -> str needs { Win, Mac } {
     ""
 }
 
-/// Starts listening for dropped files. False means dropping is unavailable.
+/// Starts listening for dropped files and folders. False means dropping is unavailable.
 pub fn watch_drops(folder: str, window: u64) -> bool needs { Win, Mac, std.Unsafe } {
     if std.os.target() is .Windows { return win_watch_drops(folder, window) }
     if std.os.target() is .MacOs { return mac_watch_drops(folder, window) }
     false
 }
 
-/// Files dropped since the last call.
+/// Files and folders dropped since the last call.
 pub fn take_drops(window: u64) -> Vec<str> needs { Win, Mac } {
     if std.os.target() is .Windows { return win_take_drops(window) }
     if std.os.target() is .MacOs { return mac_take_drops(window) }
+    []
+}
+
+/// Reads a photo with the system's own codecs: its pixels and rotation tag. Safe on any thread.
+pub fn decode_photo(bytes: [u8]) -> Option<(Bitmap, u64)> needs { Wic, ImageIO, std.Unsafe } {
+    if std.os.target() is .Windows { return wic_decode(bytes) }
+    if std.os.target() is .MacOs { return mac_decode(bytes) }
+    .None
+}
+
+/// Writes a photo with the system's own codecs, or nothing when it cannot make that kind.
+/// `ext` is "heic", "avif" or "jp2". Safe on any thread.
+pub fn encode_photo(ext: str, move p: Bitmap, quality: u64) -> Option<Vec<u8>> needs { Wic, ImageIO, std.Unsafe } {
+    if std.os.target() is .Windows { return if ext == "heic" { wic_heic(p, quality) } else { Option<Vec<u8>>.None } }
+    if std.os.target() is .MacOs { return mac_encode(ext, p, quality) }
+    .None
+}
+
+/// One row for the Mac's own menu bar. A row with an empty label is a dividing line.
+pub struct MenuRow { menu: str, label: str, key: str = "", shift: bool = false, on: bool = true, tick: bool = false }
+
+/// Fills the Mac's menu bar with these rows. Other systems draw their own menus.
+pub fn set_menus(window: u64, rows: Vec<MenuRow>) needs { Mac } {
+    if std.os.target() is .MacOs { mac_set_menus(window, rows) }
+}
+
+/// The numbers of the rows chosen in the Mac's menu bar since the last call.
+pub fn take_picks(window: u64) -> Vec<u64> needs { Mac } {
+    if std.os.target() is .MacOs { return mac_take_picks(window) }
     []
 }

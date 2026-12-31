@@ -1,0 +1,164 @@
+/// What actions do to the photos, without a window.
+namespace kestrel
+
+/// Three photos, the first one open.
+priv fn sample() -> App {
+    let s = App { photos: [], photo: 1, want: 1, full: shell.Pixels.new(400, 300), base: shell.Pixels.new(400, 300), next_id: 4 }
+    for i in 1..4u64 {
+        let z = Size { w: 400 * i, h: 300 }
+        s.photos.push(Photo { id: i, path: "C:/t/${i}.jpg", name: "${i}", size: z, recipe: Recipe { shape: Shape.of(z) }, saved: Recipe { shape: Shape.of(z) } })
+    }
+    move s
+}
+
+test "a slider drag is one undo step and every key press counts" {
+    let s = sample()
+    s.act(.Turn { key: .Contrast, slide: .Begin { n: 5 } })
+    for n in 6..30i64 { s.act(.Turn { key: .Contrast, slide: .Move { n } }) }
+    s.act(.Turn { key: .Contrast, slide: .End })
+    assert s.edit().values.get(.Contrast) == 29 && s.undo.len() == 1
+    for _ in 0..3u64 { s.act(.Turn { key: .Contrast, slide: .Step { by: 1 } }) }
+    assert s.edit().values.get(.Contrast) == 32 && s.undo.len() == 4
+    s.act(.Undo)
+    s.act(.Undo)
+    s.act(.Undo)
+    s.act(.Undo)
+    assert s.edit().values.get(.Contrast) == 0 && s.undo.len() == 0
+    s.act(.Redo)
+    assert s.edit().values.get(.Contrast) == 29
+    s.act(.Turn { key: .Contrast, slide: .Reset })
+    assert s.edit().values.get(.Contrast) == 0 && s.redo.len() == 0
+}
+
+test "nothing can be edited or exported before a photo is open" {
+    let s = App {}
+    for m in [Msg.Use { tool: .Crop }, .Undo, .Export, .Shape { step: .Turn { n: 1 } }, .Pick { look: .Honey }, .Hide] { s.act(m.clone()) }
+    assert !s.quiet && !s.sending.open && s.undo.len() == 0 && s.tray == .Looks
+    s.act(.Open)
+    assert s.jobs == [Job.Open]
+}
+
+test "cropping keeps the frame until it is applied, and one undo brings the photo back" {
+    let s = sample()
+    s.act(.Use { tool: .Crop })
+    s.act(.Ratio { i: 1 })
+    assert s.trial.crop.size() == Size { w: 300, h: 300 } && s.recipe().shape.crop.size() == Size { w: 400, h: 300 }
+    s.act(.Shape { step: .Turn { n: 1 } })
+    s.act(.Enter)
+    assert s.recipe().shape.angle == 1 && s.recipe().shape.size == Size { w: 300, h: 300 } && s.undo.len() == 1 && s.tray == .Looks
+    s.act(.Undo)
+    assert s.recipe() == Recipe { shape: Shape.of(Size { w: 400, h: 300 }) }
+    s.act(.Use { tool: .Crop })
+    s.act(.Ratio { i: 1 })
+    s.act(.Escape)
+    assert s.recipe().shape.crop.size() == Size { w: 400, h: 300 } && s.undo.len() == 0
+}
+
+test "a crop frame drawn from any corner stays inside the photo and in proportion" {
+    let f = Size { w: 400, h: 300 }
+    for r in RATIOS { for x in [0.0f32, 37.0, 200.0, 400.0] { for y in [0.0f32, 90.0, 300.0] {
+        let c = drawn(200, 150, x, y, f, r)
+        assert c.inside(f)
+        if r.1 > 0 && c.size().w > 40 { let z = c.size(); assert ((z.w * r.2).to_f32() / (z.h * r.1).to_f32() - 1.0).abs() < 0.05 }
+    } } }
+}
+
+test "resizing keeps proportions while the sides are linked" {
+    let s = sample()
+    s.act(.Use { tool: .Size })
+    assert s.wide == "400" && s.high == "300"
+    s.act(.Text { field: .Wide, text: "2x00" })
+    assert s.wide == "200" && s.high == "150"
+    s.act(.Link)
+    s.act(.Text { field: .High, text: "77" })
+    assert s.wide == "200" && s.high == "77"
+    s.act(.Apply)
+    assert s.recipe().shape.size == Size { w: 200, h: 77 } && s.undo.len() == 1
+}
+
+test "edits on the board reach every selected photo as one step" {
+    let s = sample()
+    s.act(.Board)
+    assert s.board && s.picked() == 1
+    s.act(.Tile { i: 2, clicks: 1u32, extend: false })
+    s.act(.Pick { look: .Honey })
+    s.act(.Shape { step: .Fill { w: 100, h: 100 } })
+    assert s.undo.len() == 2 && s.photos[0].recipe.edit.look == .Honey && s.photos[2].recipe.shape.size == Size { w: 100, h: 100 }
+    assert s.photos[1].recipe == s.photos[1].saved
+    s.act(.Turn { key: .Warmth, slide: .Step { by: 4 } })
+    s.act(.Tile { i: 1, clicks: 1u32, extend: false })
+    assert s.mixed(.Warmth) && !s.mixed(.Contrast)
+    s.act(.Undo)
+    s.act(.Undo)
+    s.act(.Undo)
+    for p in s.photos { assert p.recipe == p.saved }
+    s.act(.PickNone)
+    s.act(.Pick { look: .Pine })
+    assert s.undo.len() == 0 && s.note.len() > 0
+    s.act(.Tile { i: 0, clicks: 1u32, extend: false })
+    s.act(.Tile { i: 2, clicks: 1u32, extend: true })
+    assert s.picked() == 3
+}
+
+test "closing asks only about edits that were never exported" {
+    let s = sample()
+    s.act(.Pick { look: .Honey })
+    s.act(.Close)
+    assert s.asking == .Some(Ask.Remove) && s.photos.len() == 3
+    s.act(.Pick { look: .Pine })
+    assert s.edit().look == .Honey
+    s.act(.Answer { yes: false })
+    s.photos[0].saved = s.photos[0].recipe
+    s.act(.Close)
+    assert s.asking is .None && s.photos.len() == 2 && s.want == 2
+    s.act(.Quit)
+    assert s.jobs == [Job.Quit]
+    s.act(.CloseAll)
+    assert s.photos.len() == 0 && !s.ready()
+}
+
+test "importing several photos opens the board, and one already open is only shown" {
+    let s = App {}
+    s.import(["C:/a.jpg", "C:/b.jpg"])
+    assert s.board && s.picked() == 2 && s.want == 1
+    s.import(["C:/b.jpg"])
+    assert s.photos.len() == 2 && s.want == 2 && !s.board
+    s.import(["C:/c.jpg"])
+    assert s.photos.len() == 3 && s.want == 3 && !s.board
+}
+
+test "a photo that can't be read is skipped and never blocks the others" {
+    let s = App { busy: 1 }
+    s.import(["C:/a.jpg"])
+    assert s.hear(.Unreadable { id: 1 })
+    assert s.photos.len() == 0 && s.note.len() > 0
+    let t = sample()
+    t.photos[1].bad = true
+    t.browse(1)
+    assert t.want == 3
+}
+
+test "the export window ignores previews made for an earlier photo" {
+    let s = sample()
+    s.busy = 5
+    s.act(.Export)
+    let old = s.sending.round
+    s.act(.Escape)
+    s.act(.Export)
+    assert s.hear(.Proof { round: old, bytes: 9, quality: 90, made: shell.Pixels.new(2, 2), before: shell.Pixels.new(2, 2) })
+    assert s.sending.made.w == 0 && s.sending.working()
+    assert s.hear(.Proof { round: s.sending.round, bytes: 9, quality: 90, made: shell.Pixels.new(2, 2), before: shell.Pixels.new(2, 2) })
+    assert s.sending.made.w == 2 && !s.sending.working()
+    s.act(.Quality { slide: .Step { by: 3 } })
+    assert s.sending.quality == 93 && s.sending.working() && s.edit() == Edit {}
+}
+
+test "an exported photo no longer counts as unsaved" {
+    let s = sample()
+    s.act(.Pick { look: .Honey })
+    assert s.photos[0].dirty()
+    s.saving = 1
+    let item = s.item(0)
+    assert s.hear(.Saved { item: move item, name: "1.jpg" })
+    assert !s.photos[0].dirty() && s.note == "Exported 1.jpg" && s.saving == 0
+}

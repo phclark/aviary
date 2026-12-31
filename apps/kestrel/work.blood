@@ -119,7 +119,8 @@ priv fn work_on(move work: Work, mut kept: Kept) -> Done needs { std.sys.Fs, des
             for k in KINDS {
                 if !k.lent() { continue }
                 let tiny = shell.Pixels { w: 64, h: 64, rgba: Vec.filled<u8>(64 * 64 * 4, 255u8) }
-                if (try encode(move tiny, Options { kind: k })) is .Ok(_) { kinds.push(k) }
+                let made: Option<(Vec<u8>, u64)> = try encode(move tiny, Options { kind: k })
+                if made is .Some(_) { kinds.push(k) }
             }
             Done.Extras { kinds: move kinds }
         }

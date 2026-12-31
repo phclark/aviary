@@ -276,7 +276,7 @@ fn vacant(folder: str, stem: str, ext: str) -> str needs { std.sys.Fs } {
     let slash = if folder.ends_with("/") || folder.ends_with("\\") { "" } else { "/" }
     let path = "${folder}${slash}${stem}.${ext}"
     let n: u64 = 2
-    while std.sys.Fs.exists(path) { path = "${folder}${slash}${stem}-${n}.${ext}"; n += 1 }
+    while std.sys.Fs.exists(path) ?? false { path = "${folder}${slash}${stem}-${n}.${ext}"; n += 1 }
     path
 }
 

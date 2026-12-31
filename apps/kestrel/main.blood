@@ -1,9 +1,9 @@
-/// The program: opens the window, answers dialogs and dropped files, and keeps pictures current.
+/// The program: opens the window, hands slow work to helpers and keeps the pictures current.
 namespace kestrel
 
-/// Command-line options, used by the build checks to photograph and time the window.
-struct Options {
-    photo: str = ""
+/// Command-line options. Everything after the photos is for checks that photograph and time the window.
+struct Launch {
+    photos: Vec<str> = []
     w: f32 = 1376.0, h: f32 = 862.0
     shot: str = ""
     look: str = ""
@@ -11,12 +11,14 @@ struct Options {
     group: u64 = 0
     time: bool = false
     export: str = ""
-    /// Checks only: F9 photographs the window to this path plus a number.
+    /// Menu rows and a few other actions to run one after another, such as "Crop;Ratio Square;Apply".
+    steps: Vec<str> = []
+    /// F9 photographs the window to this path plus a number.
     snap: str = ""
 }
 
-fn options(args: [str]) -> Options {
-    let o = Options {}
+fn launch(args: [str]) -> Launch {
+    let o = Launch {}
     let i: u64 = 0
     while i < args.len {
         let next = if i + 1 < args.len { args[i + 1].clone() } else { "" }
@@ -33,10 +35,11 @@ fn options(args: [str]) -> Options {
                 let part = next.split("=")
                 if part.len() == 2 { o.sets.push((part[0].clone(), part[1].parse_i64() ?? 0)) }
             }
+            "--do" => for part in next.split(";") { o.steps.push(part.trim()) }
             "--export" => o.export = move next
             "--snap" => o.snap = move next
             "--time" => { o.time = true; used = 1 }
-            _ => { o.photo = args[i].clone(); used = 1 }
+            _ => { o.photos.push(args[i].clone()); used = 1 }
         }
         i += used
     }
@@ -44,9 +47,9 @@ fn options(args: [str]) -> Options {
 }
 
 test "command-line options are read in any order" {
-    let o = options(["--size", "780x500", "a b.jpg", "--set", "Contrast=18", "--look", "Honey"])
-    assert o.w == 780.0 && o.h == 500.0 && o.photo == "a b.jpg" && o.look == "Honey"
-    assert o.sets.len() == 1 && o.sets[0].1 == 18
+    let o = launch(["--size", "780x500", "a b.jpg", "--set", "Contrast=18", "--look", "Honey", "--do", "Crop; Apply", "c.png"])
+    assert o.w == 780.0 && o.h == 500.0 && o.photos == ["a b.jpg", "c.png"] && o.look == "Honey"
+    assert o.sets.len() == 1 && o.sets[0].1 == 18 && o.steps == ["Crop", "Apply"]
 }
 
 fn leaf(path: str) -> str {
@@ -65,121 +68,394 @@ test "file names lose their folder and ending" {
     assert leaf("a/b") == "b"
 }
 
+/// Finds the action a check asked for: a menu row by its label, or one of a few others.
+fn App.named(s: App, step: str) -> Option<Msg> {
+    let menus = s.menus()
+    for i in 0..menus.len() {
+        if step == "Menu ${menus[i].title}" { return .Some(.Menu { step: .Toggle { i } }) }
+        for k in 0..menus[i].items.len() { if menus[i].items[k].label == step { return menus[i].items[k].msg.clone() } }
+    }
+    for i in 0..LOOKS.len { if step == "Look ${LOOKS[i].name()}" { return .Some(.Pick { look: LOOKS[i] }) } }
+    for i in 0..RATIOS.len { if step == "Ratio ${RATIOS[i].0}" { return .Some(.Ratio { i }) } }
+    for k in KINDS { if step == "Kind ${k.name()}" { return .Some(.Kind { kind: k }) } }
+    for t in FITS { if step == "Fit ${t.1}" { return .Some(.Fit { fit: t.0 }) } }
+    if step.starts_with("Tile ") { return .Some(.Tile { i: number(step[5..step.len()]), clicks: 1u32, extend: false }) }
+    match step {
+        "Apply" => .Some(.Apply), "Enter" => .Some(.Enter), "Escape" => .Some(.Escape), "Actual" => .Some(.Actual), "Plain" => .Some(.Plain)
+        "Half" => .Some(.Percent { n: 50 }), "Discard" => .Some(.Answer { yes: true }), "Keep" => .Some(.Answer { yes: false })
+        _ => .None
+    }
+}
+
+test "checks can reach menu rows, looks, formats and tiles by name" {
+    let s = App { photos: [Photo { id: 1, path: "a.jpg", name: "a" }], photo: 1, full: shell.Pixels.new(4, 4) }
+    assert s.named("Crop") == .Some(Msg.Use { tool: .Crop }) && s.named("Look Honey") == .Some(Msg.Pick { look: .Honey })
+    assert s.named("Kind PNG") == .Some(Msg.Kind { kind: .Png }) && s.named("Ratio 4:5") == .Some(Msg.Ratio { i: 5 })
+    assert s.named("Tile 3") == .Some(Msg.Tile { i: 3, clicks: 1u32, extend: false }) && s.named("Nonsense") is .None
+}
+
 /// Draws every icon for this window's pixel density.
 fn App.stock(mut s: App, mut sh: ui.Window, folder: str) needs { ui.WindowHost, std.sys.Fs } {
     for id in s.art.ids { sh.release_image(id) }
     s.art = shell.Art {}
     s.art_scale = s.info.scale
-    let sets: [(str, str, f32, u32); 27] = [
-        ("folder-open", "folder-open", 18.0, 0xfafafa), ("redo-2", "redo-2", 18.0, 0xfafafa), ("undo-2", "undo-2", 18.0, 0xfafafa)
-        ("redo-2 dim", "redo-2", 18.0, 0x767a84), ("undo-2 dim", "undo-2", 18.0, 0x767a84)
-        ("columns-2", "columns-2", 18.0, 0xfafafa), ("columns-2 lit", "columns-2", 18.0, ACCENT)
-        ("sliders-horizontal", "sliders-horizontal", 21.0, 0xfafafa), ("sliders-horizontal lit", "sliders-horizontal", 21.0, ACCENT)
-        ("copy", "copy", 21.0, 0xfafafa), ("copy lit", "copy", 21.0, ACCENT)
-        ("wand-sparkles", "wand-sparkles", 21.0, 0xfafafa), ("wand-sparkles lit", "wand-sparkles", 21.0, ACCENT)
-        ("sliders-horizontal small lit", "sliders-horizontal", 17.0, ACCENT)
-        ("rotate-ccw", "rotate-ccw", 17.0, 0xfafafa), ("x", "x", 17.0, 0xfafafa)
-        ("chevron-down", "chevron-down", 14.0, 0xfafafa), ("chevron-right", "chevron-right", 14.0, 0xfafafa)
-        ("sun small", "sun", 17.0, 0xfafafa), ("sun small lit", "sun", 17.0, ACCENT)
-        ("palette small", "palette", 17.0, 0xfafafa), ("palette small lit", "palette", 17.0, ACCENT)
-        ("scan small", "scan", 17.0, 0xfafafa), ("scan small lit", "scan", 17.0, ACCENT)
-        ("bird", "bird", 29.0, 0), ("bird large", "bird", 44.0, 0), ("sun", "sun", 21.0, 0xfafafa)
+    let white: [(str, f32); 14] = [
+        ("columns-2", 18.0), ("layout-grid", 18.0), ("chevron-left", 18.0), ("chevron-right", 18.0), ("rotate-ccw", 17.0), ("rotate-cw", 17.0)
+        ("flip-horizontal-2", 17.0), ("flip-vertical-2", 17.0), ("link", 16.0), ("unlink", 16.0), ("x", 17.0), ("chevron-down", 14.0), ("minus", 14.0), ("plus", 14.0)
     ]
-    for (name, file, size, rgb) in sets {
-        let svg = read("${folder}assets/icons/${file}.svg") ?? []
-        let px = (size * s.info.scale).round().to_u64()
-        let p = if file == "bird" { shell.mark(svg.view_of(), px) } else { shell.icon(svg.view_of(), px, rgb) }
-        s.art.add(name, sh.upload_image(p.rgba.view_of(), p.w, p.h))
-    }
+    for (name, size) in white { s.ink_icon(mut sh, folder, name, name, size, 0xfafafa) }
+    for name in ["columns-2", "layout-grid"] { s.ink_icon(mut sh, folder, "${name} lit", name, 18.0, ACCENT) }
+    for name in ["undo-2", "redo-2"] { s.ink_icon(mut sh, folder, name, name, 18.0, 0xfafafa); s.ink_icon(mut sh, folder, "${name} dim", name, 18.0, 0x767a84) }
+    for (_, _, name) in TOOLS { s.ink_icon(mut sh, folder, name, name, 21.0, 0xfafafa); s.ink_icon(mut sh, folder, "${name} lit", name, 21.0, ACCENT) }
+    for name in ["sun", "palette", "scan"] { s.ink_icon(mut sh, folder, "${name} small", name, 17.0, 0xfafafa); s.ink_icon(mut sh, folder, "${name} small lit", name, 17.0, ACCENT) }
+    s.ink_icon(mut sh, folder, "sliders-horizontal small lit", "sliders-horizontal", 17.0, ACCENT)
+    s.ink_icon(mut sh, folder, "chevron small", "chevron-right", 14.0, 0xfafafa)
+    s.ink_icon(mut sh, folder, "check dark", "check", 12.0, 0x17130a)
+    s.ink_icon(mut sh, folder, "bird", "bird", 29.0, 0)
+    s.ink_icon(mut sh, folder, "bird large", "bird", 44.0, 0)
 }
 
-fn run() needs { std.Unsafe, desk.Win, desk.Mac, ui.WindowHost, std.sys.Env, std.sys.Fs, std.sys.Stdio } {
+priv fn App.ink_icon(mut s: App, mut sh: ui.Window, folder: str, name: str, file: str, size: f32, rgb: u32) needs { ui.WindowHost, std.sys.Fs } {
+    let svg = read("${folder}assets/icons/${file}.svg") ?? []
+    let px = (size * s.info.scale).round().to_u64()
+    let p = if file == "bird" { shell.mark(svg.view_of(), px) } else { shell.icon(svg.view_of(), px, rgb) }
+    s.art.add(name, sh.upload_image(p.rgba.view_of(), p.w, p.h))
+}
+
+fn App.item(s: App, i: u64) -> Item { let p = s.photos[i]; Item { id: p.id, path: p.path.clone(), name: p.name.clone(), recipe: p.recipe } }
+
+/// Adds dropped or chosen files. A folder brings the photos directly inside it.
+fn App.bring(mut s: App, paths: Vec<str>) needs { std.sys.Fs } {
+    if paths.len() == 0 { return }
+    let all: Vec<str> = []
+    for p in paths { if supported(p) { all.push(p.clone()) } else { for q in folder_photos(p) { all.push(q.clone()) } } }
+    if all.len() == 0 { s.say("There are no photos Kestrel can read there"); return }
+    s.import(all)
+}
+
+fn photo_files() -> desk.Files { let e: Vec<str> = []; for x in EXTENSIONS { e.push(x.clone()) }; desk.Files { label: "Photos", endings: move e } }
+
+/// The helpers' inboxes. The front one serves what the person is waiting for.
+struct Desks { front: std.sync.Channel<Work>, bulk: std.sync.Channel<Work>, small: std.sync.Channel<Work>, out: std.sync.Channel<Done> }
+
+/// Takes in finished work. Returns whether anything visible changed.
+fn App.hear(mut s: App, move done: Done) -> bool {
+    match done {
+        .Opened { id, full } => {
+            s.busy -= 1
+            if id == s.asked { s.asked = 0 }
+            if id == s.want && s.index(id) is .Some(_) { s.accept(id, move full) }
+        }
+        .Unreadable { id } => {
+            s.busy -= 1
+            s.reading.retain(|x| x != id)
+            if id == s.asked { s.asked = 0 }
+            if s.index(id) is .Some(i) {
+                s.photos[i].bad = true
+                s.photos[i].picked = false
+                if s.want == id {
+                    s.say("${s.photos[i].name} can't be opened")
+                    s.want = s.photo
+                    if s.photo == 0 {
+                        // Nothing else is open: try the next readable one, or go back to the start.
+                        for k in 0..s.photos.len() { if !s.photos[k].bad { s.want = s.photos[k].id; break } }
+                        if s.want == 0 { s.photos = []; s.board = false }
+                    }
+                }
+            }
+        }
+        .Thumb { id, size, small } => {
+            s.busy -= 1
+            s.reading.retain(|x| x != id)
+            s.sized(id, size)
+            if s.index(id) is .Some(_) && s.kept(id) is .None { s.small.push(Small { id, plain: move small, used: s.now }) }
+        }
+        .Proof { round, bytes, quality, made, before } => {
+            s.busy -= 1
+            if round < s.sending.first || !s.sending.open { s.sending.asked = s.sending.shown; return true }
+            s.sending.shown = round
+            s.sending.bytes = bytes
+            s.sending.used = quality.to_i64()
+            s.sending.size = Size { w: made.w, h: made.h }
+            s.sending.made = move made
+            s.sending.before = move before
+            s.sending.trouble = ""
+        }
+        .NoProof { round, why } => {
+            s.busy -= 1
+            if round < s.sending.first || !s.sending.open { s.sending.asked = s.sending.shown; return true }
+            s.sending.shown = round
+            s.sending.trouble = move why
+            s.sending.bytes = 0
+        }
+        .Measured { sizes } => {
+            s.busy -= 1
+            for (id, z) in sizes { if z.w == 0 { if s.index(id) is .Some(i) { s.photos[i].bad = true; s.photos[i].picked = false } } else { s.sized(id, z) } }
+            if s.held is .Some(step) { s.held = .None; s.reshape(step) }
+        }
+        .Auto { found } => {
+            s.busy -= 1
+            let group: Vec<Change> = []
+            for (id, values, size) in found {
+                s.sized(id, size)
+                if s.index(id) is .Some(i) {
+                    let before = s.photos[i].recipe
+                    let after = Recipe { edit: Edit { values, look: before.edit.look, strength: before.edit.strength }, shape: before.shape }
+                    if after != before { group.push(Change { id, before, after }); s.photos[i].recipe = after }
+                }
+            }
+            s.record(move group)
+        }
+        .Saved { item, name } => {
+            s.saving -= 1
+            s.saved += 1
+            s.last_saved = move name
+            if s.index(item.id) is .Some(i) { s.photos[i].saved = item.recipe }
+            s.tally()
+        }
+        .NotSaved { name } => { s.saving -= 1; s.failed += 1; s.last_failed = move name; s.tally() }
+        .Extras { kinds } => { s.busy -= 1; s.extra = move kinds }
+    }
+    true
+}
+
+/// Says how an export is going, and how it went.
+fn App.tally(mut s: App) {
+    if s.saving > 0 { return }
+    let n = s.saved
+    if s.failed > 0 { s.say(if s.failed == 1 { "${s.last_failed} couldn't be exported" } else { "${s.failed} photos couldn't be exported" }) }
+    else if s.stopped > 0 { s.say("Stopped after ${n} ${if n == 1 { "photo" } else { "photos" }}") }
+    else { s.say(if n == 1 { "Exported ${s.last_saved}" } else { "Exported ${n} photos" }) }
+    s.saved = 0
+    s.failed = 0
+    s.stopped = 0
+}
+
+/// Gives the helpers whatever is needed next.
+fn App.hand_out(mut s: App, d: Desks) {
+    if s.want != 0 && s.want != s.photo && s.want != s.asked {
+        if s.index(s.want) is .Some(i) { s.asked = s.want; s.asked_at = s.now; s.busy += 1; let _ = d.front.try_send(.Open { id: s.want, path: s.photos[i].path.clone() }) } else { s.want = s.photo }
+    }
+    while s.reading.len() < 4 {
+        if s.unread() is .Some(i) { let id = s.photos[i].id; s.reading.push(id); s.busy += 1; let _ = d.small.try_send(.Thumb { id, path: s.photos[i].path.clone() }) } else { break }
+    }
+    let e = s.sending
+    if e.open && e.asked == e.shown && e.round != e.asked && s.now - e.changed_at > 120_000_000 {
+        if s.index(e.ids[e.at]) is .Some(i) {
+            let work = Work.Proof { round: e.round, item: s.item(i), options: e.options() }
+            s.sending.asked = e.round
+            s.busy += 1
+            let _ = d.front.try_send(move work)
+        }
+    }
+    if s.stop {
+        // What a helper already started still finishes.
+        s.stop = false
+        let left = s.queue.len()
+        s.queue = []
+        s.saving -= left
+        s.stopped = left
+        if left > 0 && s.saving == 0 { s.tally() }
+    }
+    if s.queue.len() > 0 && s.saving == s.queue.len() { if (try s.queue.remove(0)) is .Ok(w) { let _ = d.bulk.try_send(move w) } }
+}
+
+/// Asks where the open Export window's photos should go and lines them up.
+fn App.send_off(mut s: App) needs { desk.Win, desk.Mac, std.Unsafe } {
+    let e = s.sending
+    if !e.open || e.trouble.len() > 0 || s.saving > 0 { return }
+    let o = e.options()
+    let ext = o.kind.ext()
+    let work: Vec<Work> = []
+    if e.ids.len() == 1 {
+        if s.index(e.ids[0]) is .Some(i) {
+            let name = stem(e.prefix, s.photos[i].name, 0)
+            let kinds: Vec<str> = [ext.clone()]
+            if desk.save_file("Export photo", desk.Files { label: "${o.kind.name()} photo", endings: move kinds }, "${name}.${ext}") is .Some(path) {
+                for p in s.photos { if p.path == path || p.path.replace("/", "\\") == path { s.say("Choose another name, so the original stays as it is"); return } }
+                work.push(.Save { item: s.item(i), options: o, folder: "", stem: "", exact: path })
+            }
+        }
+    } else if desk.open_folder("Choose a folder for ${e.ids.len()} photos") is .Some(folder) {
+        for k in 0..e.ids.len() { if s.index(e.ids[k]) is .Some(i) { work.push(.Save { item: s.item(i), options: o, folder: folder.clone(), stem: stem(e.prefix, s.photos[i].name, k), exact: "" }) } }
+    }
+    if work.len() == 0 { return }
+    s.saving = work.len()
+    s.queue = move work
+    s.reset_sending([])
+}
+
+/// The rows of the Mac's menu bar, in the same order as their messages.
+fn native_rows(menus: Vec<shell.Menu<Msg>>) -> (Vec<desk.MenuRow>, Vec<Option<Msg>>) {
+    let rows: Vec<desk.MenuRow> = []
+    let msgs: Vec<Option<Msg>> = []
+    for i in 0..menus.len() { for k in 0..menus[i].items.len() {
+        let it = menus[i].items[k]
+        // Only Command keys, because plain letters in a menu would swallow typing.
+        let (key, shift) = match it.keys { .Main { ch } => (shell.small_letter(ch), false), .MainShift { ch } => (shell.small_letter(ch), true), _ => ("", false) }
+        rows.push(desk.MenuRow { menu: menus[i].title.clone(), label: it.label.clone(), key, shift, on: it.on, tick: it.tick == .Some(true) })
+        msgs.push(it.msg.clone())
+    } }
+    (move rows, move msgs)
+}
+
+fn same_rows(a: Vec<desk.MenuRow>, b: Vec<desk.MenuRow>) -> bool {
+    if a.len() != b.len() { return false }
+    for i in 0..a.len() { if a[i].label != b[i].label || a[i].on != b[i].on || a[i].tick != b[i].tick { return false } }
+    true
+}
+
+fn run(d: Desks) needs { std.Unsafe, std.tasks.Tasks, desk.Win, desk.Mac, ui.WindowHost, std.sys.Env, std.sys.Fs, std.sys.Stdio } {
     let args = std.os.args()
-    let o = options(args.view_of())
+    let o = launch(args.view_of())
     let folder = desk.home()
     let s = App { info: ui.WindowInfo { w: o.w, h: o.h }, group: o.group }
     let r = ui.app.Runner<ui.app.Main, Msg>.open()
     defer r.close()
+    r.set_quit_policy(.Ask)
     r.font(16u8, "${folder}assets/fonts/Manrope-500.ttf", 0u8)
     r.font(17u8, "${folder}assets/fonts/Manrope-600.ttf", 0u8)
     r.font(18u8, "${folder}assets/fonts/Manrope-700.ttf", 0u8)
-    r.set_idle_wait_ms(50)
     let id = ui.app.Main {}
     let handle: u64 = 0
     let tries: u64 = 0
-    let turns: u64 = 0
     let begun = false
     let sized: (f32, f32, f32) = (0.0, 0.0, 0.0)
     let sized_at: u64 = 0
     let snaps: u64 = 0
+    let calm: u64 = 0
+    let step: u64 = 0
+    let leaving = false
+    let bar: Vec<desk.MenuRow> = []
+    let bar_msgs: Vec<Option<Msg>> = []
+    s.busy = 1
+    let _ = d.bulk.try_send(.Extras)
     while r.next(mut s, |s, mut sh| {
-        sh.window_with(ui.app.Main {}, if s.ready() { "${s.name} - Kestrel" } else { "Kestrel" }, ui.app.WindowSpec {
-            kind: .Standard { initial_size: ui.Size.new(o.w, o.h), min: .Some(ui.Size.new(780.0, 500.0)) }, capacity: 1024
+        sh.window_with(ui.app.Main {}, if s.ready() && !s.board { "${s.photos[s.at].name} - Kestrel" } else { "Kestrel" }, ui.app.WindowSpec {
+            kind: .Standard { initial_size: ui.Size.new(o.w, o.h), min: .Some(ui.Size.new(780.0, 500.0)), close: .Ask }, capacity: 2048
         })
+        sh.on_close(Msg.Quit)
         sh.on_change(|info| Msg.Window { info })
+        sh.on_quit(Msg.Quit)
     }, draw, update) {
-        turns += 1
         r.sample_clock()
-        let now = r.now_ns()
-        if r.window(id) is .Some(info) { if info != s.info { s.info = info; r.invalidate(id) } } else { continue }
+        s.now = r.now_ns()
+        let changed = false
+        if r.window(id) is .Some(info) { if info != s.info { s.info = info; changed = true } } else { continue }
         if handle == 0 && tries < 200 {
             tries += 1
             handle = desk.window_named("Kestrel")
             if handle != 0 { let _ = desk.watch_drops(folder, handle) }
         }
-        if !begun && o.photo.len() > 0 {
-            begun = true
-            s.load(o.photo, now)
-            for (name, n) in o.sets { for k in KEYS { if k.name() == name { s.edit.values = s.edit.values.with(k, n) } } }
-            for look in LOOKS { if look.name() == o.look { s.edit.look = look; s.edit.strength = 75 } }
-            if o.export.len() > 0 { s.save(o.export, now); r.request_quit() }
-            r.invalidate(id)
-        }
-        for path in desk.take_drops(handle) { s.load(path, now); r.invalidate(id) }
+        if !begun { begun = true; s.bring(o.photos); changed = true }
+        let dropped = desk.take_drops(handle)
+        if dropped.len() > 0 { s.bring(dropped); changed = true }
+        loop { if d.out.try_recv() is .Ok(done) { if s.hear(move done) { changed = true } } else { break } }
         while s.jobs.len() > 0 {
             let job = s.jobs[0]
-            s.jobs = []
+            let _ = try s.jobs.remove(0)
+            changed = true
             match job {
-                .Open => if desk.open_photo() is .Some(path) { s.load(path, now) }
-                .Export => if desk.save_photo("${s.name} edited.jpg") is .Some(path) { s.save(path, now) }
+                .Open => s.bring(desk.open_files("Open photos", photo_files(), true))
+                .OpenFolder => if desk.open_folder("Open a folder of photos") is .Some(path) { s.bring([path]) }
+                .Send => s.send_off()
+                .Quit => leaving = true
+                .Measure | .Auto => {
+                    let items: Vec<Item> = []
+                    for i in s.targets() { if !s.photos[i].bad && (job == .Auto || !s.photos[i].recipe.shape.known()) { items.push(s.item(i)) } }
+                    if items.len() > 0 { s.busy += 1; let _ = d.front.try_send(if job == .Auto { Work.Auto { items: move items } } else { Work.Measure { items: move items } }) }
+                }
             }
-            r.invalidate(id)
         }
-        if s.note.len() > 0 && now > s.note_until { s.note = ""; r.invalidate(id) }
+        s.hand_out(d)
+        if std.os.target() is .MacOs && handle != 0 {
+            let (rows, msgs) = native_rows(s.menus())
+            if !same_rows(rows, bar) { desk.set_menus(handle, rows); bar = move rows }
+            bar_msgs = move msgs
+            for i in desk.take_picks(handle) { if i < bar_msgs.len() { if bar_msgs[i].clone() is .Some(m) { s.act(move m); changed = true } } }
+        }
+        if s.tap > 0 && s.now > s.tap && s.grab is .None { s.tap = 0; if s.ready() && !s.board && s.tray != .Crop && s.tray != .Size { s.quiet = !s.quiet; changed = true } }
+        if s.note.len() > 0 && s.now > s.note_until { s.note = ""; changed = true }
         let size = (s.info.w, s.info.h, s.info.scale)
-        if size != sized { sized = size; sized_at = now }
-        let settled = now - sized_at > 120_000_000
-        let changed = false
+        if size != sized { sized = size; sized_at = s.now }
+        let settled = s.now - sized_at > 120_000_000
         let _ = r.with_window(id) { mut sh =>
             if s.art_scale != s.info.scale { s.stock(mut sh, folder); changed = true }
             if s.sync(mut sh, settled) { changed = true }
         }
         if changed { r.invalidate(id) }
+        let waiting = s.busy > 0 || s.saving > 0
+        r.set_idle_wait_ms(if waiting { 8 } else { 40 })
+        if leaving && s.saving == 0 { r.request_quit() }
         if s.snap && !changed {
             s.snap = false
             snaps += 1
             if o.snap.len() > 0 { let _ = r.with_window(id) { mut sh => let _ = sh.screenshot("${o.snap}${snaps}.png") } }
         }
-        if o.time && turns == 20 {
+        // Checks wait until everything asked for has finished and been drawn.
+        calm = if changed || waiting || !settled { 0 } else { calm + 1 }
+        let checking = o.shot.len() > 0 || o.time || o.steps.len() > 0 || o.export.len() > 0 || o.sets.len() > 0 || o.look.len() > 0
+        if !checking || calm < 6 { continue }
+        calm = 0
+        if step == 0 && s.ready() {
+            for (name, n) in o.sets { for k in KEYS { if k.name() == name { s.change(|p| Recipe { edit: Edit { values: p.edit.values.with(k, n), look: p.edit.look, strength: p.edit.strength }, shape: p.shape }) } } }
+            for look in LOOKS { if look.name() == o.look { s.change(|p| Recipe { edit: Edit { values: p.edit.values, look, strength: 75 }, shape: p.shape }) } }
+        }
+        step += 1
+        if step <= o.steps.len() {
+            let name = o.steps[step - 1]
+            if s.named(name) is .Some(m) { s.act(move m) } else { std.sys.Stdio.write_out("No step called ${name}\n") ?? (); r.request_quit() }
+            r.invalidate(id)
+            continue
+        }
+        if step == o.steps.len() + 1 { r.invalidate(id); continue }
+        if o.time && s.ready() {
             r.sample_clock()
             let from = r.now_ns()
             for n in 0..30i64 {
-                s.edit.values = s.edit.values.with(.Contrast, n)
+                s.photos[s.at].recipe.edit.values = s.photos[s.at].recipe.edit.values.with(.Contrast, n)
                 let _ = r.with_window(id) { mut sh => let _ = s.sync(mut sh, true) }
             }
             r.sample_clock()
-            let each = (r.now_ns() - from) / 30_000
-            try { std.sys.Stdio.write_out("${s.base.w}x${s.base.h} each_us=${each}\n")? } catch { _ => () }
-            r.request_quit()
+            std.sys.Stdio.write_out("${s.base.w}x${s.base.h} each_us=${(r.now_ns() - from) / 30_000}\n") ?? ()
         }
-        if o.shot.len() > 0 && turns > 12 && settled && !changed {
-            let _ = r.with_window(id) { mut sh => let _ = sh.screenshot(o.shot) }
-            r.request_quit()
+        if o.shot.len() > 0 { let _ = r.with_window(id) { mut sh => let _ = sh.screenshot(o.shot) } }
+        if o.export.len() > 0 && s.ready() && step == o.steps.len() + 2 {
+            let kind: Kind = .Jpeg
+            for k in KINDS { if k.ext() == ending(o.export) { kind = k } }
+            s.saving = 1
+            s.queue = [Work.Save { item: s.item(s.at), options: Options { kind, quality: 95 }, folder: "", stem: "", exact: o.export.clone() }]
+            continue
         }
-        if o.shot.len() > 0 || o.time { r.wake_now() }
+        if o.shot.len() > 0 || o.time || o.export.len() > 0 { r.request_quit() }
     }
 }
 
+fn work_and_run() needs { std.Unsafe, std.tasks.Tasks, desk.Win, desk.Mac, desk.Wic, desk.ImageIO, ui.WindowHost, std.sys.Env, std.sys.Fs, std.sys.Stdio } {
+    let d = Desks {
+        front: std.sync.Channel.unbounded<Work>(), bulk: std.sync.Channel.unbounded<Work>()
+        small: std.sync.Channel.unbounded<Work>(), out: std.sync.Channel.unbounded<Done>()
+    }
+    scope {
+        let front = fork { serve(d.front, d.out) }
+        let bulk = fork { serve(d.bulk, d.out) }
+        let small = fork { serve(d.small, d.out) }
+        let more = fork { serve(d.small, d.out) }
+        run(d)
+        d.front.close()
+        d.bulk.close()
+        d.small.close()
+        front.join_ok()
+        bulk.join_ok()
+        small.join_ok()
+        more.join_ok()
+    }
+    d.front.release()
+    d.bulk.release()
+    d.small.release()
+    d.out.release()
+}
+
 pub fn main() needs { std.sys.Env, std.sys.Fs, std.sys.Stdio } {
-    provide { std.Unsafe } { provide { desk.Win, desk.Mac, ui.WindowHost } { run() } }
+    provide { std.tasks.PoolTasks } { provide { std.Unsafe } { provide { desk.Win, desk.Mac, desk.Wic, desk.ImageIO, ui.WindowHost } { work_and_run() } } }
 }

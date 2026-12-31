@@ -87,6 +87,9 @@ pub fn choices<Msg>(menus: Vec<Menu<Msg>>) -> Vec<Vec<bool>> {
     move out
 }
 
+/// A shortcut's letter as text, for the Mac's menu bar.
+pub fn small_letter(ch: u32) -> str { std.text.lower(letter(ch)) }
+
 priv fn letter(ch: u32) -> str {
     let up = if ch >= 97u32 && ch <= 122u32 { ch - 32u32 } else { ch }
     let b = std.bytes.Bytes.new()

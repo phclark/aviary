@@ -44,7 +44,7 @@ pub shareable extern service Wic {
 }
 
 /// `aabbccdd-eeff-...` in the byte order COM keeps it.
-priv fn guid(text: str) -> Vec<u8> {
+fn guid(text: str) -> Vec<u8> {
     let raw: Vec<u8> = []
     let high: Option<u8> = .None
     for i in 0..text.len() {
