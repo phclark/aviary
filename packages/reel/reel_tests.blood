@@ -6,6 +6,8 @@ test "sound written to a movie comes back at the same moment" { provide { std.sy
     assert enter()
     std.sys.Fs.make_dir_all("out/tests") ?? ()
     let path = "out/tests/tone.mp4"
+    // AVAssetWriter needs a fresh destination on every test run.
+    std.sys.Fs.remove(path) ?? ()
     match Maker.open(path, 320, 180, 2000) { .None => assert false, .Some(o) => {
         let m = o
         for n in 0..60u64 {
