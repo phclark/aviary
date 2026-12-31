@@ -59,7 +59,7 @@ fn zoom_percent(s: App) -> u64 {
 priv fn notes(mut v: ui.View<Msg>, s: App, p: Plan) {
     let slow = s.asked != 0 && s.asked == s.want && s.now - s.asked_at > 350_000_000
     let done = s.saved + s.failed
-    let text = if s.note.len() > 0 { s.note.clone() } else if s.saving > 0 { "Exporting ${done + 1} of ${done + s.saving}" } else if slow { "Opening…" } else { return }
+    let text = if s.note.len() > 0 { s.note.clone() } else if s.saving > 0 { "Exporting ${done + 1} of ${done + s.saving}" } else if slow { "Opening…" } else if s.newer.len() > 0 && !s.sending.open && s.asking is .None { newer(mut v, s, p); return } else { return }
     let w = std.num.min(p.w - 40.0, text.len().to_f32() * 7.8 + 44.0) + (if s.saving > 1 && s.note.len() == 0 { 64.0 } else { 0.0 })
     let a = shell.Area { x: ((p.w - w) / 2.0).round(), y: 72.0, w: w.round(), h: 34.0 }
     shell.fill(mut v, "note back", a, ui.Style { radius: 14.0, border_w: 1.0, bg: .Some(shell.ink(0x1c1e24)), border: .Some(shell.veil(0xffffff, 0.14)) })
@@ -67,6 +67,16 @@ priv fn notes(mut v: ui.View<Msg>, s: App, p: Plan) {
         shell.words(mut v, "note", shell.Area { x: a.x + 18.0, y: a.y, w: a.w - 80.0, h: a.h }, text, 14.0, .Semi, shell.ink(shell.TEXT), .Left)
         shell.press(mut v, "note stop", "Stop", shell.Area { x: a.x + a.w - 62.0, y: a.y + 4.0, w: 56.0, h: 26.0 }, 13.0, shell.veil(0xffffff, 0.1), shell.TEXT, .StopSending)
     } else { shell.words(mut v, "note", a, text, 14.0, .Semi, shell.ink(shell.TEXT), .Center) }
+}
+
+/// Offers the restart that finishes an update.
+priv fn newer(mut v: ui.View<Msg>, s: App, p: Plan) {
+    let a = shell.Area { x: ((p.w - 408.0) / 2.0).round(), y: 72.0, w: 408.0, h: 40.0 }
+    shell.block(mut v, "newer block", a)
+    shell.fill(mut v, "newer back", a, ui.Style { radius: 14.0, border_w: 1.0, bg: .Some(shell.ink(0x1c1e24)), border: .Some(shell.veil(0xffffff, 0.14)) })
+    shell.words(mut v, "newer text", shell.Area { x: a.x + 18.0, y: a.y, w: 200.0, h: a.h }, "Kestrel ${s.newer} is ready", 14.0, .Semi, shell.ink(shell.TEXT), .Left)
+    shell.press(mut v, "newer restart", "Restart now", shell.Area { x: a.x + 218.0, y: a.y + 6.0, w: 104.0, h: 28.0 }, 13.0, shell.ink(ACCENT), 0x17130a, .Restart)
+    shell.press(mut v, "newer later", "Later", shell.Area { x: a.x + 328.0, y: a.y + 6.0, w: 74.0, h: 28.0 }, 13.0, shell.veil(0xffffff, 0.1), shell.TEXT, .Later)
 }
 
 /// Only the keys that mean something right now, so nothing happens behind an open question or menu.
