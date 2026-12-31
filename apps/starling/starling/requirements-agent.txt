@@ -1,0 +1,2 @@
+# Stdio adapter and integration checks. The desktop never imports the MCP SDK.
+mcp==2.4.1

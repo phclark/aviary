@@ -1,0 +1,71 @@
+namespace media
+
+// Logical coordinates, independent of the window system and monitor scale.
+@derive(std.Json, Copy)
+pub struct Area {
+    x: u64
+    y: u64
+    w: u64
+    h: u64
+}
+
+@derive(std.Json)
+pub struct Tool {
+    id: str
+    name: str
+    icon: str
+    area: Area
+}
+
+@derive(std.Json)
+pub struct Surface {
+    stage: u64
+    header: u64
+    dock: Area
+    ruler: Area
+    tools: Vec<Tool>
+}
+
+pub fn tool(id: str, name: str, icon: str) -> Tool {
+    Tool { id: id.clone(), name: name.clone(), icon: icon.clone(), area: Area { x: 0, y: 0, w: 0, h: 0 } }
+}
+
+// Hosts supply their own tools and optional bottom area.
+pub fn surface(width: u64, height: u64, footer: u64, palette: Vec<Tool>) -> Surface {
+    let w = std.num.max(300, width)
+    let h = std.num.max(380, height)
+    let stage = h - std.num.min(footer, h - 224)
+    let tools = palette.clone()
+    let count = std.num.max(1, tools.len())
+    let compact = w < 930 || stage < 520
+    let cell = std.num.min(if compact { 44 } else { 48 }, (stage - 72) / count)
+    let dw = if compact { 48 } else { 56 }
+    let dh = cell * count + 12
+    let dx = if compact { 10 } else { 18 }
+    let dy = std.num.max(52, (stage - dh) / 2)
+    let rw = std.num.min(w - 36, if compact { 254 } else { 304 })
+    for i in 0..tools.len() {
+        tools[i].area = Area { x: dx + 3, y: dy + 6 + cell * i, w: dw - 6, h: cell }
+    }
+    Surface {
+        stage: stage
+        header: if compact { 52 } else { 62 }
+        dock: Area { x: dx, y: dy, w: dw, h: dh }
+        ruler: Area { x: (w - rw) / 2, y: stage - 68, w: rw, h: 54 }
+        tools: move tools
+    }
+}
+
+test "custom vertical rails clear the header and optional footer" {
+    let tools: Vec<Tool> = []
+    for i in 0..7 { tools.push(tool("edit", "Edit", "pencil")) }
+    for h in [500u64, 565, 680, 862] {
+        let view = surface(810, h, 156, tools)
+        assert view.dock.y >= view.header
+        assert view.dock.y + view.dock.h <= view.stage
+        assert view.tools[6].area.y + view.tools[6].area.h < view.dock.y + view.dock.h
+        assert view.ruler.x > view.dock.x + view.dock.w
+    }
+    let small = surface(1376, 862, 0, [tool("note", "Note", "pencil")])
+    assert small.stage == 862 && small.dock.h == 60 && small.tools[0].id == "note"
+}

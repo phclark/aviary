@@ -1,0 +1,41 @@
+namespace studio
+
+fn layout_for(w: u64, h: u64) -> media.Surface {
+    let ui = media.surface(w, h, 0, [
+        media.tool("song", "Song", "sliders-horizontal"),
+        media.tool("mix", "Mix", "mix"),
+        media.tool("patch", "Patch", "patch"),
+        media.tool("split", "Split at playhead", "scissors"),
+        media.tool("automation", "Automation", "curve"),
+        media.tool("outputs", "Outputs", "headphones"),
+        media.tool("devices", "Devices", "settings"),
+    ])
+    ui.header = 48
+    let top = ui.header + 8
+    let bottom = ui.stage - 8
+    let cell = if h < 560 { 53u64 } else { 60u64 }
+    let width = 84u64
+    ui.dock = media.Area { x: 10, y: top, w: width, h: bottom - top }
+    for i in 0..7 {
+        let gap = if i < 3 { 0u64 } else { 12u64 }
+        let y = if i < 5 { top + 5 + i * cell + gap } else { bottom - 5 - (7 - i) * cell }
+        ui.tools[i].area = media.Area { x: ui.dock.x + 4, y: y, w: width - 8, h: cell }
+    }
+    move ui
+}
+
+@export("hobby_layout")
+pub fn layout(width: u64, height: u64, quiet: u64, mut output: [u8]) -> u64 {
+    media.reply(layout_for(width, height), mut output)
+}
+
+test "two controls stay pinned below the five tools" {
+    for h in [500u64, 565, 862] {
+        let ui = layout_for(780, h)
+        assert ui.tools[4].area.y + ui.tools[4].area.h < ui.tools[5].area.y
+        assert ui.tools[6].area.y + ui.tools[6].area.h == h - 13
+        assert ui.tools[0].area.y == ui.header + 13
+        assert ui.tools[0].area.w == 76 && ui.tools[0].area.h >= 53
+        assert ui.tools[2].area.y + ui.tools[2].area.h < ui.tools[3].area.y
+    }
+}
