@@ -68,6 +68,8 @@ test "every moment of a clip finds its own frame, forwards, backwards and past t
         // Twice the speed shows every other frame, half the speed shows each one twice.
         let quick = Clip { path: path.clone(), length: 3.0, begin: 1.0, end: 3.0, rate: 2.0 }
         assert r.go(quick.source(10.0 / 30.0)) && close_to(r.now.frame.y[320 * 90 + 160], count_light(51), 2)
+        // Every moment of it falls on the edge between two frames.
+        for k in 0..30u64 { assert r.go(quick.source(k.to_f64() / 30.0)) && close_to(r.now.frame.y[320 * 90 + 160], count_light(31 + k * 2), 2) }
         let slow = Clip { path: path.clone(), length: 3.0, end: 3.0, rate: 0.5 }
         assert r.go(slow.source(20.0 / 30.0)) && close_to(r.now.frame.y[320 * 90 + 160], count_light(10), 2)
         assert r.go(slow.source(21.0 / 30.0)) && close_to(r.now.frame.y[320 * 90 + 160], count_light(10), 2)

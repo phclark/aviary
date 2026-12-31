@@ -4,6 +4,9 @@ namespace swift
 const FPS: f64 = 30.0
 /// A little under one frame, so a time that lands on a frame's edge still finds that frame.
 const HAIR: f64 = 0.001
+/// Systems round times differently. Closer than this is the same moment, so all choose the same frame
+/// when a sped-up clip asks for the exact edge between two.
+const SAME: f64 = 0.0001
 /// Decoding on from here is quicker than starting again at an earlier key picture.
 const AHEAD: f64 = 1.5
 const LARGEST_PHOTO: u64 = 4096
@@ -25,8 +28,9 @@ struct Reader {
 }
 
 /// Makes `now` the picture shown at `t`. False when the file has no picture to give.
-fn Reader.go(mut r: Reader, t: f64) -> bool needs { reel.Win, reel.Mac, std.Unsafe } {
+fn Reader.go(mut r: Reader, want: f64) -> bool needs { reel.Win, reel.Mac, std.Unsafe } {
     if !r.live { return false }
+    let t = want + SAME
     if !(r.has && t >= r.from && t < r.now.frame.at + AHEAD) {
         if !r.film.seek(t) { let _ = r.film.seek(0.0) }
         r.has = r.film.next(mut r.now.frame)
