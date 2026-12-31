@@ -1,0 +1,271 @@
+/// Turns decoded pictures into movie frames: turning, framing, looks, titles and fades. The preview
+/// and the exported movie both come from here, so they always match.
+namespace swift
+
+/// A picture as it was decoded: a movie frame, or a photo when `photo` is not empty.
+pub struct Still { frame: reel.Frame = reel.Frame {}, photo: shell.Pixels = shell.Pixels.new(0, 0) }
+
+/// Upright size, before the person turns it.
+fn Still.size(s: Still) -> Size {
+    if s.photo.w > 0 { return Size { w: s.photo.w, h: s.photo.h } }
+    if s.frame.turn % 2 == 1 { Size { w: s.frame.h, h: s.frame.w } } else { Size { w: s.frame.w, h: s.frame.h } }
+}
+fn Still.empty(s: Still) -> bool { s.photo.w == 0 && s.frame.w == 0 }
+
+/// Samples side by side, `ch` numbers each.
+priv struct Plane { w: u64, h: u64, ch: u64, data: Vec<u8> }
+
+/// Which source samples make each output sample, and how much of each.
+priv struct Taps { n: u64, first: Vec<u64>, by: Vec<f32> }
+
+/// Output samples `from..to`. Source position is `(o + 0.5 - start) * step`, counted back from the
+/// end when `flip`, plus `site`. `fine` uses a sharper curve.
+priv fn taps(from: u64, to: u64, start: f64, step: f64, size: u64, flip: bool, site: f64, fine: bool) -> Taps {
+    let wide = std.num.max(step, 1.0)
+    let reach = (if fine { 2.0 } else { 1.0 }) * wide
+    let n = std.num.min((reach * 2.0).ceil().to_u64() + 1, size)
+    let out = Taps { n, first: [], by: [] }
+    for o in from..to {
+        let p = (o.to_f64() + 0.5 - start) * step
+        let c = (if flip { size.to_f64() - p } else { p }) + site
+        let first = std.num.clamp((c - reach - 0.5).ceil(), 0.0, (size - n).to_f64()).to_u64()
+        out.first.push(first)
+        let total: f64 = 0.0
+        let row: Vec<f64> = []
+        for k in 0..n {
+            let d = (((first + k).to_f64() + 0.5 - c) / wide).abs()
+            let v = if !fine { std.num.max(0.0, 1.0 - d) } else if d < 1.0 { (1.5 * d - 2.5) * d * d + 1.0 } else if d < 2.0 { ((-0.5 * d + 2.5) * d - 4.0) * d + 2.0 } else { 0.0 }
+            row.push(v)
+            total += v
+        }
+        if total.abs() < 0.0001 { row[n / 2] = 1.0; total = 1.0 }
+        for v in row { out.by.push((v / total).to_f32()) }
+    }
+    move out
+}
+
+/// Rows and columns exchanged.
+priv fn crossed(src: [u8], w: u64, h: u64, ch: u64) -> Vec<u8> needs { std.tasks.Tasks } {
+    let out = Vec.filled<u8>(w * h * ch, 0u8)
+    let rows: u64 = 32
+    std.tasks.par_for_chunks_mut(mut out.items.slice_mut(0, w * h * ch), rows * h * ch) { chunk, mut to =>
+        let top = chunk * rows
+        let high = to.len / (h * ch)
+        // Small squares keep both the source and the result close at hand.
+        for left in 0..((h + 31) / 32) {
+            for r in 0..high {
+                for x in (left * 32)..std.num.min(h, left * 32 + 32) {
+                    let s = (x * w + top + r) * ch
+                    let d = (r * h + x) * ch
+                    for c in 0..ch { to[d + c] = src[s + c] }
+                }
+            }
+        }
+    }
+    move out
+}
+
+/// One output row: the source rows blended together, then its columns.
+priv fn scan(src: [u8], stride: u64, ch: u64, row: u64, down: Taps, across: Taps, low: u64, mut mid: [f32], mut out: [f32]) {
+    for i in 0..mid.len { mid[i] = 0.0 }
+    for k in 0..down.n {
+        let by = down.by[row * down.n + k]
+        if by == 0.0 { continue }
+        let from = (down.first[row] + k) * stride + low * ch
+        let line = src[from..(from + mid.len)]
+        for i in 0..mid.len { mid[i] = mid[i] + line[i].to_f32() * by }
+    }
+    let n = across.n
+    let count = across.first.len()
+    if ch == 1 {
+        for o in 0..count {
+            let at = across.first[o] - low
+            let v: f32 = 0.0
+            for k in 0..n { v += mid[at + k] * across.by[o * n + k] }
+            out[o] = v
+        }
+    } else if ch == 2 {
+        for o in 0..count {
+            let at = (across.first[o] - low) * 2
+            let a: f32 = 0.0
+            let b: f32 = 0.0
+            for k in 0..n { let by = across.by[o * n + k]; a += mid[at + k * 2] * by; b += mid[at + k * 2 + 1] * by }
+            out[o * 2] = a
+            out[o * 2 + 1] = b
+        }
+    } else {
+        for o in 0..count {
+            let at = (across.first[o] - low) * 4
+            let a: f32 = 0.0
+            let b: f32 = 0.0
+            let c: f32 = 0.0
+            for k in 0..n { let by = across.by[o * n + k]; a += mid[at + k * 4] * by; b += mid[at + k * 4 + 1] * by; c += mid[at + k * 4 + 2] * by }
+            out[o * 3] = a
+            out[o * 3 + 1] = b
+            out[o * 3 + 2] = c
+        }
+    }
+}
+
+priv fn low(t: Taps) -> u64 { let v = std.u64.MAX; for i in t.first { v = std.num.min(v, i) }; v }
+priv fn high(t: Taps) -> u64 { let v: u64 = 0; for i in t.first { v = std.num.max(v, i) }; v + t.n }
+
+/// Where the picture lands in the movie frame. It may reach past the edges.
+@derive(Copy)
+pub struct Placed { x: f64, y: f64, w: f64, h: f64 }
+
+fn placed_in(pic: Size, z: Size, c: Clip, original: bool) -> Placed {
+    let (pw, ph) = (pic.w.to_f64(), pic.h.to_f64())
+    let (w, h) = (z.w.to_f64(), z.h.to_f64())
+    let k = if c.fill && !original { std.num.max(w / pw, h / ph) } else { std.num.min(w / pw, h / ph) }
+    if !original { k = k * c.zoom }
+    let a = std.num.max(1.0, (pw * k).round())
+    let b = std.num.max(1.0, (ph * k).round())
+    Placed {
+        x: ((w - a) * (if a <= w || original { 0.5 } else { c.x })).round()
+        y: ((h - b) * (if b <= h || original { 0.5 } else { c.y })).round()
+        w: a, h: b
+    }
+}
+
+/// How many rows each parallel job takes.
+fn share(h: u64) -> u64 { std.num.max(8, h / 32 + 1) }
+
+/// The finished frame at `t` seconds into the clip. `original` leaves out every edit.
+fn compose(s: Still, c: Clip, z: Size, t: f64, original: bool, fine: bool, title: Layer) -> shell.Pixels needs { std.tasks.Tasks } {
+    let out = shell.Pixels.new(z.w, z.h)
+    if s.empty() || z.w == 0 || z.h == 0 { for i in 0..(z.w * z.h) { out.rgba[i * 4 + 3] = 255u8 }; return move out }
+    let photo = s.photo.w > 0
+    let turn = ((if photo { 0 } else { s.frame.turn }) + (if original { 0 } else { c.rotation })) % 4
+    let upright = s.size()
+    let pic = if !original && c.rotation % 2 == 1 { Size { w: upright.h, h: upright.w } } else { upright }
+    let swap = turn % 2 == 1
+    let flip_x = (turn == 1 || turn == 2) != (c.mirror && !original)
+    let flip_y = turn == 2 || turn == 3
+    let p = placed_in(pic, z, c, original)
+    let left = std.num.clamp(p.x, 0.0, (z.w - 1).to_f64()).to_u64()
+    let right = std.num.clamp(p.x + p.w, 1.0, z.w.to_f64()).to_u64()
+    let top = std.num.clamp(p.y, 0.0, (z.h - 1).to_f64()).to_u64()
+    let bottom = std.num.clamp(p.y + p.h, 1.0, z.h.to_f64()).to_u64()
+    let sx = pic.w.to_f64() / p.w
+    let sy = pic.h.to_f64() / p.h
+    let main = if photo { 4u64 } else { 1u64 }
+    let turned: Vec<u8> = if swap { crossed(if photo { s.photo.rgba.view_of() } else { s.frame.y.view_of() }, if photo { s.photo.w } else { s.frame.w }, if photo { s.photo.h } else { s.frame.h }, main) } else { [] }
+    let turned_uv: Vec<u8> = if swap && !photo { crossed(s.frame.uv.view_of(), s.frame.w / 2, s.frame.h / 2, 2) } else { [] }
+    let src = if swap { turned.view_of() } else if photo { s.photo.rgba.view_of() } else { s.frame.y.view_of() }
+    let uv = if swap { turned_uv.view_of() } else { s.frame.uv.view_of() }
+    let across = taps(left, right, p.x, sx, pic.w, flip_x, 0.0, fine)
+    let down = taps(top, bottom, p.y, sy, pic.h, flip_y, 0.0, fine)
+    // Color samples sit level with the left one of each pair of brightness samples.
+    let (site_x, site_y) = if swap { (0.0f64, 0.25f64) } else { (0.25f64, 0.0f64) }
+    let across_c = taps(left, right, p.x, sx / 2.0, std.num.max(1, pic.w / 2), flip_x, site_x, false)
+    let down_c = taps(top, bottom, p.y, sy / 2.0, std.num.max(1, pic.h / 2), flip_y, site_y, false)
+    let from = low(across)
+    let from_c = low(across_c)
+    let span = high(across) - from
+    let span_c = high(across_c) - from_c
+    let wide = right - left
+    let (floor, luma, chroma) = if s.frame.wide { (0.0f32, 1.0f32, 1.0f32) } else { (16.0f32, 255.0f32 / 219.0, 255.0f32 / 224.0) }
+    let (rv, gu, gv, bu) = if s.frame.hd { (1.5748f32, 0.1873f32, 0.4681f32, 1.8556f32) } else { (1.402f32, 0.3441f32, 0.7141f32, 1.772f32) }
+    let level = if original { 1.0f32 } else { c.level(t).to_f32() }
+    let look = if original { "Natural" } else { c.look.clone() }
+    let mono = look == "Mono"
+    let (tint, tr, tg, tb) = match look {
+        "Warm" => (0.14f32, 255.0f32, 165.0f32, 0.0f32), "Cool" => (0.10f32, 0.0f32, 0.0f32, 255.0f32), "Soft" => (0.13f32, 255.0f32, 255.0f32, 255.0f32), _ => (0.0f32, 0.0f32, 0.0f32, 0.0f32)
+    }
+    let words = !original && title.w > 0
+    let rows = share(z.h)
+    std.tasks.par_for_chunks_mut(mut out.rgba.items.slice_mut(0, z.w * z.h * 4), rows * z.w * 4) { chunk, mut to =>
+        let mid = Vec.filled<f32>(span * main, 0.0)
+        let mid_c = Vec.filled<f32>(span_c * 2, 0.0)
+        let line = Vec.filled<f32>(wide * (if photo { 3 } else { 1 }), 0.0)
+        let line_c = Vec.filled<f32>(wide * 2, 0.0)
+        let rgb = Vec.filled<f32>(z.w * 3, 0.0)
+        for r in 0..(to.len / (z.w * 4)) {
+            let y = chunk * rows + r
+            for i in 0..rgb.len() { rgb[i] = 0.0 }
+            if y >= top && y < bottom {
+                scan(src, pic.w * main, main, y - top, down, across, from, mut mid.items.slice_mut(0, span * main), mut line.items.slice_mut(0, line.len()))
+                if !photo { scan(uv, pic.w / 2 * 2, 2, y - top, down_c, across_c, from_c, mut mid_c.items.slice_mut(0, span_c * 2), mut line_c.items.slice_mut(0, wide * 2)) }
+                for x in 0..wide {
+                    let o = (left + x) * 3
+                    let (rr, gg, bb) = if photo { (line[x * 3], line[x * 3 + 1], line[x * 3 + 2]) } else {
+                        let l = (line[x] - floor) * luma
+                        let u = (line_c[x * 2] - 128.0) * chroma
+                        let v = (line_c[x * 2 + 1] - 128.0) * chroma
+                        (l + rv * v, l - gu * u - gv * v, l + bu * u)
+                    }
+                    if mono { let l = std.num.clamp(rr * 0.299 + gg * 0.587 + bb * 0.114, 0.0, 255.0); rr = l; gg = l; bb = l }
+                    if tint > 0.0 {
+                        rr = std.num.clamp(rr, 0.0, 255.0) * (1.0 - tint) + tr * tint
+                        gg = std.num.clamp(gg, 0.0, 255.0) * (1.0 - tint) + tg * tint
+                        bb = std.num.clamp(bb, 0.0, 255.0) * (1.0 - tint) + tb * tint
+                    }
+                    rgb[o] = rr
+                    rgb[o + 1] = gg
+                    rgb[o + 2] = bb
+                }
+            }
+            if words && y >= title.y && y < title.y + title.h {
+                for x in 0..std.num.min(title.w, z.w - title.x) {
+                    let i = ((y - title.y) * title.w + x) * 4
+                    let a = title.rgba[i + 3].to_f32() / 255.0
+                    if a == 0.0 { continue }
+                    let o = (title.x + x) * 3
+                    for k in 0..3u64 { rgb[o + k] = std.num.clamp(rgb[o + k], 0.0, 255.0) * (1.0 - a) + title.rgba[i + k].to_f32() * a }
+                }
+            }
+            for x in 0..z.w {
+                let o = (r * z.w + x) * 4
+                to[o] = std.num.clamp(rgb[x * 3] * level + 0.5, 0.0, 255.0).to_u8()
+                to[o + 1] = std.num.clamp(rgb[x * 3 + 1] * level + 0.5, 0.0, 255.0).to_u8()
+                to[o + 2] = std.num.clamp(rgb[x * 3 + 2] * level + 0.5, 0.0, 255.0).to_u8()
+                to[o + 3] = 255u8
+            }
+        }
+    }
+    move out
+}
+
+/// What the encoder takes: BT.709 brightness, then color at half size.
+fn nv12(p: shell.Pixels) -> Vec<u8> needs { std.tasks.Tasks } {
+    let (w, h) = (p.w, p.h)
+    let out = Vec.filled<u8>(w * h * 3 / 2, 0u8)
+    let rows = share(h / 2) * 2
+    std.tasks.par_for_chunks_mut(mut out.items.slice_mut(0, w * h), rows * w) { chunk, mut to =>
+        for i in 0..to.len {
+            let s = (chunk * rows * w + i) * 4
+            let l = p.rgba[s].to_f32() * 0.18258588 + p.rgba[s + 1].to_f32() * 0.61423059 + p.rgba[s + 2].to_f32() * 0.06200706
+            to[i] = (l + 16.5).to_u8()
+        }
+    }
+    std.tasks.par_for_chunks_mut(mut out.items.slice_mut(w * h, w * h * 3 / 2), rows / 2 * w) { chunk, mut to =>
+        for r in 0..(to.len / w) {
+            let y = (chunk * rows / 2 + r) * 2
+            for x in 0..(w / 2) {
+                // One part left, two here, one part right, over both rows.
+                let rgb: [f32; 3] = [0.0, 0.0, 0.0]
+                let here = x * 2
+                let before = if here == 0 { 0 } else { here - 1 }
+                for k in 0..3u64 {
+                    let a = (y * w + here) * 4 + k
+                    let b = (y * w + before) * 4 + k
+                    let sum = (p.rgba[a].to_u32() + p.rgba[a + w * 4].to_u32()) * 2u32 + p.rgba[a + 4].to_u32() + p.rgba[a + w * 4 + 4].to_u32() + p.rgba[b].to_u32() + p.rgba[b + w * 4].to_u32()
+                    rgb[k] = sum.to_f32() / 8.0
+                }
+                to[r * w + here] = (rgb[0] * -0.10064373 + rgb[1] * -0.33857195 + rgb[2] * 0.43921569 + 128.5).to_u8()
+                to[r * w + here + 1] = (rgb[0] * 0.43921569 + rgb[1] * -0.39894216 + rgb[2] * -0.04027352 + 128.5).to_u8()
+            }
+        }
+    }
+    move out
+}
+
+/// The whole picture made no larger than `w` by `h`, for thumbnails.
+fn thumbnail(s: Still, w: u64, h: u64) -> shell.Pixels needs { std.tasks.Tasks } {
+    let z = s.size()
+    if z.w == 0 { return shell.Pixels.new(0, 0) }
+    let k = std.num.min(1.0, std.num.min(w.to_f64() / z.w.to_f64(), h.to_f64() / z.h.to_f64()))
+    let to = Size { w: std.num.max(1, (z.w.to_f64() * k).round().to_u64()), h: std.num.max(1, (z.h.to_f64() * k).round().to_u64()) }
+    compose(s, Clip {}, to, 0.0, true, false, Layer {})
+}

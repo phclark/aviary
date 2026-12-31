@@ -1,0 +1,15 @@
+<svg xmlns="http://www.w3.org/2000/svg" width="128" height="128" viewBox="0 0 128 128">
+  <title>Swift</title>
+  <defs>
+    <linearGradient id="sky" x1="20%" y1="0%" x2="70%" y2="100%">
+      <stop offset="0%" stop-color="#c1faff"/>
+      <stop offset="55%" stop-color="#67dff4"/>
+      <stop offset="100%" stop-color="#589bff"/>
+    </linearGradient>
+  </defs>
+  <path fill="url(#sky)" d="
+    M4 24 Q45 9 82 45 Q94 41 105 45 Q114 48 126 47
+    L107 56 Q94 67 85 70 Q72 105 29 123
+    Q54 97 58 75 L28 79 L3 99 L17 77 L2 65 L30 68 L61 53
+    Q42 32 4 24 Z"/>
+</svg>

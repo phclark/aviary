@@ -1,0 +1,142 @@
+namespace proof
+
+/// NV12 to RGBA for looking at.
+fn colors(f: reel.Frame) -> image.Image {
+    let out = Vec.filled<u8>(f.w * f.h * 4, 255u8)
+    let (rv, gu, gv, bu) = if f.hd { (1.5748f32, 0.1873f32, 0.4681f32, 1.8556f32) } else { (1.402f32, 0.3441f32, 0.7141f32, 1.772f32) }
+    let (floor, luma, chroma) = if f.wide { (0.0f32, 1.0f32, 1.0f32) } else { (16.0f32, 255.0f32 / 219.0, 255.0f32 / 224.0) }
+    for y in 0..f.h { for x in 0..f.w {
+        let l = (f.y[y * f.w + x].to_f32() - floor) * luma
+        let c = y / 2 * f.w + x / 2 * 2
+        let u = (f.uv[c].to_f32() - 128.0) * chroma
+        let v = (f.uv[c + 1].to_f32() - 128.0) * chroma
+        let o = (y * f.w + x) * 4
+        out[o] = std.num.clamp(l + rv * v, 0.0, 255.0).to_u8()
+        out[o + 1] = std.num.clamp(l - gu * u - gv * v, 0.0, 255.0).to_u8()
+        out[o + 2] = std.num.clamp(l + bu * u, 0.0, 255.0).to_u8()
+    } }
+    image.Image { w: f.w.to_u32(), h: f.h.to_u32(), pixels: move out }
+}
+
+fn say(s: str) needs { std.sys.Stdio } { try { std.sys.Stdio.write_out("${s}\n")? } catch { _ => () } }
+
+/// Plays four seconds of silence and shows each picture when the sound card
+/// says that moment has been heard. Reports how far apart they were.
+fn follow(movie: str) needs { std.Unsafe, reel.Win, reel.Mac, std.sys.Fs, std.sys.Stdio } {
+    if reel.Speaker.open(0) is .Some(s) {
+        if reel.Film.open(movie) is .Some(f) {
+            let p = reel.Frame {}
+            let more = f.next(mut p)
+            let (shown, late, worst, total) = (0u64, 0u64, 0.0f64, 0.0f64)
+            let quiet = Vec.filled<f32>(4800, 0.0)
+            let t0 = std.perf.now_ns()
+            let back = 0.0
+            let last = 0.0
+            while more && s.heard() < 4.0 && std.perf.now_ns() - t0 < 8_000_000_000 {
+                let _ = s.play(quiet.view_of())
+                let now = s.heard()
+                if last - now > back { back = last - now }
+                last = now
+                if now < p.at { continue }
+                let gap = now - p.at
+                total += gap
+                if gap > worst { worst = gap }
+                if gap > 0.02 { late += 1 }
+                shown += 1
+                more = f.next(mut p)
+            }
+            let wall = (std.perf.now_ns() - t0).to_f64() / 1.0e9
+            say("followed sound: ${shown} pictures, average ${total * 1000.0 / shown.to_f64()} ms behind, worst ${worst * 1000.0} ms, ${late} over 20 ms")
+            say("sound clock ${s.heard()} s against wall clock ${wall} s, largest backward step ${back} s")
+            reel.Film.close(move f)
+        }
+        reel.Speaker.close(move s)
+    } else { say("follow: no speaker") }
+}
+
+fn run(movie: str, sound: str, folder: str) needs { std.Unsafe, reel.Win, reel.Mac, std.sys.Fs, std.sys.Stdio } fails { std.sys.IoError, image.Error } {
+    say("enter ${reel.enter()}")
+    let i = reel.probe(movie)
+    say("movie ${i.length}s ${i.w}x${i.h} turn ${i.turn} picture ${i.picture} sound ${i.sound}")
+    let k = reel.probe(sound)
+    say("sound ${k.length}s picture ${k.picture} sound ${k.sound}")
+    if reel.Film.open(movie) is .Some(f) {
+        let t0 = std.perf.now_ns()
+        let _ = f.seek(4.5)
+        let p = reel.Frame {}
+        while f.next(mut p) { if p.at >= 4.5 - 0.001 { break } }
+        say("frame at ${p.at} is ${p.w}x${p.h} hd ${p.hd} wide ${p.wide} in ${(std.perf.now_ns() - t0) / 1000} us")
+        let art = image.png_encode(colors(p))?
+        std.sys.Fs.write_atomic("${folder}/frame.png", art.view_of())?
+        t0 = std.perf.now_ns()
+        let n: u64 = 0
+        let _ = f.seek(0.0)
+        while f.next(mut p) { n += 1 }
+        say("decoded ${n} pictures in ${(std.perf.now_ns() - t0) / 1_000_000} ms, last at ${p.at}")
+    }
+    let pcm: Vec<f32> = []
+    if reel.Tape.open(sound) is .Some(t) {
+        while t.read(mut pcm) {}
+        let raw = Vec.with_capacity<u8>(pcm.len() * 2)
+        for v in pcm { raw.push_u16_le((std.num.clamp(v, -1.0, 1.0) * 32767.0).round().to_i16().to_u16()) }
+        std.sys.Fs.write_atomic("${folder}/pcm.raw", raw.view_of())?
+        say("sound decoded ${pcm.len() / 2} pairs = ${pcm.len().to_f64() / 96000.0}s")
+        for want in [0.0f64, 1.0, 5.0, 9.37] {
+            let part: Vec<f32> = []
+            let _ = t.seek(want)
+            while part.len() < 4000 { if !t.read(mut part) { break } }
+            let off: i64 = -1
+            let best = 1.0e9
+            let base = (want * 48000.0).round().to_i64()
+            for d in -6000..6000i64 {
+                if base + d < 0 { continue }
+                let e = 0.0
+                let from = (base + d).to_u64() * 2
+                for j in 0..800u64 { e += (part[j] - pcm[from + j]).abs().to_f64() }
+                if e < best { best = e; off = d }
+            }
+            say("seek to ${want}s lands ${off} pairs away, error ${best}")
+        }
+    }
+    for pick in 0..7u64 { if reel.Speaker.open(pick) is .Some(s) {
+        say("output ${pick}")
+        let sent: u64 = 0
+        let t0 = std.perf.now_ns()
+        let worst = 0.0
+        while std.perf.now_ns() - t0 < 1_500_000_000 {
+            // Silent, so nobody at the machine hears a test.
+            let quiet = Vec.filled<f32>(4800, 0.0)
+            sent += s.play(quiet.view_of())
+            let gap = (std.perf.now_ns() - t0).to_f64() / 1.0e9 - s.heard()
+            if gap > worst { worst = gap }
+        }
+        say("speaker took ${sent} pairs, heard ${s.heard()} s in 1.5 s, latest lag ${worst}")
+        reel.Speaker.close(move s)
+    } else { say("no speaker ${pick}") } }
+    follow(movie)
+    let made = "${folder}/proof.mp4"
+    if std.sys.Fs.exists(made)? { std.sys.Fs.remove(made)? }
+    if reel.Maker.open(made, 1280, 720, 5500) is .Some(m) {
+        if reel.Film.open(movie) is .Some(f) {
+            let t0 = std.perf.now_ns()
+            let p = reel.Frame {}
+            let ok = true
+            for n in 0..90u64 {
+                if !f.next(mut p) { break }
+                let raw = p.y.clone()
+                raw.push_bytes(p.uv.view_of())
+                ok = m.picture(raw.view_of()) && ok
+                ok = m.sound(pcm.view_of()[n * 3200..(n + 1) * 3200], n * 1600) && ok
+            }
+            reel.Film.close(move f)
+            let done = reel.Maker.finish(move m)
+            say("made movie ${ok} ${done} in ${(std.perf.now_ns() - t0) / 1_000_000} ms")
+        }
+    } else { say("no maker") }
+}
+
+pub fn main() needs { std.sys.Env, std.sys.Fs, std.sys.Stdio } fails { std.sys.IoError, image.Error } {
+    let a = std.os.args()
+    if a.len() < 3 { return }
+    provide { std.Unsafe } { provide { reel.Win, reel.Mac } { run(a[0], a[1], a[2])? } }
+}

@@ -1,0 +1,73 @@
+namespace swift
+
+priv fn pair() -> Project { Project { clips: [Clip { path: "one.mov" }, Clip { path: "two.mp4" }] } }
+priv fn whole(p: Project) -> f64 { let s = p.starts(); s[s.len() - 1] }
+
+test "deleting closes the gap and reordering keeps the length" {
+    let p = pair()
+    assert p.edit(false, 0, .Delete) == .Some(0)
+    assert whole(p) == 5.0 && p.clips[0].path == "two.mp4"
+    let q = pair()
+    assert q.edit(false, 0, .Move { to: 1 }) == .Some(1)
+    assert q.clips[1].path == "one.mov" && whole(q) == 10.0
+}
+
+test "a split at the very edge is refused and changes nothing" {
+    let p = pair()
+    assert p.edit(false, 0, .Split { at: 0.0 }) is .None
+    assert p == pair()
+}
+
+test "a split keeps every moment of the source, at any speed" {
+    let p = Project { clips: [Clip { rate: 2.0 }] }
+    assert p.edit(false, 0, .Split { at: 1.0 }) == .Some(1)
+    assert whole(p) == 2.5 && p.clips[0].end == 2.0 && p.clips[1].begin == 2.0
+}
+
+test "trims stay inside the source and move later clips" {
+    let p = pair()
+    let _ = p.edit(false, 0, .TrimStart { by: 2.5 })
+    assert p.starts()[1] == 2.5 && whole(p) == 7.5
+    let _ = p.edit(false, 0, .TrimEnd { by: 10.0 })
+    assert whole(p) == 7.5
+}
+
+test "a sound track keeps its place when it is split or trimmed" {
+    let p = pair()
+    p.tracks.push(Clip { kind: "audio", offset: 2.0 })
+    assert p.edit(true, 0, .Split { at: 1.0 }) == .Some(1)
+    assert p.tracks[1].offset == 3.0 && p.tracks[1].begin == 1.0
+    let _ = p.edit(true, 1, .TrimStart { by: 100.0 })
+    assert (p.tracks[1].offset - 6.96).abs() < 0.001 && (p.tracks[1].seconds() - 0.04).abs() < 0.001
+}
+
+test "turning follows what is on screen, even when flipped" {
+    let p = pair()
+    p.clips[0].mirror = true
+    let _ = p.edit(false, 0, .Turn { by: 1 })
+    assert p.clips[0].rotation == 3 && p.clips[0].mirror
+}
+
+test "projects from earlier versions open, and odd values are brought into range" {
+    let text = r##"{"clips":[{"path":"C:\\a.mp4","kind":"video","audio":false,"length":8.0,"begin":0,"end":8,"rate":9,"volume":1,"rotation":6,"mirror":false,"fill":true,"zoom":1,"x":0.5,"y":0.5,"fade":0.5,"title":"Hi","size":7,"position":75,"color":"#ffffff","look":"Warm","offset":0}],"tracks":[],"shape":"Portrait"}"##
+    let p = std.json.decode<Project>(text)?
+    p.settle()
+    assert p.clips[0].rate == 2.0 && p.clips[0].rotation == 2 && p.clips[0].title == "Hi" && p.shape == "Portrait"
+    assert std.json.decode<Project>(std.json.encode(p))? == p
+    let bare = std.json.decode<Project>(r#"{"clips":[{"path":"a.mp4","length":4,"end":4}]}"#)?
+    assert bare.clips[0].rate == 1.0 && bare.shape == "Wide"
+}
+
+test "clocks, names and numbers read the way the timeline shows them" {
+    assert clock(3.2) == "00:03.20" && clock(59.999) == "01:00.00" && clock(754.05) == "12:34.05" && short_clock(65.0) == "01:05"
+    assert plain(100) == "1" && plain(50) == "0.5" && plain(125) == "1.25" && plain(-5) == "-0.05"
+    assert stem("C:\\A.b\\My film.v2.mp4") == "My film.v2" && ending("x/Y.MP4") == "mp4" && folder_of("a/b.c") == "a/"
+    assert title_of("C:\\app\\sample\\3.mp4") == "Alpine Glow.mp4" && title_of("D:/3.mp4") == "3.mp4"
+    assert is_media("a.FLAC") && !is_media("a.txt")
+    assert frame_size(1080, "Portrait") == (Size { w: 1080, h: 1920 }) && frame_size(720, "Wide").w == 1280
+}
+
+test "the clip under the playhead" {
+    let s = pair().starts()
+    assert at_time(s, 0.0) == 0 && at_time(s, 4.999) == 0 && at_time(s, 5.0) == 1 && at_time(s, 10.0) == 1
+}

@@ -1,0 +1,42 @@
+/// Movies and sound through the operating system: Media Foundation and WASAPI on Windows,
+/// AVFoundation and Core Audio on the Mac. Nothing else.
+Package {
+    name: "reel"
+    version: "0.1.0"
+    ffi: Ffi {
+        symbols: [
+            "@indirect", "memmove", "CoInitializeEx", "CoCreateInstance", "MFStartup", "MFCreateAttributes"
+            "MFCreateMediaType", "MFCreateSample", "MFCreateMemoryBuffer", "MFCreateSourceReaderFromURL"
+            "MFCreateSinkWriterFromURL"
+            "retain", "release", "alloc", "init", "NSString", "stringWithUTF8String:", "UTF8String", "NSNumber"
+            "numberWithDouble:", "numberWithLongLong:", "numberWithBool:", "NSMutableDictionary", "dictionary"
+            "setObject:forKey:", "NSURL", "fileURLWithPath:", "count", "objectAtIndex:", "AVURLAsset"
+            "URLAssetWithURL:options:", "duration", "tracksWithMediaType:", "naturalSize", "preferredTransform"
+            "AVAssetReader", "assetReaderWithAsset:error:", "AVAssetReaderTrackOutput"
+            "assetReaderTrackOutputWithTrack:outputSettings:", "setAlwaysCopiesSampleData:", "canAddOutput:"
+            "addOutput:", "setTimeRange:", "startReading", "cancelReading", "copyNextSampleBuffer"
+            "AVAudioEngine", "AVAudioPlayerNode", "AVAudioFormat", "initStandardFormatWithSampleRate:channels:"
+            "mainMixerNode", "outputNode", "presentationLatency", "outputFormatForBus:", "sampleRate"
+            "attachNode:", "connect:to:format:", "startAndReturnError:", "isRunning", "stop", "play"
+            "AVAudioPCMBuffer", "initWithPCMFormat:frameCapacity:", "setFrameLength:", "floatChannelData"
+            "scheduleBuffer:completionHandler:", "lastRenderTime", "playerTimeForNodeTime:", "sampleTime"
+            "AVAssetWriter", "assetWriterWithURL:fileType:error:", "AVAssetWriterInput"
+            "assetWriterInputWithMediaType:outputSettings:", "setExpectsMediaDataInRealTime:"
+            "canApplyOutputSettings:forMediaType:", "addInput:", "AVAssetWriterInputPixelBufferAdaptor"
+            "assetWriterInputPixelBufferAdaptorWithAssetWriterInput:sourcePixelBufferAttributes:"
+            "setShouldOptimizeForNetworkUse:", "startWriting", "startSessionAtSourceTime:", "status"
+            "isReadyForMoreMediaData", "appendPixelBuffer:withPresentationTime:", "appendSampleBuffer:"
+            "markAsFinished", "finishWriting", "cancelWriting", "objc_autoreleasePoolPush"
+            "objc_autoreleasePoolPop", "dlsym", "usleep", "CFRelease", "CMTimeGetSeconds"
+            "CMSampleBufferGetPresentationTimeStamp", "CMSampleBufferGetImageBuffer"
+            "CMSampleBufferGetDataBuffer", "CMBlockBufferGetDataLength", "CMBlockBufferCopyDataBytes"
+            "CVPixelBufferLockBaseAddress", "CVPixelBufferUnlockBaseAddress"
+            "CVPixelBufferGetBaseAddressOfPlane", "CVPixelBufferGetBytesPerRowOfPlane", "CVPixelBufferGetWidth"
+            "CVPixelBufferGetHeight", "CVBufferGetAttachment", "CVBufferSetAttachment", "CVPixelBufferCreate"
+            "CMBlockBufferCreateWithMemoryBlock", "CMBlockBufferReplaceDataBytes"
+            "CMAudioFormatDescriptionCreate", "CMAudioSampleBufferCreateReadyWithPacketDescriptions"
+        ]
+        macos: Link { frameworks: ["Foundation", "AVFoundation", "AVFAudio", "CoreMedia", "CoreVideo", "CoreFoundation"] }
+        windows: Link { libs: ["mfplat", "mfreadwrite", "mfuuid", "ole32"] }
+    }
+}

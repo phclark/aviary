@@ -1,0 +1,74 @@
+namespace swift
+
+/// Brightness rises to the right on a gray 64 by 32 frame, with a white block in the top left corner.
+priv fn sample_frame(turn: u64) -> Still {
+    let y = Vec.filled<u8>(64 * 32, 60u8)
+    for r in 0..8u64 { for x in 0..16u64 { y[r * 64 + x] = 235u8 } }
+    Still { frame: reel.Frame { w: 64, h: 32, y: move y, uv: Vec.filled<u8>(64 * 16, 128u8), turn } }
+}
+priv fn at(p: shell.Pixels, x: u64, y: u64) -> u8 { p.rgba[(y * p.w + x) * 4 + 1] }
+priv fn make(s: Still, c: Clip, w: u64, h: u64, t: f64) -> shell.Pixels needs { std.tasks.Tasks } { compose(s, c, Size { w, h }, t, false, false, Layer {}) }
+
+test "video brightness runs from black to white" { provide { std.tasks.PoolTasks } {
+    let p = make(sample_frame(0), Clip {}, 64, 32, 0.0)
+    assert at(p, 3, 3) == 255u8 && at(p, 40, 20) == 51u8 && p.rgba[3] == 255u8
+    let full = sample_frame(0)
+    full.frame.wide = true
+    assert at(make(full, Clip {}, 64, 32, 0.0), 40, 20) == 60u8
+} }
+
+/// Which corners are lit: top left, top right, bottom left, bottom right.
+priv fn where_is(p: shell.Pixels) -> str { "${at(p, 3, 3) > 200u8} ${at(p, p.w - 4, 3) > 200u8} ${at(p, 3, p.h - 4) > 200u8} ${at(p, p.w - 4, p.h - 4) > 200u8}" }
+
+test "turning and flipping move the corner where a person expects" { provide { std.tasks.PoolTasks } {
+    assert where_is(make(sample_frame(0), Clip {}, 64, 32, 0.0)) == "true false false false"
+    assert where_is(make(sample_frame(0), Clip { rotation: 1 }, 32, 64, 0.0)) == "false true false false"
+    assert where_is(make(sample_frame(0), Clip { rotation: 2 }, 64, 32, 0.0)) == "false false false true"
+    assert where_is(make(sample_frame(0), Clip { rotation: 3 }, 32, 64, 0.0)) == "false false true false"
+    assert where_is(make(sample_frame(0), Clip { mirror: true }, 64, 32, 0.0)) == "false true false false"
+    assert where_is(make(sample_frame(0), Clip { rotation: 1, mirror: true }, 32, 64, 0.0)) == "true false false false"
+    // Held upright by the camera, then turned back by the person.
+    assert where_is(make(sample_frame(1), Clip {}, 32, 64, 0.0)) == "false true false false"
+    assert where_is(make(sample_frame(1), Clip { rotation: 3 }, 64, 32, 0.0)) == "true false false false"
+} }
+
+test "fit adds bars, fill covers, and position chooses the part that shows" { provide { std.tasks.PoolTasks } {
+    let fit = make(sample_frame(0), Clip {}, 64, 64, 0.0)
+    assert at(fit, 40, 5) == 0u8 && at(fit, 40, 32) == 51u8 && at(fit, 40, 60) == 0u8
+    let left = make(sample_frame(0), Clip { fill: true, x: 0.0 }, 32, 32, 0.0)
+    assert at(left, 3, 3) == 255u8 && at(left, 20, 30) == 51u8
+    let right = make(sample_frame(0), Clip { fill: true, x: 1.0 }, 32, 32, 0.0)
+    assert at(right, 3, 3) == 51u8
+    let close = make(sample_frame(0), Clip { zoom: 4.0, x: 0.0, y: 0.0 }, 64, 32, 0.0)
+    assert at(close, 60, 28) == 255u8
+} }
+
+test "looks and fades change every pixel by the same rule" { provide { std.tasks.PoolTasks } {
+    let c = Clip { look: "Warm" }
+    let p = make(sample_frame(0), c, 64, 32, 0.0)
+    let i = (20 * 64 + 40) * 4
+    assert p.rgba[i] == 80u8 && p.rgba[i + 1] == 67u8 && p.rgba[i + 2] == 44u8
+    let f = Clip { fade: 1.0 }
+    assert at(make(sample_frame(0), f, 64, 32, 0.0), 40, 20) == 0u8
+    assert at(make(sample_frame(0), f, 64, 32, 0.5), 3, 3) == 128u8
+    assert at(make(sample_frame(0), f, 64, 32, 2.5), 3, 3) == 255u8
+    assert at(make(sample_frame(0), f, 64, 32, 4.75), 3, 3) == 64u8
+} }
+
+test "photos and encoder pixels keep their colors" { provide { std.tasks.PoolTasks } {
+    let photo = shell.Pixels.new(40, 20)
+    for i in 0..800u64 { photo.rgba[i * 4] = 200u8; photo.rgba[i * 4 + 1] = 100u8; photo.rgba[i * 4 + 2] = 30u8; photo.rgba[i * 4 + 3] = 255u8 }
+    let s = Still { photo: move photo }
+    let p = make(s, Clip { kind: "photo" }, 80, 40, 0.0)
+    assert p.rgba[0] == 200u8 && p.rgba[1] == 100u8 && p.rgba[2] == 30u8
+    let raw = nv12(p)
+    let y = raw[0..(80 * 40)].to_vec()
+    let uv = raw[(80 * 40)..(80 * 60)].to_vec()
+    let back = make(Still { frame: reel.Frame { w: 80, h: 40, y: move y, uv: move uv, hd: true } }, Clip {}, 80, 40, 0.0)
+    for k in 0..3u64 { assert (back.rgba[4000 + k].to_i64() - p.rgba[4000 + k].to_i64()).abs() <= 2 }
+} }
+
+test "thumbnails keep the picture's shape" { provide { std.tasks.PoolTasks } {
+    let t = thumbnail(sample_frame(1), 16, 16)
+    assert t.w == 8 && t.h == 16
+} }

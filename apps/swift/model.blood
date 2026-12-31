@@ -1,0 +1,225 @@
+/// The movie being made: its clips, its sound tracks and every edit to them. Times are in seconds.
+/// The names match the project files of earlier versions, which must keep opening.
+namespace swift
+
+@derive(std.Json, Eq)
+pub struct Clip {
+    path: str = ""
+    kind: str = "video"
+    audio: bool = true
+    /// The whole file, and the part in use.
+    length: f64 = 5.0
+    begin: f64 = 0.0
+    end: f64 = 5.0
+    rate: f64 = 1.0
+    volume: f64 = 1.0
+    rotation: u64 = 0
+    mirror: bool = false
+    fill: bool = false
+    zoom: f64 = 1.0
+    x: f64 = 0.5
+    y: f64 = 0.5
+    fade: f64 = 0.0
+    title: str = ""
+    size: u64 = 7
+    position: u64 = 75
+    color: str = "#ffffff"
+    look: str = "Natural"
+    /// Where a sound track starts in the movie.
+    offset: f64 = 0.0
+}
+
+@derive(std.Json, Eq)
+pub struct Project {
+    clips: Vec<Clip> = []
+    tracks: Vec<Clip> = []
+    shape: str = "Wide"
+}
+
+const SHORTEST: f64 = 0.04
+const LONGEST: f64 = 86400.0
+
+fn Clip.seconds(c: Clip) -> f64 { (c.end - c.begin) / c.rate }
+fn Clip.photo(c: Clip) -> bool { c.kind == "photo" }
+
+fn Clip.settle(mut c: Clip) {
+    c.rate = std.num.clamp(c.rate, 0.5, 2.0)
+    c.length = std.num.clamp(c.length, SHORTEST, LONGEST)
+    c.begin = std.num.clamp(c.begin, 0.0, c.length - SHORTEST)
+    c.end = std.num.clamp(c.end, c.begin + SHORTEST, c.length)
+    c.offset = std.num.clamp(c.offset, 0.0, LONGEST)
+    c.volume = std.num.clamp(c.volume, 0.0, 2.0)
+    c.rotation = c.rotation % 4
+    c.zoom = std.num.clamp(c.zoom, 1.0, 4.0)
+    c.x = std.num.clamp(c.x, 0.0, 1.0)
+    c.y = std.num.clamp(c.y, 0.0, 1.0)
+    c.size = std.num.clamp(c.size, 2, 20)
+    c.position = std.num.min(c.position, 95)
+    c.fade = std.num.clamp(c.fade, 0.0, c.seconds() / 2.0)
+}
+
+fn Project.settle(mut p: Project) {
+    for c in mut p.clips { c.settle() }
+    for c in mut p.tracks { c.settle() }
+}
+
+/// When each clip starts, then the length of the whole movie.
+fn Project.starts(p: Project) -> Vec<f64> {
+    let out: Vec<f64> = []
+    let at: f64 = 0.0
+    for c in p.clips { out.push(at); at += c.seconds() }
+    out.push(at)
+    move out
+}
+
+/// The clip on screen at `t`.
+fn at_time(starts: Vec<f64>, t: f64) -> u64 {
+    let i: u64 = 0
+    for k in 1..std.num.max(starts.len(), 1) { if k + 1 < starts.len() && starts[k] <= t { i = k } }
+    i
+}
+
+@derive(Copy, Eq)
+pub struct Size { w: u64, h: u64 }
+
+/// The movie's picture size. `short` is 1080 or 720.
+fn frame_size(short: u64, shape: str) -> Size {
+    match shape {
+        "Portrait" => Size { w: short, h: short * 16 / 9 }
+        "Square" => Size { w: short, h: short }
+        _ => Size { w: short * 16 / 9, h: short }
+    }
+}
+
+pub enum Act {
+    Add { item: Clip }
+    Delete
+    Move { to: u64 }
+    Update { item: Clip }
+    /// Quarter turns clockwise, as seen on screen.
+    Turn { by: u64 }
+    Duplicate
+    /// Seconds after the start of the clip.
+    Split { at: f64 }
+    TrimStart { by: f64 }
+    TrimEnd { by: f64 }
+    Shape { name: str }
+}
+
+/// Makes one edit and returns which item is now selected. Nothing when it isn't possible, and then
+/// the project is unchanged.
+fn Project.edit(mut p: Project, track: bool, i: u64, move act: Act) -> Option<u64> {
+    let items = if track { p.tracks.clone() } else { p.clips.clone() }
+    let to = i
+    let n = items.len()
+    if i >= n && !(act is .Shape { .. } | .Add { .. }) { return .None }
+    match move act {
+        .Shape { name } => { p.shape = move name; return .Some(i) }
+        .Add { item } => { items.push(move item); to = n }
+        .Delete => { let _ = items.remove(i) ?? Clip {}; to = if i > 0 && i == items.len() { i - 1 } else { i } }
+        .Move { to: t } => {
+            let it = items.remove(i) ?? Clip {}
+            to = std.num.min(t, items.len())
+            items = placed(items, to, move it)
+        }
+        .Update { item } => items[i] = move item
+        .Turn { by } => items[i].rotation = (items[i].rotation + (if items[i].mirror { 4 - by % 4 } else { by })) % 4
+        .Duplicate => {
+            let twin = items[i].clone()
+            if track { twin.offset += twin.seconds() }
+            items = placed(items, i + 1, move twin)
+            to = i + 1
+        }
+        .Split { at } => {
+            let right = items[i].clone()
+            if at < SHORTEST || at > right.seconds() - SHORTEST { return .None }
+            right.begin = right.begin + at * right.rate
+            items[i].end = right.begin
+            if track { right.offset += at }
+            items = placed(items, i + 1, move right)
+            to = i + 1
+        }
+        .TrimStart { by } => {
+            // The end stays where it is, however far the pointer went.
+            let step = std.num.clamp(by, -items[i].begin / items[i].rate, items[i].seconds() - SHORTEST)
+            items[i].begin += step * items[i].rate
+            if track { items[i].offset += step }
+        }
+        .TrimEnd { by } => items[i].end += by * items[i].rate
+    }
+    if track { p.tracks = move items } else { p.clips = move items }
+    p.settle()
+    .Some(to)
+}
+
+priv fn placed(items: Vec<Clip>, at: u64, move it: Clip) -> Vec<Clip> {
+    let out: Vec<Clip> = []
+    for k in 0..items.len() { if k == at { out.push(it.clone()) }; out.push(items[k].clone()) }
+    if at >= items.len() { out.push(move it) }
+    move out
+}
+
+/// How bright the picture and how loud the sound is, `t` seconds into the clip.
+fn Clip.level(c: Clip, t: f64) -> f64 {
+    if c.fade <= 0.0 { return 1.0 }
+    std.num.clamp(std.num.min(t, c.seconds() - t) / c.fade, 0.0, 1.0)
+}
+
+/// 00:03.20
+fn clock(t: f64) -> str {
+    let n = (std.num.max(t, 0.0) * 100.0).round().to_u64()
+    "${two(n / 6000)}:${two(n / 100 % 60)}.${two(n % 100)}"
+}
+fn short_clock(t: f64) -> str { let n = std.num.max(t, 0.0).round().to_u64(); "${two(n / 60)}:${two(n % 60)}" }
+priv fn two(n: u64) -> str { if n < 10 { "0${n}" } else { "${n}" } }
+
+/// A number without needless zeros: 1, 0.5, 1.25.
+fn plain(hundredths: i64) -> str {
+    let n = hundredths.abs()
+    let sign = if hundredths < 0 { "-" } else { "" }
+    if n % 100 == 0 { return "${sign}${n / 100}" }
+    if n % 10 == 0 { return "${sign}${n / 100}.${n / 10 % 10}" }
+    "${sign}${n / 100}.${two((n % 100).to_u64())}"
+}
+
+const MOVIES: [str; 6] = ["mp4", "mov", "mkv", "webm", "avi", "m4v"]
+const PHOTOS: [str; 5] = ["jpg", "jpeg", "png", "webp", "bmp"]
+const SOUNDS: [str; 6] = ["mp3", "m4a", "wav", "aac", "flac", "ogg"]
+const PROJECTS: [str; 2] = ["swiftproj", "vela"]
+
+fn one_of(path: str, kinds: [str]) -> bool { let e = ending(path); for k in kinds { if k == e { return true } }; false }
+fn is_media(path: str) -> bool { one_of(path, MOVIES) || one_of(path, PHOTOS) || one_of(path, SOUNDS) }
+
+/// The part after the last dot, in small letters.
+fn ending(path: str) -> str {
+    let from = path.len()
+    for i in 0..path.len() { let c = path.byte(i); if c == 46u8 { from = i + 1 }; if c == 47u8 || c == 92u8 { from = path.len() } }
+    std.text.lower(path[from..path.len()].clone())
+}
+/// A path's last part, with its ending.
+fn tail(path: str) -> str {
+    let from: u64 = 0
+    for i in 0..path.len() { let c = path.byte(i); if c == 47u8 || c == 92u8 { from = i + 1 } }
+    path[from..path.len()].clone()
+}
+/// A path's last part, without its ending.
+fn stem(path: str) -> str {
+    let name = tail(path)
+    let to = name.len()
+    for i in 1..std.num.max(name.len(), 1) { if name.byte(i) == 46u8 { to = i } }
+    name[0..to].clone()
+}
+fn folder_of(path: str) -> str { let n = tail(path).len(); path[0..(path.len() - n)].clone() }
+
+const SCENES: [str; 6] = ["Lake Braies", "Forest Trail", "Drifting Boats", "Alpine Glow", "Misty Hills", "Night Sky"]
+
+/// What the person sees a file called. The sample's files have names of their own.
+fn title_of(path: str) -> str {
+    let f = folder_of(path)
+    if f.ends_with("sample/") || f.ends_with("sample\\") {
+        let name = tail(path)
+        for i in 0..SCENES.len { if name == "${i}.mp4" { return "${SCENES[i]}.mp4" } }
+        if name == "wind.mp3" { return "Mountain Breeze.mp3" }
+    }
+    tail(path)
+}

@@ -1,0 +1,11 @@
+/// A small program that proves each media service works.
+Package {
+    name: "proof"
+    version: "0.1.0"
+    entry: "proof.main"
+    ffi: Ffi {}
+    deps: [
+        Dep { name: "reel", allow_ffi: true }
+        Dep { name: "image", source: .Blood }
+    ]
+}

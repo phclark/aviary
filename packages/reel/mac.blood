@@ -1,0 +1,543 @@
+/// AVFoundation reads and writes the files, Core Media carries the samples and AVAudioEngine plays them.
+/// Every call runs inside its own autorelease pool, and anything kept between calls is retained.
+namespace reel
+
+@derive(Copy)
+@repr(transparent) struct Thing { priv raw: u64 }
+
+/// CMTime.
+@repr(C) @derive(Copy)
+struct Moment { value: i64, scale: i32, flags: u32, epoch: i64 }
+
+/// CMTimeRange.
+@repr(C) @derive(Copy)
+struct Stretch { from: Moment, span: Moment }
+
+@repr(C) @derive(Copy)
+struct Extent { w: f64, h: f64 }
+
+/// CGAffineTransform.
+@repr(C) @derive(Copy)
+struct Turning { a: f64, b: f64, c: f64, d: f64, x: f64, y: f64 }
+
+/// AudioStreamBasicDescription.
+@repr(C) @derive(Copy)
+struct Sound { hz: f64, id: u32, flags: u32, packet: u32, frames: u32, frame: u32, channels: u32, bits: u32, reserved: u32 }
+
+@target(os: "macos")
+pub extern service Mac {
+    fn pool() -> u64 = "objc_autoreleasePoolPush"
+    fn drain(token: u64) = "objc_autoreleasePoolPop"
+    fn find(where_: i64, name: std.ffi.CStr) -> u64 = "dlsym"
+    fn word(mut to: u64, from: u64, bytes: u64) -> u64 = "memmove"
+    fn grab(@ptr mut to: [u8], from: u64, bytes: u64) -> u64 = "memmove"
+    fn put(to: u64, @ptr from: [u8], bytes: u64) -> u64 = "memmove"
+    fn put_floats(to: u64, @ptr from: [f32], bytes: u64) -> u64 = "memmove"
+    fn rest(microseconds: u32) -> i32 = "usleep"
+    fn let_go(thing: u64) = "CFRelease"
+
+    @objc("retain") fn retain(t: Thing) -> Thing
+    @objc("release") fn release(t: Thing)
+    @objc("alloc") fn alloc(cls: Thing) -> Thing
+    @objc("init") fn init(t: Thing) -> Thing
+    @objc_class("NSString") fn string_class() -> Thing
+    @objc("stringWithUTF8String:") fn string(cls: Thing, text: std.ffi.CStr) -> Thing
+    @objc("UTF8String") fn utf8(text: Thing) -> std.ffi.CStr
+    @objc_class("NSNumber") fn number_class() -> Thing
+    @objc("numberWithDouble:") fn number(cls: Thing, n: f64) -> Thing
+    @objc("numberWithLongLong:") fn whole(cls: Thing, n: i64) -> Thing
+    @objc("numberWithBool:") fn truth(cls: Thing, n: bool) -> Thing
+    @objc_class("NSMutableDictionary") fn dictionary_class() -> Thing
+    @objc("dictionary") fn dictionary(cls: Thing) -> Thing
+    @objc("setObject:forKey:") fn set(d: Thing, value: Thing, key: Thing)
+    @objc_class("NSURL") fn url_class() -> Thing
+    @objc("fileURLWithPath:") fn url(cls: Thing, path: Thing) -> Thing
+    @objc("count") fn count(array: Thing) -> u64
+    @objc("objectAtIndex:") fn at(array: Thing, i: u64) -> Thing
+
+    @objc_class("AVURLAsset") fn asset_class() -> Thing
+    @objc("URLAssetWithURL:options:") fn asset(cls: Thing, url: Thing, options: u64) -> Option<Thing>
+    @objc("duration") fn duration(asset: Thing) -> Moment
+    @objc("tracksWithMediaType:") fn tracks(asset: Thing, kind: Thing) -> Option<Thing>
+    @objc("naturalSize") fn extent(track: Thing) -> Extent
+    @objc("preferredTransform") fn turning(track: Thing) -> Turning
+
+    @objc_class("AVAssetReader") fn reader_class() -> Thing
+    @objc("assetReaderWithAsset:error:") fn reader(cls: Thing, asset: Thing, error: u64) -> Option<Thing>
+    @objc_class("AVAssetReaderTrackOutput") fn output_class() -> Thing
+    @objc("assetReaderTrackOutputWithTrack:outputSettings:") fn output(cls: Thing, track: Thing, settings: Thing) -> Option<Thing>
+    @objc("setAlwaysCopiesSampleData:") fn copies(output: Thing, on: bool)
+    @objc("canAddOutput:") fn fits(reader: Thing, output: Thing) -> bool
+    @objc("addOutput:") fn add_output(reader: Thing, output: Thing)
+    @objc("setTimeRange:") fn range(reader: Thing, move span: Stretch)
+    @objc("startReading") fn start_reading(reader: Thing) -> bool
+    @objc("cancelReading") fn stop_reading(reader: Thing)
+    @objc("copyNextSampleBuffer") fn next(output: Thing) -> u64
+    fn seconds(move t: Moment) -> f64 = "CMTimeGetSeconds"
+    fn stamp(sample: u64) -> Moment = "CMSampleBufferGetPresentationTimeStamp"
+    fn image(sample: u64) -> u64 = "CMSampleBufferGetImageBuffer"
+    fn block(sample: u64) -> u64 = "CMSampleBufferGetDataBuffer"
+    fn block_size(block: u64) -> u64 = "CMBlockBufferGetDataLength"
+    fn block_copy(block: u64, from: u64, bytes: u64, @ptr mut to: [f32]) -> i32 = "CMBlockBufferCopyDataBytes"
+    fn hold(image: u64, flags: u64) -> i32 = "CVPixelBufferLockBaseAddress"
+    fn unhold(image: u64, flags: u64) -> i32 = "CVPixelBufferUnlockBaseAddress"
+    fn plane(image: u64, i: u64) -> u64 = "CVPixelBufferGetBaseAddressOfPlane"
+    fn pitch(image: u64, i: u64) -> u64 = "CVPixelBufferGetBytesPerRowOfPlane"
+    fn wide_of(image: u64) -> u64 = "CVPixelBufferGetWidth"
+    fn tall_of(image: u64) -> u64 = "CVPixelBufferGetHeight"
+    fn note(image: u64, key: Thing, mode: u64) -> Option<Thing> = "CVBufferGetAttachment"
+    fn annotate(image: u64, key: Thing, value: Thing, mode: u32) = "CVBufferSetAttachment"
+    fn new_image(allocator: u64, w: u64, h: u64, format: u32, options: u64, mut out: u64) -> i32 = "CVPixelBufferCreate"
+
+    @objc_class("AVAudioEngine") fn engine_class() -> Thing
+    @objc_class("AVAudioPlayerNode") fn player_class() -> Thing
+    @objc_class("AVAudioFormat") fn format_class() -> Thing
+    @objc("initStandardFormatWithSampleRate:channels:") fn format(t: Thing, hz: f64, channels: u32) -> Option<Thing>
+    @objc("mainMixerNode") fn mixer(engine: Thing) -> Thing
+    @objc("outputNode") fn outlet(engine: Thing) -> Thing
+    @objc("presentationLatency") fn latency(node: Thing) -> f64
+    @objc("outputFormatForBus:") fn bus_format(node: Thing, bus: u64) -> Thing
+    @objc("sampleRate") fn rate(format_or_time: Thing) -> f64
+    @objc("attachNode:") fn attach(engine: Thing, node: Thing)
+    @objc("connect:to:format:") fn connect(engine: Thing, from: Thing, to: Thing, format: Thing)
+    @objc("startAndReturnError:") fn start_engine(engine: Thing, error: u64) -> bool
+    @objc("isRunning") fn running(engine: Thing) -> bool
+    @objc("stop") fn stop(node: Thing)
+    @objc("play") fn play(player: Thing)
+    @objc_class("AVAudioPCMBuffer") fn pcm_class() -> Thing
+    @objc("initWithPCMFormat:frameCapacity:") fn pcm(t: Thing, format: Thing, room: u32) -> Option<Thing>
+    @objc("setFrameLength:") fn length(buffer: Thing, n: u32)
+    @objc("floatChannelData") fn channels(buffer: Thing) -> u64
+    @objc("scheduleBuffer:completionHandler:") fn schedule(player: Thing, buffer: Thing, done: u64)
+    @objc("lastRenderTime") fn rendered(node: Thing) -> Option<Thing>
+    @objc("playerTimeForNodeTime:") fn player_time(player: Thing, t: Thing) -> Option<Thing>
+    @objc("sampleTime") fn sample_time(t: Thing) -> i64
+
+    @objc_class("AVAssetWriter") fn writer_class() -> Thing
+    @objc("assetWriterWithURL:fileType:error:") fn writer(cls: Thing, url: Thing, kind: Thing, error: u64) -> Option<Thing>
+    @objc_class("AVAssetWriterInput") fn input_class() -> Thing
+    @objc("assetWriterInputWithMediaType:outputSettings:") fn input(cls: Thing, kind: Thing, settings: Thing) -> Option<Thing>
+    @objc("setExpectsMediaDataInRealTime:") fn live(input: Thing, on: bool)
+    @objc("canApplyOutputSettings:forMediaType:") fn can(writer: Thing, settings: Thing, kind: Thing) -> bool
+    @objc("addInput:") fn add_input(writer: Thing, input: Thing)
+    @objc_class("AVAssetWriterInputPixelBufferAdaptor") fn adaptor_class() -> Thing
+    @objc("assetWriterInputPixelBufferAdaptorWithAssetWriterInput:sourcePixelBufferAttributes:") fn adaptor(cls: Thing, input: Thing, options: u64) -> Option<Thing>
+    @objc("setShouldOptimizeForNetworkUse:") fn front(writer: Thing, on: bool)
+    @objc("startWriting") fn start_writing(writer: Thing) -> bool
+    @objc("startSessionAtSourceTime:") fn session(writer: Thing, move at: Moment)
+    @objc("status") fn status(writer: Thing) -> i64
+    @objc("isReadyForMoreMediaData") fn ready(input: Thing) -> bool
+    @objc("appendPixelBuffer:withPresentationTime:") fn append_image(adaptor: Thing, image: u64, move at: Moment) -> bool
+    @objc("appendSampleBuffer:") fn append(input: Thing, sample: u64) -> bool
+    @objc("markAsFinished") fn finished(input: Thing)
+    @objc("finishWriting") fn finish(writer: Thing) -> bool
+    @objc("cancelWriting") fn cancel(writer: Thing)
+    fn new_block(a: u64, memory: u64, bytes: u64, b: u64, source: u64, from: u64, len: u64, flags: u32, mut out: u64) -> i32 = "CMBlockBufferCreateWithMemoryBlock"
+    fn fill_block(@ptr from: [f32], block: u64, at: u64, bytes: u64) -> i32 = "CMBlockBufferReplaceDataBytes"
+    fn describe(a: u64, sound: Sound, layout: u64, b: u64, cookie: u64, c: u64, extensions: u64, mut out: u64) -> i32 = "CMAudioFormatDescriptionCreate"
+    fn new_sound(a: u64, block: u64, format: u64, n: i64, move at: Moment, packets: u64, mut out: u64) -> i32 = "CMAudioSampleBufferCreateReadyWithPacketDescriptions"
+}
+
+const NV12_VIDEO: u32 = 0x34323076u32
+
+priv fn text(s: str) -> Thing needs { Mac } {
+    provide { std.mem.Arena } { Mac.string(Mac.string_class(), std.ffi.CStr.from_str(s) ?? c"") }
+}
+
+/// One of Apple's named strings, looked up by name so its value is never guessed.
+priv fn named(name: std.ffi.CStr) -> Thing needs { Mac } {
+    let at = Mac.find(-2, name)
+    let value: u64 = 0
+    if at != 0 { let _ = Mac.word(mut value, at, 8) }
+    if value == 0 { text(name.to_str() ?? "") } else { Thing { raw: value } }
+}
+
+priv fn whole(n: i64) -> Thing needs { Mac } { Mac.whole(Mac.number_class(), n) }
+priv fn truth(b: bool) -> Thing needs { Mac } { Mac.truth(Mac.number_class(), b) }
+priv fn table() -> Thing needs { Mac } { Mac.dictionary(Mac.dictionary_class()) }
+priv fn moment(n: u64, scale: u64) -> Moment { Moment { value: n.to_i64(), scale: scale.to_i32(), flags: 1u32, epoch: 0 } }
+
+priv fn asset(path: str) -> Option<Thing> needs { Mac } { Mac.asset(Mac.asset_class(), Mac.url(Mac.url_class(), text(path)), 0) }
+
+priv fn asset_track(asset: Thing, kind: std.ffi.CStr) -> Option<Thing> needs { Mac } {
+    if Mac.tracks(asset, named(kind)) is .Some(list) { if Mac.count(list) > 0 { return .Some(Mac.at(list, 0)) } }
+    .None
+}
+
+fn mac_probe(path: str) -> Info needs { Mac } {
+    let token = Mac.pool()
+    defer Mac.drain(token)
+    let info = Info {}
+    let .Some(a) = asset(path) else { return info }
+    let n = Mac.seconds(Mac.duration(a))
+    if n > 0.0 && n < 1.0e7 { info.length = n }
+    if asset_track(a, c"AVMediaTypeVideo") is .Some(t) {
+        info.picture = true
+        let e = Mac.extent(t)
+        info.w = e.w.round().to_u64()
+        info.h = e.h.round().to_u64()
+        info.turn = quarter(Mac.turning(t))
+    }
+    if asset_track(a, c"AVMediaTypeAudio") is .Some(_) { info.sound = true }
+    info
+}
+
+priv fn quarter(t: Turning) -> u64 { if t.b > 0.5 { 1 } else if t.a < -0.5 { 2 } else if t.b < -0.5 { 3 } else { 0 } }
+
+test "camera turns come from the track's transform" {
+    assert quarter(Turning { a: 1.0, b: 0.0, c: 0.0, d: 1.0, x: 0.0, y: 0.0 }) == 0
+    assert quarter(Turning { a: 0.0, b: 1.0, c: -1.0, d: 0.0, x: 1080.0, y: 0.0 }) == 1
+    assert quarter(Turning { a: -1.0, b: 0.0, c: 0.0, d: -1.0, x: 0.0, y: 0.0 }) == 2
+    assert quarter(Turning { a: 0.0, b: -1.0, c: 1.0, d: 0.0, x: 0.0, y: 0.0 }) == 3
+}
+
+priv fn film_settings() -> Thing needs { Mac } {
+    let d = table()
+    Mac.set(d, whole(NV12_VIDEO.to_i64()), named(c"kCVPixelBufferPixelFormatTypeKey"))
+    d
+}
+
+priv fn pcm_settings() -> Thing needs { Mac } {
+    let d = table()
+    Mac.set(d, whole(0x6c70636d), named(c"AVFormatIDKey"))
+    Mac.set(d, Mac.number(Mac.number_class(), HZ.to_f64()), named(c"AVSampleRateKey"))
+    Mac.set(d, whole(2), named(c"AVNumberOfChannelsKey"))
+    Mac.set(d, whole(32), named(c"AVLinearPCMBitDepthKey"))
+    Mac.set(d, truth(true), named(c"AVLinearPCMIsFloatKey"))
+    Mac.set(d, truth(false), named(c"AVLinearPCMIsBigEndianKey"))
+    Mac.set(d, truth(false), named(c"AVLinearPCMIsNonInterleaved"))
+    d
+}
+
+/// A started reader and its output, both retained. A reader runs once, so each seek makes another.
+priv fn begin(asset: Thing, track: Thing, settings: Thing, at: f64) -> Option<(u64, u64)> needs { Mac } {
+    let .Some(r) = Mac.reader(Mac.reader_class(), asset, 0) else { return .None }
+    let .Some(o) = Mac.output(Mac.output_class(), track, settings) else { return .None }
+    if !Mac.fits(r, o) { return .None }
+    Mac.copies(o, false)
+    Mac.add_output(r, o)
+    let forever = Moment { value: 0, scale: 0i32, flags: 5u32, epoch: 0 }
+    let from = moment((std.num.max(at, 0.0) * 600_000.0).round().to_u64(), 600_000)
+    Mac.range(r, Stretch { from, span: forever })
+    if !Mac.start_reading(r) { return .None }
+    .Some((Mac.retain(r).raw, Mac.retain(o).raw))
+}
+
+priv fn drop_thing(raw: u64) needs { Mac } { if raw != 0 { Mac.release(Thing { raw }) } }
+
+fn mac_film(path: str) -> Option<Film> needs { Mac } {
+    let token = Mac.pool()
+    defer Mac.drain(token)
+    let .Some(a) = asset(path) else { return .None }
+    let .Some(t) = asset_track(a, c"AVMediaTypeVideo") else { return .None }
+    let .Some(pair) = begin(a, t, film_settings(), 0.0) else { return .None }
+    .Some(Film { h: pair.0, extra: pair.1, asset: Mac.retain(a).raw, track: Mac.retain(t).raw, turn: quarter(Mac.turning(t)) })
+}
+
+fn mac_film_seek(mut f: Film, at: f64) -> bool needs { Mac } {
+    let token = Mac.pool()
+    defer Mac.drain(token)
+    Mac.stop_reading(Thing { raw: f.h })
+    drop_thing(f.extra)
+    drop_thing(f.h)
+    f.h = 0
+    f.extra = 0
+    // A little early, so the picture on screen at `at` is always included.
+    let .Some(pair) = begin(Thing { raw: f.asset }, Thing { raw: f.track }, film_settings(), at - 0.15) else { return false }
+    f.h = pair.0
+    f.extra = pair.1
+    true
+}
+
+fn mac_next(mut f: Film, mut out: Frame) -> bool needs { Mac } {
+    if f.extra == 0 { return false }
+    let token = Mac.pool()
+    defer Mac.drain(token)
+    while true {
+        let s = Mac.next(Thing { raw: f.extra })
+        if s == 0 { return false }
+        defer Mac.let_go(s)
+        let b = Mac.image(s)
+        // Edits leave empty markers between samples.
+        if b == 0 { continue }
+        out.at = Mac.seconds(Mac.stamp(s))
+        let w = Mac.wide_of(b) / 2 * 2
+        let h = Mac.tall_of(b) / 2 * 2
+        out.w = w
+        out.h = h
+        out.turn = f.turn
+        out.wide = false
+        out.hd = h >= 720
+        if Mac.note(b, named(c"kCVImageBufferYCbCrMatrixKey"), 0) is .Some(m) { out.hd = (Mac.utf8(m).to_str() ?? "") != "ITU_R_601_4" }
+        if out.y.len() != w * h { out.y = Vec.filled<u8>(w * h, 0u8); out.uv = Vec.filled<u8>(w * h / 2, 0u8) }
+        if Mac.hold(b, 1) != 0i32 { return false }
+        let top = Mac.plane(b, 0)
+        let under = Mac.plane(b, 1)
+        let a = Mac.pitch(b, 0)
+        let c = Mac.pitch(b, 1)
+        for y in 0..h { let _ = Mac.grab(mut out.y.items.slice_mut(y * w, y * w + w), top + y * a, w) }
+        for y in 0..(h / 2) { let _ = Mac.grab(mut out.uv.items.slice_mut(y * w, y * w + w), under + y * c, w) }
+        let _ = Mac.unhold(b, 1)
+        return true
+    }
+    false
+}
+
+fn mac_film_close(move f: Film) needs { Mac } {
+    let token = Mac.pool()
+    defer Mac.drain(token)
+    if f.h != 0 { Mac.stop_reading(Thing { raw: f.h }) }
+    for raw in [f.extra, f.h, f.track, f.asset] { drop_thing(raw) }
+}
+
+fn mac_tape(path: str) -> Option<Tape> needs { Mac } {
+    let token = Mac.pool()
+    defer Mac.drain(token)
+    let .Some(a) = asset(path) else { return .None }
+    let .Some(t) = asset_track(a, c"AVMediaTypeAudio") else { return .None }
+    let .Some(pair) = begin(a, t, pcm_settings(), 0.0) else { return .None }
+    .Some(Tape { h: pair.0, extra: pair.1, from: 0.0, asset: Mac.retain(a).raw, track: Mac.retain(t).raw })
+}
+
+fn mac_wind(mut t: Tape, at: f64) -> bool needs { Mac } {
+    let token = Mac.pool()
+    defer Mac.drain(token)
+    Mac.stop_reading(Thing { raw: t.h })
+    drop_thing(t.extra)
+    drop_thing(t.h)
+    t.h = 0
+    t.extra = 0
+    t.from = at
+    t.skip = 0
+    let .Some(pair) = begin(Thing { raw: t.asset }, Thing { raw: t.track }, pcm_settings(), at - 0.25) else { return false }
+    t.h = pair.0
+    t.extra = pair.1
+    true
+}
+
+fn mac_read(mut t: Tape, mut out: Vec<f32>) -> bool needs { Mac } {
+    if t.extra == 0 { return false }
+    let token = Mac.pool()
+    defer Mac.drain(token)
+    let s = Mac.next(Thing { raw: t.extra })
+    if s == 0 { return false }
+    defer Mac.let_go(s)
+    let b = Mac.block(s)
+    if b == 0 { return true }
+    let pairs = Mac.block_size(b) / 8
+    if t.from >= 0.0 {
+        t.skip = (std.num.max(t.from - Mac.seconds(Mac.stamp(s)), 0.0) * HZ.to_f64()).round().to_u64()
+        t.from = -1.0
+    }
+    let drop = std.num.min(t.skip, pairs)
+    t.skip -= drop
+    let n = (pairs - drop) * 2
+    if n == 0 { return true }
+    let start = out.len()
+    for _ in 0..n { out.push(0.0) }
+    Mac.block_copy(b, drop * 8, n * 4, mut out.items.slice_mut(start, start + n)) == 0i32
+}
+
+fn mac_tape_close(move t: Tape) needs { Mac } {
+    let token = Mac.pool()
+    defer Mac.drain(token)
+    if t.h != 0 { Mac.stop_reading(Thing { raw: t.h }) }
+    for raw in [t.extra, t.h, t.track, t.asset] { drop_thing(raw) }
+}
+
+fn mac_speaker() -> Option<Speaker> needs { Mac } {
+    let token = Mac.pool()
+    defer Mac.drain(token)
+    let e = Mac.init(Mac.alloc(Mac.engine_class()))
+    // A Mac with no output reports a rate of zero, and starting it would raise an exception.
+    if Mac.rate(Mac.bus_format(Mac.outlet(e), 0)) <= 0.0 { Mac.release(e); return .None }
+    let p = Mac.init(Mac.alloc(Mac.player_class()))
+    let .Some(f) = Mac.format(Mac.alloc(Mac.format_class()), HZ.to_f64(), 2u32) else { Mac.release(p); Mac.release(e); return .None }
+    Mac.attach(e, p)
+    Mac.connect(e, p, Mac.mixer(e), f)
+    if !Mac.start_engine(e, 0) { for t in [f, p, e] { Mac.release(t) }; return .None }
+    .Some(Speaker { h: e.raw, feed: p.raw, clock: f.raw, size: HZ / 5 })
+}
+
+/// Pairs the player has played since it started, before allowing for the output's own delay.
+priv fn played(s: Speaker) -> u64 needs { Mac } {
+    let p = Thing { raw: s.feed }
+    if !s.going { return 0 }
+    let .Some(now) = Mac.rendered(p) else { return 0 }
+    let .Some(t) = Mac.player_time(p, now) else { return 0 }
+    let rate = Mac.rate(t)
+    if rate <= 0.0 { return 0 }
+    (std.num.max(Mac.sample_time(t), 0).to_f64() * HZ.to_f64() / rate).to_u64()
+}
+
+fn mac_play(mut s: Speaker, pcm: [f32]) -> u64 needs { Mac } {
+    let token = Mac.pool()
+    defer Mac.drain(token)
+    // The player's clock runs on through a gap in the sound. `lost` takes those gaps out again.
+    let at = played(s)
+    if at > s.sent + s.lost { s.lost = at - s.sent }
+    let queued = s.sent + s.lost - at
+    let n = std.num.min(pcm.len / 2, s.size - std.num.min(s.size, queued))
+    if n == 0 { return 0 }
+    let .Some(b) = Mac.pcm(Mac.alloc(Mac.pcm_class()), Thing { raw: s.clock }, n.to_u32()) else { return 0 }
+    defer Mac.release(b)
+    Mac.length(b, n.to_u32())
+    let table = Mac.channels(b)
+    for c in 0..2u64 {
+        let to: u64 = 0
+        let _ = Mac.word(mut to, table + c * 8, 8)
+        let side = Vec.with_capacity<f32>(n)
+        for i in 0..n { side.push(pcm[i * 2 + c]) }
+        let _ = Mac.put_floats(to, side.view_of(), n * 4)
+    }
+    Mac.schedule(Thing { raw: s.feed }, b, 0)
+    s.sent += n
+    if !s.going { s.going = true; Mac.play(Thing { raw: s.feed }) }
+    n
+}
+
+fn mac_heard(s: Speaker) -> f64 needs { Mac } {
+    let token = Mac.pool()
+    defer Mac.drain(token)
+    let e = Thing { raw: s.h }
+    if !Mac.running(e) { return -1.0 }
+    let at = played(s)
+    let heard = std.num.min(at - std.num.min(at, s.lost), s.sent).to_f64() / HZ.to_f64()
+    std.num.max(0.0, heard - Mac.latency(Mac.outlet(e)))
+}
+
+fn mac_hush(move s: Speaker) needs { Mac } {
+    let token = Mac.pool()
+    defer Mac.drain(token)
+    Mac.stop(Thing { raw: s.feed })
+    Mac.stop(Thing { raw: s.h })
+    for raw in [s.clock, s.feed, s.h] { drop_thing(raw) }
+}
+
+priv fn movie_settings(w: u64, h: u64, kbps: u64) -> Thing needs { Mac } {
+    let pace = table()
+    Mac.set(pace, whole((kbps * 1000).to_i64()), named(c"AVVideoAverageBitRateKey"))
+    Mac.set(pace, named(c"AVVideoProfileLevelH264HighAutoLevel"), named(c"AVVideoProfileLevelKey"))
+    Mac.set(pace, whole(30), named(c"AVVideoExpectedSourceFrameRateKey"))
+    let color = table()
+    Mac.set(color, named(c"AVVideoColorPrimaries_ITU_R_709_2"), named(c"AVVideoColorPrimariesKey"))
+    Mac.set(color, named(c"AVVideoTransferFunction_ITU_R_709_2"), named(c"AVVideoTransferFunctionKey"))
+    Mac.set(color, named(c"AVVideoYCbCrMatrix_ITU_R_709_2"), named(c"AVVideoYCbCrMatrixKey"))
+    let d = table()
+    Mac.set(d, named(c"AVVideoCodecTypeH264"), named(c"AVVideoCodecKey"))
+    Mac.set(d, whole(w.to_i64()), named(c"AVVideoWidthKey"))
+    Mac.set(d, whole(h.to_i64()), named(c"AVVideoHeightKey"))
+    Mac.set(d, pace, named(c"AVVideoCompressionPropertiesKey"))
+    Mac.set(d, color, named(c"AVVideoColorPropertiesKey"))
+    d
+}
+
+priv fn aac_settings() -> Thing needs { Mac } {
+    let d = table()
+    Mac.set(d, whole(0x61616320), named(c"AVFormatIDKey"))
+    Mac.set(d, Mac.number(Mac.number_class(), HZ.to_f64()), named(c"AVSampleRateKey"))
+    Mac.set(d, whole(2), named(c"AVNumberOfChannelsKey"))
+    Mac.set(d, whole(192000), named(c"AVEncoderBitRateKey"))
+    d
+}
+
+fn mac_maker(path: str, w: u64, h: u64, kbps: u64) -> Option<Maker> needs { Mac } {
+    let token = Mac.pool()
+    defer Mac.drain(token)
+    let .Some(m) = Mac.writer(Mac.writer_class(), Mac.url(Mac.url_class(), text(path)), named(c"AVFileTypeMPEG4"), 0) else { return .None }
+    let video = named(c"AVMediaTypeVideo")
+    let audio = named(c"AVMediaTypeAudio")
+    let looks = movie_settings(w, h, kbps)
+    let sounds = aac_settings()
+    if !Mac.can(m, looks, video) || !Mac.can(m, sounds, audio) { return .None }
+    let .Some(film) = Mac.input(Mac.input_class(), video, looks) else { return .None }
+    let .Some(tape) = Mac.input(Mac.input_class(), audio, sounds) else { return .None }
+    Mac.live(film, false)
+    Mac.live(tape, false)
+    let .Some(gate) = Mac.adaptor(Mac.adaptor_class(), film, 0) else { return .None }
+    Mac.add_input(m, film)
+    Mac.add_input(m, tape)
+    Mac.front(m, true)
+    if !Mac.start_writing(m) { return .None }
+    Mac.session(m, moment(0, 30))
+    .Some(Maker { path: path.clone(), h: Mac.retain(m).raw, film: Mac.retain(film).raw, tape: Mac.retain(tape).raw, extra: Mac.retain(gate).raw, w, tall: h })
+}
+
+/// Waits for the encoder to want more. False when the writer has failed or stalled for half a minute.
+priv fn wanted(m: Maker, input: u64) -> bool needs { Mac } {
+    for _ in 0..30000u64 {
+        if Mac.status(Thing { raw: m.h }) != 1 { return false }
+        if Mac.ready(Thing { raw: input }) { return true }
+        let _ = Mac.rest(1000u32)
+    }
+    false
+}
+
+fn mac_picture(mut m: Maker, nv12: [u8]) -> bool needs { Mac } {
+    let token = Mac.pool()
+    defer Mac.drain(token)
+    if !wanted(m, m.film) { return false }
+    let b: u64 = 0
+    if Mac.new_image(0, m.w, m.tall, NV12_VIDEO, 0, mut b) != 0i32 || b == 0 { return false }
+    defer Mac.let_go(b)
+    let bt709 = named(c"kCVImageBufferYCbCrMatrix_ITU_R_709_2")
+    Mac.annotate(b, named(c"kCVImageBufferYCbCrMatrixKey"), bt709, 1u32)
+    Mac.annotate(b, named(c"kCVImageBufferColorPrimariesKey"), named(c"kCVImageBufferColorPrimaries_ITU_R_709_2"), 1u32)
+    Mac.annotate(b, named(c"kCVImageBufferTransferFunctionKey"), named(c"kCVImageBufferTransferFunction_ITU_R_709_2"), 1u32)
+    if Mac.hold(b, 0) != 0i32 { return false }
+    let from: u64 = 0
+    for i in 0..2u64 {
+        let to = Mac.plane(b, i)
+        let pitch = Mac.pitch(b, i)
+        for y in 0..(if i == 0 { m.tall } else { m.tall / 2 }) {
+            let _ = Mac.put(to + y * pitch, nv12[from..from + m.w], m.w)
+            from += m.w
+        }
+    }
+    let _ = Mac.unhold(b, 0)
+    let at = moment(m.sent, 30)
+    m.sent += 1
+    Mac.append_image(Thing { raw: m.extra }, b, at)
+}
+
+fn mac_sound(m: Maker, pcm: [f32], from: u64) -> bool needs { Mac } {
+    let token = Mac.pool()
+    defer Mac.drain(token)
+    if pcm.len == 0 { return true }
+    if !wanted(m, m.tape) { return false }
+    let bytes = pcm.len * 4
+    let b: u64 = 0
+    if Mac.new_block(0, 0, bytes, 0, 0, 0, bytes, 1u32, mut b) != 0i32 || b == 0 { return false }
+    defer Mac.let_go(b)
+    if Mac.fill_block(pcm, b, 0, bytes) != 0i32 { return false }
+    // Packed 32-bit floats.
+    let kind = Sound { hz: HZ.to_f64(), id: 0x6c70636du32, flags: 9u32, packet: 8u32, frames: 1u32, frame: 8u32, channels: 2u32, bits: 32u32, reserved: 0u32 }
+    let f: u64 = 0
+    if Mac.describe(0, kind, 0, 0, 0, 0, 0, mut f) != 0i32 || f == 0 { return false }
+    defer Mac.let_go(f)
+    let s: u64 = 0
+    if Mac.new_sound(0, b, f, (pcm.len / 2).to_i64(), moment(from, HZ), 0, mut s) != 0i32 || s == 0 { return false }
+    defer Mac.let_go(s)
+    Mac.append(Thing { raw: m.tape }, s)
+}
+
+fn mac_finish(move m: Maker) -> bool needs { Mac } {
+    let token = Mac.pool()
+    defer Mac.drain(token)
+    let w = Thing { raw: m.h }
+    let ok = Mac.status(w) == 1
+    if ok {
+        Mac.finished(Thing { raw: m.film })
+        Mac.finished(Thing { raw: m.tape })
+        ok = Mac.finish(w) && Mac.status(w) == 2
+    }
+    for raw in [m.extra, m.film, m.tape, m.h] { drop_thing(raw) }
+    ok
+}
+
+fn mac_abandon(move m: Maker) needs { Mac } {
+    let token = Mac.pool()
+    defer Mac.drain(token)
+    if Mac.status(Thing { raw: m.h }) == 1 { Mac.cancel(Thing { raw: m.h }) }
+    for raw in [m.extra, m.film, m.tape, m.h] { drop_thing(raw) }
+}
