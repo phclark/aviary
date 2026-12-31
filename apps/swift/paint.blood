@@ -1,0 +1,375 @@
+/// Paints the sample: six short films of invented places, their sounds, and a quiet piece of music.
+/// Nothing is shipped or downloaded. The first "Try sample" makes the files, later ones reuse them.
+namespace swift
+
+/// How a ridge's outline is drawn.
+@derive(Eq, Copy) priv enum Land { Hill, Peak, Pine, Dune }
+
+/// One layer of land. `base` and `rise` are shares of the picture's height. A nearer layer has a
+/// higher `pace`, because it slides by faster.
+priv struct Ridge { land: Land, base: f32, rise: f32, wide: f32, pace: f32, color: u32, seed: u32, snow: bool = false }
+
+priv struct Place {
+    name: str
+    /// The sky from the top down to the horizon, and the mist that gathers under each ridge.
+    high: u32, mid: u32, low: u32, mist: u32
+    /// The sun or moon: where, how large, and its color. No radius leaves it out.
+    sun: (f32, f32, f32), light: u32, stars: bool = false
+    /// Where the water begins. One means dry land.
+    water: f32 = 1.0
+    ridges: Vec<Ridge>, noise: Noise
+}
+
+@derive(Copy) priv enum Noise { Lake, Birds, Wind, Crickets, Sea }
+
+const PAINT: Size = Size { w: 1280, h: 720 }
+const PAINT_SECONDS: u64 = 6
+const TUNE: str = "Slow Morning.wav"
+const TUNE_SECONDS: u64 = 24
+const SOUND_HZ: u64 = 48000
+
+priv fn places() -> Vec<Place> {
+    [
+        Place {
+            name: "Morning Lake", high: 0x3f6fa8, mid: 0x9fc0dc, low: 0xffdcb6, mist: 0xf3d9c4, sun: (0.68, 0.40, 0.035), light: 0xfff0cf, water: 0.62, noise: .Lake
+            ridges: [
+                Ridge { land: .Peak, base: 0.60, rise: 0.40, wide: 0.55, pace: 0.010, color: 0x8296b4, seed: 11u32, snow: true }
+                Ridge { land: .Peak, base: 0.63, rise: 0.22, wide: 0.35, pace: 0.018, color: 0x56708f, seed: 23u32 }
+                Ridge { land: .Pine, base: 0.64, rise: 0.09, wide: 0.5, pace: 0.030, color: 0x24404a, seed: 37u32 }
+            ]
+        }
+        Place {
+            name: "Pine Valley", high: 0x86aeb0, mid: 0xb9d2c8, low: 0xe9efd9, mist: 0xd5e5d5, sun: (0.30, 0.22, 0.05), light: 0xfffbe6, noise: .Birds
+            ridges: [
+                Ridge { land: .Hill, base: 0.62, rise: 0.30, wide: 0.7, pace: 0.010, color: 0x9dbcae, seed: 5u32 }
+                Ridge { land: .Pine, base: 0.68, rise: 0.20, wide: 0.6, pace: 0.020, color: 0x6c9684, seed: 17u32 }
+                Ridge { land: .Pine, base: 0.83, rise: 0.22, wide: 0.7, pace: 0.040, color: 0x3a6a58, seed: 29u32 }
+                Ridge { land: .Pine, base: 1.06, rise: 0.26, wide: 0.8, pace: 0.075, color: 0x173a31, seed: 41u32 }
+            ]
+        }
+        Place {
+            name: "Desert Evening", high: 0x35406f, mid: 0xc86f6b, low: 0xffc27a, mist: 0xf0a56f, sun: (0.42, 0.50, 0.06), light: 0xffe9b0, noise: .Wind
+            ridges: [
+                Ridge { land: .Hill, base: 0.62, rise: 0.14, wide: 0.5, pace: 0.008, color: 0x9a5a63, seed: 3u32 }
+                Ridge { land: .Dune, base: 0.70, rise: 0.16, wide: 0.9, pace: 0.022, color: 0xc06f4b, seed: 13u32 }
+                Ridge { land: .Dune, base: 0.86, rise: 0.20, wide: 1.2, pace: 0.045, color: 0x9a4c3a, seed: 19u32 }
+                Ridge { land: .Dune, base: 1.04, rise: 0.22, wide: 1.5, pace: 0.080, color: 0x5c2b2f, seed: 31u32 }
+            ]
+        }
+        Place {
+            name: "Northern Night", high: 0x070b1f, mid: 0x142850, low: 0x3a5f80, mist: 0x2c4a66, sun: (0.76, 0.20, 0.028), light: 0xf4f6ff, stars: true, water: 0.72, noise: .Crickets
+            ridges: [
+                Ridge { land: .Peak, base: 0.70, rise: 0.34, wide: 0.6, pace: 0.008, color: 0x2a3f5e, seed: 7u32, snow: true }
+                Ridge { land: .Hill, base: 0.73, rise: 0.14, wide: 0.5, pace: 0.018, color: 0x14243a, seed: 43u32 }
+                Ridge { land: .Pine, base: 0.735, rise: 0.08, wide: 0.5, pace: 0.028, color: 0x0a1523, seed: 47u32 }
+            ]
+        }
+        Place {
+            name: "Misty Hills", high: 0x7f93b8, mid: 0xc6cbe0, low: 0xf6e6df, mist: 0xece3e6, sun: (0.55, 0.30, 0.04), light: 0xfffaf0, noise: .Birds
+            ridges: [
+                Ridge { land: .Hill, base: 0.56, rise: 0.18, wide: 0.6, pace: 0.008, color: 0xa3abc8, seed: 53u32 }
+                Ridge { land: .Hill, base: 0.68, rise: 0.20, wide: 0.7, pace: 0.018, color: 0x7c88ae, seed: 59u32 }
+                Ridge { land: .Hill, base: 0.82, rise: 0.22, wide: 0.9, pace: 0.036, color: 0x55648f, seed: 61u32 }
+                Ridge { land: .Hill, base: 1.00, rise: 0.24, wide: 1.1, pace: 0.066, color: 0x2f3d64, seed: 67u32 }
+            ]
+        }
+        Place {
+            name: "Open Sea", high: 0x2b6f9e, mid: 0x7fc0d2, low: 0xfdf0d2, mist: 0xe6eee0, sun: (0.36, 0.34, 0.04), light: 0xfffbe8, water: 0.56, noise: .Sea
+            ridges: [Ridge { land: .Hill, base: 0.575, rise: 0.09, wide: 0.3, pace: 0.012, color: 0x6f93a4, seed: 71u32 }]
+        }
+    ]
+}
+
+/// Every file of the sample, the ones that make the movie first.
+fn sample_files(folder: str) -> Vec<str> {
+    let p = places()
+    let out: Vec<str> = []
+    for i in 0..4u64 { out.push("${folder}${p[i].name}.mp4") }
+    out.push("${folder}${TUNE}")
+    for i in 4..p.len() { out.push("${folder}${p[i].name}.mp4") }
+    move out
+}
+
+/// A steady number from 0 to 1 for a whole number.
+priv fn chance(n: u32, seed: u32) -> f32 {
+    let h = n.wrapping_mul(0x9E3779B1u32) ^ seed.wrapping_mul(0x85EBCA77u32)
+    h = (h ^ (h >> 15)).wrapping_mul(0x2C1B3C6Du32)
+    h = (h ^ (h >> 12)).wrapping_mul(0x297A2D39u32)
+    ((h ^ (h >> 15)) >> 8).to_f32() / 16777216.0
+}
+
+/// Smooth hills and valleys along a line, from 0 to 1.
+priv fn swell(x: f32, seed: u32) -> f32 {
+    let k = x.floor()
+    let f = x - k
+    let e = f * f * (3.0 - 2.0 * f)
+    let n = (k + 4096.0).to_u32()
+    chance(n, seed) * (1.0 - e) + chance(n + 1u32, seed) * e
+}
+
+/// The ridge's top edge for each column, in pixels from the top, wide enough to slide along.
+priv fn outline(r: Ridge, z: Size) -> Vec<f32> {
+    let (w, h) = (z.w.to_f32(), z.h.to_f32())
+    let out = Vec.with_capacity<f32>(z.w * 3 / 2)
+    for i in 0..(z.w * 3 / 2) {
+        let x = i.to_f32() / w / r.wide * 3.0
+        let v = match r.land {
+            .Hill => swell(x, r.seed) * 0.75 + swell(x * 2.7, r.seed + 1u32) * 0.2 + swell(x * 9.0, r.seed + 2u32) * 0.05
+            .Dune => { let a = 1.0 - (swell(x * 0.8, r.seed) * 2.0 - 1.0).abs(); a * a * 0.8 + swell(x * 1.7, r.seed + 1u32) * 0.2 }
+            .Peak => {
+                let (sum, size, total, k) = (0.0f32, 1.0f32, 0.0f32, x)
+                for n in 0..6u32 { sum += (1.0 - (swell(k, r.seed + n) * 2.0 - 1.0).abs()) * size; total += size; size *= 0.48; k = k * 2.1 + 3.7 }
+                let v = sum / total
+                v * v * 1.25
+            }
+            .Pine => swell(x, r.seed) * 0.35
+        }
+        out.push((r.base - r.rise * v) * h)
+    }
+    if r.land == .Pine {
+        // Trees stand close together, each a little different.
+        let tall = r.rise * h * 0.65
+        let x: f32 = 0.0
+        let n: u32 = 0
+        while x < out.len().to_f32() {
+            let high = tall * (0.45 + 0.55 * chance(n, r.seed + 9u32))
+            let half = high * 0.21
+            let foot = out[std.num.min(out.len() - 1, x.to_u64())]
+            for i in std.num.max(0.0, x - half).to_u64()..std.num.min(out.len().to_f32(), x + half).to_u64() {
+                let d = (i.to_f32() - x).abs() / half
+                // Branches step the outline in and out.
+                let step = ((1.0 - d) * 7.0) % 1.0
+                let top = foot - high * std.num.max(0.0, 1.0 - d - 0.07 * (1.0 - step))
+                if top < out[i] { out[i] = top }
+            }
+            x += half * (0.75 + 0.9 * chance(n, r.seed + 10u32))
+            n += 1u32
+        }
+    }
+    move out
+}
+
+priv fn split_color(c: u32) -> [f32; 3] { [((c >> 16) & 255u32).to_f32(), ((c >> 8) & 255u32).to_f32(), (c & 255u32).to_f32()] }
+priv fn blend(a: [f32; 3], b: [f32; 3], k: f32) -> [f32; 3] { [a[0] + (b[0] - a[0]) * k, a[1] + (b[1] - a[1]) * k, a[2] + (b[2] - a[2]) * k] }
+
+priv struct Layer3 { top: Vec<f32>, color: [f32; 3], deep: [f32; 3], shift: f32, crest: f32, reach: f32, land: Land, snow: bool, seed: u32 }
+
+/// The color of the land and sky at one point.
+priv fn seen_at(p: Place, layers: [Layer3], x: f32, y: f32, z: Size, sky: [f32; 3], t: f32) -> [f32; 3] {
+    let (w, h) = (z.w.to_f32(), z.h.to_f32())
+    let c = sky
+    // Whatever stands behind the nearest solid land can't be seen.
+    let first: u64 = 0
+    for k in 0..layers.len {
+        let l = layers[layers.len - 1 - k]
+        if y > l.top[(x + l.shift).to_u64()] + 2.5 && y > l.top[(x + l.shift).to_u64() + 1] + 2.5 { first = layers.len - 1 - k; break }
+        if k == layers.len - 1 { first = layers.len }
+    }
+    let bare = first == layers.len
+    if bare { first = 0 }
+    if bare && p.stars && y < h * 0.62 {
+        let (cx, cy) = ((x / 9.0).to_u32(), (y / 9.0).to_u32())
+        let n = chance(cx + cy * 977u32, 101u32)
+        if n > 0.965 {
+            let (sx, sy) = (cx.to_f32() * 9.0 + 2.0 + 5.0 * chance(cx + cy * 977u32, 102u32), cy.to_f32() * 9.0 + 2.0 + 5.0 * chance(cx + cy * 977u32, 103u32))
+            let d = (x - sx) * (x - sx) + (y - sy) * (y - sy)
+            let k = std.num.max(0.0, 1.0 - d / (1.2 + (n - 0.965) * 60.0)) * (0.75 + 0.25 * (t * 3.0 + n * 900.0).sin()) * (1.0 - y / (h * 0.62))
+            c = blend(c, [255.0, 255.0, 255.0], k)
+        }
+    }
+    if bare {
+        let sun = split_color(p.light)
+        let r = p.sun.2 * w
+        let d = ((x - p.sun.0 * w) * (x - p.sun.0 * w) + (y - p.sun.1 * h) * (y - p.sun.1 * h)).sqrt()
+        let glow = 1.0 / (1.0 + d * d / (r * r * (if p.stars { 5.0 } else { 14.0 })))
+        c = blend(c, sun, glow * 0.75)
+        if d < r + 1.0 { c = blend(c, sun, std.num.clamp(r + 0.5 - d, 0.0, 1.0)) }
+    }
+    for n in first..layers.len {
+        let l = layers[n]
+        let at = x + l.shift
+        let i = at.to_u64()
+        let f = at - i.to_f32()
+        let top = l.top[i] * (1.0 - f) + l.top[i + 1] * f
+        if y <= top - 0.5 { continue }
+        let cover = std.num.min(1.0, y - top + 0.5)
+        let down = std.num.clamp((y - (if l.land == .Pine { l.crest } else { top })) / l.reach, 0.0, 1.0)
+        let own = l.color
+        if l.land != .Pine {
+            // Slopes that face the light are brighter.
+            // Folds run down at a slant and fade toward the foot.
+            let side: f32 = if p.sun.0 * w > x { -1.0 } else { 1.0 }
+            let fold = std.num.clamp(at + (y - top) * 0.55 * side, 9.0, l.top.len().to_f32() - 11.0)
+            let j = fold.to_u64()
+            let g = fold - j.to_f32()
+            let slope = (l.top[j + 9] - l.top[j - 9]) * (1.0 - g) + (l.top[j + 10] - l.top[j - 8]) * g
+            let face = std.num.clamp(slope / 18.0, -1.0, 1.0) * side * (1.0 - down)
+            let grain = swell(at / 5.0 + (y / 3.0).floor() * 17.3, l.seed + 5u32) * 0.5 + swell(at / 21.0 + (y / 11.0).floor() * 7.1, l.seed + 6u32) * 0.5
+            let k = 1.0 + face * (if l.land == .Peak { 0.20f32 } else { 0.10 }) + (grain - 0.5) * (if l.land == .Peak { 0.16f32 } else { 0.05 })
+            own = [own[0] * k, own[1] * k, own[2] * k]
+            if l.snow {
+                let line = h * 0.10 * (0.6 + 0.9 * swell(at / 34.0, l.seed + 7u32)) + (grain - 0.5) * 30.0
+                own = blend(own, if p.stars { [150.0f32, 172.0, 205.0] } else { [244.0f32, 240.0, 240.0] }, std.num.clamp((line - (y - top)) / 9.0, 0.0, 1.0) * std.num.clamp((h * 0.44 - top) / (h * 0.10), 0.0, 1.0) * (0.72 + 0.28 * face))
+            }
+        }
+        c = blend(c, blend(own, l.deep, down * down * 0.8), cover)
+    }
+    c
+}
+
+/// One picture of a place, `t` seconds in.
+priv fn landscape(p: Place, tops: Vec<Vec<f32>>, z: Size, t: f32) -> shell.Pixels needs { std.tasks.Tasks } {
+    let out = shell.Pixels.new(z.w, z.h)
+    let (w, h) = (z.w.to_f32(), z.h.to_f32())
+    let mist = split_color(p.mist)
+    let layers: Vec<Layer3> = []
+    for i in 0..p.ridges.len() {
+        let r = p.ridges[i]
+        layers.push(Layer3 { top: tops[i].clone(), color: split_color(r.color), deep: mist, shift: 12.0 + r.pace * w * t, crest: (r.base - r.rise * 0.8) * h, reach: h * (r.rise + 0.10), land: r.land, snow: r.snow, seed: r.seed })
+    }
+    let (high, mid, low) = (split_color(p.high), split_color(p.mid), split_color(p.low))
+    let shore = p.water * h
+    let rows = share(z.h)
+    std.tasks.par_for_chunks_mut(mut out.rgba.items.slice_mut(0, z.w * z.h * 4), rows * z.w * 4) { chunk, mut to =>
+        for n in 0..(to.len / (z.w * 4)) {
+            let row = chunk * rows + n
+            let y = row.to_f32() + 0.5
+            let wet = y > shore
+            let deep = if wet { (y - shore) / (h - shore) } else { 0.0 }
+            // Water shows the view upside down, pulled sideways by its waves.
+            let from = if wet { shore - (y - shore) * 0.9 - 1.0 } else { y }
+            let k = std.num.clamp(from / (std.num.min(shore, h * 0.66)), 0.0, 1.0)
+            let sky = if k < 0.55 { blend(high, mid, k / 0.55) } else { blend(mid, low, (k - 0.55) / 0.45) }
+            let wave = if wet { (y * 1.7 / (0.25 + deep) + t * 2.3).sin() * (1.0 + deep * 7.0) + (y * 0.61 / (0.25 + deep) - t * 1.4).sin() * (1.0 + deep * 9.0) } else { 0.0 }
+            for px in 0..z.w {
+                let x = px.to_f32() + 0.5
+                let c = seen_at(p, layers.view_of(), std.num.clamp(x + (if wet { wave * (0.6 + 0.4 * (x * 0.021 + y * 0.05).sin()) } else { 0.0 }), 0.0, w - 1.0), std.num.max(from, 0.0), z, sky, t)
+                if wet {
+                    let glint = swell(x / 26.0 + t * 0.7 + y * 3.1, 211u32) * swell(x / 11.0 - t * 1.1 + y * 5.7, 212u32)
+                    c = blend([c[0] * 0.80, c[1] * 0.85, c[2] * 0.90], split_color(p.light), std.num.clamp((glint - 0.62) * 1.6, 0.0, 0.5) * (0.35 + 0.65 * deep) * std.num.max(0.12, 1.0 - (x / w - p.sun.0).abs() * 3.2))
+                }
+                let o = (n * z.w + px) * 4
+                // A little noise keeps wide, soft skies free of bands.
+                let speck = chance(px.to_u32() + row.to_u32() * 1280u32, (t * 30.0).round().to_u32()) - 0.5
+                for i in 0..3u64 { to[o + i] = std.num.clamp(c[i] + 0.5 + speck * 1.4, 0.0, 255.0).to_u8() }
+                to[o + 3] = 255u8
+            }
+        }
+    }
+    move out
+}
+
+/// Remembers the last few values of a sound, so noise can be made soft.
+priv struct Ear { low: f64 = 0.0, lower: f64 = 0.0, seed: u32 = 1u32 }
+priv fn Ear.hiss(mut e: Ear, soft: f64) -> f64 {
+    e.seed += 1u32
+    e.low += ((chance(e.seed, 301u32) * 2.0 - 1.0).to_f64() - e.low) * soft
+    e.lower += (e.low - e.lower) * soft
+    e.lower
+}
+
+/// One moment of a place's own sound, quiet enough to sit under music.
+priv fn murmur(n: Noise, mut e: Ear, t: f64) -> f64 {
+    let turn = std.f64.PI * 2.0
+    match n {
+        .Lake => e.hiss(0.06) * (0.16 + 0.10 * (t * 2.9).sin() * (t * 1.7).sin())
+        .Wind => e.hiss(0.02) * (0.55 + 0.35 * (t * 0.9).sin())
+        .Sea => e.hiss(0.09) * (0.10 + 0.22 * (0.5 - 0.5 * (t * turn / 5.0).cos()).pow(2.0))
+        .Birds => {
+            // Three short calls, a rest, and then again a little higher.
+            let k = t % 1.9
+            let call = (k / 0.16).floor()
+            let u = (k % 0.16) / 0.11
+            let sing = if call < 3.0 && u < 1.0 { (turn * (2900.0 + 240.0 * (t / 1.9).floor() + 600.0 * u) * k).sin() * (u * std.f64.PI).sin() * 0.045 } else { 0.0 }
+            e.hiss(0.03) * 0.13 + sing
+        }
+        .Crickets => { let k = t % 0.9; e.hiss(0.02) * 0.10 + (if k < 0.42 { (turn * 4300.0 * t).sin() * (0.5 - 0.5 * (turn * 26.0 * t).cos()) * 0.020 } else { 0.0 }) }
+    }
+}
+
+/// A slow tune: four soft chords with single notes over them. The result holds left and right in turn.
+priv fn tune(seconds: u64) -> Vec<f32> {
+    let hz = HZ
+    let n = seconds * SOUND_HZ
+    let out = Vec.filled<f32>(n * 2, 0.0)
+    let bar: f64 = 3.0
+    let chords: [[f64; 4]; 4] = [[130.81, 196.0, 246.94, 329.63], [110.0, 164.81, 220.0, 261.63], [87.31, 174.61, 220.0, 329.63], [98.0, 146.83, 246.94, 293.66]]
+    let notes: [f64; 8] = [659.26, 587.33, 493.88, 523.25, 440.0, 523.25, 587.33, 392.0]
+    let turn = std.f64.PI * 2.0
+    for b in 0..(seconds.to_f64() / bar).ceil().to_u64() {
+        let from = (b.to_f64() * bar * hz).to_u64()
+        for i in 0..4u64 {
+            let f = chords[b % 4][i]
+            for s in 0..((bar + 1.2) * hz).to_u64() {
+                if from + s >= n { break }
+                let t = s.to_f64() / hz
+                let swell = std.num.min(1.0, t / 0.9) * std.num.min(1.0, (bar + 1.2 - t) / 1.2)
+                let v = ((turn * f * t).sin() + 0.35 * (turn * f * 2.003 * t).sin()) * swell * 0.045
+                let lean = i.to_f64() / 3.0
+                out[(from + s) * 2] += (v * (1.0 - lean * 0.5)).to_f32()
+                out[(from + s) * 2 + 1] += (v * (0.5 + lean * 0.5)).to_f32()
+            }
+        }
+        for i in 0..2u64 {
+            let start = from + ((0.75 + 1.5 * i.to_f64()) * hz).to_u64()
+            let f = notes[(b * 2 + i) % 8]
+            for s in 0..(2.2 * hz).to_u64() {
+                if start + s >= n { break }
+                let t = s.to_f64() / hz
+                let v = ((turn * f * t).sin() + 0.25 * (turn * f * 2.0 * t).sin() * (0.0 - t * 5.0).exp()) * (0.0 - t * 2.4).exp() * std.num.min(1.0, t / 0.006) * 0.12
+                for side in 0..2u64 { out[(start + s) * 2 + side] += (v * (if side == i { 1.0 } else { 0.7 })).to_f32() }
+            }
+        }
+    }
+    // Ends softly.
+    let fade = SOUND_HZ * 2
+    for s in 0..std.num.min(fade, n) { for side in 0..2u64 { out[(n - 1 - s) * 2 + side] *= s.to_f32() / fade.to_f32() } }
+    move out
+}
+
+priv fn pack(mut b: Vec<u8>, v: u64, n: u64) { for i in 0..n { b.push(((v >> (i * 8)) & 255).to_u8()) } }
+
+/// The sound as a plain WAV file.
+fn wave_file(pcm: [f32]) -> Vec<u8> {
+    let out = Vec.with_capacity<u8>(44 + pcm.len * 2)
+    out.push_bytes(std.bytes.of_str("RIFF").view_of())
+    pack(mut out, 36 + pcm.len * 2, 4)
+    out.push_bytes(std.bytes.of_str("WAVEfmt ").view_of())
+    for (v, k) in [(16u64, 4u64), (1, 2), (2, 2), (SOUND_HZ, 4), (SOUND_HZ * 4, 4), (4, 2), (16, 2)] { pack(mut out, v, k) }
+    out.push_bytes(std.bytes.of_str("data").view_of())
+    pack(mut out, pcm.len * 2, 4)
+    for s in pcm { pack(mut out, ((std.num.clamp(s, -1.0, 1.0) * 32767.0).round().to_i64() + 65536).to_u64() & 65535, 2) }
+    move out
+}
+
+/// Paints one film. False when it was stopped or the disk refused.
+priv fn film_place(p: Place, path: str, z: Size, seconds: u64, halted: || -> bool) -> bool needs { reel.Win, reel.Mac, std.Unsafe, std.sys.Fs, std.tasks.Tasks } {
+    let tops: Vec<Vec<f32>> = []
+    for r in p.ridges { tops.push(outline(r, z)) }
+    let part = "${path}.part.mp4"
+    let m = match reel.Maker.open(part, z.w, z.h, 5000) { .Some(m) => move m, .None => { return false } }
+    let e = Ear {}
+    let each = SOUND_HZ / 30
+    let n: u64 = 0
+    let ok = true
+    while ok && n < seconds * 30 && !halted() {
+        let pcm: Vec<f32> = []
+        // The sound ends a moment early, because the encoder rounds it up.
+        for i in 0..(if n + 1 == seconds * 30 { 0 } else { each }) { let v = murmur(p.noise, mut e, (n * each + i).to_f64() / HZ).to_f32(); pcm.push(v); pcm.push(v) }
+        ok = m.picture(nv12(landscape(p, tops, z, n.to_f32() / 30.0)).view_of()) && (pcm.is_empty() || m.sound(pcm.view_of(), n * each))
+        n += 1
+    }
+    if ok && n == seconds * 30 { ok = reel.Maker.finish(move m) } else { reel.Maker.abandon(move m); ok = false }
+    ok = ok && try { std.sys.Fs.rename(part, path)?; true } catch { _ => false }
+    if !ok { let _ = std.sys.Fs.remove(part) ?? () }
+    ok
+}
+
+/// Makes file `i` of the sample unless it is there already.
+fn paint_file(folder: str, i: u64, halted: || -> bool) -> bool needs { reel.Win, reel.Mac, std.Unsafe, std.sys.Fs, std.tasks.Tasks } {
+    let path = sample_files(folder)[i].clone()
+    if std.sys.Fs.exists(path) ?? false { return true }
+    try { std.sys.Fs.make_dir_all(folder)? } catch { _ => { return false } }
+    if i == 4 { return try { std.sys.Fs.write_atomic(path, wave_file(tune(TUNE_SECONDS).view_of()).view_of())?; true } catch { _ => false } }
+    film_place(places()[if i > 4 { i - 1 } else { i }], path, PAINT, PAINT_SECONDS, halted)
+}

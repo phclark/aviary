@@ -1,0 +1,233 @@
+/// Real pointer input, sent through the drawn window.
+namespace swift
+
+priv fn paint(s: App, mut v: ui.View<Msg>) { draw(ui.app.Main {}, s, mut v) }
+
+priv struct Hand { scene: ui.Scene<Msg>, screen: ui.Window, time: u64 = 1_000_000_000 }
+
+priv fn Hand.new(s: App) -> Hand {
+    let scene = ui.Scene.open<Msg>(1024u64, s.info.w, s.info.h)
+    scene.prefer(.Instant)
+    let h = Hand { scene: move scene, screen: ui.Window.headless(.Dark) }
+    h.frame(s)
+    move h
+}
+
+priv fn Hand.frame(mut h: Hand, s: App) { h.scene.invalidate(); let _ = h.scene.step_with(s, mut h.screen, ui.OutlineText {}, paint) }
+
+/// Sends one input and draws the next frame, like the running app.
+priv fn Hand.send(mut h: Hand, mut s: App, ev: ui.Input, button: ui.Button, shift: bool) {
+    h.time += 20_000_000
+    let (drv, first) = ui.engine.InputDriver.begin_input_with_meta(mut h.scene, ev, 0, ui.engine.InputMeta { button, mods: ui.Mods { shift }, time_ns: h.time })
+    let pump = first
+    loop {
+        match move pump {
+            .Done => break
+            .Draw => { paint(s, mut h.scene.draft); pump = drv.after_draw(mut h.scene) }
+            .On { msg } => {
+                let out = ui.dispatch_prepare(mut h.scene)
+                s.act(move msg)
+                ui.dispatch_enqueue(mut h.scene, move out)
+                pump = drv.after_on(mut h.scene)
+            }
+        }
+    }
+    h.frame(s)
+}
+
+priv fn Hand.move_to(mut h: Hand, mut s: App, x: f32, y: f32) { h.send(mut s, .Move { x, y }, .Left, false) }
+priv fn Hand.press(mut h: Hand, mut s: App, x: f32, y: f32, button: ui.Button, shift: bool) {
+    h.move_to(mut s, x, y)
+    h.send(mut s, .Down { x, y }, button, shift)
+    h.send(mut s, .Up { x, y }, button, shift)
+}
+priv fn Hand.click(mut h: Hand, mut s: App, x: f32, y: f32) { h.time += 1_000_000_000; h.press(mut s, x, y, .Left, false) }
+priv fn Hand.drag(mut h: Hand, mut s: App, x: f32, y: f32, to_x: f32, to_y: f32) {
+    h.time += 1_000_000_000
+    h.move_to(mut s, x, y)
+    h.send(mut s, .Down { x, y }, .Left, false)
+    for i in 1..5u64 { h.move_to(mut s, x + (to_x - x) * i.to_f32() / 4.0, y + (to_y - y) * i.to_f32() / 4.0) }
+    h.send(mut s, .Up { x: to_x, y: to_y }, .Left, false)
+}
+
+priv fn Hand.wheel(mut h: Hand, mut s: App, x: f32, y: f32, dy: f32) { h.move_to(mut s, x, y); h.send(mut s, .Wheel { x, y, dy }, .Left, false) }
+priv fn Hand.key(mut h: Hand, mut s: App, key: ui.KeyIn) { h.send(mut s, .Key { key }, .Left, false) }
+priv fn letter(c: u8) -> ui.KeyIn { .Char { ch: c.to_u32() } }
+
+/// The timeline as it is drawn now, and a height inside the film.
+priv fn lanes(s: App) -> (Foot, Reach, f32) { let f = foot(s.plan(), s.p.tracks.len()); (f, reach(s.view, f, s.length), f.lane + f.tall / 2.0) }
+priv fn about(a: f64, b: f64) -> bool { (a - b).abs() < 0.03 }
+
+test "a press on the film selects, its edges trim, its middle moves it and Escape lets go" {
+    let s = sample_app()
+    let h = Hand.new(s)
+    let (_f, r, y) = lanes(s)
+    h.click(mut s, r.x(6.0), y)
+    assert s.index == 1 && about(s.t, 6.0) && s.undo.len() == 2
+    h.drag(mut s, r.x(4.0) - 3.0, y, r.x(3.0) - 3.0, y)
+    assert about(s.p.clips[0].end, 3.0) && s.undo.len() == 3
+    s.act(.Undo)
+    h.frame(s)
+    h.drag(mut s, r.x(1.0), y, r.x(8.0), y)
+    assert s.p.clips[0].path == "b.mp4" && s.p.clips[1].path == "a.mp4"
+    s.act(.Undo)
+    h.frame(s)
+    h.time += 1_000_000_000
+    h.move_to(mut s, r.x(1.0), y)
+    h.send(mut s, .Down { x: r.x(1.0), y }, .Left, false)
+    h.move_to(mut s, r.x(8.0), y)
+    h.key(mut s, .Escape)
+    h.send(mut s, .Up { x: r.x(8.0), y }, .Left, false)
+    assert s.p.clips[0].path == "a.mp4" && s.pull.hold == .None
+}
+
+test "a sound slides along its own track, and the ruler seeks even over the playhead" {
+    let s = sample_app()
+    let h = Hand.new(s)
+    let (f, r, _y) = lanes(s)
+    h.drag(mut s, r.x(2.0), f.low + 8.0, r.x(4.0), f.low + 8.0)
+    assert s.track && about(s.p.tracks[0].offset, 3.0)
+    h.drag(mut s, r.x(2.0), f.lane - 20.0, r.x(7.0), f.lane - 20.0)
+    assert about(s.t, 7.0)
+    h.drag(mut s, r.x(s.t), f.lane - 12.0, r.x(5.0), f.lane - 12.0)
+    assert about(s.t, 5.0) && s.undo.len() == 3
+}
+
+test "the wheel magnifies the timeline around the playhead and Shift scrolls it" {
+    let s = sample_app()
+    let h = Hand.new(s)
+    let (_f, r, y) = lanes(s)
+    h.wheel(mut s, r.x(5.0), y, -120.0)
+    assert s.view.zoom > 1.5
+    let left = s.view.left
+    h.send(mut s, .Wheel { x: r.x(5.0), y, dy: 120.0 }, .Left, true)
+    assert s.view.left > left
+}
+
+test "a right press on a clip opens its menu, which stays while the pointer moves" {
+    let s = sample_app()
+    let h = Hand.new(s)
+    let (_f, r, y) = lanes(s)
+    h.press(mut s, r.x(6.0), y, .Right, false)
+    assert s.menu.open is .Some(_) && s.index == 1
+    h.move_to(mut s, r.x(6.0) - 20.0, y - 20.0)
+    assert s.menu.open is .Some(_)
+}
+
+test "the slider under the picture is one edit for each drag, and a double click resets it" {
+    let s = sample_app()
+    s.side = .None
+    s.act(.Use { tool: .Speed })
+    let h = Hand.new(s)
+    let a = s.plan().ruler
+    let y = a.y + 36.0
+    h.drag(mut s, a.x + 15.0 + (a.w - 30.0) / 3.0, y, a.x + a.w - 15.0, y)
+    assert s.p.clips[0].rate == 2.0 && s.undo.len() == 3
+    h.click(mut s, a.x + 60.0, y)
+    h.press(mut s, a.x + 60.0, y, .Left, false)
+    assert s.p.clips[0].rate == 1.0
+}
+
+test "the handles in Clip settings trim both ends" {
+    let s = sample_app()
+    s.side = .Clip
+    let h = Hand.new(s)
+    let Option.Some(a) = s.panel() else { assert false; return }
+    let y = a.y + HEAD + 42.0 + 20.0
+    let (x, w) = (a.x + 16.0, a.w - 32.0)
+    h.drag(mut s, x + 2.0, y, x + w / 4.0, y)
+    h.drag(mut s, x + w - 2.0, y, x + w * 0.75, y)
+    assert about(s.p.clips[0].begin, 1.0) && about(s.p.clips[0].end, 3.0) && s.undo.len() == 4
+}
+
+test "holding Compare shows the original only until it is let go" {
+    let s = sample_app()
+    let h = Hand.new(s)
+    let (x, y) = (s.plan().w - 242.0, s.plan().header / 2.0)
+    h.time += 1_000_000_000
+    h.move_to(mut s, x, y)
+    h.send(mut s, .Down { x, y }, .Left, false)
+    h.move_to(mut s, x + 8.0, y)
+    assert s.comparing
+    h.send(mut s, .Up { x: x + 8.0, y }, .Left, false)
+    assert !s.comparing
+}
+
+test "typing a title never sets off a shortcut" {
+    let s = sample_app()
+    s.act(.Use { tool: .Text })
+    let h = Hand.new(s)
+    let Option.Some(a) = s.panel() else { assert false; return }
+    h.click(mut s, a.x + 60.0, a.y + HEAD + 24.0)
+    for key in [letter('s'), letter('h'), letter('i'), letter('m'), ui.KeyIn.Space] { h.key(mut s, key) }
+    h.key(mut s, .Backspace)
+    assert s.live() is .Some(c) && c.title == "shim"
+    assert s.p.clips.len() == 2 && !s.quiet && !s.muted && !s.playing && s.side == .Text
+    // Outside the field the same keys work again.
+    let (_f, r, y) = lanes(s)
+    h.click(mut s, r.x(1.0), y)
+    h.key(mut s, letter('s'))
+    assert s.p.clips.len() == 3 && s.p.clips[0].title == "shim"
+}
+
+test "a press on the picture hides the controls, and one on a panel never does" {
+    let s = sample_app()
+    s.side = .Clip
+    let h = Hand.new(s)
+    let Option.Some(a) = s.panel() else { assert false; return }
+    h.click(mut s, a.x + 6.0, a.y + a.h - 5.0)
+    h.click(mut s, s.plan().rail.x + 4.0, s.plan().rail.y + 3.0)
+    assert !s.quiet && s.side == .Clip
+    h.click(mut s, 600.0, 300.0)
+    assert s.quiet
+    h.click(mut s, 600.0, 300.0)
+    assert !s.quiet
+}
+
+test "a tall panel scrolls under the pointer in a small window" {
+    let s = sample_app()
+    s.info = ui.WindowInfo { w: 780.0, h: 500.0 }
+    s.act(.Use { tool: .Text })
+    let h = Hand.new(s)
+    let Option.Some(a) = s.panel() else { assert false; return }
+    h.wheel(mut s, a.x + 100.0, a.y + 150.0, 80.0)
+    assert s.scroll > 0.0 && s.view.zoom == 1.0
+}
+
+test "on the board a click picks, Shift extends, the wheel scrolls and a double click adds" {
+    let s = sample_app()
+    for i in 0..40u64 { s.media.push(Media { item: Clip { path: "${i}.mp4", length: 2.0, end: 2.0 }, picture: shell.Pixels.new(0, 0) }) }
+    s.act(.Board)
+    let h = Hand.new(s)
+    let g = s.grid()
+    let (ax, ay) = (g.room.x + g.cell(0).x + 40.0, g.room.y + g.cell(0).y + 40.0)
+    let (bx, by) = (g.room.x + g.cell(2).x + 40.0, g.room.y + g.cell(2).y + 40.0)
+    h.click(mut s, ax, ay)
+    assert s.picks() == 1
+    h.time += 1_000_000_000
+    h.press(mut s, bx, by, .Left, true)
+    assert s.picks() == 3
+    h.wheel(mut s, bx, by, 60.0)
+    assert s.board_scroll > 0.0
+    h.wheel(mut s, bx, by, -900.0)
+    s.act(.PickAll)
+    s.act(.PickAll)
+    h.frame(s)
+    h.click(mut s, bx, by)
+    h.press(mut s, bx, by, .Left, false)
+    assert !s.board && s.p.clips.len() == 3
+}
+
+test "the update notice restarts only when asked, and keeping unsaved work open cancels the restart" {
+    let s = sample_app()
+    s.newer = "2.1.0"
+    let h = Hand.new(s)
+    h.click(mut s, 688.0 + 180.0, 92.0)
+    assert s.newer == "" && !s.restart && s.jobs.len() == 0
+    s.newer = "2.1.0"
+    h.frame(s)
+    h.click(mut s, 688.0 + 50.0, 92.0)
+    assert s.restart && s.asking is .Some(_) && s.jobs.len() == 0
+    s.act(.Answer { reply: .Cancel })
+    assert !s.restart
+}

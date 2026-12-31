@@ -48,6 +48,8 @@ pub enum Msg {
     Window { info: ui.WindowInfo }
     Menu { step: shell.MenuStep }
     Open, OpenFolder, AddAudio, OpenProject, New, Sample, Resume
+    /// A newer Swift is unpacked and waiting: restart into it now, or let it wait for the next quit.
+    Restart, NotNow
     Save { choose: bool }
     Quit
     Undo, Redo, Split, Duplicate, Delete
@@ -159,7 +161,9 @@ struct App {
     board: bool = false, cursor: u64 = 0, board_scroll: f32 = 0.0, tile: i64 = 211
     /// Files being looked at: how many are done, of how many.
     loading: Option<(u64, u64)> = .None
-    can_resume: bool = false, has_sample: bool = false
+    can_resume: bool = false, painting: bool = false
+    /// The version that is ready to install, and whether to open it after quitting.
+    newer: str = "", restart: bool = false
     note: str = "", note_until: u64 = 0
     jobs: Vec<Job> = [], snap: bool = false
     shown: Shown = Shown {}
@@ -516,13 +520,13 @@ priv fn App.strip(mut s: App, g: Grab, x: f32, y: f32) {
 
 /// What still answers while a question or the Export window is open, or nothing is loaded.
 priv fn App.blocked(s: App, m: Msg) -> bool {
-    if m is .Window { .. } | .Menu { .. } | .Snap | .Full { return false }
+    if m is .Window { .. } | .Menu { .. } | .Snap | .Full | .NotNow { return false }
     if s.asking is .Some(_) { return !(m is .Answer { .. } | .Escape | .Enter) }
     if s.sending.open { return !(m is .Escape | .Enter | .Send | .Tall { .. } | .Quality { .. } | .StopMaking | .Quit) }
     if s.loading is .Some(_) { return !(m is .Escape | .Quit | .StopMaking) }
     if s.board { return m is .Split | .Delete | .Duplicate | .Use { .. } | .Settings | .Play | .Step { .. } | .Jump { .. } | .Strip { .. } }
     if s.ready() { return false }
-    !(m is .Undo | .Redo | .Open | .OpenFolder | .AddAudio | .OpenProject | .New | .Sample | .Resume | .Quit | .Escape | .StopMaking | .Board | .Mute)
+    !(m is .Undo | .Redo | .Open | .OpenFolder | .AddAudio | .OpenProject | .New | .Sample | .Resume | .Quit | .Restart | .Escape | .StopMaking | .Board | .Mute)
 }
 
 /// Closes the project once the person has decided what happens to unsaved work.
@@ -559,6 +563,8 @@ fn App.act(mut s: App, move msg: Msg) {
         .Resume => s.leave(.Resume)
         .Save { choose } => { s.finish(); if s.ready() { s.jobs.push(.Save { choose, next: .None }) } }
         .Quit => s.leave(.Quit)
+        .Restart => { s.newer = ""; s.restart = true; s.leave(.Quit) }
+        .NotNow => s.newer = ""
         .Undo => s.history(true)
         .Redo => s.history(false)
         .Split => { s.finish(); let at = s.t - s.start(); let n = s.undo.len(); s.edit(.Split { at }); if s.undo.len() == n { s.say("Move the playhead inside the clip to split it") } }
@@ -613,7 +619,7 @@ fn App.act(mut s: App, move msg: Msg) {
         .Hide => { s.finish(); if s.ready() && !s.board { s.quiet = !s.quiet; s.side = if s.quiet { .None } else { s.side } } }
         .Full => s.full = !s.full
         .Escape => {
-            if s.asking is .Some(_) { s.asking = .None }
+            if s.asking is .Some(_) { s.asking = .None; s.restart = false }
             else if s.sending.open { s.sending.open = false }
             else if s.loading is .Some(_) { s.stop = true }
             else if s.pull.hold != .None { s.pull = Pull {} }
@@ -664,7 +670,7 @@ fn App.act(mut s: App, move msg: Msg) {
             match std.mem.replace(mut s.asking, Option<Ask>.None) {
                 .None => ()
                 .Some(ask) => match ask {
-                    .Save { next } => match reply { .Yes => s.jobs.push(.Save { choose: false, next: .Some(next.clone()) }), .No => s.go_on(next.clone()), .Cancel => () }
+                    .Save { next } => match reply { .Yes => s.jobs.push(.Save { choose: false, next: .Some(next.clone()) }), .No => s.go_on(next.clone()), .Cancel => s.restart = false }
                     .Made { path } => if reply == .Yes { s.jobs.push(.Launch { path: path.clone() }) }
                     .Tell { .. } => ()
                 }

@@ -5,7 +5,8 @@ namespace swift
 struct Asset { item: Clip, picture: shell.Pixels = shell.Pixels.new(0, 0) }
 
 enum Fetch {
-    Bring { round: u64, paths: Vec<str> }
+    /// With `make`, the paths are the sample's files, and any that are missing get painted first.
+    Bring { round: u64, paths: Vec<str>, make: str = "" }
     Wave { path: str, length: f64 }
 }
 
@@ -59,13 +60,14 @@ fn fetch(inbox: std.sync.Channel<Fetch>, out: std.sync.Channel<Found>, stop: std
     loop {
         let ask = try { inbox.recv()? } catch { _ => { return } }
         match ask {
-            .Bring { round, paths } => {
+            .Bring { round, paths, make } => {
                 let files = expand(paths)
                 let assets: Vec<Asset> = []
                 let failed: Vec<str> = []
                 for k in 0..files.len() {
                     if stop.load(.Relaxed) >= round { break }
                     let _ = out.try_send(.One { round, done: k, of: files.len() })
+                    if make.len() > 0 { let _ = paint_file(make, k, || stop.load(.Relaxed) >= round) }
                     if look_inside(files[k]) is .Some(a) { assets.push(move a) } else { failed.push(files[k].clone()) }
                 }
                 let _ = out.try_send(.All { round, assets: move assets, failed: move failed })

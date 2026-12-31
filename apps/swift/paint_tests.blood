@@ -1,0 +1,35 @@
+namespace swift
+
+test "every place has land all the way across and room to slide" {
+    let z = PAINT
+    for p in places() { for r in p.ridges {
+        let top = outline(r, z)
+        assert top.len() == 1920 && 12.0 + r.pace * 1280.0 * PAINT_SECONDS.to_f32() + 1280.0 + 11.0 < 1920.0
+        for v in top { assert v > 0.0 && v < 880.0 }
+    } }
+    assert sample_files("x/").len() == 7 && sample_files("x/")[4] == "x/${TUNE}"
+}
+
+test "the tune has a proper WAV header, stays below full level and ends in silence" {
+    let pcm = tune(6)
+    let peak: f32 = 0.0
+    for v in pcm { peak = std.num.max(peak, v.abs()) }
+    assert pcm.len() == 6 * 48000 * 2 && peak > 0.1 && peak < 0.9 && pcm[pcm.len() - 1].abs() < 0.001
+    let b = wave_file([0.0f32, 1.0, -1.0, 0.5])
+    assert b.len() == 52 && b[0] == 'R' && b[24] == 0x80u8 && b[25] == 0xbbu8 && b[40] == 8u8
+    assert b[46] == 0xffu8 && b[47] == 0x7fu8 && b[48] == 1u8 && b[49] == 0x80u8
+}
+
+test "a painted film opens with its picture, its sound and its exact length" {
+    provide { std.sys.Host, std.Unsafe, std.tasks.PoolTasks } { provide { desk.Wic, desk.ImageIO, reel.Win, reel.Mac } {
+        let _ = reel.enter()
+        let folder = space("paint")
+        let path = "${folder}lake.mp4"
+        assert film_place(places()[0], path, Size { w: 320, h: 180 }, 1, || false)
+        let i = reel.probe(path)
+        assert i.picture && i.sound && (i.length - 1.0).abs() < 0.001
+        // Stopping leaves nothing behind.
+        assert !film_place(places()[1], "${folder}stopped.mp4", Size { w: 320, h: 180 }, 1, || true)
+        assert !(std.sys.Fs.exists("${folder}stopped.mp4") ?? true) && !(std.sys.Fs.exists("${folder}stopped.mp4.part.mp4") ?? true)
+    } }
+}

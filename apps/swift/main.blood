@@ -158,7 +158,9 @@ priv fn App.fetch_for(mut s: App, mut d: Desk, k: Desks, move paths: Vec<str>, m
     d.why = move why
     s.stop = false
     s.loading = .Some((0, paths.len()))
-    let _ = k.fetches.try_send(.Bring { round: d.round, paths: move paths })
+    s.painting = d.why is .Sample
+    let make = if s.painting { "${d.home}sample/" } else { "" }
+    let _ = k.fetches.try_send(.Bring { round: d.round, paths: move paths, make })
 }
 
 /// Opens a project, asking for any file that isn't where it was.
@@ -175,14 +177,9 @@ fn App.load(mut s: App, mut d: Desk, k: Desks, path: str, draft: bool) needs { s
             now = old.clone()
             let here = is_absolute(old) && (std.sys.Fs.exists(old) ?? false)
             if !here {
-                let ours = "${d.folder}sample/${tail(old)}"
-                let part = folder_of(old)
-                if (part.ends_with("sample/") || part.ends_with("sample\\")) && (std.sys.Fs.exists(ours) ?? false) { now = ours }
-                else {
-                    let found = desk.open_files("Locate ${tail(old)}", media_files(), false)
-                    if found.len() == 0 { s.say("The project wasn't opened"); return }
-                    now = found[0].clone()
-                }
+                let found = desk.open_files("Locate ${tail(old)}", media_files(), false)
+                if found.len() == 0 { s.say("The project wasn't opened"); return }
+                now = found[0].clone()
             }
             moved.push((old.clone(), now.clone()))
             paths.push(now.clone())
@@ -207,6 +204,7 @@ fn App.hear(mut s: App, mut d: Desk, k: Desks, move found: Found) -> bool {
         .All { round, assets, failed } => {
             if round != d.round { return false }
             s.loading = .None
+            s.painting = false
             let halted = s.stop
             s.stop = false
             let trouble = ""
@@ -230,7 +228,7 @@ fn App.hear(mut s: App, mut d: Desk, k: Desks, move found: Found) -> bool {
                     s.undo = []
                     s.kept = s.p.clone()
                     s.stale = false
-                    s.name = "Alpine Escape"
+                    s.name = "Quiet Places"
                     s.seek(3.2, true)
                 }
                 .Project { p, path, draft } => {
@@ -329,8 +327,8 @@ fn App.work(mut s: App, mut d: Desk, k: Desks, move job: Job) needs { std.sys.Fs
         .OpenProject => { let got = desk.open_files("Open project", kind_files("Swift projects", PROJECTS), false); if got.len() > 0 { s.leave(.Open { path: got[0].clone() }) } }
         .Load { path } => s.load(mut d, k, path, false)
         .Resume => if draft_path(d.home) is .Some(path) { s.load(mut d, k, path, true) }
-        .Sample => { let files: Vec<str> = []; for n in ["0.mp4", "1.mp4", "2.mp4", "3.mp4", "wind.mp3", "4.mp4", "5.mp4"] { files.push("${d.folder}sample/${n}") }; s.fetch_for(mut d, k, move files, .Sample) }
-        .Save { choose, next } => if s.save(choose) { if next is .Some(n) { s.go_on(n.clone()) } }
+        .Sample => s.fetch_for(mut d, k, sample_files("${d.home}sample/"), .Sample)
+        .Save { choose, next } => if s.save(choose) { if next is .Some(n) { s.go_on(n.clone()) } } else { s.restart = false }
         .Quit => d.leaving = true
         .Play => {
             s.round += 1
@@ -379,14 +377,13 @@ priv fn App.order(mut s: App, k: Desks, path: str, short: u64) {
 
 fn say(s: str) needs { std.sys.Stdio } { std.sys.Stdio.write_out("${s}\n") ?? () }
 
-fn run(k: Desks) needs { std.Unsafe, std.tasks.Tasks, desk.Win, desk.Mac, desk.WinLaunch, desk.MacLaunch, ui.WindowHost, std.sys.Env, std.sys.Fs, std.sys.Stdio } {
+fn run(k: Desks, mut u: update.Updater) -> bool needs { std.Unsafe, std.tasks.Tasks, desk.Win, desk.Mac, desk.WinLaunch, desk.MacLaunch, ui.WindowHost, std.sys.Env, std.sys.Fs, std.sys.Stdio, std.sys.Process, std.sys.Clock } {
     let args = std.os.args()
     let o = launch(args.view_of())
     let d = Desk { folder: desk.home(), home: draft_home(o.home) }
     std.sys.Fs.make_dir_all(d.home) ?? ()
     let s = App { info: ui.WindowInfo { w: o.w, h: o.h } }
     s.can_resume = draft_path(d.home) is .Some(_)
-    s.has_sample = std.sys.Fs.exists("${d.folder}sample/0.mp4") ?? false
     let r = ui.app.Runner<ui.app.Main, Msg>.open()
     defer r.close()
     r.set_quit_policy(.Ask)
@@ -415,6 +412,8 @@ fn run(k: Desks) needs { std.Unsafe, std.tasks.Tasks, desk.Win, desk.Mac, desk.W
         r.sample_clock()
         s.now = r.now_ns()
         let changed = false
+        // New versions arrive quietly. A failed one says nothing and is tried again another day.
+        if u.step() { match u.state { .Offered(_) => u.accept(), .Ready(v) => { s.newer = v.clone(); changed = true }, _ => () } }
         if r.window(id) is .Some(info) { if info != s.info { s.info = info; changed = true } } else { continue }
         if d.handle == 0 && tries < 200 {
             tries += 1
@@ -511,9 +510,10 @@ fn run(k: Desks) needs { std.Unsafe, std.tasks.Tasks, desk.Win, desk.Mac, desk.W
         if o.export.len() > 0 && !s.making { s.order(k, o.export, o.short); continue }
         r.request_quit()
     }
+    s.restart && d.leaving
 }
 
-fn work_and_run() needs { std.Unsafe, std.tasks.Tasks, reel.Win, reel.Mac, desk.Win, desk.Mac, desk.WinLaunch, desk.MacLaunch, desk.Wic, desk.ImageIO, ui.WindowHost, std.sys.Env, std.sys.Fs, std.sys.Stdio } {
+fn work_and_run() needs { std.Unsafe, std.tasks.Tasks, reel.Win, reel.Mac, desk.Win, desk.Mac, desk.WinLaunch, desk.MacLaunch, desk.Wic, desk.ImageIO, ui.WindowHost, std.sys.Env, std.sys.Fs, std.sys.Stdio, std.sys.Process, std.sys.Clock } {
     let k = Desks {
         sees: std.sync.Channel.unbounded<See>(), stills: std.sync.Channel.unbounded<Shot>(), shots: std.sync.Channel.new<Shot>(QUEUE + 2)
         hears: std.sync.Channel.unbounded<Hear>(), clock: Clock.new()
@@ -522,13 +522,15 @@ fn work_and_run() needs { std.Unsafe, std.tasks.Tasks, reel.Win, reel.Mac, desk.
         progress: Progress { part: std.sync.Atomic.new(0u64), stop: std.sync.Atomic.new(false) }
     }
     let font = "${desk.home()}assets/fonts/Manrope-700.ttf"
+    let u = update.Updater.open(desk.home())
+    let restart = false
     scope {
         let a = fork { watch(k.sees, k.stills, k.shots, k.clock, font) }
         let b = fork { listen(k.hears, k.clock) }
         let c = fork { fetch(k.fetches, k.found, k.halt) }
         let e = fork { fetch(k.waves, k.found, k.halt) }
         let f = fork { write_movies(k.orders, k.made, k.progress, font) }
-        run(k)
+        restart = run(k, mut u)
         k.halt.store(std.u64.MAX, .Relaxed)
         k.sees.close()
         k.hears.close()
@@ -550,8 +552,9 @@ fn work_and_run() needs { std.Unsafe, std.tasks.Tasks, reel.Win, reel.Mac, desk.
     k.found.release()
     k.orders.release()
     k.made.release()
+    let _ = u.close(restart)
 }
 
-pub fn main() needs { std.sys.Env, std.sys.Fs, std.sys.Stdio } {
+pub fn main() needs { std.sys.Env, std.sys.Fs, std.sys.Stdio, std.sys.Process, std.sys.Clock } {
     provide { std.tasks.PoolTasks } { provide { std.Unsafe } { provide { reel.Win, reel.Mac, desk.Win, desk.Mac, desk.WinLaunch, desk.MacLaunch, desk.Wic, desk.ImageIO, ui.WindowHost } { work_and_run() } } }
 }
