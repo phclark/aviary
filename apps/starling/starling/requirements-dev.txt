@@ -1,0 +1,4 @@
+# Tests, lint and packaging.
+pytest==9.2.0
+ruff==0.17.8
+pyinstaller==6.22.3
