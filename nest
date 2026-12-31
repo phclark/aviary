@@ -11,6 +11,9 @@ work=$root/.work
 bin=$work/bin/nest-$want
 exe=
 case $(uname -s) in MINGW* | MSYS* | CYGWIN*) exe=.exe bin=$bin.exe ;; esac
+# The Windows archive keeps the program in bin, the Mac one at the top.
+own=$work/blood/$want/blood
+[ -z "$exe" ] || own=$work/blood/$want/bin/blood.exe
 
 fits() { [ -x "$1" ] && case $("$1" --version 2>/dev/null) in "blood $want "*) return 0 ;; esac; return 1; }
 
@@ -32,10 +35,14 @@ download() {
         echo "FAIL  $file does not have the expected SHA-256. Nothing was installed" >&2
         exit 1
     fi
-    case $file in *.zip) unzip -q "$part/$file" -d "$part/out" ;; *) tar -xzf "$part/$file" -C "$part/out" ;; esac
+    # Git for Windows has no unzip everywhere, but Windows' own tar reads zips.
+    case $file in
+    *.zip) "$(cygpath "$SYSTEMROOT")/System32/tar.exe" -xf "$(cygpath -m "$part/$file")" -C "$(cygpath -m "$part/out")" ;;
+    *) tar -xzf "$part/$file" -C "$part/out" ;;
+    esac
     # The archive may hold one folder or the files themselves.
     from=$part/out
-    [ -d "$from/bin" ] || from=$(echo "$from"/*)
+    [ -d "$from/bin" ] || [ -f "$from/blood" ] || from=$(echo "$from"/*)
     rm -rf "$work/blood/$want"
     mv "$from" "$work/blood/$want"
     rm -rf "$part"
@@ -44,7 +51,7 @@ download() {
 find_blood() {
     if [ -r "$work/blood-path" ]; then read -r blood <"$work/blood-path"; [ -x "$blood" ] && return; fi
     mkdir -p "$work"
-    for blood in "${NEST_BLOOD:-}" "$(command -v blood || true)" "$HOME/.blood/bin/blood$exe" "$work/blood/$want/bin/blood$exe"; do
+    for blood in "${NEST_BLOOD:-}" "$(command -v blood || true)" "$HOME/.blood/bin/blood$exe" "$own"; do
         [ -n "$blood" ] && fits "$blood" && break
         blood=
     done
@@ -52,7 +59,7 @@ find_blood() {
         # A hook must stay quick, so it never starts a download.
         if [ "${1:-}" = hook ]; then echo "Blood $want is missing. Run ./nest setup" >&2; exit 1; fi
         download
-        blood=$work/blood/$want/bin/blood$exe
+        blood=$own
     fi
     if [ -n "$exe" ]; then blood=$(cygpath -m "$blood"); fi
     echo "$blood" >"$work/blood-path"
