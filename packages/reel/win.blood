@@ -214,21 +214,43 @@ priv fn four(b: [u8], i: u64) -> u64 {
     b[i].to_u64() | b[i + 1].to_u64() << 8 | b[i + 2].to_u64() << 16 | b[i + 3].to_u64() << 24
 }
 
+/// A reader that hands out one stream decoded, as NV12 pictures or 32-bit float sound, or 0.
+priv fn decoder(path: str, stream: u32) -> u64 needs { Win, std.Unsafe } {
+    let r = reader(path, stream)
+    if r == 0 { return 0 }
+    let want = if stream == PICTURES { kind(VIDEO, NV12) } else { sound_kind(3, 32) }
+    defer win_drop(want)
+    if Win.call_nnn(slot(r, 7), r, stream.to_u64(), 0, want) < 0i32 { win_drop(r); return 0 }
+    r
+}
+
+/// Puts a new reader in the place of one that has been read from. Call it before every jump.
+///
+/// Windows' reader decodes ahead on a thread of its own. When a jump comes just as that thread reaches
+/// the end of the file, the reader can lose track: the thread waits for a packet that never comes, and
+/// the next read waits for the thread, for ever. It happens with pictures and sound alike, also after a
+/// flush, and the program can't see how far ahead the reader is. A reader that has not been read from
+/// has no such thread at work, so only those are ever moved. Closing one at that moment is safe.
+priv fn renew(mut h: u64, mut used: bool, path: str, stream: u32) needs { Win, std.Unsafe } {
+    if !used { return }
+    let old = h
+    h = decoder(path, stream)
+    used = false
+    win_drop(old)
+}
+
 fn win_film(path: str) -> Option<Film> needs { Win, std.Unsafe, std.sys.Fs } {
-    let r = reader(path, PICTURES)
+    let r = decoder(path, PICTURES)
     if r == 0 { return .None }
     let times = times_of(path, VIDE)
     let shift = drift(path, PICTURES, times)
     let (order, safe) = run_up(times, shift)
-    let f = Film { h: r, shift, order: move order, safe }
+    let f = Film { path: path.clone(), h: r, shift, order: move order, safe }
     let t: u64 = 0
     if Win.call_nno(slot(r, 5), r, PICTURES.to_u64(), 0, mut t) >= 0i32 {
         f.turn = (number(t, TURN) ?? 0) / 90
         win_drop(t)
     }
-    let want = kind(VIDEO, NV12)
-    defer win_drop(want)
-    if Win.call_nnn(slot(r, 7), r, PICTURES.to_u64(), 0, want) < 0i32 { win_drop(r); return .None }
     measure(mut f)
     .Some(move f)
 }
@@ -251,6 +273,11 @@ fn win_seek(r: u64, at: f64) -> bool needs { Win, std.Unsafe } { jump(r, at) || 
 
 /// Goes on from the last key picture before `at`, or from the very first where times need counting.
 fn win_film_seek(mut f: Film, at: f64) -> bool needs { Win, std.Unsafe } {
+    if f.used {
+        renew(mut f.h, mut f.used, f.path, PICTURES)
+        if f.h == 0 { return false }
+        measure(mut f)
+    }
     if f.order.len() > 0 && at < f.safe + 0.001 { f.seen = 0; return win_seek(f.h, 0.0) }
     f.seen = f.order.len()
     if win_seek(f.h, at - f.shift) { return true }
@@ -278,6 +305,7 @@ priv fn drift(path: str, stream: u32, t: Times) -> f64 needs { Win, std.Unsafe }
 
 /// The next sample of a stream and its time in seconds, or 0 at the end. The caller drops it.
 priv fn sample(r: u64, stream: u32, mut at: f64, mut changed: bool) -> u64 needs { Win, std.Unsafe } {
+    if r == 0 { return 0 }
     while true {
         let flags: u64 = 0
         let stamp: i64 = 0
@@ -293,6 +321,7 @@ priv fn sample(r: u64, stream: u32, mut at: f64, mut changed: bool) -> u64 needs
 
 fn win_next(mut f: Film, mut out: Frame) -> bool needs { Win, std.Unsafe } {
     let changed = false
+    f.used = true
     let s = sample(f.h, PICTURES, mut out.at, mut changed)
     if s == 0 { return false }
     if f.seen < f.order.len() { out.at = f.order[f.seen]; f.seen += 1 } else { out.at += f.shift }
@@ -347,13 +376,10 @@ priv fn sound_kind(sub: u64, bits: u64) -> u64 needs { Win, std.Unsafe } {
 }
 
 fn win_tape(path: str) -> Option<Tape> needs { Win, std.Unsafe, std.sys.Fs } {
-    let r = reader(path, SOUNDS)
+    let r = decoder(path, SOUNDS)
     if r == 0 { return .None }
-    let want = sound_kind(3, 32)
-    defer win_drop(want)
-    if Win.call_nnn(slot(r, 7), r, SOUNDS.to_u64(), 0, want) < 0i32 { win_drop(r); return .None }
     let times = times_of(path, SOUN)
-    let t = Tape { h: r, shift: drift(path, SOUNDS, times), known: times.at.len() > 0, start: if times.at.len() > 0 { times.at[0] } else { 0.0 }, slow: path.ends_with(".flac") || path.ends_with(".FLAC") }
+    let t = Tape { path: path.clone(), h: r, shift: drift(path, SOUNDS, times), known: times.at.len() > 0, start: if times.at.len() > 0 { times.at[0] } else { 0.0 }, slow: path.ends_with(".flac") || path.ends_with(".FLAC") }
     let _ = win_wind(mut t, 0.0)
     .Some(move t)
 }
@@ -364,12 +390,15 @@ fn win_wind(mut t: Tape, at: f64) -> bool needs { Win, std.Unsafe } {
     t.from = std.num.max(at, 0.0)
     let back = t.from - 0.25 - t.shift
     t.zero = t.slow || back < 0.05
+    renew(mut t.h, mut t.used, t.path, SOUNDS)
+    if t.h == 0 { return false }
     win_seek(t.h, if t.zero { 0.0 } else { back })
 }
 
 fn win_read(mut t: Tape, mut out: Vec<f32>) -> bool needs { Win, std.Unsafe } {
     let at = 0.0
     let changed = false
+    t.used = true
     let s = sample(t.h, SOUNDS, mut at, mut changed)
     if s == 0 { return false }
     defer win_drop(s)
