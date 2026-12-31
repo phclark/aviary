@@ -1,0 +1,701 @@
+/// The open movie, what is selected, and what every action does to them. Nothing here touches the
+/// window, files or helpers: those wait in `jobs` for main.blood.
+namespace swift
+
+pub const ACCENT: u32 = 0x70edf5
+const DEEP: u32 = 0x0b2426
+
+@derive(Copy, Eq)
+pub enum Tool { Split, Speed, Volume, Text, Frame, Look, Fade }
+const TOOLS: [(Tool, str, str); 7] = [
+    (.Split, "Split", "scissors"), (.Speed, "Speed", "timer"), (.Volume, "Volume", "volume-2"), (.Text, "Text", "type")
+    (.Frame, "Frame", "crop"), (.Look, "Look", "palette"), (.Fade, "Fade", "contrast")
+]
+const LOOKS: [str; 5] = ["Natural", "Warm", "Cool", "Mono", "Soft"]
+const SHAPES: [str; 3] = ["Wide", "Portrait", "Square"]
+const COLORS: [str; 8] = ["#ffffff", "#111318", "#ffd84d", "#ff8a4c", "#ff5c7a", "#b38bff", "#70edf5", "#7ee08a"]
+
+@derive(Copy, Eq)
+pub enum Side { None, Clip, Text, Frame, Look }
+
+/// Everything a slider can change.
+@derive(Copy, Eq)
+pub enum Dial { Begin, End, Start, Duration, Speed, Volume, Fade, Letters, Height, Scale, Across, Down, Hue, Depth, Light }
+
+@derive(Copy, Eq)
+pub enum Group { Trim, Playback, Sound }
+
+/// What to do once an unsaved project has been dealt with.
+@derive(Eq)
+pub enum Next { Quit, New, Open { path: str }, Sample, Resume }
+
+@derive(Eq)
+pub enum Ask {
+    Save { next: Next }
+    /// Something the person must read, with a heading and more words.
+    Tell { title: str, text: str }
+    Made { path: str }
+}
+
+@derive(Copy, Eq)
+pub enum Reply { Yes, No, Cancel }
+
+@derive(Copy, Eq)
+pub enum Grab { Down { clicks: u32 }, Move, Up, Menu, Wheel { dx: f32, dy: f32, shift: bool } }
+
+@derive(Eq)
+pub enum Msg {
+    Window { info: ui.WindowInfo }
+    Menu { step: shell.MenuStep }
+    Open, OpenFolder, AddAudio, OpenProject, New, Sample, Resume
+    /// A newer Swift is unpacked and waiting: restart into it now, or let it wait for the next quit.
+    Restart, NotNow
+    Save { choose: bool }
+    Quit
+    Undo, Redo, Split, Duplicate, Delete
+    Earlier, Later
+    Use { tool: Tool }
+    Settings, HideSide, ResetClip
+    Fold { group: Group }
+    Turn { dial: Dial, slide: shell.Slide }
+    Title { text: str }
+    Paint { color: str }
+    Look { name: str }
+    Shape { name: str }
+    Rotate { by: u64 }
+    Flip, Fill, ResetFrame, ClearText
+    Play
+    Step { by: i64 }
+    Seek { t: f64 }
+    Jump { by: i64 }
+    Mute
+    Compare { on: bool }
+    Hide, Full, Escape, Enter
+    Zoom { by: f64 }
+    Magnify { slide: shell.Slide }
+    Fit
+    Strip { grab: Grab, x: f32, y: f32 }
+    Stage { right: bool, x: f32, y: f32 }
+    Scroll { by: f32 }
+    Board
+    Tile { i: u64, clicks: u32, extend: bool }
+    Walk { by: i64 }
+    PickAll, AddPicked
+    Tiles { slide: shell.Slide }
+    Export, Send, StopMaking
+    Tall { short: u64 }
+    Quality { slide: shell.Slide }
+    Answer { reply: Reply }
+    Snap
+}
+
+enum Job {
+    Open, OpenFolder, AddAudio, OpenProject, Sample, Resume, Quit, Send
+    Save { choose: bool, next: Option<Next> }
+    Load { path: str }
+    Play, Rest
+    /// Forgets the files that are open, because the project changed.
+    Forget
+    Launch { path: str }
+}
+
+/// A file the project knows, with what the window needs to show it.
+struct Media { item: Clip, picture: shell.Pixels, art: ui.ImageId = ui.ImageId.none(), peaks: Vec<f32> = [], picked: bool = false }
+
+@derive(Copy, Eq)
+enum Hold { None, Seek, Move, TrimStart, TrimEnd }
+
+/// A press on the timeline that hasn't been let go.
+@derive(Copy)
+struct Pull { hold: Hold = .None, from: f32 = 0.0, to: f32 = 0.0 }
+
+struct Sending { open: bool = false, short: u64 = 1080, quality: i64 = 2 }
+
+/// One drawn piece of glass and what it was made from.
+@derive(Copy)
+struct Tile { id: ui.ImageId = ui.ImageId.none(), area: shell.Area = shell.Area { x: 0.0, y: 0.0, w: 0.0, h: 0.0 }, scale: f32 = 0.0, round: u64 = 0 }
+
+/// A picture the preview needs.
+@derive(Eq)
+struct Sight { clip: Clip, t: f64, size: Size, original: bool }
+
+/// What the trim strip was painted from.
+@derive(Eq)
+struct TrimKey { clip: Clip, w: f32, h: f32, scale: f32, media: u64 }
+
+/// Pictures the window holds, and what each was made from.
+struct Shown {
+    art: shell.Art = shell.Art {}, art_scale: f32 = 0.0
+    picture: ui.ImageId = ui.ImageId.none(), wash: ui.ImageId = ui.ImageId.none()
+    back: Option<shell.Backdrop> = .None, round: u64 = 0, back_at: u64 = 0
+    glass: [Tile; 6] = [Tile {}, Tile {}, Tile {}, Tile {}, Tile {}, Tile {}]
+    film: ui.ImageId = ui.ImageId.none(), film_key: Option<FilmKey> = .None
+    /// A finished picture waiting to be uploaded, and the request the last one answered.
+    fresh: Option<shell.Pixels> = .None, asked: Option<Sight> = .None, sent: u64 = 0, got: u64 = 0
+    trim: ui.ImageId = ui.ImageId.none(), trim_key: Option<TrimKey> = .None
+}
+
+const UNDO: u64 = 80
+const SETTLE: u64 = 350_000_000
+
+struct App {
+    info: ui.WindowInfo = ui.WindowInfo {}, now: u64 = 0
+    p: Project = Project {}, starts: Vec<f64> = [0.0], length: f64 = 0.0
+    /// The project's file, or nothing yet. `kept` is the project as it was last saved.
+    path: str = "", name: str = "", kept: Project = Project {}
+    undo: Vec<Project> = [], redo: Vec<Project> = []
+    /// Set when the draft on disk is behind.
+    stale: bool = false
+    t: f64 = 0.0, track: bool = false, index: u64 = 0
+    /// The selected clip as sliders and typing are changing it. It becomes one edit when they stop.
+    draft: Option<Clip> = .None, draft_at: u64 = 0, sliding: bool = false
+    tool: Tool = .Split, side: Side = .None, folded: [bool; 3] = [false, false, false], only: Option<u64> = .None, scroll: f32 = 0.0
+    tint: [f64; 3] = [0.0, 0.0, 1.0]
+    quiet: bool = false, comparing: bool = false, full: bool = false, muted: bool = false
+    playing: bool = false, round: u64 = 0
+    view: View = View {}, follow: bool = false, pull: Pull = Pull {}
+    media: Vec<Media> = [], media_round: u64 = 0
+    menu: shell.MenuAt = shell.MenuAt {}
+    asking: Option<Ask> = .None
+    sending: Sending = Sending {}, making: bool = false, made: u64 = 0, stop: bool = false
+    board: bool = false, cursor: u64 = 0, board_scroll: f32 = 0.0, tile: i64 = 211
+    /// Files being looked at: how many are done, of how many.
+    loading: Option<(u64, u64)> = .None
+    can_resume: bool = false, painting: bool = false
+    /// The version that is ready to install, and whether to open it after quitting.
+    newer: str = "", restart: bool = false
+    note: str = "", note_until: u64 = 0
+    jobs: Vec<Job> = [], snap: bool = false
+    shown: Shown = Shown {}
+}
+
+fn App.say(mut s: App, text: str) { s.note = text.clone(); s.note_until = s.now + 3_000_000_000 }
+fn App.ready(s: App) -> bool { s.p.clips.len() + s.p.tracks.len() > 0 }
+fn App.plan(s: App) -> Plan { plan(s.info.w, s.info.h, s.quiet) }
+fn App.unsaved(s: App) -> bool { s.ready() && s.p != s.kept }
+fn App.still(s: App) -> bool { s.ready() && !s.playing && !s.board }
+
+fn App.selected(s: App) -> Option<Clip> {
+    if s.track { if s.index < s.p.tracks.len() { return .Some(s.p.tracks[s.index].clone()) } }
+    else if s.index < s.p.clips.len() { return .Some(s.p.clips[s.index].clone()) }
+    .None
+}
+/// The selected clip as it looks right now, in the middle of a change.
+fn App.live(s: App) -> Option<Clip> { if s.draft is .Some(d) { return .Some(d.clone()) }; s.selected() }
+fn App.active(s: App) -> u64 { at_time(s.starts, s.t) }
+fn App.start(s: App) -> f64 {
+    if s.track { if s.index < s.p.tracks.len() { s.p.tracks[s.index].offset } else { 0.0 } }
+    else if s.index < s.starts.len() { s.starts[s.index] } else { 0.0 }
+}
+fn App.known(s: App, path: str) -> Option<u64> { for i in 0..s.media.len() { if s.media[i].item.path == path { return .Some(i) } }; .None }
+
+/// Works out again what follows from the project.
+fn App.settle(mut s: App) {
+    s.starts = s.p.starts()
+    s.length = s.starts[s.starts.len() - 1]
+    s.t = std.num.clamp(s.t, 0.0, s.length)
+    if s.selected() is .None { s.track = s.p.clips.len() == 0 && s.p.tracks.len() > 0; s.index = 0 }
+    if !s.ready() { s.side = .None; s.quiet = false }
+}
+
+/// Puts another project in the window. Nothing of the old one remains.
+fn App.take(mut s: App, move p: Project, path: str) {
+    s.pause()
+    s.p = move p
+    s.path = path.clone()
+    s.name = if path.len() > 0 { stem(path) } else { "" }
+    s.kept = Project {}
+    s.undo = []
+    s.redo = []
+    s.draft = .None
+    s.t = 0.0
+    s.track = false
+    s.index = 0
+    s.tool = .Split
+    s.side = .None
+    s.quiet = false
+    s.comparing = false
+    s.view = View {}
+    s.pull = Pull {}
+    s.board = false
+    s.jobs.push(.Forget)
+    s.settle()
+}
+
+fn App.seek(mut s: App, t: f64, select: bool) {
+    s.pause()
+    if select { s.finish() }
+    s.t = std.num.clamp(t, 0.0, s.length)
+    s.follow = true
+    if select && s.p.clips.len() > 0 {
+        s.choose(false, s.active())
+    }
+}
+
+/// Selects an item, keeping a tool that means something for it.
+fn App.choose(mut s: App, track: bool, i: u64) {
+    if s.track != track || s.index != i { s.scroll = 0.0 }
+    s.track = track
+    s.index = i
+    if track { s.tool = .Volume; if s.side != .None && s.side != .Clip { s.side = .None } }
+    else if s.tool == .Volume { if s.selected() is .Some(c) { if !c.audio { s.tool = .Speed } } }
+    s.match_tint()
+}
+
+fn App.record(mut s: App, move before: Project) {
+    s.undo.push(move before)
+    if s.undo.len() > UNDO { let _ = try s.undo.remove(0) }
+    s.redo = []
+    s.stale = true
+}
+
+fn App.edit(mut s: App, move act: Act) {
+    s.pause()
+    s.finish()
+    s.apply(move act)
+}
+
+priv fn App.apply(mut s: App, move act: Act) {
+    let jump = act is .Duplicate | .Delete | .Move { .. } | .TrimStart { .. } | .TrimEnd { .. }
+    let before = s.p.clone()
+    match s.p.edit(s.track, s.index, move act) {
+        .None => ()
+        .Some(i) => {
+            if s.p == before { return }
+            s.record(move before)
+            s.index = i
+            s.settle()
+            if jump && s.selected() is .Some(_) { s.t = s.start() }
+            s.follow = true
+        }
+    }
+}
+
+/// Changes the selected clip while the person is still deciding.
+fn App.preview(mut s: App, move c: Clip) { s.draft = .Some(move c); s.draft_at = s.now }
+
+/// Turns what sliders and typing did into one edit.
+fn App.finish(mut s: App) {
+    match std.mem.replace(mut s.draft, Option<Clip>.None) { .None => (), .Some(c) => if s.selected() is .Some(old) { if old != c { s.apply(.Update { item: c.clone() }) } } }
+}
+
+fn App.modify(mut s: App, change: |mut Clip| -> ()) {
+    s.pause()
+    s.finish()
+    match s.selected() { .None => (), .Some(o) => { let c = o.clone(); change(mut c); s.apply(.Update { item: move c }) } }
+}
+
+fn App.history(mut s: App, back: bool) {
+    s.pause()
+    s.finish()
+    let taken = if back { try s.undo.pop() } else { try s.redo.pop() }
+    match move taken {
+        .Err(_) => ()
+        .Ok(p) => {
+            let old = std.mem.replace(mut s.p, p.clone())
+            if back { s.redo.push(move old) } else { s.undo.push(move old) }
+            s.settle()
+            s.track = s.p.clips.len() == 0 && s.p.tracks.len() > 0
+            s.index = if s.track { 0 } else { s.active() }
+            if s.side != .None && s.side != .Clip && s.track { s.side = .None }
+            s.stale = true
+            s.match_tint()
+        }
+    }
+}
+
+fn App.pause(mut s: App) { if s.playing { s.playing = false; s.jobs.push(.Rest) } }
+
+/// Adds files after the last clip, and sound where the playhead is. One edit, however many.
+fn App.append(mut s: App, items: Vec<Clip>) {
+    if items.len() == 0 { return }
+    s.pause()
+    s.finish()
+    let before = s.p.clone()
+    let clips = s.p.clips.len()
+    let tracks = s.p.tracks.len()
+    for i in items {
+        let c = i.clone()
+        let sound = c.kind == "audio"
+        if sound { c.offset = s.t }
+        let _ = s.p.edit(sound, 0, .Add { item: move c })
+    }
+    s.record(move before)
+    s.settle()
+    let only_sound = s.p.clips.len() == clips
+    s.track = only_sound
+    s.index = if only_sound { tracks } else { clips }
+    s.tool = if only_sound { .Volume } else { .Split }
+    s.view.first = if only_sound { tracks } else { 0 }
+    if !only_sound { s.t = s.starts[clips] }
+    s.follow = true
+    s.board = false
+    if s.info.w >= 1100.0 { s.side = .Clip } else if s.side != .Clip { s.side = .None }
+}
+
+/// How a slider stands: its limits, its value and where double-clicking takes it.
+struct Setting { low: i64, high: i64, value: i64, plain: i64, text: str }
+
+fn hundredth(v: f64) -> i64 { (v * 100.0).round().to_i64() }
+
+fn App.setting(s: App, d: Dial, ruler: bool) -> Option<Setting> {
+    let c = match s.live() { .Some(c) => c.clone(), .None => { return .None } }
+    let most = hundredth(c.length)
+    let half = std.num.max(1, (c.seconds() * 50.0).to_i64())
+    .Some(match d {
+        .Begin => Setting { low: 0, high: most, value: hundredth(c.begin), plain: 0, text: clock(c.begin) }
+        .End => Setting { low: 0, high: most, value: hundredth(c.end), plain: most, text: clock(c.end) }
+        .Start => Setting { low: 0, high: hundredth(std.num.max(std.num.max(s.length, c.offset), 1.0)), value: hundredth(c.offset), plain: 0, text: "${plain(hundredth(c.offset))} s" }
+        .Duration => { let n = (c.seconds() * 10.0).round().to_i64(); Setting { low: 1, high: std.num.max(if ruler { 150 } else { 600 }, n), value: n, plain: 50, text: "${plain(n * 10)} s" } }
+        .Speed => Setting { low: 50, high: 200, value: hundredth(c.rate), plain: 100, text: "${plain(hundredth(c.rate))}×" }
+        .Volume => Setting { low: 0, high: 200, value: hundredth(c.volume), plain: 100, text: "${hundredth(c.volume)}%" }
+        .Fade => Setting { low: 0, high: half, value: hundredth(c.fade), plain: 0, text: "${plain(hundredth(c.fade))} s" }
+        .Letters => Setting { low: 2, high: 20, value: c.size.to_i64(), plain: 7, text: "${c.size}%" }
+        .Height => Setting { low: 0, high: 95, value: c.position.to_i64(), plain: 75, text: "${c.position}%" }
+        .Scale => Setting { low: 100, high: 400, value: hundredth(c.zoom), plain: 100, text: "${hundredth(c.zoom)}%" }
+        .Across => Setting { low: 0, high: 100, value: hundredth(c.x), plain: 50, text: "${hundredth(c.x)}%" }
+        .Down => Setting { low: 0, high: 100, value: hundredth(c.y), plain: 50, text: "${hundredth(c.y)}%" }
+        .Hue => { let n = s.tint[0].round().to_i64(); Setting { low: 0, high: 359, value: n, plain: 0, text: "${n}°" } }
+        .Depth => { let n = hundredth(s.tint[1]); Setting { low: 0, high: 100, value: n, plain: 0, text: "${n}%" } }
+        .Light => { let n = hundredth(s.tint[2]); Setting { low: 0, high: 100, value: n, plain: 100, text: "${n}%" } }
+    })
+}
+
+fn App.turn(mut s: App, d: Dial, slide: shell.Slide) {
+    let now = match s.setting(d, false) { .Some(v) => move v, .None => { return } }
+    match slide {
+        .End => { s.sliding = false; s.finish() }
+        .Begin { n } | .Move { n } => { s.dial(d, n); s.sliding = true }
+        .Step { by } => s.dial(d, now.value + by)
+        .Reset => { s.dial(d, now.plain); s.finish() }
+    }
+}
+
+priv fn App.dial(mut s: App, d: Dial, n: i64) {
+    let set = match s.setting(d, false) { .Some(v) => move v, .None => { return } }
+    let c = match s.live() { .Some(c) => c.clone(), .None => { return } }
+    s.pause()
+    let k = std.num.clamp(n, set.low, set.high)
+    let v = k.to_f64() / 100.0
+    match d {
+        .Begin => c.begin = std.num.clamp(v, 0.0, c.end - 0.04)
+        .End => c.end = std.num.clamp(if k == set.high { c.length } else { v }, c.begin + 0.04, c.length)
+        .Start => c.offset = v
+        .Duration => { c.length = k.to_f64() / 10.0; c.begin = 0.0; c.end = c.length; c.rate = 1.0 }
+        .Speed => c.rate = v
+        .Volume => c.volume = v
+        .Fade => c.fade = v
+        .Letters => c.size = k.to_u64()
+        .Height => c.position = k.to_u64()
+        .Scale => c.zoom = v
+        .Across => c.x = v
+        .Down => c.y = v
+        .Hue => { s.tint[0] = k.to_f64(); c.color = mixed(s.tint) }
+        .Depth => { s.tint[1] = v; c.color = mixed(s.tint) }
+        .Light => { s.tint[2] = v; c.color = mixed(s.tint) }
+    }
+    c.fade = std.num.min(c.fade, c.seconds() / 2.0)
+    s.preview(move c)
+}
+
+/// A color from its hue in degrees, strength and brightness.
+fn mixed(t: [f64; 3]) -> str {
+    let out = "#"
+    for shift in [5.0f64, 3.0, 1.0] {
+        let k = (shift + t[0] / 60.0) % 6.0
+        let v = t[2] - t[2] * t[1] * std.num.clamp(std.num.min(k, 4.0 - k), 0.0, 1.0)
+        let n = (v * 255.0).round().to_u64()
+        out = "${out}${digit(n / 16)}${digit(n % 16)}"
+    }
+    out
+}
+priv fn digit(n: u64) -> str { "0123456789abcdef"[n..(n + 1)].clone() }
+
+fn unmixed(color: str) -> [f64; 3] {
+    let c = hex(color)
+    let (r, g, b) = (c[0].to_f64() / 255.0, c[1].to_f64() / 255.0, c[2].to_f64() / 255.0)
+    let top = std.num.max(r, std.num.max(g, b))
+    let span = top - std.num.min(r, std.num.min(g, b))
+    if span <= 0.0 { return [0.0, 0.0, top] }
+    let h = if top == r { (g - b) / span + 6.0 } else if top == g { (b - r) / span + 2.0 } else { (r - g) / span + 4.0 }
+    [(h * 60.0) % 360.0, span / top, top]
+}
+
+/// Keeps the color sliders where they were when a gray or black has no hue of its own.
+priv fn App.match_tint(mut s: App) {
+    if s.live() is .Some(c) { if mixed(s.tint) != c.color {
+        let t = unmixed(c.color)
+        if t[1] == 0.0 { t[0] = s.tint[0] }
+        s.tint = t
+    } }
+}
+
+/// The slider under the picture, for tools that have only one.
+fn App.ruled(s: App) -> Option<Dial> {
+    if s.side != .None || s.playing { return .None }
+    if s.selected() is .Some(c) {
+        return match s.tool { .Speed => .Some(if c.photo() { Dial.Duration } else { .Speed }), .Volume => if c.audio { .Some(Dial.Volume) } else { .None }, .Fade => .Some(Dial.Fade), _ => .None }
+    }
+    .None
+}
+
+/// Whether a tool can do anything to the selected clip.
+fn App.fits(s: App, tool: Tool) -> bool {
+    match s.selected() { .None => false, .Some(c) => !(s.track && (tool == .Text || tool == .Frame || tool == .Look)) && (tool != .Volume || c.audio) }
+}
+
+fn App.zoom_to(mut s: App, n: f64) {
+    s.view.zoom = std.num.clamp(n, 1.0, 64.0)
+    s.view.left = std.num.max(0.0, s.t - s.length / s.view.zoom * 0.5)
+}
+
+/// Which item is at a point of the timeline, and where it starts and ends on screen.
+fn App.under(s: App, x: f32, y: f32) -> Option<(bool, u64, f32, f32)> {
+    let f = foot(s.plan(), s.p.tracks.len())
+    let r = reach(s.view, f, s.length)
+    if y >= f.lane && y < f.lane + f.tall {
+        for i in 0..s.p.clips.len() {
+            let (a, b) = (r.x(s.starts[i]), r.x(s.starts[i + 1]))
+            if x >= std.num.max(a, f.pad) && x < std.num.max(b, a + 2.0) && x <= f.end { return .Some((false, i, a, b)) }
+        }
+    }
+    let first = s.first(f)
+    for i in first..std.num.min(s.p.tracks.len(), first + f.seen) {
+        let top = f.low + (i - first).to_f32() * f.each
+        if y < top || y >= top + f.each - 3.0 { continue }
+        let c = s.p.tracks[i]
+        let (a, b) = (r.x(c.offset), r.x(c.offset + c.seconds()))
+        if x >= std.num.max(a, f.pad) && x < std.num.max(b, a + 2.0) && x <= f.end { return .Some((true, i, a, b)) }
+    }
+    .None
+}
+fn App.first(s: App, f: Foot) -> u64 { std.num.min(s.view.first, s.p.tracks.len() - std.num.min(s.p.tracks.len(), f.seen)) }
+
+priv fn App.strip(mut s: App, g: Grab, x: f32, y: f32) {
+    let f = foot(s.plan(), s.p.tracks.len())
+    let r = reach(s.view, f, s.length)
+    match g {
+        .Down { clicks: _ } | .Menu => {
+            s.pause()
+            s.finish()
+            match s.under(x, y) {
+                .Some(hit) => {
+                    s.choose(hit.0, hit.1)
+                    if s.side == .Text || s.side == .Frame || s.side == .Look { if hit.0 { s.side = .None } }
+                    s.seek(r.seconds(x, s.length), false)
+                    s.pull = Pull { hold: if (x - hit.2).abs() < 7.0 { .TrimStart } else if (x - hit.3).abs() < 7.0 { .TrimEnd } else { .Move }, from: x, to: x }
+                }
+                .None => { s.pull = Pull { hold: .Seek, from: x, to: x }; s.seek(r.seconds(x, s.length), true) }
+            }
+            if g == .Menu {
+                s.pull = Pull {}
+                if s.selected() is .Some(_) { s.menu.go(.Place { i: 1, x, y }, shell.choices(s.menus())) }
+            }
+        }
+        .Move => {
+            if s.pull.hold == .None { return }
+            s.pull.to = x
+            if s.pull.hold == .Seek { s.seek(r.seconds(x, s.length), true) }
+        }
+        .Up => {
+            let p = s.pull
+            s.pull = Pull {}
+            if p.hold == .None || p.hold == .Seek || (p.to - p.from).abs() < 3.0 { return }
+            let by = (p.to - p.from).to_f64() / r.scale
+            match p.hold {
+                .TrimStart => s.edit(.TrimStart { by })
+                .TrimEnd => s.edit(.TrimEnd { by })
+                _ => if s.track { s.modify(|mut c| { c.offset = std.num.max(0.0, c.offset + by) }); s.t = std.num.min(s.start(), s.length) } else { s.edit(.Move { to: at_time(s.starts, r.seconds(p.to, s.length)) }) }
+            }
+        }
+        .Wheel { dx, dy, shift } => {
+            let by = if shift { dy } else { dx }
+            if by != 0.0 { s.view.left = std.num.clamp(r.left + by.to_f64() * r.span * 0.12, 0.0, std.num.max(0.0, s.length - r.span)) }
+            if shift || dy == 0.0 { return }
+            if y >= f.low && s.p.tracks.len() > f.seen { s.view.first = std.num.clamp(s.first(f).to_i64() + (if dy > 0.0 { 1 } else { -1 }), 0, (s.p.tracks.len() - f.seen).to_i64()).to_u64() }
+            else { s.zoom_to(s.view.zoom * (1.3f64).pow(0.0 - dy.to_f64())) }
+        }
+    }
+}
+
+/// What still answers while a question or the Export window is open, or nothing is loaded.
+priv fn App.blocked(s: App, m: Msg) -> bool {
+    if m is .Window { .. } | .Menu { .. } | .Snap | .Full | .NotNow { return false }
+    if s.asking is .Some(_) { return !(m is .Answer { .. } | .Escape | .Enter) }
+    if s.sending.open { return !(m is .Escape | .Enter | .Send | .Tall { .. } | .Quality { .. } | .StopMaking | .Quit) }
+    if s.loading is .Some(_) { return !(m is .Escape | .Quit | .StopMaking) }
+    if s.board { return m is .Split | .Delete | .Duplicate | .Use { .. } | .Settings | .Play | .Step { .. } | .Jump { .. } | .Strip { .. } }
+    if s.ready() { return false }
+    !(m is .Undo | .Redo | .Open | .OpenFolder | .AddAudio | .OpenProject | .New | .Sample | .Resume | .Quit | .Restart | .Escape | .StopMaking | .Board | .Mute)
+}
+
+/// Closes the project once the person has decided what happens to unsaved work.
+fn App.leave(mut s: App, move next: Next) {
+    s.pause()
+    s.finish()
+    if s.unsaved() { s.asking = .Some(.Save { next }) } else { s.go_on(move next) }
+}
+
+fn App.go_on(mut s: App, move next: Next) {
+    match next {
+        .Quit => s.jobs.push(.Quit)
+        .New => { s.media = []; s.media_round += 1; s.take(Project {}, "") }
+        .Open { path } => s.jobs.push(.Load { path: path.clone() })
+        .Sample => s.jobs.push(.Sample)
+        .Resume => s.jobs.push(.Resume)
+    }
+}
+
+fn App.act(mut s: App, move msg: Msg) {
+    if !(msg is .Window { .. } | .Menu { .. } | .Snap) { s.menu = shell.MenuAt {} }
+    if s.blocked(msg) { return }
+    // Everything except playing itself stops the movie first.
+    if s.playing && !(msg is .Window { .. } | .Play | .Mute | .Full | .Snap | .StopMaking | .Menu { .. }) { s.pause(); if msg is .Stage { .. } { return } }
+    match msg {
+        .Window { info } => s.info = info
+        .Menu { step } => { s.pause(); s.menu.go(step, shell.choices(s.menus())) }
+        .Open => s.jobs.push(.Open)
+        .OpenFolder => s.jobs.push(.OpenFolder)
+        .AddAudio => s.jobs.push(.AddAudio)
+        .OpenProject => s.jobs.push(.OpenProject)
+        .New => s.leave(.New)
+        .Sample => s.leave(.Sample)
+        .Resume => s.leave(.Resume)
+        .Save { choose } => { s.finish(); if s.ready() { s.jobs.push(.Save { choose, next: .None }) } }
+        .Quit => s.leave(.Quit)
+        .Restart => { s.newer = ""; s.restart = true; s.leave(.Quit) }
+        .NotNow => s.newer = ""
+        .Undo => s.history(true)
+        .Redo => s.history(false)
+        .Split => { s.finish(); let at = s.t - s.start(); let n = s.undo.len(); s.edit(.Split { at }); if s.undo.len() == n { s.say("Move the playhead inside the clip to split it") } }
+        .Duplicate => s.edit(.Duplicate)
+        .Delete => s.edit(.Delete)
+        .Earlier => if !s.track && s.index > 0 { s.edit(.Move { to: s.index - 1 }) }
+        .Later => if !s.track && s.index + 1 < s.p.clips.len() { s.edit(.Move { to: s.index + 1 }) }
+        .Use { tool } => {
+            s.finish()
+            if !s.fits(tool) { return }
+            s.quiet = false
+            match tool {
+                .Split => { s.tool = .Split; s.act(.Split) }
+                .Text | .Frame | .Look => { let side = match tool { .Text => Side.Text, .Frame => Side.Frame, _ => Side.Look }; s.side = if s.side == side { .None } else { side }; s.scroll = 0.0; s.match_tint() }
+                _ => { s.tool = tool; s.side = .None }
+            }
+        }
+        .Settings => { s.finish(); s.quiet = false; s.side = if s.side == .Clip || s.selected() is .None { .None } else { .Clip }; s.scroll = 0.0 }
+        .HideSide => { s.finish(); s.side = .None }
+        .ResetClip => { let track = s.track; s.modify(|mut c| {
+            c.fade = 0.0
+            c.rate = 1.0
+            c.begin = 0.0
+            if c.photo() { c.length = 5.0 } else { c.volume = 1.0; if track { c.offset = 0.0 } }
+            c.end = c.length
+        }) }
+        .Fold { group } => { let k = match group { .Trim => 0u64, .Playback => 1, .Sound => 2 }; s.fold(k) }
+        .Turn { dial, slide } => s.turn(dial, slide)
+        .Title { text } => if s.live() is .Some(o) { let c = o.clone(); c.title = clipped(text, 500); s.preview(move c) }
+        .Paint { color } => { let v = color.clone(); s.modify(|mut c| { c.color = v.clone() }); s.match_tint() }
+        .Look { name } => { let v = name.clone(); s.modify(|mut c| { c.look = v.clone() }) }
+        .Shape { name } => s.edit(.Shape { name: name.clone() })
+        .Rotate { by } => if !s.track { s.edit(.Turn { by }) }
+        .Flip => if !s.track { s.modify(|mut c| { c.mirror = !c.mirror }) }
+        .Fill => if !s.track { s.modify(|mut c| { c.fill = !c.fill; c.zoom = 1.0 }) }
+        .ResetFrame => if !s.track { s.modify(|mut c| { c.rotation = 0; c.mirror = false; c.fill = false; c.zoom = 1.0; c.x = 0.5; c.y = 0.5 }) }
+        .ClearText => s.modify(|mut c| { c.title = "" })
+        .Play => {
+            if s.playing { s.pause(); return }
+            s.finish()
+            if s.p.clips.len() == 0 { return }
+            s.comparing = false
+            if s.t >= s.length - 0.01 { s.t = 0.0 }
+            s.playing = true
+            s.jobs.push(.Play)
+        }
+        .Step { by } => { let k = (s.t * FPS + HAIR).floor() + by.to_f64(); s.seek(std.num.min(k / FPS, std.num.max(0.0, s.length - HAIR)), true) }
+        .Seek { t } => s.seek(t, true)
+        .Jump { by } => if s.p.clips.len() > 0 { let n = s.p.clips.len().to_i64(); let i = ((s.active().to_i64() + by) % n + n) % n; s.seek(s.starts[i.to_u64()], true) }
+        .Mute => { s.muted = !s.muted; s.say(if s.muted { "Preview muted. Exported movies keep their sound." } else { "Preview sound on" }) }
+        .Compare { on } => s.comparing = on
+        .Hide => { s.finish(); if s.ready() && !s.board { s.quiet = !s.quiet; s.side = if s.quiet { .None } else { s.side } } }
+        .Full => s.full = !s.full
+        .Escape => {
+            if s.asking is .Some(_) { s.asking = .None; s.restart = false }
+            else if s.sending.open { s.sending.open = false }
+            else if s.loading is .Some(_) { s.stop = true }
+            else if s.pull.hold != .None { s.pull = Pull {} }
+            else if s.board { s.board = false }
+            else if s.quiet { s.quiet = false }
+            else if s.side != .None { s.finish(); s.side = .None }
+            else if s.full { s.full = false }
+        }
+        .Enter => {
+            if s.asking is .Some(_) { s.act(.Answer { reply: .Yes }) }
+            else if s.sending.open { s.act(.Send) }
+            else if s.board { if s.picks() == 0 && s.cursor < s.media.len() { s.media[s.cursor].picked = true }; s.act(.AddPicked) }
+        }
+        .Zoom { by } => s.zoom_to(s.view.zoom * by)
+        .Magnify { slide } => {
+            let n = hundredth(s.view.zoom.ln() / (2.0f64).ln())
+            let to = match slide { .Begin { n: k } | .Move { n: k } => k, .Step { by } => n + by * 10, .Reset => 0, .End => n }
+            s.zoom_to((2.0f64).pow(std.num.clamp(to, 0, 600).to_f64() / 100.0))
+        }
+        .Fit => s.zoom_to(1.0)
+        .Strip { grab, x, y } => s.strip(grab, x, y)
+        .Stage { right, x, y } => {
+            if right { s.menu.go(.Place { i: 2, x, y }, shell.choices(s.menus())) }
+            else { s.finish(); if s.side == .None || s.side == .Clip { s.quiet = !s.quiet; if s.quiet { s.side = .None } } }
+        }
+        .Scroll { by } => if s.board { s.board_scroll = std.num.clamp(s.board_scroll + by, 0.0, s.grid().longest) } else { s.scroll = std.num.clamp(s.scroll + by, 0.0, s.panel_most()) }
+        .Board => { s.finish(); if s.board { s.board = false } else if s.media.len() > 0 { s.board = true; s.quiet = false; for i in 0..s.media.len() { s.media[i].picked = false }; s.cursor = 0; s.board_scroll = 0.0 } }
+        .Tile { i, clicks, extend } => if i < s.media.len() {
+            if clicks == 2u32 { s.media[i].picked = true; s.cursor = i; s.act(.AddPicked); return }
+            if extend { let (a, b) = (std.num.min(i, s.cursor), std.num.max(i, s.cursor)); for k in a..(b + 1) { s.media[k].picked = true } } else { s.media[i].picked = !s.media[i].picked }
+            s.cursor = i
+        }
+        .Walk { by } => if s.board && s.media.len() > 0 {
+            s.cursor = std.num.clamp(s.cursor.to_i64() + by, 0, s.media.len().to_i64() - 1).to_u64()
+            let g = s.grid()
+            let c = g.cell(s.cursor)
+            if c.y < 0.0 { s.board_scroll = g.scroll + c.y } else if c.y + c.h > g.room.h { s.board_scroll = g.scroll + c.y + c.h - g.room.h }
+        }
+        .PickAll => if s.board { let on = s.picks() < s.media.len(); for i in 0..s.media.len() { s.media[i].picked = on } }
+        .AddPicked => { let items: Vec<Clip> = []; for m in s.media { if m.picked { items.push(m.item.clone()) } }; s.append(items) }
+        .Tiles { slide } => { s.tile = std.num.clamp(match slide { .Begin { n } | .Move { n } => n, .Step { by } => s.tile + by * 8, .Reset => 211, .End => s.tile }, 138, 380); s.board_scroll = std.num.min(s.board_scroll, s.grid().longest) }
+        .Export => { s.finish(); if s.p.clips.len() == 0 { s.say("Add a video or photo first") } else if s.making { s.say("A movie is already being exported") } else { s.sending.open = true } }
+        .Send => if s.sending.open { s.jobs.push(.Send) }
+        .StopMaking => s.stop = true
+        .Tall { short } => s.sending.short = short
+        .Quality { slide } => s.sending.quality = std.num.clamp(match slide { .Begin { n } | .Move { n } => n, .Step { by } => s.sending.quality + by, .Reset => 2, .End => s.sending.quality }, 0, 3)
+        .Answer { reply } => {
+            match std.mem.replace(mut s.asking, Option<Ask>.None) {
+                .None => ()
+                .Some(ask) => match ask {
+                    .Save { next } => match reply { .Yes => s.jobs.push(.Save { choose: false, next: .Some(next.clone()) }), .No => s.go_on(next.clone()), .Cancel => s.restart = false }
+                    .Made { path } => if reply == .Yes { s.jobs.push(.Launch { path: path.clone() }) }
+                    .Tell { .. } => ()
+                }
+            }
+        }
+        .Snap => s.snap = true
+    }
+}
+
+/// Opens or closes one group of clip settings. Short windows have room for one at a time.
+priv fn App.fold(mut s: App, k: u64) {
+    if s.narrow() { s.only = .Some(k) } else { s.folded[k] = !s.folded[k] }
+    s.scroll = 0.0
+}
+fn App.narrow(s: App) -> bool { let p = s.plan(); p.stage < 425.0 || (s.track && p.stage < 460.0) }
+
+fn App.picks(s: App) -> u64 { let n: u64 = 0; for m in s.media { if m.picked { n += 1 } }; n }
+fn App.grid(s: App) -> Grid {
+    let p = s.plan()
+    grid(shell.Area { x: 24.0, y: p.header + 48.0, w: p.w - 48.0, h: p.h - p.header - 58.0 }, s.media.len(), s.tile.to_f32(), s.board_scroll)
+}
+
+/// At most `n` characters of `text`.
+priv fn clipped(text: str, n: u64) -> str {
+    let seen: u64 = 0
+    for i in 0..text.len() { if (text.byte(i) & 0xC0u8) != 0x80u8 { if seen == n { return text[0..i].clone() }; seen += 1 } }
+    text.clone()
+}

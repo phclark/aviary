@@ -1,0 +1,152 @@
+/// What the editor asks of the system's media services. Pictures arrive as NV12, the format every
+/// decoder and encoder speaks, and sound as 48 kHz stereo floats. Everything between is Blood.
+/// Each call goes to win.blood or mac.blood.
+namespace reel
+
+pub const HZ: u64 = 48000
+
+/// What a file holds. `turn` counts clockwise quarter turns stored by the camera.
+@derive(Copy)
+pub struct Info { length: f64 = 0.0, w: u64 = 0, h: u64 = 0, turn: u64 = 0, picture: bool = false, sound: bool = false }
+
+/// One decoded picture: full-size brightness, half-size color pairs.
+pub struct Frame {
+    w: u64 = 0, h: u64 = 0
+    at: f64 = 0.0
+    y: Vec<u8> = [], uv: Vec<u8> = []
+    /// BT.709 color rather than BT.601, and full-range rather than video-range numbers.
+    hd: bool = false, wide: bool = false
+    turn: u64 = 0
+}
+
+/// A movie being read for its pictures.
+pub struct Film { priv path: str = "", priv used: bool = false, priv h: u64 = 0, priv w: u64 = 0, priv tall: u64 = 0, priv x: u64 = 0, priv y: u64 = 0, priv rows: u64 = 0, priv hd: bool = false, priv wide: bool = false, priv turn: u64 = 0, priv shift: f64 = 0.0, priv order: Vec<f64> = [], priv safe: f64 = 0.0, priv seen: u64 = 0, priv extra: u64 = 0, priv asset: u64 = 0, priv track: u64 = 0 }
+/// A file being read for its sound.
+pub struct Tape { priv path: str = "", priv used: bool = false, priv h: u64 = 0, priv extra: u64 = 0, priv skip: u64 = 0, priv from: f64 = -1.0, priv lead: f64 = 0.0, priv end: f64 = 0.0, priv slow: bool = false, priv shift: f64 = 0.0, priv start: f64 = 0.0, priv known: bool = false, priv zero: bool = false, priv asset: u64 = 0, priv track: u64 = 0 }
+/// The default sound output.
+pub struct Speaker { priv h: u64 = 0, priv feed: u64 = 0, priv clock: u64 = 0, priv size: u64 = 0, priv sent: u64 = 0, priv going: bool = false, priv lost: u64 = 0, priv heard_time: f64 = 0.0 }
+/// A movie being written.
+pub struct Maker { priv path: str = "", priv h: u64 = 0, priv film: u64 = 0, priv tape: u64 = 0, priv w: u64 = 0, priv tall: u64 = 0, priv sent: u64 = 0, priv extra: u64 = 0 }
+
+/// Empty holders, for keeping one of these in a place before it is opened.
+pub fn Film.none() -> Film { Film {} }
+pub fn Tape.none() -> Tape { Tape {} }
+pub fn Speaker.none() -> Speaker { Speaker {} }
+
+/// Every thread that uses this package calls this once.
+pub fn enter() -> bool needs { Win, Mac, std.Unsafe } {
+    if std.os.target() is .Windows { return win_enter() }
+    true
+}
+
+pub fn probe(path: str) -> Info needs { Win, Mac, std.Unsafe } {
+    if std.os.target() is .Windows { return win_probe(path) }
+    if std.os.target() is .MacOs { return mac_probe(path) }
+    Info {}
+}
+
+pub fn Film.open(path: str) -> Option<Film> needs { Win, Mac, std.Unsafe, std.sys.Fs } {
+    if std.os.target() is .Windows { return win_film(path) }
+    if std.os.target() is .MacOs { return mac_film(path) }
+    .None
+}
+
+/// Continues from the last key picture before `at`, in seconds.
+pub fn Film.seek(mut f: Film, at: f64) -> bool needs { Win, Mac, std.Unsafe } {
+    if std.os.target() is .Windows { return win_film_seek(mut f, at) }
+    if std.os.target() is .MacOs { return mac_film_seek(mut f, at) }
+    false
+}
+
+/// Decodes the next picture into `out`. False at the end.
+pub fn Film.next(mut f: Film, mut out: Frame) -> bool needs { Win, Mac, std.Unsafe } {
+    if std.os.target() is .Windows { return win_next(mut f, mut out) }
+    if std.os.target() is .MacOs { return mac_next(mut f, mut out) }
+    false
+}
+
+pub fn Film.close(move f: Film) needs { Win, Mac, std.Unsafe } {
+    if std.os.target() is .Windows { win_drop(f.h) } else if std.os.target() is .MacOs { mac_film_close(move f) }
+}
+
+pub fn Tape.open(path: str) -> Option<Tape> needs { Win, Mac, std.Unsafe, std.sys.Fs } {
+    if std.os.target() is .Windows { return win_tape(path) }
+    if std.os.target() is .MacOs { return mac_tape(path) }
+    .None
+}
+
+/// The next sample read is the one at `at` seconds.
+pub fn Tape.seek(mut t: Tape, at: f64) -> bool needs { Win, Mac, std.Unsafe } {
+    if std.os.target() is .Windows { return win_wind(mut t, at) }
+    if std.os.target() is .MacOs { return mac_wind(mut t, at) }
+    false
+}
+
+/// Appends some samples, left then right. False at the end.
+pub fn Tape.read(mut t: Tape, mut out: Vec<f32>) -> bool needs { Win, Mac, std.Unsafe } {
+    if std.os.target() is .Windows { return win_read(mut t, mut out) }
+    if std.os.target() is .MacOs { return mac_read(mut t, mut out) }
+    false
+}
+
+pub fn Tape.close(move t: Tape) needs { Win, Mac, std.Unsafe } {
+    if std.os.target() is .Windows { win_drop(t.h) } else if std.os.target() is .MacOs { mac_tape_close(move t) }
+}
+
+/// Nothing when there is no usable output. `pick` is 0 for the default output. Checks pass a higher
+/// number to use one of the other outputs in the system's order.
+pub fn Speaker.open(pick: u64) -> Option<Speaker> needs { Win, Mac, std.Unsafe } {
+    if std.os.target() is .Windows { return win_speaker(pick) }
+    if std.os.target() is .MacOs { return mac_speaker(pick) }
+    .None
+}
+
+/// Queues as many stereo samples as fit and returns how many pairs were taken. Playing starts by itself.
+pub fn Speaker.play(mut s: Speaker, pcm: [f32]) -> u64 needs { Win, Mac, std.Unsafe } {
+    if std.os.target() is .Windows { return win_play(mut s, pcm) }
+    if std.os.target() is .MacOs { return mac_play(mut s, pcm) }
+    0
+}
+
+/// Seconds of queued sound the listener has heard. Below zero means the device is gone.
+pub fn Speaker.heard(mut s: Speaker) -> f64 needs { Win, Mac, std.Unsafe } {
+    if std.os.target() is .Windows { return win_heard(mut s) }
+    if std.os.target() is .MacOs { return mac_heard(mut s) }
+    -1.0
+}
+
+pub fn Speaker.close(move s: Speaker) needs { Win, Mac, std.Unsafe } {
+    if std.os.target() is .Windows { win_hush(move s) } else if std.os.target() is .MacOs { mac_hush(move s) }
+}
+
+/// Starts an H.264 and AAC movie at 30 pictures a second.
+pub fn Maker.open(path: str, w: u64, h: u64, kbps: u64) -> Option<Maker> needs { Win, Mac, std.Unsafe } {
+    if std.os.target() is .Windows { return win_maker(path, w, h, kbps) }
+    if std.os.target() is .MacOs { return mac_maker(path, w, h, kbps) }
+    .None
+}
+
+/// Adds the next picture as NV12, BT.709, video range.
+pub fn Maker.picture(mut m: Maker, nv12: [u8]) -> bool needs { Win, Mac, std.Unsafe } {
+    if std.os.target() is .Windows { return win_picture(mut m, nv12) }
+    if std.os.target() is .MacOs { return mac_picture(mut m, nv12) }
+    false
+}
+
+/// Adds stereo samples that begin `from` pairs into the movie.
+pub fn Maker.sound(mut m: Maker, pcm: [f32], from: u64) -> bool needs { Win, Mac, std.Unsafe } {
+    if std.os.target() is .Windows { return win_sound(mut m, pcm, from) }
+    if std.os.target() is .MacOs { return mac_sound(m, pcm, from) }
+    false
+}
+
+/// Completes the file. Without this call the file is unusable.
+pub fn Maker.finish(move m: Maker) -> bool needs { Win, Mac, std.Unsafe, std.sys.Fs } {
+    if std.os.target() is .Windows { return win_finish(move m) }
+    if std.os.target() is .MacOs { return mac_finish(move m) }
+    false
+}
+
+pub fn Maker.abandon(move m: Maker) needs { Win, Mac, std.Unsafe } {
+    if std.os.target() is .Windows { win_drop(m.h) } else if std.os.target() is .MacOs { mac_abandon(move m) }
+}

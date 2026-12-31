@@ -1,0 +1,83 @@
+/// Writes the finished movie.
+namespace swift
+
+/// Kilobits a second for each quality, at 1080 and 720.
+const RATES: [[u64; 4]; 2] = [[3500, 6000, 10000, 18000], [2000, 3500, 5500, 9000]]
+const QUALITIES: [str; 4] = ["Smaller", "Balanced", "High", "Highest"]
+const SOUND_RATE: u64 = 192
+
+struct Order { project: Project, path: str, short: u64, kbps: u64 }
+
+enum Made { Done { path: str }, Failed { why: str }, Stopped }
+
+/// `part` counts thousandths. Setting `stop` ends the export and removes what it had written.
+struct Progress { part: std.sync.Atomic<u64>, stop: std.sync.Atomic<bool> }
+
+fn megabytes(length: f64, kbps: u64) -> f64 { length * (kbps + SOUND_RATE).to_f64() / 8000.0 }
+
+/// Whether both names lead to the same file.
+fn same_file(a: str, b: str) -> bool needs { std.sys.Fs } {
+    let (x, y) = (a.replace("\\", "/"), b.replace("\\", "/"))
+    if x == y || (std.os.target() is .Windows && std.text.lower(x) == std.text.lower(y)) { return true }
+    try {
+        match (std.sys.Fs.stat(a)?.file_id(), std.sys.Fs.stat(b)?.file_id()) { (.Some(m), .Some(n)) => m == n, _ => false }
+    } catch { _ => false }
+}
+
+fn uses(p: Project, path: str) -> bool needs { std.sys.Fs } {
+    for c in p.clips { if same_file(c.path, path) { return true } }
+    for c in p.tracks { if same_file(c.path, path) { return true } }
+    false
+}
+
+fn export(o: Order, progress: Progress, font: str) -> Made needs { reel.Win, reel.Mac, std.Unsafe, std.sys.Fs, desk.Wic, desk.ImageIO, std.tasks.Tasks } {
+    if o.project.clips.len() == 0 { return .Failed { why: "Add a video or photo first." } }
+    if uses(o.project, o.path) { return .Failed { why: "Choose a different name to keep the original." } }
+    for c in o.project.clips { if !(std.sys.Fs.exists(c.path) ?? false) { return .Failed { why: "${title_of(c.path)} is missing. Open the project again to find it." } } }
+    for c in o.project.tracks { if !(std.sys.Fs.exists(c.path) ?? false) { return .Failed { why: "${title_of(c.path)} is missing. Open the project again to find it." } } }
+    // Written under another name first, so a stopped export never leaves a broken movie or loses an old one.
+    let temp = "${folder_of(o.path)}.${stem(o.path)}-unfinished.mp4"
+    let _ = std.sys.Fs.remove(temp) ?? ()
+    let z = frame_size(o.short, o.project.shape)
+    let m = match reel.Maker.open(temp, z.w, z.h, o.kbps) { .Some(m) => move m, .None => { return .Failed { why: "A movie can't be written there. Choose another folder." } } }
+    let shelf = Shelf { face: Typeface.open(read_file(font) ?? []) }
+    let mix = Mixer.new(o.project, 0)
+    let starts = o.project.starts()
+    let frames = std.num.max(1, (starts[starts.len() - 1] * FPS).round().to_u64())
+    let ok = true
+    // A photo that isn't fading gives the same picture every time.
+    let kept: (u64, f64) = (std.u64.MAX, 0.0)
+    let raw: Vec<u8> = []
+    for n in 0..frames {
+        if progress.stop.load(.Relaxed) { break }
+        let (i, t) = moment(starts, n.to_f64() / FPS)
+        let c = o.project.clips[i]
+        let level = c.level(t)
+        if !(c.photo() && kept.0 == i && kept.1 == level) { raw = nv12(shelf.frame(c, z, t, false, true)); kept = (if c.photo() { i } else { std.u64.MAX }, level) }
+        let pcm: Vec<f32> = []
+        mix.pull(1600, mut pcm)
+        ok = m.picture(raw.view_of()) && m.sound(pcm.view_of(), n * 1600)
+        if !ok { break }
+        progress.part.store((n + 1) * 1000 / frames, .Relaxed)
+    }
+    mix.close()
+    shelf.clear()
+    if !ok || progress.stop.load(.Relaxed) {
+        reel.Maker.abandon(move m)
+        let _ = std.sys.Fs.remove(temp) ?? ()
+        return if ok { Made.Stopped } else { Made.Failed { why: "The movie couldn't be written. Check that the disk has room." } }
+    }
+    let whole = reel.Maker.finish(move m)
+    let named = whole && try { std.sys.Fs.rename(temp, o.path)?; true } catch { _ => false }
+    if named { return .Done { path: o.path.clone() } }
+    let _ = std.sys.Fs.remove(temp) ?? ()
+    .Failed { why: if whole { "${tail(o.path)} is open in another app. Close it or choose another name." } else { "The movie couldn't be finished. Check that the disk has room." } }
+}
+
+fn write_movies(inbox: std.sync.Channel<Order>, out: std.sync.Channel<Made>, progress: Progress, font: str) needs { reel.Win, reel.Mac, std.Unsafe, std.sys.Fs, desk.Wic, desk.ImageIO, std.tasks.Tasks } {
+    let _ = reel.enter()
+    loop {
+        let o = try { inbox.recv()? } catch { _ => { return } }
+        let _ = out.try_send(export(o, progress, font))
+    }
+}

@@ -1,0 +1,18 @@
+{
+  "name": "Swift",
+  "bundle": "studio.hobby.swift.blood",
+  "category": "public.app-category.video",
+  "documents": [
+    { "name": "Swift project", "endings": ["swiftproj", "vela"], "role": "Editor" },
+    { "name": "Movie", "endings": ["mp4", "mov", "m4v"], "role": "Viewer" }
+  ],
+  "commands": {
+    "verify": [
+      ["{exe}", "--home", "{proof}/home", "--do", "Try Sample;Seek 7", "--shot", "{proof}/open.png"],
+      ["{exe}", "--home", "{proof}/home", "--size", "780x500", "--do", "Try Sample;Clip Settings", "--shot", "{proof}/small.png"],
+      ["{exe}", "--home", "{proof}/home", "--do", "Try Sample;Seek 7;Split;Set Speed=150;Look Warm;Title Quiet Places;Portrait Movie", "--shot", "{proof}/edit.png"],
+      ["{exe}", "--home", "{proof}/home", "--do", "Try Sample;Export Video…", "--shot", "{proof}/export.png"],
+      ["{exe}", "--home", "{proof}/home", "--short", "720", "--do", "Try Sample", "--export", "{proof}/movie.mp4"]
+    ]
+  }
+}

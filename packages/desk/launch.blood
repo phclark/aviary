@@ -1,0 +1,28 @@
+/// Opens a file in whatever app the person uses for it.
+namespace desk
+
+@target(os: "windows")
+pub extern service WinLaunch {
+    fn run(window: u64, @ptr verb: [u16], @ptr file: [u16], args: u64, folder: u64, show: i32) -> u64 = "ShellExecuteW"
+}
+
+@target(os: "macos")
+pub extern service MacLaunch {
+    @objc_class("NSWorkspace") fn space_class() -> Cocoa
+    @objc("sharedWorkspace") fn space(cls: Cocoa) -> Cocoa
+    @objc("fileURLWithPath:") fn file_url(cls: Cocoa, path: Cocoa) -> Cocoa
+    @objc("openURL:") fn open(space: Cocoa, url: Cocoa) -> bool
+}
+
+/// Opens `path` in its usual app. False when no app takes it. Give this only files the app made itself.
+pub fn launch(path: str) -> bool needs { WinLaunch, MacLaunch, Mac } {
+    if std.os.target() is .Windows { return WinLaunch.run(0, wide("open").view_of(), wide(path.replace("/", "\\")).view_of(), 0, 0, 1i32) > 32 }
+    if std.os.target() is .MacOs { return mac_launch(path) }
+    false
+}
+
+priv fn mac_launch(path: str) -> bool needs { MacLaunch, Mac } {
+    let token = Mac.pool()
+    defer Mac.drain(token)
+    MacLaunch.open(MacLaunch.space(MacLaunch.space_class()), MacLaunch.file_url(Mac.url_class(), cocoa_string(path)))
+}

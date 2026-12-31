@@ -1,0 +1,54 @@
+namespace swift
+
+priv fn tone(pairs: u64, pitch: f64) -> Vec<f32> {
+    let out: Vec<f32> = []
+    for i in 0..pairs { let v = ((i.to_f64() * pitch * 2.0 * std.f64.PI / HZ).sin() * 0.5).to_f32(); out.push(v); out.push(v) }
+    move out
+}
+/// Upward crossings of zero, which for a pure tone is its pitch.
+priv fn crossings(s: Vec<f32>, from: u64, to: u64) -> u64 {
+    let n: u64 = 0
+    for i in from..(to - 1) { if s[i * 2] < 0.0 && s[i * 2 + 2] >= 0.0 { n += 1 } }
+    n
+}
+
+test "speed changes the length and not the pitch" {
+    for rate in [0.5f64, 0.8, 1.25, 2.0] {
+        let s = Stretch { rate, raw: tone(200000, 440.0) }
+        let out: Vec<f32> = []
+        while s.need() < 200000 && out.len() < 96000 { s.make(mut out) }
+        assert out.len() >= 96000
+        let n = crossings(out, 0, 48000)
+        assert n >= 438 && n <= 442
+        // No clicks: a 440 Hz tone at half volume never moves faster than this.
+        for i in 0..47998u64 { assert (out[i * 2 + 2] - out[i * 2]).abs() < 0.035 }
+    }
+}
+
+test "sounds under the ceiling pass untouched and louder ones are held to it" {
+    let m = Limiter {}
+    let quiet = tone(2000, 200.0)
+    let out: Vec<f32> = []
+    for i in 0..2000u64 { if m.take(quiet[i * 2], quiet[i * 2 + 1]) is .Some(v) { out.push(v.0) } }
+    assert out.len() == 2000 - LOOK + 1
+    for i in 0..out.len() { assert out[i] == quiet[i * 2] }
+    let loud = Limiter {}
+    let most: f32 = 0.0
+    let least: f32 = 9.0
+    for i in 0..20000u64 {
+        let v = ((i.to_f64() * 0.02).sin() * 1.9).to_f32()
+        if loud.take(v, -v) is .Some(o) { if i > 5000 { most = std.num.max(most, o.0.abs()) }; assert o.0.abs() <= 0.9801; if i == 19000 { least = o.0.abs() } }
+    }
+    assert most > 0.9 && least < 1.0
+}
+
+test "parts start on time, end with the movie, and skip what makes no sound" {
+    let p = Project {
+        clips: [Clip { audio: false }, Clip { rate: 2.0, fade: 0.5 }, Clip { kind: "photo" }, Clip { volume: 0.0 }]
+        tracks: [Clip { kind: "audio", offset: 16.0, length: 60.0, end: 60.0, fade: 3.0 }, Clip { kind: "audio", offset: 99.0 }]
+    }
+    let v = parts_of(p)
+    assert v.len() == 2
+    assert v[0].from == 240000 && v[0].to == 360000 && v[0].rate == 2.0
+    assert v[1].from == 768000 && v[1].to == 840000 && v[1].fade == 0.75
+}

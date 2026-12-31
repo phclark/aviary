@@ -1,0 +1,145 @@
+namespace swift
+
+/// Two clips of 4 and 6 seconds and a sound that starts at 1.
+priv fn sample_app() -> App {
+    let s = App { info: ui.WindowInfo { w: 1376.0, h: 862.0 } }
+    s.append([Clip { path: "a.mp4", length: 4.0, end: 4.0 }, Clip { path: "b.mp4", length: 6.0, end: 6.0 }])
+    s.seek(1.0, false)
+    s.append([Clip { path: "c.mp3", kind: "audio", length: 5.0, end: 5.0 }])
+    s.choose(false, 0)
+    s.jobs = []
+    move s
+}
+
+test "a Finder project waits for export and asks before replacing an edit" {
+    let s = sample_app()
+    let before = s.p.clone()
+    s.act(.Export)
+    assert !s.can_receive_document()
+    s.act(.Escape)
+    assert s.can_receive_document()
+    s.leave(.Open { path: "other.swiftproj" })
+    assert s.asking is .Some(Ask.Save { .. }) && !s.can_receive_document()
+    s.act(.Escape)
+    assert s.can_receive_document() && s.p == before
+    s.loading = .Some((0, 1))
+    assert !s.can_receive_document()
+}
+
+test "adding files is one edit and puts sound at the playhead" {
+    let s = sample_app()
+    assert s.length == 10.0 && s.undo.len() == 2 && s.p.tracks[0].offset == 1.0 && s.unsaved()
+    s.act(.Undo)
+    assert s.p.tracks.len() == 0 && s.p.clips.len() == 2
+    s.act(.Undo)
+    assert !s.ready() && s.side == .None
+    s.act(.Redo)
+    s.act(.Redo)
+    assert s.p.tracks.len() == 1 && s.redo.len() == 0
+}
+
+test "sliders and typing make one edit when they stop" {
+    let s = sample_app()
+    let n = s.undo.len()
+    s.act(.Turn { dial: .Speed, slide: .Begin { n: 120 } })
+    s.act(.Turn { dial: .Speed, slide: .Move { n: 180 } })
+    s.act(.Turn { dial: .Speed, slide: .Move { n: 200 } })
+    assert s.undo.len() == n && s.p.clips[0].rate == 1.0 && s.live() is .Some(c) && c.rate == 2.0
+    s.act(.Turn { dial: .Speed, slide: .End })
+    assert s.undo.len() == n + 1 && s.length == 8.0
+    for w in ["H", "Hi", "Hi!"] { s.act(.Title { text: w.clone() }) }
+    s.act(.Turn { dial: .Speed, slide: .Reset })
+    // Resetting also keeps what was typed just before.
+    assert s.p.clips[0].title == "Hi!" && s.p.clips[0].rate == 1.0 && s.undo.len() == n + 2
+    s.act(.Turn { dial: .Volume, slide: .Step { by: 1 } })
+    s.act(.Turn { dial: .Volume, slide: .Step { by: 1 } })
+    s.act(.Undo)
+    assert s.p.clips[0].volume == 1.0 && s.draft is .None
+}
+
+test "dragging on the timeline selects, trims, moves and seeks" {
+    let s = sample_app()
+    let f = foot(s.plan(), 1)
+    let r = reach(s.view, f, s.length)
+    let y = f.lane + 10.0
+    s.act(.Strip { grab: .Down { clicks: 1u32 }, x: r.x(5.0), y })
+    assert !s.track && s.index == 1 && (s.t - 5.0).abs() < 0.001
+    s.act(.Strip { grab: .Up, x: r.x(5.0), y })
+    assert s.undo.len() == 2
+    // The end of the first clip, one second earlier.
+    s.act(.Strip { grab: .Down { clicks: 1u32 }, x: r.x(4.0) - 3.0, y })
+    s.act(.Strip { grab: .Move, x: r.x(3.0) - 3.0, y })
+    s.act(.Strip { grab: .Up, x: r.x(3.0) - 3.0, y })
+    assert s.index == 0 && (s.p.clips[0].end - 3.0).abs() < 0.001 && s.t == 0.0
+    s.act(.Undo)
+    // The first clip dropped on the second one's place.
+    s.act(.Strip { grab: .Down { clicks: 1u32 }, x: r.x(2.0), y })
+    s.act(.Strip { grab: .Move, x: r.x(8.0), y })
+    s.act(.Strip { grab: .Up, x: r.x(8.0), y })
+    assert s.p.clips[1].path == "a.mp4" && s.index == 1 && s.t == 6.0
+    // The sound, two seconds later.
+    let low = f.low + 5.0
+    s.act(.Strip { grab: .Down { clicks: 1u32 }, x: r.x(3.0), y: low })
+    assert s.track && s.tool == .Volume
+    s.act(.Strip { grab: .Move, x: r.x(5.0), y: low })
+    s.act(.Strip { grab: .Up, x: r.x(5.0), y: low })
+    assert (s.p.tracks[0].offset - 3.0).abs() < 0.001
+    s.act(.Strip { grab: .Down { clicks: 1u32 }, x: r.x(7.0), y: f.top + 8.0 })
+    assert !s.track && s.index == 1 && (s.t - 7.0).abs() < 0.001
+}
+
+test "frames step evenly and the last one is reachable" {
+    let s = sample_app()
+    s.seek(0.0, true)
+    for k in 1..41u64 { s.act(.Step { by: 1 }); assert (s.t - k.to_f64() / 30.0).abs() < 0.0001 }
+    for _ in 0..40u64 { s.act(.Step { by: -1 }) }
+    assert s.t.abs() < 0.0001
+    s.seek(10.0, true)
+    s.act(.Step { by: 1 })
+    assert s.t < 10.0 && s.index == 1
+}
+
+test "leaving asks only when something would be lost" {
+    let s = sample_app()
+    s.act(.New)
+    assert s.asking is .Some(_) && s.ready()
+    s.act(.Split)
+    assert s.p.clips.len() == 2
+    s.act(.Answer { reply: .Cancel })
+    assert s.asking is .None && s.ready()
+    s.kept = s.p.clone()
+    s.act(.New)
+    assert s.asking is .None && !s.ready()
+}
+
+test "tools say when they do not apply" {
+    let s = sample_app()
+    s.choose(true, 0)
+    assert !s.fits(.Text) && s.fits(.Volume) && s.fits(.Speed)
+    s.act(.Use { tool: .Frame })
+    assert s.side != .Frame
+    s.choose(false, 0)
+    s.act(.Use { tool: .Frame })
+    assert s.side == .Frame && s.rows().len() == 9
+    s.act(.Rotate { by: 1 })
+    assert s.p.clips[0].rotation == 1
+    s.act(.Compare { on: true })
+    assert s.panel() is .None
+}
+
+test "colors keep their hue through black and white" {
+    assert mixed([0.0, 0.0, 1.0]) == "#ffffff" && mixed([0.0, 1.0, 1.0]) == "#ff0000" && mixed([120.0, 1.0, 1.0]) == "#00ff00" && mixed([240.0, 1.0, 0.0]) == "#000000"
+    for c in COLORS { assert mixed(unmixed(c)) == c }
+}
+
+test "the side panel fits every window, and scrolls when it can't" {
+    let s = sample_app()
+    s.side = .Clip
+    assert s.panel_most() == 0.0 && s.panel() is .Some(a) && a.h < s.plan().side.h
+    s.info = ui.WindowInfo { w: 780.0, h: 500.0 }
+    assert s.narrow() && s.panel_most() == 0.0
+    s.act(.Fold { group: .Sound })
+    assert s.rows().len() == 5 && s.panel_most() == 0.0
+    s.side = .Text
+    assert s.panel_most() > 0.0
+}

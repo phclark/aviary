@@ -1,0 +1,132 @@
+/// Keeps the pictures the window shows up to date: the movie, its glass, the timeline and icons.
+namespace swift
+
+priv fn put(mut sh: ui.Window, mut id: ui.ImageId, p: shell.Pixels) needs { ui.WindowHost } {
+    if p.w == 0 || p.h == 0 { return }
+    id = if id.is_none() { sh.upload_image(p.rgba.view_of(), p.w, p.h) } else { sh.replace_image(id, p.rgba.view_of(), p.w, p.h) }
+}
+
+/// Draws every icon for this window's pixel density.
+fn App.stock(mut s: App, mut sh: ui.Window, folder: str) needs { ui.WindowHost, std.sys.Fs } {
+    for id in s.shown.art.ids { sh.release_image(id) }
+    s.shown.art = shell.Art {}
+    s.shown.art_scale = s.info.scale
+    for name in [
+        "layout-grid", "sliders-horizontal", "chevron-left", "chevron-right", "columns-2", "undo-2", "redo-2", "music-2", "copy", "trash-2", "skip-back", "play", "pause", "skip-forward"
+        "volume-2", "volume-x", "square-dashed", "zoom-out", "zoom-in", "maximize", "minimize", "plus", "rotate-ccw", "x"
+    ] {
+        s.icon(mut sh, folder, name, name, 18.0, shell.TEXT)
+        s.icon(mut sh, folder, "${name} lit", name, 18.0, ACCENT)
+        s.icon(mut sh, folder, "${name} dim", name, 18.0, 0x767a84)
+    }
+    for (_, _, name) in TOOLS {
+        s.icon(mut sh, folder, "${name} big", name, 21.0, shell.TEXT)
+        s.icon(mut sh, folder, "${name} big lit", name, 21.0, ACCENT)
+        s.icon(mut sh, folder, "${name} big dim", name, 21.0, 0x7c8085)
+    }
+    for name in ["film", "type", "crop", "palette"] { s.icon(mut sh, folder, "${name} lit", name, 18.0, ACCENT) }
+    for name in ["scissors", "timer", "volume-2"] { s.icon(mut sh, folder, "${name} small", name, 16.0, ACCENT) }
+    for name in ["chevron-down", "chevron-right"] { s.icon(mut sh, folder, "${name} small", name, 14.0, shell.TEXT) }
+    s.icon(mut sh, folder, "music-2 large", "music-2", 32.0, ACCENT)
+    s.icon(mut sh, folder, "check dark", "check", 12.0, DEEP)
+    s.icon(mut sh, folder, "bird", "bird", 29.0, 0)
+    s.icon(mut sh, folder, "bird large", "bird", 44.0, 0)
+}
+
+priv fn App.icon(mut s: App, mut sh: ui.Window, folder: str, name: str, file: str, size: f32, rgb: u32) needs { ui.WindowHost, std.sys.Fs } {
+    let svg = read_file("${folder}assets/icons/${file}.svg") ?? []
+    let px = (size * s.info.scale).round().to_u64()
+    let p = if file == "bird" { shell.mark(svg.view_of(), px) } else { shell.icon(svg.view_of(), px, rgb) }
+    s.shown.art.add(name, sh.upload_image(p.rgba.view_of(), p.w, p.h))
+}
+
+/// The movie's picture size in the window, never larger than the movie itself.
+fn App.fine(s: App) -> Size {
+    let a = s.screen()
+    let z = frame_size(1080, s.p.shape)
+    let k = std.num.min(1.0, (a.w * s.info.scale).to_f64() / z.w.to_f64())
+    Size { w: std.num.max(2, (z.w.to_f64() * k).round().to_u64()), h: std.num.max(2, (z.h.to_f64() * k).round().to_u64()) }
+}
+
+/// What the preview should show while the movie stands still.
+fn App.sight(s: App) -> Option<Sight> {
+    if s.playing || s.p.clips.len() == 0 { return .None }
+    let i = s.active()
+    let c = s.p.clips[i].clone()
+    if !s.track && s.index == i { if s.draft is .Some(d) { c = d.clone() } }
+    .Some(Sight { clip: c, t: s.t - s.starts[i], size: s.fine(), original: s.comparing })
+}
+
+test "the preview shows a clip as it is being changed, at the window's own size" {
+    let s = App { info: ui.WindowInfo { w: 1376.0, h: 862.0 }, p: Project { clips: [Clip { path: "a" }, Clip { path: "b" }] } }
+    s.settle()
+    s.seek(6.0, true)
+    s.act(.Turn { dial: .Scale, slide: .Begin { n: 150 } })
+    let v = s.sight() ?? Sight { clip: Clip {}, t: 0.0, size: Size { w: 0, h: 0 }, original: true }
+    assert v.clip.path == "b" && v.clip.zoom == 1.5 && v.t == 1.0 && v.size == (Size { w: 1163, h: 654 })
+    s.info = ui.WindowInfo { w: 1376.0, h: 862.0, scale: 2.0 }
+    assert s.fine() == (Size { w: 1920, h: 1080 })
+}
+
+/// Brings everything up to date and says whether anything changed. `settled` is false while the
+/// window is being resized, when the old pictures stretch rather than being made again.
+fn App.sync(mut s: App, mut sh: ui.Window, settled: bool) -> bool needs { ui.WindowHost, std.tasks.Tasks } {
+    let changed = false
+    match std.mem.replace(mut s.shown.fresh, Option<shell.Pixels>.None) {
+        .None => ()
+        .Some(p) => {
+            put(mut sh, mut s.shown.picture, p)
+            // Glass follows slowly while playing, which is hard to notice and saves a lot of work.
+            if !s.playing || s.now - s.shown.back_at > 250_000_000 {
+                let b = shell.Backdrop.of(p)
+                put(mut sh, mut s.shown.wash, b.wash())
+                s.shown.back = .Some(move b)
+                s.shown.back_at = s.now
+                s.shown.round += 1
+            }
+            changed = true
+        }
+    }
+    if s.board { for i in 0..s.media.len() { if s.media[i].art.is_none() && s.media[i].picture.w > 0 { let id = ui.ImageId.none(); put(mut sh, mut id, s.media[i].picture); s.media[i].art = id; changed = true } } }
+    if !s.ready() || s.board || !settled { return changed }
+    let p = s.plan()
+    let f = foot(p, s.p.tracks.len())
+    if !s.quiet {
+        let r = reach(s.view, f, s.length)
+        let key = s.film_key(f, r)
+        if s.shown.film_key != .Some(key.clone()) { put(mut sh, mut s.shown.film, s.film(f, r)); s.shown.film_key = .Some(move key); changed = true }
+    }
+    if s.side == .Clip { if s.panel() is .Some(a) { if s.live() is .Some(c) { if !c.photo() {
+        let (w, h) = (a.w - 32.0, (if s.narrow() { 63.0f32 } else { 81.0 }) - 31.0)
+        // Only what the strip shows, so the volume slider doesn't repaint it.
+        let part = Clip { path: c.path.clone(), begin: c.begin, end: c.end, length: c.length }
+        let key = TrimKey { clip: part.clone(), w, h, scale: s.info.scale, media: s.media_round }
+        if s.shown.trim_key != .Some(key.clone()) { put(mut sh, mut s.shown.trim, s.trimmer(part, w, h)); s.shown.trim_key = .Some(move key); changed = true }
+    } } } }
+    if s.sync_glass(mut sh, p, f) { changed = true }
+    changed
+}
+
+priv fn App.sync_glass(mut s: App, mut sh: ui.Window, p: Plan, f: Foot) -> bool needs { ui.WindowHost, std.tasks.Tasks } {
+    if s.quiet { return false }
+    let changed = false
+    let still = !s.playing
+    let open: Option<shell.Area> = if s.menu.open is .Some(i) { .Some(s.sheet_area(s.menus(), i)) } else { .None }
+    let places: [Option<shell.Area>; 6] = [
+        if still { .Some(p.rail) } else { .None }, if s.ruled() is .Some(_) { .Some(p.ruler) } else { .None }, s.panel()
+        if still { .Some(p.export) } else { .None }, .Some(f.box), move open
+    ]
+    let curves: [f32; 6] = [19.0, 17.0, 18.0, 10.0, if f.tight { 16.0 } else { 20.0 }, 12.0]
+    let m = s.screen()
+    if s.shown.back is .Some(b) {
+        for i in 0..6u64 { if places[i] is .Some(a) {
+            let t = s.shown.glass[i]
+            if t.area == a && t.scale == s.info.scale && t.round == s.shown.round { continue }
+            let id = t.id
+            put(mut sh, mut id, b.panel(a, curves[i], m, s.info.scale))
+            s.shown.glass[i] = Tile { id, area: a, scale: s.info.scale, round: s.shown.round }
+            changed = true
+        } }
+    }
+    changed
+}

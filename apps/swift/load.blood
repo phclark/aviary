@@ -1,0 +1,78 @@
+/// Looks inside files the person adds: what each holds, how long it runs and what it looks like.
+namespace swift
+
+/// A file the editor can use. `item` is the clip it would become.
+struct Asset { item: Clip, picture: shell.Pixels = shell.Pixels.new(0, 0) }
+
+enum Fetch {
+    /// With `make`, the paths are the sample's files, and any that are missing get painted first.
+    Bring { round: u64, paths: Vec<str>, make: str = "" }
+    Wave { path: str, length: f64 }
+}
+
+enum Found {
+    One { round: u64, done: u64, of: u64 }
+    All { round: u64, assets: Vec<Asset>, failed: Vec<str> }
+    Wave { path: str, peaks: Vec<f32> }
+}
+
+const THUMB: Size = Size { w: 480, h: 320 }
+
+/// The files in a folder that can be used, by name. Anything else is given back as it came.
+fn expand(paths: Vec<str>) -> Vec<str> needs { std.sys.Fs } {
+    let out: Vec<str> = []
+    for p in paths {
+        let folder = try { std.sys.Fs.stat(p)?.kind == .Dir } catch { _ => false }
+        if !folder { out.push(p.clone()); continue }
+        let names: Vec<str> = []
+        for e in std.sys.Fs.list(p) ?? [] { if e.kind != .Dir && !e.hidden && is_media(e.name) { names.push(e.name.clone()) } }
+        names.sort()
+        let slash = if p.ends_with("/") || p.ends_with("\\") { "" } else if std.os.target() is .Windows { "\\" } else { "/" }
+        for n in names { out.push("${p}${slash}${n}") }
+    }
+    move out
+}
+
+/// Nothing when no part of the file can be used.
+fn look_inside(path: str) -> Option<Asset> needs { reel.Win, reel.Mac, std.Unsafe, std.sys.Fs, desk.Wic, desk.ImageIO, std.tasks.Tasks } {
+    if one_of(path, PHOTOS) {
+        if open_photo(path) is .Some(s) { return .Some(Asset { item: Clip { path: path.clone(), kind: "photo", audio: false }, picture: thumbnail(s, THUMB.w, THUMB.h) }) }
+        return .None
+    }
+    let i = reel.probe(path)
+    if i.length <= 0.0 || !(i.picture || i.sound) { return .None }
+    let c = Clip { path: path.clone(), audio: i.sound, length: i.length, end: i.length }
+    if i.picture {
+        let r = Reader { path: path.clone() }
+        if reel.Film.open(path) is .Some(f) { r.film = f; r.live = true }
+        let seen = r.go(0.0)
+        let picture = if seen { thumbnail(r.now, THUMB.w, THUMB.h) } else { shell.Pixels.new(0, 0) }
+        r.close()
+        if seen { return .Some(Asset { item: move c, picture: move picture }) }
+        if !i.sound { return .None }
+    }
+    c.kind = "audio"
+    .Some(Asset { item: move c })
+}
+
+fn fetch(inbox: std.sync.Channel<Fetch>, out: std.sync.Channel<Found>, stop: std.sync.Atomic<u64>) needs { reel.Win, reel.Mac, std.Unsafe, std.sys.Fs, desk.Wic, desk.ImageIO, std.tasks.Tasks } {
+    let _ = reel.enter()
+    loop {
+        let ask = try { inbox.recv()? } catch { _ => { return } }
+        match ask {
+            .Bring { round, paths, make } => {
+                let files = expand(paths)
+                let assets: Vec<Asset> = []
+                let failed: Vec<str> = []
+                for k in 0..files.len() {
+                    if stop.load(.Relaxed) >= round { break }
+                    let _ = out.try_send(.One { round, done: k, of: files.len() })
+                    if make.len() > 0 { let _ = paint_file(make, k, || stop.load(.Relaxed) >= round) }
+                    if look_inside(files[k]) is .Some(a) { assets.push(move a) } else { failed.push(files[k].clone()) }
+                }
+                let _ = out.try_send(.All { round, assets: move assets, failed: move failed })
+            }
+            .Wave { path, length } => { let peaks = waveform(path, length); let _ = out.try_send(.Wave { path, peaks: move peaks }) }
+        }
+    }
+}

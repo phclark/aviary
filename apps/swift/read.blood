@@ -1,0 +1,153 @@
+/// Reads the pictures that clips show, keeping the files in use open so scrubbing stays quick.
+namespace swift
+
+const FPS: f64 = 30.0
+/// A little under one frame, so a time that lands on a frame's edge still finds that frame.
+const HAIR: f64 = 0.001
+/// Systems round times differently. Closer than this is the same moment, so all choose the same frame
+/// when a sped-up clip asks for the exact edge between two.
+const SAME: f64 = 0.0001
+/// Decoding on from here is quicker than starting again at an earlier key picture.
+const AHEAD: f64 = 1.5
+const LARGEST_PHOTO: u64 = 4096
+
+/// The moment in the file shown `t` seconds into the clip. The preview, playback and the exported
+/// movie all ask here, so they show the same picture. Aims at the middle of each movie frame.
+fn Clip.source(c: Clip, t: f64) -> f64 {
+    let k = (std.num.max(t, 0.0) * FPS + HAIR).floor()
+    std.num.clamp(c.begin + (k + 0.5) / FPS * c.rate, c.begin, std.num.max(c.begin, c.end - HAIR))
+}
+
+/// One movie file, holding the picture on screen and the one after it.
+struct Reader {
+    path: str = "", film: reel.Film = reel.Film.none(), live: bool = false
+    now: Still = Still {}, after: reel.Frame = reel.Frame {}
+    /// `now` stands for every moment from `from` until `after`. Without `after` it is the last picture.
+    from: f64 = 0.0, has: bool = false, more: bool = false
+    used: u64 = 0
+}
+
+/// Makes `now` the picture shown at `t`. False when the file has no picture to give.
+fn Reader.go(mut r: Reader, want: f64) -> bool needs { reel.Win, reel.Mac, std.Unsafe } {
+    if !r.live { return false }
+    let t = want + SAME
+    if !(r.has && t >= r.from && t < r.now.frame.at + AHEAD) {
+        if !r.film.seek(t) { let _ = r.film.seek(0.0) }
+        r.has = r.film.next(mut r.now.frame)
+        if !r.has {
+            // Some files report a length longer than their pictures. Show the last one there is.
+            let back: f64 = 0.5
+            while !r.has { let _ = r.film.seek(std.num.max(t - back, 0.0)); r.has = r.film.next(mut r.now.frame); if back >= t { break }; back = back * 2.0 }
+            if !r.has { return false }
+        }
+        r.from = std.num.min(t, r.now.frame.at)
+        r.more = r.film.next(mut r.after)
+    }
+    while r.more && r.after.at <= t {
+        std.mem.swap(mut r.now.frame, mut r.after)
+        r.from = r.now.frame.at
+        r.more = r.film.next(mut r.after)
+    }
+    true
+}
+
+fn Reader.close(mut r: Reader) needs { reel.Win, reel.Mac, std.Unsafe } {
+    if r.live { reel.Film.close(std.mem.replace(mut r.film, reel.Film.none())); r.live = false }
+}
+
+struct Photo { path: str = "", still: Still = Still {}, used: u64 = 0 }
+
+/// The open files, the last few photos and the title drawn last. Each thread keeps its own.
+struct Shelf {
+    readers: Vec<Reader> = [], photos: Vec<Photo> = []
+    face: Option<Typeface> = .None
+    layer: Layer = Layer {}, words: str = ""
+    count: u64 = 0
+}
+
+const OPEN_FILES: u64 = 4
+
+fn read_file(path: str) -> Vec<u8> needs { std.sys.Fs } fails { std.sys.IoError } {
+    std.sys.Fs.read_os(std.path.OsPath.from_bytes(std.bytes.of_str(path).view_of()))?
+}
+
+/// The person's clip that shows a photo upright, for each of the eight ways a camera can be held.
+priv fn upright(tag: u64) -> Clip {
+    let (rotation, mirror) = match tag { 2 => (0u64, true), 3 => (2u64, false), 4 => (2u64, true), 5 => (1u64, true), 6 => (1u64, false), 7 => (3u64, true), 8 => (3u64, false), _ => (0u64, false) }
+    Clip { rotation, mirror }
+}
+
+/// A photo turned upright and no larger than the movie could ever need.
+fn open_photo(path: str) -> Option<Still> needs { std.sys.Fs, desk.Wic, desk.ImageIO, std.Unsafe, std.tasks.Tasks } {
+    let bytes = try { read_file(path)? } catch { _ => { return .None } }
+    let (pixels, tag) = match desk.decode_photo(bytes.view_of()) {
+        .Some(p) => (shell.Pixels { w: p.0.w, h: p.0.h, rgba: p.0.rgba.clone() }, p.1)
+        .None => try { let i = image.decode(bytes.view_of(), image.Caps {})?; (shell.Pixels { w: i.w.to_u64(), h: i.h.to_u64(), rgba: i.pixels.clone() }, 1u64) } catch { _ => { return .None } }
+    }
+    let long = std.num.max(pixels.w, pixels.h)
+    if long == 0 { return .None }
+    let still = Still { photo: move pixels }
+    let c = upright(tag)
+    let clear = true
+    for i in 0..(still.photo.rgba.len() / 4) { if still.photo.rgba[i * 4 + 3] != 255u8 { clear = false; break } }
+    if !clear {
+        // A see-through photo lies on black, like the rest of the frame.
+        for i in 0..(still.photo.rgba.len() / 4) {
+            let a = still.photo.rgba[i * 4 + 3].to_u64()
+            for k in 0..3u64 { still.photo.rgba[i * 4 + k] = ((still.photo.rgba[i * 4 + k].to_u64() * a + 127) / 255).to_u8() }
+            still.photo.rgba[i * 4 + 3] = 255u8
+        }
+    }
+    if tag <= 1 && long <= LARGEST_PHOTO { return .Some(move still) }
+    let k = std.num.min(1.0, LARGEST_PHOTO.to_f64() / long.to_f64())
+    let (w, h) = (std.num.max(1, (still.photo.w.to_f64() * k).round().to_u64()), std.num.max(1, (still.photo.h.to_f64() * k).round().to_u64()))
+    let z = if c.rotation % 2 == 1 { Size { w: h, h: w } } else { Size { w, h } }
+    .Some(Still { photo: compose(still, c, z, 0.0, false, true, Layer {}) })
+}
+
+/// The finished frame `t` seconds into a clip. Black where the file can't be read.
+fn Shelf.frame(mut s: Shelf, c: Clip, z: Size, t: f64, original: bool, fine: bool) -> shell.Pixels needs { reel.Win, reel.Mac, std.Unsafe, std.sys.Fs, desk.Wic, desk.ImageIO, std.tasks.Tasks } {
+    s.count += 1
+    if !original && c.title.trim().len() > 0 {
+        let words = "${z.w} ${z.h} ${c.size} ${c.position} ${c.color} ${c.title}"
+        if words != s.words { s.layer = if s.face is .Some(f) { f.title(c, z) } else { Layer {} }; s.words = move words }
+    } else { s.words = ""; s.layer = Layer {} }
+    if c.photo() {
+        let i = s.photo(c.path)
+        s.photos[i].used = s.count
+        return compose(s.photos[i].still, c, z, t, original, fine, s.layer)
+    }
+    let i = s.reader(c.path)
+    s.readers[i].used = s.count
+    if s.readers[i].go(c.source(t)) { compose(s.readers[i].now, c, z, t, original, fine, s.layer) } else { compose(Still {}, c, z, t, original, fine, s.layer) }
+}
+
+priv fn Shelf.photo(mut s: Shelf, path: str) -> u64 needs { std.Unsafe, std.sys.Fs, desk.Wic, desk.ImageIO, std.tasks.Tasks } {
+    for i in 0..s.photos.len() { if s.photos[i].path == path { return i } }
+    let p = Photo { path: path.clone(), still: open_photo(path) ?? Still {} }
+    if s.photos.len() < OPEN_FILES { s.photos.push(move p); return s.photos.len() - 1 }
+    let old: u64 = 0
+    for i in 0..s.photos.len() { if s.photos[i].used < s.photos[old].used { old = i } }
+    s.photos[old] = move p
+    old
+}
+
+priv fn Shelf.reader(mut s: Shelf, path: str) -> u64 needs { reel.Win, reel.Mac, std.Unsafe, std.sys.Fs } {
+    for i in 0..s.readers.len() { if s.readers[i].path == path { return i } }
+    let r = Reader { path: path.clone() }
+    if reel.Film.open(path) is .Some(f) { r.film = f; r.live = true }
+    if s.readers.len() < OPEN_FILES { s.readers.push(move r); return s.readers.len() - 1 }
+    let old: u64 = 0
+    for i in 0..s.readers.len() { if s.readers[i].used < s.readers[old].used { old = i } }
+    s.readers[old].close()
+    s.readers[old] = move r
+    old
+}
+
+/// Lets go of every file, so they can be replaced, moved or deleted.
+fn Shelf.clear(mut s: Shelf) needs { reel.Win, reel.Mac, std.Unsafe } {
+    for i in 0..s.readers.len() { s.readers[i].close() }
+    s.readers = []
+    s.photos = []
+    s.words = ""
+}

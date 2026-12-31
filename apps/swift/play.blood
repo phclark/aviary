@@ -1,0 +1,176 @@
+/// Playing the movie: one thread makes pictures ahead of time, another feeds the speaker, and the
+/// speaker says what time it is. Pictures follow the sound the person has actually heard.
+namespace swift
+
+/// Which clip is on screen at `t`, and how far into it that is.
+fn moment(starts: Vec<f64>, t: f64) -> (u64, f64) {
+    let i = at_time(starts, t + 0.000001)
+    (i, if i < starts.len() { std.num.max(0.0, t - starts[i]) } else { 0.0 })
+}
+
+/// Pictures waiting to be shown while playing.
+const QUEUE: u64 = 6
+
+enum See {
+    /// One picture, for a playhead that is standing still.
+    Show { round: u64, clip: Clip, t: f64, size: Size, original: bool }
+    Play { round: u64, project: Project, from: f64, size: Size }
+    /// Stops playing. `close` also lets go of the files.
+    Rest { close: bool }
+}
+
+/// A finished picture. While playing, `at` is when to show it and `i` is its clip.
+struct Shot { round: u64, at: f64, i: u64, picture: shell.Pixels }
+
+/// Movie time as heard. `base` is the wall clock's reading, in nanoseconds, when the movie was at 0.
+struct Clock {
+    base: std.sync.Atomic<i64>, round: std.sync.Atomic<u64>
+    /// The round whose first pictures are ready, so sound does not begin over a frozen picture.
+    ready: std.sync.Atomic<u64>
+    muted: std.sync.Atomic<bool>
+}
+
+fn Clock.new() -> Clock {
+    Clock { base: std.sync.Atomic.new(0i64), round: std.sync.Atomic.new(0u64), ready: std.sync.Atomic.new(0u64), muted: std.sync.Atomic.new(false) }
+}
+
+/// Seconds into the movie, or nothing until this round has begun to sound.
+fn Clock.time(c: Clock, round: u64) -> Option<f64> {
+    if c.round.load(.Acquire) != round { return .None }
+    .Some((std.perf.now_ns().to_i64() - c.base.load(.Acquire)).to_f64() / 1.0e9)
+}
+
+/// Takes a new reading. Small differences are the device reporting in steps, so they are eased in.
+priv fn Clock.set(c: Clock, round: u64, t: f64) {
+    let want = std.perf.now_ns().to_i64() - (t * 1.0e9).round().to_i64()
+    let old = c.base.load(.Relaxed)
+    let off = want - old
+    c.base.store(if c.round.load(.Relaxed) == round && off.abs() < 40_000_000 { old + off / 8 } else { want }, .Release)
+    c.round.store(round, .Release)
+}
+
+priv fn pause_ms(n: i64) needs { std.tasks.Tasks } { try { std.tasks.sleep(std.time.millis(n))? } catch { _ => () } }
+
+/// Whether there is something newer to do, or nothing more at all.
+priv fn called<T: std.Portable>(inbox: std.sync.Channel<T>) -> bool { inbox.len() > 0 || inbox.is_closed() }
+
+/// Makes pictures until its inbox closes. Only the newest request matters.
+fn watch(inbox: std.sync.Channel<See>, stills: std.sync.Channel<Shot>, shots: std.sync.Channel<Shot>, clock: Clock, font: str) needs { reel.Win, reel.Mac, std.Unsafe, std.sys.Fs, desk.Wic, desk.ImageIO, std.tasks.Tasks } {
+    let _ = reel.enter()
+    let shelf = Shelf { face: Typeface.open(read_file(font) ?? []) }
+    loop {
+        let ask = try { inbox.recv()? } catch { _ => { break } }
+        loop {
+            if ask is .Rest { close: true } { shelf.clear() }
+            if inbox.try_recv() is .Ok(later) { ask = later } else { break }
+        }
+        match ask {
+            .Rest { close } => if close { shelf.clear() }
+            .Show { round, clip, t, size, original } => { let _ = stills.try_send(Shot { round, at: t, i: 0, picture: shelf.frame(clip, size, t, original, false) }) }
+            .Play { round, project, from, size } => roll(mut shelf, round, project, from, size, inbox, shots, clock)
+        }
+    }
+    shelf.clear()
+}
+
+priv fn roll(mut shelf: Shelf, round: u64, p: Project, from: f64, z: Size, inbox: std.sync.Channel<See>, shots: std.sync.Channel<Shot>, clock: Clock) needs { reel.Win, reel.Mac, std.Unsafe, std.sys.Fs, desk.Wic, desk.ImageIO, std.tasks.Tasks } {
+    let starts = p.starts()
+    let length = starts[starts.len() - 1]
+    let n = (from * FPS + HAIR).floor().to_u64()
+    let made: u64 = 0
+    // The last picture sent, when it was a photo that hasn't changed since.
+    let same: (u64, f64) = (std.u64.MAX, 0.0)
+    while n.to_f64() / FPS < length - HAIR {
+        if called(inbox) { return }
+        let t = std.num.max(n.to_f64() / FPS, from)
+        if clock.time(round) is .Some(now) { if now > t + 0.07 { n = std.num.max(n + 1, (now * FPS).floor().to_u64() + 1); continue } }
+        let (i, local) = moment(starts, t)
+        n += 1
+        let c = p.clips[i]
+        let level = c.level(local)
+        if c.photo() && same.0 == i && same.1 == level { continue }
+        same = (if c.photo() { i } else { std.u64.MAX }, level)
+        let picture = shelf.frame(c, z, local, false, false)
+        while shots.len() >= QUEUE { if called(inbox) { return }; pause_ms(3) }
+        let _ = shots.try_send(Shot { round, at: t, i, picture: move picture })
+        made += 1
+        if made == 3 { clock.ready.store(round, .Release) }
+    }
+    clock.ready.store(round, .Release)
+}
+
+enum Hear {
+    Play { round: u64, project: Project, from: f64 }
+    Rest
+}
+
+/// Feeds the speaker until its inbox closes.
+fn listen(inbox: std.sync.Channel<Hear>, clock: Clock) needs { reel.Win, reel.Mac, std.Unsafe, std.sys.Fs, std.tasks.Tasks } {
+    let _ = reel.enter()
+    loop {
+        let ask = try { inbox.recv()? } catch { _ => { break } }
+        while inbox.try_recv() is .Ok(later) { ask = later }
+        if ask is .Play { round, project, from } { sing(round, project, from, inbox, clock) }
+    }
+}
+
+const BLOCK: u64 = 480
+
+priv fn sing(round: u64, p: Project, from: f64, inbox: std.sync.Channel<Hear>, clock: Clock) needs { reel.Win, reel.Mac, std.Unsafe, std.sys.Fs, std.tasks.Tasks } {
+    let begun = std.perf.now_ns()
+    while clock.ready.load(.Acquire) != round && std.perf.now_ns() - begun < 1_500_000_000 { if called(inbox) { return }; pause_ms(2) }
+    let quiet = parts_of(p).len() == 0
+    let at = from
+    loop {
+        match if quiet { Option<reel.Speaker>.None } else { reel.Speaker.open(0) } {
+            .Some(s) => {
+                match speak(move s, round, p, at, inbox, clock) { .Some(t) => at = t, .None => { return } }
+            }
+            .None => {
+                // Nothing to hear it on, or nothing to hear: the wall clock keeps time. A speaker may
+                // appear later.
+                clock.set(round, at)
+                for _ in 0..40u64 { if called(inbox) { return }; pause_ms(50) }
+                while quiet { if called(inbox) { return }; pause_ms(50) }
+                at = clock.time(round) ?? at
+            }
+        }
+    }
+}
+
+/// Plays from `at` until asked to stop, which gives nothing, or until the speaker goes away, which
+/// gives the time it reached.
+priv fn speak(move out: reel.Speaker, round: u64, p: Project, at: f64, inbox: std.sync.Channel<Hear>, clock: Clock) -> Option<f64> needs { reel.Win, reel.Mac, std.Unsafe, std.sys.Fs, std.tasks.Tasks } {
+    let s = move out
+    let mix = Mixer.new(p, (at * HZ).round().to_u64())
+    let block: Vec<f32> = []
+    let sent: u64 = 0
+    let gain: f32 = if clock.muted.load(.Relaxed) { 0.0 } else { 1.0 }
+    let begun = std.perf.now_ns()
+    let heard = 0.0f64
+    let lost = false
+    while !called(inbox) {
+        if sent == block.len() / 2 {
+            block = []
+            sent = 0
+            mix.pull(BLOCK, mut block)
+            let to: f32 = if clock.muted.load(.Relaxed) { 0.0 } else { 1.0 }
+            for i in 0..BLOCK {
+                gain += std.num.clamp(to - gain, -0.004, 0.004)
+                block[i * 2] = block[i * 2] * gain
+                block[i * 2 + 1] = block[i * 2 + 1] * gain
+            }
+        }
+        let took = s.play(block.view_of()[(sent * 2)..(block.len())])
+        sent += took
+        let h = s.heard()
+        if h < 0.0 { lost = true; break }
+        heard = h
+        // A device that never starts must not leave the picture frozen.
+        if h > 0.0 { clock.set(round, at + h) } else if std.perf.now_ns() - begun > 1_000_000_000 { lost = true; break }
+        if took == 0 { pause_ms(3) }
+    }
+    mix.close()
+    reel.Speaker.close(move s)
+    if lost { .Some(at + heard) } else { .None }
+}

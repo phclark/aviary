@@ -1,0 +1,417 @@
+/// The window's contents, drawn from the plan.
+namespace swift
+
+fn draw(_id: ui.app.Main, s: App, mut v: ui.View<Msg>) {
+    let bg = v.style(ui.Style { bg: .Some(shell.ink(shell.DARK)), clip_children: true })
+    v.stack("window", ui.Box { w: .Fill, h: .Fill, style: bg }) { mut v =>
+        let menus = s.menus()
+        let p = s.plan()
+        keys(mut v, s, menus)
+        if s.board { board(mut v, s, p) }
+        else if s.ready() { movie(mut v, s, p) }
+        else { welcome(mut v, s, p) }
+        // While the movie plays, only it and the timeline stay on screen.
+        if !s.playing && !s.quiet {
+            if s.still() && !s.comparing { rail(mut v, s, p); ruler(mut v, s, p); side(mut v, s) }
+            header(mut v, s, p, menus)
+        }
+        if s.ready() && !s.board && !s.quiet { strip(mut v, s, p) }
+        if s.sending.open { export_sheet(mut v, s, p) }
+        notes(mut v, s, p)
+        if s.asking is .Some(a) { question(mut v, p, a) }
+        if s.menu.open is .Some(i) {
+            let glass = s.shown.back is .Some(_) && s.ready() && !s.board
+            shell.menu_sheet(mut v, menus[i], s.sheet_area(menus, i), s.menu, if glass { s.shown.glass[5].id } else { ui.ImageId.none() }, ACCENT, p.w, p.h, |step| Msg.Menu { step })
+        }
+    }
+}
+
+/// Only the keys that mean something right now, so nothing happens behind an open question or menu.
+priv fn keys(mut v: ui.View<Msg>, s: App, menus: Vec<shell.Menu<Msg>>) {
+    let none = ui.Mods {}
+    v.key(.F { n: 9u8 }, none, .Snap)
+    v.key(.Escape, none, if s.menu.open is .Some(_) { Msg.Menu { step: .Close } } else { .Escape })
+    if s.menu.open is .Some(i) {
+        v.key(.Down, none, .Menu { step: .Row { by: 1 } })
+        v.key(.Up, none, .Menu { step: .Row { by: -1 } })
+        v.key(.Left, none, .Menu { step: .Side { by: -1 } })
+        v.key(.Right, none, .Menu { step: .Side { by: 1 } })
+        if s.menu.row is .Some(k) { if menus[i].items[k].msg is .Some(m) { v.key(.Enter, none, m.clone()) } }
+        return
+    }
+    if s.asking is .Some(_) || s.sending.open || s.board { v.key(.Enter, none, .Enter) }
+    if s.asking is .Some(_) || s.sending.open { return }
+    shell.shortcuts(mut v, menus)
+    v.key(.Char { ch: 122u32 }, ui.Mods { cmd: true, shift: true }, .Redo)
+    v.key(.F { n: 10u8 }, none, .Menu { step: .Toggle { i: 0 } })
+    if s.board {
+        let across = s.grid().across.to_i64()
+        for (k, by) in [(ui.KeyIn.Left, -1i64), (.Right, 1), (.Up, 0 - across), (.Down, across)] { v.key(k, none, .Walk { by }) }
+        v.key(.Space, none, .Tile { i: s.cursor, clicks: 1u32, extend: false })
+        v.key(.Char { ch: 97u32 }, ui.Mods { cmd: true }, .PickAll)
+        return
+    }
+    v.key(.Backspace, none, .Delete)
+    v.key(.PageDown, none, .Scroll { by: 120.0 })
+    v.key(.PageUp, none, .Scroll { by: -120.0 })
+}
+
+priv fn welcome(mut v: ui.View<Msg>, s: App, p: Plan) {
+    let x = (p.w / 2.0).round()
+    let y = (p.h / 2.0).round() - 40.0
+    shell.picture(mut v, "bird", shell.Area { x: x - 66.0, y: y - 100.0, w: 44.0, h: 44.0 }, s.shown.art.get("bird large"))
+    shell.words(mut v, "name", shell.Area { x: x - 13.0, y: y - 100.0, w: 150.0, h: 44.0 }, "Swift", 30.0, .Bold, shell.ink(shell.TEXT), .Left)
+    shell.words(mut v, "invite", shell.Area { x: x - 250.0, y: y - 34.0, w: 500.0, h: 34.0 }, "Drop videos here", 22.0, .Semi, shell.ink(shell.TEXT), .Center)
+    shell.words(mut v, "detail", shell.Area { x: x - 250.0, y, w: 500.0, h: 26.0 }, "Videos, photos and audio", 15.0, .Medium, shell.ink(shell.MUTED), .Center)
+    shell.press(mut v, "open", "Open media", shell.Area { x: x - 90.0, y: y + 45.0, w: 180.0, h: 42.0 }, 15.0, shell.ink(ACCENT), DEEP, .Open)
+    let quiet = shell.veil(0xffffff, 0.07)
+    shell.press(mut v, "folder", "Open folder", shell.Area { x: x - 90.0, y: y + 97.0, w: 180.0, h: 36.0 }, 14.0, quiet, shell.TEXT, .OpenFolder)
+    let row = y + 143.0
+    shell.press(mut v, "project", "Open project", shell.Area { x: x - 140.0, y: row, w: 134.0, h: 36.0 }, 14.0, quiet, shell.TEXT, .OpenProject)
+    shell.press(mut v, "sample", "Try sample", shell.Area { x: x + 6.0, y: row, w: 134.0, h: 36.0 }, 14.0, quiet, shell.TEXT, .Sample)
+    if s.can_resume { shell.press(mut v, "resume", "Resume draft", shell.Area { x: x - 90.0, y: row + 46.0, w: 180.0, h: 36.0 }, 14.0, quiet, shell.TEXT, .Resume) }
+}
+
+/// Where the movie's picture sits.
+fn App.screen(s: App) -> shell.Area {
+    let p = s.plan()
+    let z = frame_size(1080, s.p.shape)
+    let a = shell.fit(z.w, z.h, shell.Area { x: 0.0, y: 0.0, w: p.w, h: p.stage })
+    shell.Area { x: a.x.round(), y: a.y.round(), w: a.w.round(), h: a.h.round() }
+}
+
+priv fn movie(mut v: ui.View<Msg>, s: App, p: Plan) {
+    shell.picture(mut v, "wash", shell.Area { x: 0.0, y: 0.0, w: p.w, h: p.h }, s.shown.wash)
+    if s.p.clips.len() == 0 { shell.words(mut v, "empty", shell.Area { x: 0.0, y: 0.0, w: p.w, h: p.stage }, "Add video or photos", 17.0, .Medium, shell.ink(shell.MUTED), .Center) }
+    else if s.shown.picture.is_none() { shell.words(mut v, "wait", shell.Area { x: 0.0, y: 0.0, w: p.w, h: p.stage }, "Loading…", 17.0, .Medium, shell.ink(shell.MUTED), .Center) }
+    else { shell.picture(mut v, "picture", s.screen(), s.shown.picture) }
+    let clear = v.style(ui.Style { bg: .Some(ui.Color.clear()) })
+    v.stack("stage touch", ui.Box { w: .Fill, h: .Fill }) { mut v =>
+        v.col("area", ui.Box { w: shell.pt(p.w), h: shell.pt(p.stage), style: clear }) { mut _v => }
+        v.on_input_masked(ui.InputMask.of(.Down), |move ev| {
+            if ev.kind is .Down { button, .. } { ui.Reply<Msg>.Send(Msg.Stage { right: button == .Right, x: ev.x, y: ev.y }) } else { ui.Reply<Msg>.Pass }
+        })
+    }
+}
+
+priv fn glass(mut v: ui.View<Msg>, key: str, s: App, i: u64, a: shell.Area, radius: f32) {
+    shell.block(mut v, "${key} block", a)
+    shell.pane(mut v, key, a, if s.shown.back is .None { ui.ImageId.none() } else { s.shown.glass[i].id }, radius)
+}
+
+/// An icon button that looks and is off when it would do nothing.
+priv fn tool(mut v: ui.View<Msg>, s: App, key: str, label: str, x: f32, y: f32, size: f32, art: str, lit: bool, on: bool, move msg: Msg) {
+    let a = shell.Area { x: x - size / 2.0, y: y - size / 2.0, w: size, h: size }
+    if on { shell.tool(mut v, key, label, a, s.shown.art.get(if lit { "${art} lit" } else { art }), 18.0, lit, ACCENT, move msg) }
+    else { shell.picture(mut v, "${key} off", shell.Area { x: x - 9.0, y: y - 9.0, w: 18.0, h: 18.0 }, s.shown.art.get("${art} dim")) }
+}
+
+/// The left ends of the bird and of the buttons after the menus.
+fn header_spots(s: App, p: Plan, menus: Vec<shell.Menu<Msg>>) -> (f32, f32) {
+    if std.os.target() is .MacOs { return (((p.w - 84.0) / 2.0).round(), 86.0) }
+    let t = shell.titles(menus, menu_left(p), p.header / 2.0)
+    (if p.compact { 14.0 } else { 25.0 }, t[t.len() - 1].x + t[t.len() - 1].w + (if s.info.w < 930.0 { 6.0 } else { 14.0 }))
+}
+
+test "the header keeps the name, menus and buttons apart" {
+    let s = App { p: Project { clips: [Clip { path: "a" }, Clip { path: "b" }] } }
+    for w in [780.0f32, 810.0, 930.0, 1376.0] {
+        let p = plan(w, 600.0, false)
+        let (bird, nav) = header_spots(s, p, s.menus())
+        if std.os.target() is .MacOs { assert nav > 80.0 && nav + 140.0 < bird } else { assert bird + 35.0 + 46.0 < menu_left(p) + 4.0 }
+        assert nav + 144.0 < p.w - 278.0
+    }
+}
+
+priv fn header(mut v: ui.View<Msg>, s: App, p: Plan, menus: Vec<shell.Menu<Msg>>) {
+    let y = p.header / 2.0
+    if s.still() {
+        shell.fill(mut v, "fade", shell.Area { x: 0.0, y: 0.0, w: p.w, h: 108.0 }, ui.Style { gradient: .Some(ui.Gradient { from: shell.veil(0x050912, 0.79), to: shell.veil(0x050912, 0.0), vertical: true }) })
+    }
+    let (bird, nav) = header_spots(s, p, menus)
+    shell.picture(mut v, "header bird", shell.Area { x: bird, y: y - 14.5, w: 29.0, h: 29.0 }, s.shown.art.get("bird"))
+    shell.words(mut v, "header name", shell.Area { x: bird + 35.0, y: y - 15.0, w: 60.0, h: 30.0 }, "Swift", 19.0, .Semi, shell.ink(shell.TEXT), .Left)
+    if !(std.os.target() is .MacOs) { shell.menu_bar(mut v, menus, shell.titles(menus, menu_left(p), y), s.menu, |step| Msg.Menu { step }) }
+    if !s.ready() { return }
+    tool(mut v, s, "all media", if s.board { "Back to the movie" } else { "All media" }, nav + 17.0, y, 34.0, "layout-grid", s.board, true, .Board)
+    if s.board { return }
+    tool(mut v, s, "settings", "Clip settings", nav + 53.0, y, 34.0, "sliders-horizontal", s.side == .Clip, s.selected() is .Some(_), .Settings)
+    if s.p.clips.len() > 1 {
+        tool(mut v, s, "previous clip", "Previous clip", nav + 92.0, y, 30.0, "chevron-left", false, true, .Jump { by: -1 })
+        tool(mut v, s, "next clip", "Next clip", nav + 124.0, y, 30.0, "chevron-right", false, true, .Jump { by: 1 })
+    }
+    tool(mut v, s, "redo", "Redo", p.w - 162.0, y, 36.0, "redo-2", false, s.redo.len() > 0, .Redo)
+    tool(mut v, s, "undo", "Undo", p.w - 202.0, y, 36.0, "undo-2", false, s.undo.len() > 0 || s.draft is .Some(_), .Undo)
+    if s.p.clips.len() > 0 {
+        tool(mut v, s, "compare", "Hold to compare", p.w - 242.0, y, 36.0, "columns-2", s.comparing, true, .Compare { on: !s.comparing })
+        // The drag belongs to a clear layer over the button, so holding shows the original.
+        let clear = v.style(ui.Style { bg: .Some(ui.Color.clear()) })
+        v.stack("compare hold", shell.at(shell.Area { x: p.w - 260.0, y: y - 18.0, w: 36.0, h: 36.0 })) { mut v =>
+            v.col("area", ui.Box { w: shell.pt(36.0), h: shell.pt(36.0), style: clear }) { mut _v => }
+            v.on_drag(|ev: ui.DragEvent| -> Option<Msg> { match ev.kind { .Start => .Some(.Compare { on: true }), .Move => .None, .End => .Some(.Compare { on: false }), .Cancel => .Some(.Compare { on: false }) } })
+        }
+    }
+    glass(mut v, "export glass", s, 3, p.export, 10.0)
+    shell.press(mut v, "export", "Export video", p.export, 14.0, ui.Color.clear(), if s.p.clips.len() > 0 && !s.making { shell.TEXT } else { 0x9a9da6 }, .Export)
+}
+
+priv fn rail(mut v: ui.View<Msg>, s: App, p: Plan) {
+    glass(mut v, "rail glass", s, 0, p.rail, 19.0)
+    for i in 0..TOOLS.len {
+        let (t, name, art) = TOOLS[i]
+        let on = s.fits(t) && match t { .Text => s.side == .Text, .Frame => s.side == .Frame, .Look => s.side == .Look, .Split => false, _ => s.tool == t && (s.side == .None || s.side == .Clip) }
+        let label = if t == .Speed { if s.selected() is .Some(c) { if c.photo() { "Duration" } else { name } } else { name } } else { name }
+        let size = std.num.min(p.cell - 2.0, p.rail.w - 10.0)
+        let (x, y) = (p.rail.x + p.rail.w / 2.0, p.rail.y + 6.0 + p.cell * (i.to_f32() + 0.5))
+        if s.fits(t) { shell.tool(mut v, "tool ${name}", label, shell.Area { x: x - size / 2.0, y: y - size / 2.0, w: size, h: size }, s.shown.art.get(if on { "${art} big lit" } else { "${art} big" }), 21.0, on, ACCENT, .Use { tool: t }) }
+        else { shell.picture(mut v, "tool ${name} off", shell.Area { x: x - 10.5, y: y - 10.5, w: 21.0, h: 21.0 }, s.shown.art.get("${art} big dim")) }
+    }
+}
+
+/// One slider on its own under the picture, with a mark for every sixtieth of its range.
+priv fn ruler(mut v: ui.View<Msg>, s: App, p: Plan) {
+    let d = match s.ruled() { .Some(d) => d, .None => { return } }
+    let n = match s.setting(d, true) { .Some(n) => move n, .None => { return } }
+    let a = p.ruler
+    glass(mut v, "ruler glass", s, 1, a, 17.0)
+    let name = match d { .Duration => "Duration", .Speed => "Speed", .Volume => "Volume", _ => "Fade" }
+    shell.words(mut v, "ruler name", shell.Area { x: a.x + 15.0, y: a.y + 5.0, w: a.w / 2.0 - 20.0, h: 20.0 }, name, 13.0, .Semi, shell.ink(shell.TEXT), .Right)
+    shell.words(mut v, "ruler value", shell.Area { x: a.x + a.w / 2.0 + 8.0, y: a.y + 5.0, w: 100.0, h: 20.0 }, n.text, 13.0, .Semi, shell.ink(ACCENT), .Left)
+    let (x, w) = (a.x + 15.0, a.w - 30.0)
+    for i in 0..61u64 {
+        let r: f32 = if i % 10 == 0 { 7.0 } else if i % 5 == 0 { 5.0 } else { 3.0 }
+        shell.fill(mut v, "ruler mark ${i}", shell.Area { x: (x + w * i.to_f32() / 60.0 - 0.5).round(), y: a.y + 36.0 - r, w: 1.0, h: r * 2.0 }, ui.Style { bg: .Some(if i % 5 == 0 { shell.ink(0xdedfe4) } else { shell.ink(0x8a8c96) }) })
+    }
+    let at = x + w * (n.value - n.low).to_f32() / std.num.max(1, n.high - n.low).to_f32()
+    shell.fill(mut v, "ruler knob", shell.Area { x: at - 2.0, y: a.y + 26.0, w: 4.0, h: 20.0 }, ui.Style { radius: 2.0, bg: .Some(shell.ink(ACCENT)) })
+    handle(mut v, "ruler", name, shell.Area { x, y: a.y, w, h: a.h }, shell.Range { low: n.low, high: n.high, value: n.value }, |slide| Msg.Turn { dial: d, slide })
+}
+
+/// A slider with no look of its own, for places that draw theirs.
+priv fn handle(mut v: ui.View<Msg>, key: str, label: str, a: shell.Area, r: shell.Range, send: |shell.Slide| -> Msg) {
+    let clear = v.style(ui.Style { bg: .Some(ui.Color.clear()) })
+    v.stack("${key} handle", shell.at(a)) { mut v =>
+        v.button_box("press", "", shell.pt(a.w), shell.pt(a.h), clear, send(.Step { by: 1 }))
+        v.describe_label(label)
+        v.describe_range(r.value.to_f32(), r.low.to_f32(), r.high.to_f32(), true, true)
+        v.on_input_masked(ui.InputMask.of(.Down), |move ev| {
+            if ev.kind is .Down { clicks: n, .. } { if n == 2u32 { return ui.Reply<Msg>.Send(send(.Reset)) } }
+            ui.Reply<Msg>.Pass
+        })
+        v.on_drag(|ev: ui.DragEvent| -> Option<Msg> {
+            let n = r.low + (std.num.clamp((ev.x - ev.rect.x) / ev.rect.w, 0.0, 1.0) * (r.high - r.low).to_f32()).round().to_i64()
+            match ev.kind { .Start => .Some(send(.Begin { n })), .Move => if n == r.value { .None } else { .Some(send(.Move { n })) }, .End => .Some(send(.End)), .Cancel => .Some(send(.End)) }
+        })
+        let steps: [(ui.KeyIn, i64); 6] = [(.Left, -1), (.Down, -1), (.Right, 1), (.Up, 1), (.PageDown, -10), (.PageUp, 10)]
+        for (k, by) in steps { v.on_key(k, ui.Mods {}, send(.Step { by })) }
+    }
+}
+
+priv fn side(mut v: ui.View<Msg>, s: App) {
+    let a = match s.panel() { .Some(a) => a, .None => { return } }
+    glass(mut v, "side glass", s, 2, a, 18.0)
+    let (title, art) = s.panel_title()
+    let x = a.x + 16.0
+    let w = a.w - 32.0
+    shell.picture(mut v, "side icon", shell.Area { x, y: a.y + 14.0, w: 18.0, h: 18.0 }, s.shown.art.get("${art} lit"))
+    shell.words(mut v, "side title", shell.Area { x: x + 26.0, y: a.y + 8.0, w: w - 80.0, h: 30.0 }, title, 16.0, .Semi, shell.ink(shell.TEXT), .Left)
+    if s.side == .Clip { tool(mut v, s, "side reset", "Reset clip", a.x + a.w - 57.0, a.y + 23.0, 30.0, "rotate-ccw", false, true, .ResetClip) }
+    tool(mut v, s, "side close", "Close", a.x + a.w - 24.0, a.y + 23.0, 30.0, "x", false, true, .HideSide)
+    shell.rule(mut v, "side line", a.x + 1.0, a.y + HEAD - 1.0, a.w - 2.0)
+    let room = shell.Area { x: a.x, y: a.y + HEAD, w: a.w, h: a.h - HEAD - 2.0 }
+    let clip = v.style(ui.Style { clip_children: true, bg: .Some(ui.Color.clear()) })
+    let tight = s.narrow()
+    let most = s.panel_most()
+    v.stack("side room", shell.at(room)) { mut v =>
+        v.stack("rows", ui.Box { w: shell.pt(room.w), h: shell.pt(room.h), style: clip }) { mut v =>
+            let y = 0.0 - std.num.min(s.scroll, most)
+            let rows = s.rows()
+            for i in 0..rows.len() {
+                let h = rows[i].tall(tight)
+                if y + h > 0.0 && y < room.h { shell.spill(mut v, "row ${i}", shell.Area { x: 16.0, y, w, h }) { mut v => row(mut v, s, rows[i], w, h, i == 0) } }
+                y += h
+            }
+        }
+        if most > 0.0 { v.on_input_masked(ui.InputMask.of(.Wheel), |move ev| if ev.kind is .Wheel { dy, .. } { ui.Reply<Msg>.Send(Msg.Scroll { by: dy }) } else { ui.Reply<Msg>.Pass }) }
+    }
+    if most > 0.0 {
+        let share = room.h / (room.h + most)
+        shell.fill(mut v, "side bar", shell.Area { x: a.x + a.w - 6.0, y: room.y + (room.h - room.h * share) * std.num.min(s.scroll, most) / most, w: 3.0, h: room.h * share - 4.0 }, ui.Style { radius: 1.5, bg: .Some(shell.veil(0xffffff, 0.3)) })
+    }
+}
+
+priv fn row(mut v: ui.View<Msg>, s: App, r: Row, w: f32, h: f32, top: bool) {
+    match r {
+        .Head { group, name, art, open } => {
+            if !top { shell.rule(mut v, "line", 0.0, 0.0, w) }
+            shell.picture(mut v, "icon", shell.Area { x: 0.0, y: 13.0, w: 16.0, h: 16.0 }, s.shown.art.get(art))
+            shell.words(mut v, "name", shell.Area { x: 27.0, y: 0.0, w: w - 50.0, h }, name, 14.0, .Semi, shell.ink(shell.TEXT), .Left)
+            shell.picture(mut v, "arrow", shell.Area { x: w - 14.0, y: 14.0, w: 14.0, h: 14.0 }, s.shown.art.get(if open { "chevron-down small" } else { "chevron-right small" }))
+            let clear = v.style(ui.Style { bg: .Some(ui.Color.clear()), radius: 8.0 })
+            v.button_box("press", "", shell.pt(w), shell.pt(h), clear, .Fold { group })
+            v.describe_label("${name}, ${if open { "open" } else { "closed" }}")
+        }
+        .Film => {
+            let c = s.live() ?? Clip {}
+            let high = h - 31.0
+            shell.picture(mut v, "film", shell.Area { x: 0.0, y: 0.0, w, h: high }, s.shown.trim)
+            // Halfway between the handles as they were before this drag, so it stays put while one moves.
+            let was = s.selected() ?? c
+            let mid = std.num.clamp((w.to_f64() * (was.begin + was.end) / 2.0 / was.length).to_f32(), 12.0, w - 12.0)
+            let area = shell.Area { x: 0.0, y: 0.0, w, h: high }
+            grip(mut v, s, "in", "Trim in", area, 0.0, mid, .Begin)
+            grip(mut v, s, "out", "Trim out", area, mid, w - mid, .End)
+            let y = high + 6.0
+            shell.words(mut v, "in name", shell.Area { x: 0.0, y, w: 20.0, h: 18.0 }, "In", 12.0, .Medium, shell.ink(shell.MUTED), .Left)
+            shell.words(mut v, "in time", shell.Area { x: 18.0, y, w: 70.0, h: 18.0 }, clock(c.begin), 12.0, .Medium, shell.ink(ACCENT), .Left)
+            shell.words(mut v, "out name", shell.Area { x: w - 100.0, y, w: 34.0, h: 18.0 }, "Out", 12.0, .Medium, shell.ink(shell.MUTED), .Right)
+            shell.words(mut v, "out time", shell.Area { x: w - 64.0, y, w: 64.0, h: 18.0 }, clock(c.end), 12.0, .Medium, shell.ink(ACCENT), .Right)
+        }
+        .Slide { dial, name, ends } => {
+            let n = match s.setting(dial, false) { .Some(n) => move n, .None => { return } }
+            shell.words(mut v, "name", shell.Area { x: 0.0, y: 0.0, w: w - 60.0, h: 22.0 }, name, 13.0, .Semi, shell.ink(shell.TEXT), .Left)
+            shell.words(mut v, "value", shell.Area { x: w - 80.0, y: 0.0, w: 80.0, h: 22.0 }, n.text, 13.0, .Semi, shell.ink(ACCENT), .Right)
+            shell.slider(mut v, "slide", name, shell.Area { x: 0.0, y: 20.0, w, h: 22.0 }, 10.0, shell.Range { low: n.low, high: n.high, value: n.value }, ACCENT, |slide| Msg.Turn { dial, slide })
+            if ends is .Some(e) {
+                for i in 0..23u64 { shell.fill(mut v, "mark ${i}", shell.Area { x: ((w - 1.0) * i.to_f32() / 22.0).round(), y: 40.0, w: 1.0, h: if i == 0 || i == 22 { 6.0 } else { 4.0 } }, ui.Style { bg: .Some(shell.veil(0xffffff, 0.35)) }) }
+                shell.words(mut v, "low", shell.Area { x: 0.0, y: 46.0, w: 60.0, h: 18.0 }, e.0, 11.0, .Medium, shell.ink(shell.TEXT), .Left)
+                shell.words(mut v, "high", shell.Area { x: w - 60.0, y: 46.0, w: 60.0, h: 18.0 }, e.1, 11.0, .Medium, shell.ink(shell.TEXT), .Right)
+            }
+        }
+        .Press { name, msg, lit } => shell.press(mut v, "press", name, shell.Area { x: 0.0, y: 5.0, w, h: 30.0 }, 13.0, if lit { shell.veil(ACCENT, 0.18) } else { shell.veil(0xffffff, 0.07) }, if lit { ACCENT } else { shell.TEXT }, msg.clone())
+        .Two { left, go_left, right, go_right } => {
+            let half = (w - 8.0) / 2.0
+            shell.press(mut v, "left", left, shell.Area { x: 0.0, y: 5.0, w: half, h: 30.0 }, 13.0, shell.veil(0xffffff, 0.07), shell.TEXT, go_left.clone())
+            shell.press(mut v, "right", right, shell.Area { x: half + 8.0, y: 5.0, w: half, h: 30.0 }, 13.0, shell.veil(0xffffff, 0.07), shell.TEXT, go_right.clone())
+        }
+        .Chips { names, on } => {
+            let each = (w - 6.0 * (names.len() - 1).to_f32()) / names.len().to_f32()
+            for i in 0..names.len() { shell.chip(mut v, "chip ${i}", names[i], shell.Area { x: (each + 6.0) * i.to_f32(), y: 3.0, w: each, h: 30.0 }, names[i] == on, ACCENT, .Shape { name: names[i].clone() }) }
+        }
+        .Words => shell.input(mut v, "title", "Title", "Type a title", if s.live() is .Some(c) { c.title } else { "" }, shell.Area { x: 0.0, y: 10.0, w, h: 32.0 }, |move text| Msg.Title { text: move text })
+        .Name { text } => shell.words(mut v, "name", shell.Area { x: 0.0, y: 2.0, w, h: 22.0 }, text, 13.0, .Semi, shell.ink(shell.TEXT), .Left)
+        .Colors => {
+            let c = if s.live() is .Some(c) { c.color.clone() } else { "" }
+            let each = (w - 24.0) / (COLORS.len - 1).to_f32()
+            for i in 0..COLORS.len {
+                let k = hex(COLORS[i])
+                let rgb = k[0].to_u32() * 65536u32 + k[1].to_u32() * 256u32 + k[2].to_u32()
+                let on = c == COLORS[i]
+                let look = v.style(ui.Style { corners: .Circle, border_w: if on { 2.0 } else { 1.0 }, bg: .Some(shell.ink(rgb)), border: .Some(if on { shell.ink(ACCENT) } else { shell.veil(0xffffff, 0.35) }) })
+                v.stack("color ${i}", shell.at(shell.Area { x: each * i.to_f32(), y: 3.0, w: 24.0, h: 24.0 })) { mut v =>
+                    v.button_box("press", "", shell.pt(24.0), shell.pt(24.0), look, .Paint { color: COLORS[i].clone() })
+                    v.describe_label("${["White", "Black", "Yellow", "Orange", "Red", "Purple", "Cyan", "Green"][i]}${if on { ", chosen" } else { "" }}")
+                }
+            }
+        }
+    }
+}
+
+/// Half of the trim strip. It answers for one handle, and measures along the whole strip.
+priv fn grip(mut v: ui.View<Msg>, s: App, key: str, label: str, a: shell.Area, x: f32, w: f32, d: Dial) {
+    let n = match s.setting(d, false) { .Some(n) => move n, .None => { return } }
+    let clear = v.style(ui.Style { bg: .Some(ui.Color.clear()) })
+    v.stack("grip ${key}", shell.at(shell.Area { x, y: 0.0, w, h: a.h })) { mut v =>
+        v.button_box("press", "", shell.pt(w), shell.pt(a.h), clear, .Turn { dial: d, slide: .Step { by: 1 } })
+        v.describe_label(label)
+        v.describe_range(n.value.to_f32(), n.low.to_f32(), n.high.to_f32(), true, true)
+        v.on_input_masked(ui.InputMask.of(.Down), |move ev| {
+            if ev.kind is .Down { clicks: k, .. } { if k == 2u32 { return ui.Reply<Msg>.Send(Msg.Turn { dial: d, slide: .Reset }) } }
+            ui.Reply<Msg>.Pass
+        })
+        v.on_drag(|ev: ui.DragEvent| -> Option<Msg> {
+            let k = (std.num.clamp((ev.x - ev.rect.x + x) / a.w, 0.0, 1.0) * n.high.to_f32()).round().to_i64()
+            match ev.kind { .Start => .Some(.Turn { dial: d, slide: .Begin { n: k } }), .Move => .Some(.Turn { dial: d, slide: .Move { n: k } }), .End => .Some(.Turn { dial: d, slide: .End }), .Cancel => .Some(.Turn { dial: d, slide: .End }) }
+        })
+        v.on_key(.Left, ui.Mods {}, .Turn { dial: d, slide: .Step { by: -1 } })
+        v.on_key(.Right, ui.Mods {}, .Turn { dial: d, slide: .Step { by: 1 } })
+    }
+}
+
+priv fn strip(mut v: ui.View<Msg>, s: App, p: Plan) {
+    let f = foot(p, s.p.tracks.len())
+    let r = reach(s.view, f, s.length)
+    glass(mut v, "strip glass", s, 4, f.box, if f.tight { 16.0 } else { 20.0 })
+    let y = f.row
+    let wide = p.w > 700.0
+    shell.words(mut v, "clock", shell.Area { x: f.pad, y: y - 12.0, w: 170.0, h: 24.0 }, if p.w > 710.0 { "${clock(s.t)}  /  ${clock(s.length)}" } else { clock(s.t) }, 13.0, .Medium, shell.ink(shell.TEXT), .Left)
+    let x = f.pad + (if p.w > 710.0 { 178.0 } else { 85.0 })
+    let some = s.selected() is .Some(_)
+    tool(mut v, s, "add audio", "Add audio", x, y, 32.0, "music-2", false, true, .AddAudio)
+    tool(mut v, s, "duplicate", "Duplicate", x + 34.0, y, 32.0, "copy", false, some, .Duplicate)
+    tool(mut v, s, "delete", "Delete", x + 68.0, y, 32.0, "trash-2", false, some, .Delete)
+    let mid = (p.w / 2.0).round()
+    let film = s.p.clips.len() > 0
+    tool(mut v, s, "frame back", "Previous frame", mid - 44.0, y, 32.0, "skip-back", false, film, .Step { by: -1 })
+    tool(mut v, s, "play", if s.playing { "Pause" } else { "Play" }, mid, y, 34.0, if s.playing { "pause" } else { "play" }, false, film, .Play)
+    tool(mut v, s, "frame on", "Next frame", mid + 44.0, y, 32.0, "skip-forward", false, film, .Step { by: 1 })
+    let edge = p.w - f.box.x - 8.0
+    if wide {
+        tool(mut v, s, "mute", if s.muted { "Unmute preview" } else { "Mute preview" }, edge - 227.0, y, 32.0, if s.muted { "volume-x" } else { "volume-2" }, false, true, .Mute)
+        tool(mut v, s, "fit", "Fit timeline", edge - 191.0, y, 32.0, "square-dashed", false, true, .Fit)
+        shell.slider(mut v, "magnify", "Timeline zoom", shell.Area { x: edge - 136.0, y: y - 11.0, w: 72.0, h: 22.0 }, 11.0, shell.Range { low: 0, high: 600, value: hundredth(s.view.zoom.log2()) }, ACCENT, |slide| Msg.Magnify { slide })
+    }
+    tool(mut v, s, "zoom out", "Zoom out", edge - (if wide { 155.0 } else { 102.0 }), y, 32.0, "zoom-out", false, true, .Zoom { by: 0.5 })
+    tool(mut v, s, "zoom in", "Zoom in", edge - (if wide { 47.0 } else { 66.0 }), y, 32.0, "zoom-in", false, true, .Zoom { by: 2.0 })
+    tool(mut v, s, "full", if s.full { "Leave full screen" } else { "Full screen" }, edge - (if wide { 14.0 } else { 28.0 }), y, 32.0, if s.full { "minimize" } else { "maximize" }, false, true, .Full)
+    shell.rule(mut v, "strip line", f.pad, f.top, p.w - f.pad * 2.0)
+    // Labels are text, so they stay sharp and readable to assistive tools.
+    let step = r.step()
+    let k = (r.left / step).ceil().to_i64()
+    let last = f.pad - 100.0
+    loop {
+        let t = k.to_f64() * step
+        if t > r.left + r.span + 0.00001 { break }
+        let at = std.num.clamp(r.x(t), f.pad + 14.0, std.num.max(f.pad + 14.0, f.end))
+        if at - last > 60.0 {
+            let c = clock(t)
+            shell.words(mut v, "label ${k}", shell.Area { x: at - 40.0, y: f.top + (if f.tight { 2.0 } else { 5.0 }), w: 80.0, h: 17.0 }, if step < 1.0 { c } else { c[0..(c.len() - 3)].clone() }, 11.0, .Medium, shell.ink(shell.TEXT), .Center)
+            last = at
+        }
+        k += 1
+    }
+    shell.picture(mut v, "film", film_area(f), s.shown.film)
+    let bottom = f.box.y + f.box.h
+    let head = r.x(s.t)
+    if head >= f.pad - 0.5 && head <= f.end + 0.5 {
+        let white = ui.Style { bg: .Some(shell.ink(shell.TEXT)) }
+        shell.fill(mut v, "playhead", shell.Area { x: head - 1.0, y: f.lane - 13.0, w: 2.0, h: bottom - 6.0 - f.lane + 13.0 }, white)
+        shell.fill(mut v, "playhead top", shell.Area { x: head - 4.0, y: f.lane - 16.0, w: 8.0, h: 10.0 }, ui.Style { bg: .Some(shell.ink(shell.TEXT)), radius: 3.0 })
+    }
+    // Over everything it answers for, so the playhead never gets in the way.
+    let clear = v.style(ui.Style { bg: .Some(ui.Color.clear()) })
+    let touch = shell.Area { x: f.box.x, y: f.top + 1.0, w: f.box.w, h: f.box.y + f.box.h - f.top - 1.0 }
+    v.stack("strip touch", shell.at(touch)) { mut v =>
+        v.col("area", ui.Box { w: shell.pt(touch.w), h: shell.pt(touch.h), style: clear }) { mut _v => }
+        v.on_input_masked(ui.InputMask.pointer().without(.Leave).with(.Wheel), |move ev| {
+            let grab: Option<Grab> = match ev.kind {
+                .Down { button, clicks } => if button == .Left { .Some(Grab.Down { clicks }) } else if button == .Right { .Some(Grab.Menu) } else { .None }
+                .Move => if s.pull.hold == .None { .None } else { .Some(Grab.Move) }
+                .Up { button } => if button == .Left { .Some(Grab.Up) } else { .None }
+                .Cancel => .Some(Grab.Up)
+                .Wheel { dx, dy, precise } => { let k: f32 = if precise { 60.0 } else { 40.0 }; .Some(Grab.Wheel { dx: dx / k, dy: dy / k, shift: ev.mods.shift }) }
+                _ => .None
+            }
+            if grab is .Some(g) { ui.Reply<Msg>.Send(Msg.Strip { grab: g, x: touch.x + ev.x, y: touch.y + ev.y }) } else { ui.Reply<Msg>.Pass }
+        })
+    }
+    if s.p.tracks.len() == 0 { shell.press(mut v, "soundtrack", "Add audio", shell.Area { x: f.pad + 2.0, y: f.low, w: 122.0, h: f.each - 3.0 }, 13.0, ui.Color.clear(), shell.TEXT, .AddAudio) }
+    tool(mut v, s, "add media", "Add media", f.end + 15.0, f.lane + f.tall / 2.0, 30.0, "plus", false, true, .Open)
+    if s.pull.hold == .Move || s.pull.hold == .TrimStart || s.pull.hold == .TrimEnd {
+        for i in 0..s.p.clips.len() {
+            let (a, b) = (std.num.max(r.x(s.starts[i]), f.pad), std.num.min(r.x(s.starts[i + 1]), f.end))
+            if b - a < 42.0 { continue }
+            let name = shell.short(title_of(s.p.clips[i].path), std.num.max(5, ((b - a - 24.0) / 7.0).to_u64()))
+            let w = std.num.min(b - a - 10.0, name.len().to_f32() * 7.0 + 14.0)
+            shell.fill(mut v, "name back ${i}", shell.Area { x: a + 6.0, y: f.lane + 4.0, w, h: 18.0 }, ui.Style { radius: 4.0, bg: .Some(shell.veil(0x050a14, 0.72)) })
+            shell.words(mut v, "name ${i}", shell.Area { x: a + 11.0, y: f.lane + 4.0, w: w - 6.0, h: 18.0 }, name, 12.0, .Medium, shell.ink(shell.TEXT), .Left)
+        }
+        if (s.pull.to - s.pull.from).abs() >= 3.0 {
+            let by = hundredth((s.pull.to - s.pull.from).to_f64() / r.scale)
+            let x = std.num.clamp(s.pull.to, f.pad, f.end)
+            shell.fill(mut v, "drag line", shell.Area { x: x - 1.0, y: f.lane - 5.0, w: 2.0, h: bottom - f.lane + 2.0 }, ui.Style { bg: .Some(shell.ink(ACCENT)) })
+            shell.fill(mut v, "drag back", shell.Area { x: x - 40.0, y: f.lane - 29.0, w: 80.0, h: 24.0 }, ui.Style { radius: 8.0, bg: .Some(shell.ink(shell.DARK)) })
+            shell.words(mut v, "drag text", shell.Area { x: x - 40.0, y: f.lane - 29.0, w: 80.0, h: 24.0 }, "${if by >= 0 { "+" } else { "" }}${plain(by)} s", 13.0, .Semi, shell.ink(shell.TEXT), .Center)
+        }
+    }
+}

@@ -1,0 +1,192 @@
+/// The timeline's film, sound and ruler, painted as one picture so that a long movie costs no more to
+/// show than a short one.
+namespace swift
+
+/// Everything the painted timeline depends on. When this changes, it is painted again.
+@derive(Eq)
+struct FilmKey {
+    w: f32, h: f32, scale: f32, p: Project, view_left: f64, span: f64, first: u64
+    track: bool, index: u64, media: u64, quiet: bool
+}
+
+/// The area the picture covers.
+fn film_area(f: Foot) -> shell.Area { shell.Area { x: f.pad - 1.0, y: f.top + 1.0, w: f.end - f.pad + 3.0, h: f.box.y + f.box.h - f.top - 4.0 } }
+
+/// Straight RGBA with a few ways to fill it. Coordinates are pixels, and anything outside is dropped.
+struct Sheet { p: shell.Pixels }
+
+priv fn Sheet.box(mut s: Sheet, x0: f32, y0: f32, x1: f32, y1: f32, r: f32, rgb: u32, a: f32) {
+    let (w, h) = (s.p.w, s.p.h)
+    let left = std.num.clamp(x0.floor(), 0.0, w.to_f32()).to_u64()
+    let right = std.num.clamp(x1.ceil(), 0.0, w.to_f32()).to_u64()
+    let top = std.num.clamp(y0.floor(), 0.0, h.to_f32()).to_u64()
+    let low = std.num.clamp(y1.ceil(), 0.0, h.to_f32()).to_u64()
+    let (cr, cg, cb) = ((rgb >> 16u32 & 255u32).to_f32(), (rgb >> 8u32 & 255u32).to_f32(), (rgb & 255u32).to_f32())
+    for y in top..low { for x in left..right {
+        let c = cover(x.to_f32() + 0.5, y.to_f32() + 0.5, x0, y0, x1, y1, r) * a
+        if c <= 0.0 { continue }
+        s.put((y * w + x) * 4, cr, cg, cb, c)
+    } }
+}
+
+/// How much of a pixel a rounded box covers.
+priv fn cover(x: f32, y: f32, x0: f32, y0: f32, x1: f32, y1: f32, r: f32) -> f32 {
+    let qx = std.num.max(x0 - x, x - x1) + r
+    let qy = std.num.max(y0 - y, y - y1) + r
+    let d = if qx > 0.0 && qy > 0.0 { (qx * qx + qy * qy).sqrt() - r } else { std.num.max(qx, qy) - r }
+    std.num.clamp(0.5 - d, 0.0, 1.0)
+}
+
+priv fn Sheet.put(mut s: Sheet, i: u64, r: f32, g: f32, b: f32, a: f32) {
+    let under = s.p.rgba[i + 3].to_f32() / 255.0
+    let all = a + under * (1.0 - a)
+    if all <= 0.0 { return }
+    s.p.rgba[i] = ((r * a + s.p.rgba[i].to_f32() * under * (1.0 - a)) / all + 0.5).to_u8()
+    s.p.rgba[i + 1] = ((g * a + s.p.rgba[i + 1].to_f32() * under * (1.0 - a)) / all + 0.5).to_u8()
+    s.p.rgba[i + 2] = ((b * a + s.p.rgba[i + 2].to_f32() * under * (1.0 - a)) / all + 0.5).to_u8()
+    s.p.rgba[i + 3] = (all * 255.0 + 0.5).to_u8()
+}
+
+/// Copies of `art`, side by side from `from`, inside a rounded box.
+priv fn Sheet.film(mut s: Sheet, art: shell.Pixels, from: f32, x0: f32, y0: f32, x1: f32, y1: f32, r: f32) {
+    if art.w == 0 { return }
+    let left = std.num.clamp(x0.floor(), 0.0, s.p.w.to_f32()).to_u64()
+    let right = std.num.clamp(x1.ceil(), 0.0, s.p.w.to_f32()).to_u64()
+    let top = std.num.clamp(y0.floor(), 0.0, s.p.h.to_f32()).to_u64()
+    let low = std.num.clamp(y1.ceil(), 0.0, s.p.h.to_f32()).to_u64()
+    for y in top..low {
+        let sy = std.num.min((y.to_f32() + 0.5 - y0).to_u64(), art.h - 1)
+        for x in left..right {
+            let sx = std.num.max(0.0, x.to_f32() + 0.5 - from).to_u64() % art.w
+            let i = (sy * art.w + sx) * 4
+            let c = cover(x.to_f32() + 0.5, y.to_f32() + 0.5, x0, y0, x1, y1, r)
+            if c > 0.0 { s.put((y * s.p.w + x) * 4, art.rgba[i].to_f32(), art.rgba[i + 1].to_f32(), art.rgba[i + 2].to_f32(), c) }
+        }
+    }
+}
+
+/// A file's sound, `begin` seconds in at `x0`. `rate` is seconds of file for each pixel.
+priv fn Sheet.wave(mut s: Sheet, peaks: Vec<f32>, length: f64, begin: f64, rate: f64, x0: f32, y0: f32, x1: f32, y1: f32, step: f32, line: f32, rgb: u32) {
+    if peaks.len() == 0 || length <= 0.0 { return }
+    let mid = (y0 + y1) / 2.0
+    let k = (x0 / step).ceil()
+    while k * step < x1 {
+        let x = k * step
+        let at = begin + (x - x0).to_f64() * rate
+        let i = std.num.clamp(at * peaks.len().to_f64() / length, 0.0, (peaks.len() - 1).to_f64()).to_u64()
+        let amp = std.num.max(0.5, (y1 - y0) * 0.44 * peaks[i])
+        s.box(x, mid - amp, x + line, mid + amp, 0.0, rgb, 1.0)
+        k += 1.0
+    }
+}
+
+fn App.film_key(s: App, f: Foot, r: Reach) -> FilmKey {
+    FilmKey { w: s.info.w, h: s.info.h, scale: s.info.scale, p: s.p.clone(), view_left: r.left, span: r.span, first: s.first(f), track: s.track, index: s.index, media: s.media_round, quiet: s.quiet }
+}
+
+fn App.film(s: App, f: Foot, r: Reach) -> shell.Pixels {
+    let k = s.info.scale
+    let a = film_area(f)
+    let sheet = Sheet { p: shell.Pixels.new((a.w * k).round().to_u64(), (a.h * k).round().to_u64()) }
+    // The ruler: ten marks for each label.
+    let step = r.step()
+    let base = f.top + (if f.tight { 23.0 } else { 33.0 }) - a.y
+    let n = (r.left / step).ceil().to_i64() * 10 - 10
+    loop {
+        let t = n.to_f64() * step / 10.0
+        if t > r.left + r.span + 0.00001 || t > s.length + step { break }
+        if t >= r.left - 0.00001 && t <= s.length + 0.00001 {
+            let high: f32 = if n % 10 == 0 { 7.0 } else if n % 5 == 0 { 4.0 } else { 2.0 }
+            let x = ((r.x(t) - a.x) * k).round()
+            sheet.box(x, (base - high) * k, x + std.num.max(1.0, k.floor()), base * k, 0.0, if n % 10 == 0 { shell.MUTED } else { 0x74767b }, 1.0)
+        }
+        n += 1
+    }
+    let (from, to) = ((f.pad - a.x) * k, (f.end - a.x) * k)
+    // One small copy of each picture, at the height of the film.
+    let tall = (f.tall * k).round()
+    let small: Vec<shell.Pixels> = []
+    for m in s.media {
+        if m.picture.w == 0 || m.item.kind == "audio" { small.push(shell.Pixels.new(0, 0)); continue }
+        let wide = std.num.max(22.0 * k, (tall * m.picture.w.to_f32() / m.picture.h.to_f32()).round())
+        small.push(shell.cover(m.picture, wide.to_u64(), tall.to_u64(), 0.0))
+    }
+    let top = (f.lane - a.y) * k
+    for i in 0..s.p.clips.len() {
+        let (x0, x1) = ((r.x(s.starts[i]) - a.x) * k, (r.x(s.starts[i + 1]) - a.x - 2.0) * k)
+        let (left, right) = (std.num.max(from, x0), std.num.min(to, x1))
+        if right <= left { continue }
+        let on = !s.track && s.index == i
+        let edge = (if on { 3.0f32 } else { 1.0 }) * k
+        sheet.box(left, top, right, top + tall, 5.0 * k, if on { ACCENT } else { 0x38494d }, 1.0)
+        if right - left > edge * 2.0 {
+            if s.known(s.p.clips[i].path) is .Some(m) { if small[m].w > 0 { sheet.film(small[m], x0, left + edge, top + edge, right - edge, top + tall - edge, 3.0 * k) } }
+        }
+        if on && right - left > 20.0 * k { for x in [left + 1.0 * k, right - 3.0 * k] { sheet.box(x, top + tall * 0.32, x + 2.0 * k, top + tall * 0.68, k, 0x11282c, 1.0) } }
+    }
+    let first = s.first(f)
+    for i in first..(first + f.seen) {
+        let y0 = (f.low + (i - first).to_f32() * f.each - a.y) * k
+        let y1 = y0 + (f.each - 3.0) * k
+        sheet.box(from, y0, to, y1, 5.0 * k, 0x18282d, 1.0)
+        if i >= s.p.tracks.len() { continue }
+        let c = s.p.tracks[i]
+        let (x0, x1) = ((r.x(c.offset) - a.x) * k, (r.x(c.offset + c.seconds()) - a.x - 2.0) * k)
+        let (left, right) = (std.num.max(from, x0), std.num.min(to, x1))
+        if right <= left { continue }
+        let on = s.track && s.index == i
+        let edge = (if on { 3.0f32 } else { 1.0 }) * k
+        sheet.box(left, y0, right, y1, 5.0 * k, if on { ACCENT } else { 0x38494d }, 1.0)
+        if right - left > edge * 2.0 { sheet.box(left + edge, y0 + edge, right - edge, y1 - edge, 3.0 * k, 0x17292d, 1.0) }
+        if s.known(c.path) is .Some(m) {
+            let rate = c.rate / (r.scale * k.to_f64())
+            sheet.wave(s.media[m].peaks, c.length, c.begin + (left + edge - x0).to_f64() * rate, rate, left + edge, y0 + edge, right - edge, y1 - edge, 3.0 * k, std.num.max(1.0, k), 0x8ae3eb)
+        }
+        if on && right - left > 20.0 * k { for x in [left + 1.0 * k, right - 3.0 * k] { sheet.box(x, y0 + (y1 - y0) * 0.32, x + 2.0 * k, y0 + (y1 - y0) * 0.68, k, 0x11282c, 1.0) } }
+    }
+    sheet.p
+}
+
+/// The trim strip in clip settings: the whole file, darkened outside the part in use.
+fn App.trimmer(s: App, c: Clip, w: f32, h: f32) -> shell.Pixels {
+    let k = s.info.scale
+    let sheet = Sheet { p: shell.Pixels.new((w * k).round().to_u64(), (h * k).round().to_u64()) }
+    let (pw, ph) = (sheet.p.w.to_f32(), sheet.p.h.to_f32())
+    let x0 = pw * (c.begin / c.length).to_f32()
+    let x1 = pw * (c.end / c.length).to_f32()
+    sheet.box(0.0, 0.0, pw, ph, 4.0 * k, 0x202d34, 1.0)
+    if s.known(c.path) is .Some(m) {
+        if s.media[m].picture.w > 0 { sheet.film(shell.cover(s.media[m].picture, (pw / 3.0).ceil().to_u64(), ph.to_u64(), 0.0), 0.0, 0.0, 0.0, pw, ph, 4.0 * k) }
+        else { sheet.wave(s.media[m].peaks, c.length, 0.0, c.length / pw.to_f64(), 0.0, 0.0, pw, ph, 3.0 * k, 2.0 * k, ACCENT) }
+    }
+    sheet.box(0.0, 0.0, x0, ph, 0.0, 0x000000, 0.55)
+    sheet.box(x1, 0.0, pw, ph, 0.0, 0x000000, 0.55)
+    for y in [0.0f32, ph - 2.0 * k] { sheet.box(x0, y, x1, y + 2.0 * k, 0.0, ACCENT, 1.0) }
+    for x in [std.num.min(x0, pw - 7.0 * k), std.num.max(0.0, x1 - 7.0 * k)] {
+        sheet.box(x, 0.0, x + 7.0 * k, ph, 3.0 * k, ACCENT, 1.0)
+        sheet.box(x + 3.0 * k, ph * 0.31, x + 4.5 * k, ph * 0.69, 0.0, 0x11282c, 1.0)
+    }
+    sheet.p
+}
+
+priv fn dot(p: shell.Pixels, a: shell.Area, r: Reach, t: f64, y: f32) -> [u8; 3] {
+    let i = ((y - a.y).to_u64() * p.w + (r.x(t) - a.x).to_u64()) * 4
+    [p.rgba[i], p.rgba[i + 1], p.rgba[i + 2]]
+}
+
+test "the timeline paints clips where they are and marks the selected one" {
+    let s = App { info: ui.WindowInfo { w: 1000.0, h: 700.0 } }
+    s.p = Project { clips: [Clip { path: "a", length: 4.0, end: 4.0 }, Clip { path: "b", length: 4.0, end: 4.0 }], tracks: [Clip { path: "c", kind: "audio", length: 4.0, end: 4.0, offset: 2.0 }] }
+    let red = shell.Pixels.new(48, 27)
+    for i in 0..(48 * 27u64) { red.rgba[i * 4] = 200u8; red.rgba[i * 4 + 3] = 255u8 }
+    s.media = [Media { item: Clip { path: "a" }, picture: move red }, Media { item: Clip { path: "c", kind: "audio" }, picture: shell.Pixels.new(0, 0), peaks: Vec.filled<f32>(100, 1.0) }]
+    s.settle()
+    let f = foot(s.plan(), 1)
+    let r = reach(s.view, f, s.length)
+    let p = s.film(f, r)
+    let a = film_area(f)
+    assert dot(p, a, r, 2.0, f.lane + 20.0) == [200u8, 0u8, 0u8]
+    assert dot(p, a, r, 2.0, f.lane + 1.0) == [0x70u8, 0xedu8, 0xf5u8]
+    assert dot(p, a, r, 6.0, f.lane + 20.0) == [0x38u8, 0x49u8, 0x4du8]
+    assert dot(p, a, r, 1.0, f.low + 8.0) == [0x18u8, 0x28u8, 0x2du8]
+}

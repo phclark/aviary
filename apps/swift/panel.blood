@@ -1,0 +1,98 @@
+/// What the panel on the right holds, from top to bottom. Drawing and scrolling both read this list.
+namespace swift
+
+@derive(Eq)
+enum Row {
+    /// A heading that opens and closes what follows it.
+    Head { group: Group, name: str, art: str, open: bool }
+    /// The whole file with handles on the part in use.
+    Film
+    Slide { dial: Dial, name: str, ends: Option<(str, str)> }
+    Press { name: str, msg: Msg, lit: bool }
+    Two { left: str, go_left: Msg, right: str, go_right: Msg }
+    Chips { names: Vec<str>, on: str }
+    Words
+    Colors
+    Name { text: str }
+}
+
+const HEAD: f32 = 47.0
+
+fn App.panel_title(s: App) -> (str, str) {
+    match s.side { .Clip => ("Clip settings", "film"), .Text => ("Text", "type"), .Frame => ("Frame", "crop"), .Look => ("Look", "palette"), .None => ("", "") }
+}
+
+/// Whether a group of clip settings shows its contents.
+priv fn App.unfolded(s: App, k: u64, c: Clip) -> bool {
+    if !s.narrow() { return !s.folded[k] }
+    (s.only ?? (if s.track { 2u64 } else if c.photo() { 1 } else { 0 })) == k
+}
+
+fn App.rows(s: App) -> Vec<Row> {
+    let out: Vec<Row> = []
+    let c = match s.live() { .Some(c) => c.clone(), .None => { return move out } }
+    match s.side {
+        .None => ()
+        .Clip => {
+            if !c.photo() {
+                let open = s.unfolded(0, c)
+                out.push(.Head { group: .Trim, name: "Trim", art: "scissors small", open })
+                if open { out.push(.Film) }
+            }
+            let open = s.unfolded(1, c)
+            out.push(.Head { group: .Playback, name: "Playback", art: "timer small", open })
+            if open {
+                if s.track { out.push(.Slide { dial: .Start, name: "Start in movie", ends: .None }) }
+                out.push(if c.photo() { Row.Slide { dial: .Duration, name: "Duration", ends: .None } } else { .Slide { dial: .Speed, name: "Speed", ends: .Some(("0.5×", "2×")) } })
+            }
+            open = s.unfolded(2, c)
+            out.push(.Head { group: .Sound, name: "Sound", art: "volume-2 small", open })
+            if open {
+                if c.audio { out.push(.Slide { dial: .Volume, name: "Volume", ends: .None }) }
+                out.push(.Slide { dial: .Fade, name: "Fade in / out", ends: .None })
+                if !c.audio { out.push(.Press { name: "Add audio…", msg: .AddAudio, lit: false }) }
+            }
+        }
+        .Text => {
+            out.push(.Words)
+            out.push(.Slide { dial: .Letters, name: "Text size", ends: .None })
+            out.push(.Slide { dial: .Height, name: "Position", ends: .None })
+            out.push(.Name { text: "Text color" })
+            out.push(.Colors)
+            out.push(.Slide { dial: .Hue, name: "Hue", ends: .None })
+            out.push(.Slide { dial: .Depth, name: "Strength", ends: .None })
+            out.push(.Slide { dial: .Light, name: "Brightness", ends: .None })
+            out.push(.Press { name: "Remove text", msg: .ClearText, lit: false })
+        }
+        .Frame => {
+            out.push(.Name { text: "Movie shape" })
+            let names: Vec<str> = []
+            for n in SHAPES { names.push(n.clone()) }
+            out.push(.Chips { names: move names, on: s.p.shape.clone() })
+            out.push(.Press { name: if c.fill { "Fit entire clip" } else { "Fill frame" }, msg: .Fill, lit: false })
+            out.push(.Two { left: "Rotate left", go_left: .Rotate { by: 3 }, right: "Rotate right", go_right: .Rotate { by: 1 } })
+            out.push(.Press { name: "Flip", msg: .Flip, lit: c.mirror })
+            out.push(.Slide { dial: .Scale, name: "Scale", ends: .None })
+            out.push(.Slide { dial: .Across, name: "Horizontal", ends: .None })
+            out.push(.Slide { dial: .Down, name: "Vertical", ends: .None })
+            out.push(.Press { name: "Reset frame", msg: .ResetFrame, lit: false })
+        }
+        .Look => for n in LOOKS { out.push(.Press { name: n.clone(), msg: .Look { name: n.clone() }, lit: c.look == n }) }
+    }
+    move out
+}
+
+fn Row.tall(r: Row, tight: bool) -> f32 {
+    match r { .Head { .. } => 41.0, .Film => if tight { 63.0 } else { 81.0 }, .Slide { ends, .. } => if ends is .Some(_) { 70.0 } else { 44.0 }, .Press { .. } | .Two { .. } | .Chips { .. } => 38.0, .Words => 46.0, .Colors => 34.0, .Name { .. } => 26.0 }
+}
+
+/// Everything below the panel's title.
+fn App.panel_tall(s: App) -> f32 { let n: f32 = 12.0; let tight = s.narrow(); for r in s.rows() { n += r.tall(tight) }; n }
+
+/// The open panel, only as tall as it needs to be.
+fn App.panel(s: App) -> Option<shell.Area> {
+    if s.side == .None || !s.still() || s.quiet || s.comparing { return .None }
+    let room = s.plan().side
+    .Some(shell.Area { x: room.x, y: room.y, w: room.w, h: std.num.min(room.h, s.panel_tall() + HEAD) })
+}
+fn App.panel_most(s: App) -> f32 { std.num.max(0.0, s.panel_tall() + HEAD - s.plan().side.h) }

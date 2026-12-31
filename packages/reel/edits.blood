@@ -1,0 +1,99 @@
+/// Edit lists: the part of an MP4 or MOV file that says a track starts later, or that its beginning is
+/// cut off. Some Windows versions carry them out, some ignore them, and with a cut-off beginning the
+/// newer ones mix up the times around the cut. So the true times come from the file's own index, and
+/// Windows' times are only used where they can be trusted.
+namespace reel
+
+const STTS: u64 = 0x73747473
+const STSS: u64 = 0x73747373
+
+/// When each sample of a track is due in the movie, in seconds, in the order the file holds them.
+/// Below zero means cut off. Empty when the file has no edit list or no such table.
+struct Times {
+    at: Vec<f64> = []
+    /// The samples that decoding can start from.
+    keys: Vec<u64> = []
+    /// Seconds to take off Windows' times when `at` is empty.
+    lead: f64 = 0.0
+}
+
+const MOST_SAMPLES: u64 = 4_000_000
+
+fn times(moov: [u8], kind: u64) -> Times {
+    let shift = lead(moov, kind)
+    let out = Times { lead: shift }
+    if shift == 0.0 { return move out }
+    let root = part(moov, 0, moov.len) ?? Part { kind: 0, from: 0, body: 0, end: 0 }
+    let .Some(t) = track(moov, root, kind) else { return move out }
+    let .Some(m) = child(moov, t, MDIA) else { return move out }
+    let .Some(mh) = child(moov, m, MDHD) else { return move out }
+    let .Some(mi) = child(moov, m, MINF) else { return move out }
+    let .Some(s) = child(moov, mi, STBL) else { return move out }
+    let .Some(d) = child(moov, s, STTS) else { return move out }
+    let (scale, _) = clock(moov, mh)
+    if scale == 0 { return move out }
+    let ticks: Vec<i64> = []
+    let now: i64 = 0
+    for i in 0..big(moov, d.body + 4, 4) {
+        let row = d.body + 8 + i * 8
+        if row + 8 > d.end { break }
+        let step = big(moov, row + 4, 4).to_i64()
+        for _ in 0..big(moov, row, 4) { if ticks.len() >= MOST_SAMPLES { return move out }; ticks.push(now); now += step }
+    }
+    if child(moov, s, CTTS) is .Some(c) {
+        let k: u64 = 0
+        for i in 0..big(moov, c.body + 4, 4) {
+            let row = c.body + 8 + i * 8
+            if row + 8 > c.end { break }
+            let by = big(moov, row + 4, 4).to_i64()
+            if by >= 0x8000_0000 { by -= 0x1_0000_0000 }
+            for _ in 0..big(moov, row, 4) { if k >= ticks.len() { break }; ticks[k] += by; k += 1 }
+        }
+    }
+    for v in ticks { out.at.push(v.to_f64() / scale.to_f64() - shift) }
+    match child(moov, s, STSS) {
+        .Some(c) => for i in 0..big(moov, c.body + 4, 4) {
+            let n = big(moov, c.body + 8 + i * 4, 4)
+            if n > 0 && n <= out.at.len() { out.keys.push(n - 1) }
+        }
+        .None => for i in 0..out.at.len() { out.keys.push(i) }
+    }
+    move out
+}
+
+fn times_of(path: str, kind: u64) -> Times needs { std.sys.Fs } {
+    try {
+        let fd = std.sys.Fs.open(path, .Read)?
+        defer std.sys.Fs.close_quiet(move fd)
+        if std.sys.Fs.size(fd)? < 512 { return Times {} }
+        let h = std.sys.Fs.read_exact_at(fd, 0, 8)?
+        let first = big(h.view_of(), 4, 4)
+        if first == FTYP || first == MOOV {
+            return match index_of(fd)? { .Some(found) => times(found.0.view_of(), kind), .None => Times {} }
+        }
+    } catch { _ => { return Times {} } }
+    Times { lead: timing_of(path).windows }
+}
+
+/// The pictures whose times Windows can't be trusted with, in the order they are shown, and the moment
+/// from which it can. `shift` is what Windows' times lack. Those pictures are counted from the start of
+/// the file instead, where every version begins.
+fn run_up(t: Times, shift: f64) -> (Vec<f64>, f64) {
+    let early = false
+    for a in t.at { if a - shift < -0.0005 { early = true; break } }
+    if !early { return ([], 0.0) }
+    let safe = std.f64.INFINITY
+    for k in t.keys { if t.at[k] - shift >= 0.1 { safe = std.num.min(safe, t.at[k]) } }
+    let order = [a for a in t.at if a < safe]
+    order.sort()
+    (move order, safe)
+}
+
+test "pictures before a cut are counted and later ones trust the system" {
+    // Three groups of three pictures, a third of a second each, stored out of order. One second is cut off.
+    let t = Times { at: [-1.0, -0.4, -0.7, 0.0, 0.6, 0.3, 1.0, 1.6, 1.3], keys: [0, 3, 6] }
+    let (order, safe) = run_up(t, 0.0)
+    assert order == [-1.0, -0.7, -0.4, 0.0, 0.3, 0.6] && safe == 1.0
+    // A Windows that ignores the list gives usable times throughout.
+    assert run_up(t, -1.0).0.len() == 0
+}

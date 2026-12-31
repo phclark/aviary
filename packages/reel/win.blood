@@ -1,0 +1,570 @@
+/// Media Foundation and WASAPI are COM: every object is an address whose first word points at a table
+/// of functions. `slot` reads that table and the `@indirect` calls below jump to the entry.
+namespace reel
+
+/// A 16-byte identifier as two little-endian words.
+@repr(C) @derive(Copy)
+struct Guid { lo: u64, hi: u64 }
+
+/// PROPVARIANT holding one 64-bit number.
+@repr(C) @derive(Copy)
+struct Prop { kind: u64, n: i64, rest: u64 }
+
+/// WAVEFORMATEX.
+@repr(C) @derive(Copy)
+struct Wave { tag: u16, channels: u16, hz: u32, bytes: u32, block: u16, bits: u16, extra: u16 }
+
+@target(os: "windows")
+pub shareable extern service Win {
+    fn com(reserved: u64, mode: u32) -> i32 = "CoInitializeEx"
+    fn create(cls: Guid, outer: u64, context: u32, iid: Guid, mut out: u64) -> i32 = "CoCreateInstance"
+    fn startup(version: u32, flags: u32) -> i32 = "MFStartup"
+    fn attributes(mut out: u64, room: u32) -> i32 = "MFCreateAttributes"
+    fn media_type(mut out: u64) -> i32 = "MFCreateMediaType"
+    fn sample(mut out: u64) -> i32 = "MFCreateSample"
+    fn buffer(bytes: u32, mut out: u64) -> i32 = "MFCreateMemoryBuffer"
+    fn reader(@ptr url: [u16], options: u64, mut out: u64) -> i32 = "MFCreateSourceReaderFromURL"
+    fn writer(@ptr url: [u16], stream: u64, options: u64, mut out: u64) -> i32 = "MFCreateSinkWriterFromURL"
+    fn word(mut to: u64, from: u64, bytes: u64) -> u64 = "memmove"
+    fn grab(@ptr mut to: [u8], from: u64, bytes: u64) -> u64 = "memmove"
+    fn grab_floats(@ptr mut to: [f32], from: u64, bytes: u64) -> u64 = "memmove"
+    fn put(to: u64, @ptr from: [u8], bytes: u64) -> u64 = "memmove"
+    fn put_floats(to: u64, @ptr from: [f32], bytes: u64) -> u64 = "memmove"
+    fn put_words(to: u64, @ptr from: [i16], bytes: u64) -> u64 = "memmove"
+
+    @indirect fn call(at: u64, me: u64) -> i32
+    @indirect fn call_n(at: u64, me: u64, a: u64) -> i32
+    @indirect fn call_nn(at: u64, me: u64, a: u64, b: u64) -> i32
+    @indirect fn call_nnn(at: u64, me: u64, a: u64, b: u64, c: u64) -> i32
+    @indirect fn call_o(at: u64, me: u64, mut out: u64) -> i32
+    @indirect fn call_no(at: u64, me: u64, a: u64, mut out: u64) -> i32
+    @indirect fn call_nno(at: u64, me: u64, a: u64, b: u64, mut out: u64) -> i32
+    @indirect fn call_oo(at: u64, me: u64, mut a: u64, mut b: u64) -> i32
+    @indirect fn lock(at: u64, me: u64, mut to: u64, mut most: u64, mut size: u64) -> i32
+    @indirect fn call_g(at: u64, me: u64, key: Guid, mut out: u64) -> i32
+    @indirect fn set_g(at: u64, me: u64, key: Guid, value: Guid) -> i32
+    @indirect fn set_n(at: u64, me: u64, key: Guid, value: u64) -> i32
+    @indirect fn seek(at: u64, me: u64, format: Guid, to: Prop) -> i32
+    @indirect fn presented(at: u64, me: u64, stream: u32, key: Guid, mut out: Prop) -> i32
+    @indirect fn read(at: u64, me: u64, stream: u32, control: u32, actual: u64, mut flags: u64, mut stamp: i64, mut sample: u64) -> i32
+    @indirect fn blob(at: u64, me: u64, key: Guid, @ptr mut out: [u8], room: u32, mut size: u32) -> i32
+    @indirect fn activate(at: u64, me: u64, iid: Guid, context: u32, params: u64, mut out: u64) -> i32
+    @indirect fn listen(at: u64, me: u64, mode: u32, flags: u32, span: i64, period: i64, wave: Wave, session: u64) -> i32
+}
+
+const NONE: Guid = Guid { lo: 0, hi: 0 }
+const MAJOR: Guid = Guid { lo: 0x4687f8c948eba18e, hi: 0x8f6af9c9740a11bf }
+const MINOR: Guid = Guid { lo: 0x471442e8f7e34c9a, hi: 0xe5352cd729cb4bb7 }
+const SIZE: Guid = Guid { lo: 0x4012d6b21652c33d, hi: 0x7da34908037234b8 }
+const RATE: Guid = Guid { lo: 0x4e443d2cc459a2e8, hi: 0xb07b6c15e5fe32b1 }
+const SQUARE: Guid = Guid { lo: 0x40278d0ac6376a1e, hi: 0xb69bd30a9a6d45be }
+const SCAN: Guid = Guid { lo: 0x4806e676e2724bb8, hi: 0xcd4cb4efd6a8b2b4 }
+const BITRATE: Guid = Guid { lo: 0x4d9efb0d20332624, hi: 0x2e106c78f6cb0dbd }
+const PROFILE: Guid = Guid { lo: 0x4e0b2d5cad76a80b, hi: 0x36701320e56475b3 }
+const APERTURE: Guid = Guid { lo: 0x48c618fed7388766, hi: 0xc4c8674889ee77a1 }
+const TURN: Guid = Guid { lo: 0x428c2271c380465d, hi: 0xc1854a3beaec839b }
+const MATRIX: Guid = Guid { lo: 0x4d252c753e23d450, hi: 0x2723d17016b90ea0 }
+const RANGE: Guid = Guid { lo: 0x4071b956c21b8ee5, hi: 0x11ab5cdf5e32af8d }
+const PRIMARIES: Guid = Guid { lo: 0x4ee00740dbfbe4d7, hi: 0x3519e2b00a859281 }
+const TRANSFER: Guid = Guid { lo: 0x4935be5c5fb0fce9, hi: 0x93ed8e8f83ec11a8 }
+const CHANNELS: Guid = Guid { lo: 0x4c5b645e37e48bf5, hi: 0x6a699be2a9adde89 }
+const SAMPLES: Guid = Guid { lo: 0x4c3102905faeeae7, hi: 0xba9d8df634c58a9e }
+const PACE: Guid = Guid { lo: 0x451ccfef1aab75c8, hi: 0x31178e4b03ac95ab }
+const BLOCK: Guid = Guid { lo: 0x43bd9eeb322de230, hi: 0x1d54512241ff7aab }
+const BITS: Guid = Guid { lo: 0x476440faf2deb57f, hi: 0x69f61f2d4fed33aa }
+const LENGTH: Guid = Guid { lo: 0x477abb8e6c990d33, hi: 0x8ad8fc965d0d9885 }
+const CONVERT: Guid = Guid { lo: 0x4672b5370f81da2c, hi: 0xa30773b181a6b2a8 }
+const UNPACED: Guid = Guid { lo: 0x4afe2b7408b845d8, hi: 0x4faed5d216be539d }
+const DEVICES: Guid = Guid { lo: 0x467ce52fbcde0395, hi: 0x2e69919257c43d8e }
+const DEVICES_FACE: Guid = Guid { lo: 0x4f359614a95664d2, hi: 0xe61736b68dde46a7 }
+const CLIENT_FACE: Guid = Guid { lo: 0x4c32dbfa1cb9ad4c, hi: 0xb203a768f5c278b1 }
+const FEED_FACE: Guid = Guid { lo: 0x44833146f294acfc, hi: 0xe260c2a7dcadbfa7 }
+const CLOCK_FACE: Guid = Guid { lo: 0x4a1b3fbacd63314f, hi: 0xe728873596ef2c81 }
+const PITCHED_FACE: Guid = Guid { lo: 0x44ec9ed97dc9d5f9, hi: 0xbb9f58bb0006bf9b }
+/// Every media format is a number followed by the same twelve bytes.
+priv const REST: u64 = 0x719b3800aa000080
+priv fn format(n: u64) -> Guid { Guid { lo: n | 0x10_0000_0000_0000, hi: REST } }
+const VIDEO: u64 = 0x73646976
+const AUDIO: u64 = 0x73647561
+const NV12: u64 = 0x3231564e
+const H264: u64 = 0x34363248
+const AAC: u64 = 0x1610
+
+const PICTURES: u32 = 0xfffffffcu32
+const SOUNDS: u32 = 0xfffffffdu32
+const EVERY: u32 = 0xfffffffeu32
+const WHOLE: u32 = 0xffffffffu32
+
+priv fn slot(me: u64, i: u64) -> u64 needs { Win } {
+    let table: u64 = 0
+    let at: u64 = 0
+    let _ = Win.word(mut table, me, 8)
+    let _ = Win.word(mut at, table + i * 8, 8)
+    at
+}
+
+fn win_drop(me: u64) needs { Win, std.Unsafe } { if me != 0 { let _ = Win.call(slot(me, 2), me) } }
+
+priv fn wide(s: str) -> Vec<u16> {
+    let out: Vec<u16> = []
+    for c in s.chars() {
+        if c < 0x10000u32 { out.push(c.to_u16()) } else {
+            let v = c - 0x10000u32
+            out.push((0xD800u32 + (v >> 10u32)).to_u16())
+            out.push((0xDC00u32 + (v & 1023u32)).to_u16())
+        }
+    }
+    out.push(0u16)
+    move out
+}
+
+fn win_enter() -> bool needs { Win } {
+    // Another part of the program may have set this thread up already, which is fine.
+    let _ = Win.com(0, 0u32)
+    Win.startup(0x20070u32, 0u32) >= 0i32
+}
+
+priv fn number(me: u64, key: Guid) -> Option<u64> needs { Win, std.Unsafe } {
+    let n: u64 = 0
+    if Win.call_g(slot(me, 7), me, key, mut n) < 0i32 { return .None }
+    .Some(n & 0xffffffff)
+}
+
+priv fn pair(me: u64, key: Guid) -> (u64, u64) needs { Win, std.Unsafe } {
+    let n: u64 = 0
+    if Win.call_g(slot(me, 8), me, key, mut n) < 0i32 { return (0, 0) }
+    (n >> 32, n & 0xffffffff)
+}
+
+priv fn set(me: u64, key: Guid, n: u64) needs { Win, std.Unsafe } { let _ = Win.set_n(slot(me, 21), me, key, n) }
+priv fn set_pair(me: u64, key: Guid, a: u64, b: u64) needs { Win, std.Unsafe } { let _ = Win.set_n(slot(me, 22), me, key, a << 32 | b) }
+priv fn set_kind(me: u64, key: Guid, v: Guid) needs { Win, std.Unsafe } { let _ = Win.set_g(slot(me, 24), me, key, v) }
+
+priv fn kind(major: u64, minor: u64) -> u64 needs { Win, std.Unsafe } {
+    let t: u64 = 0
+    let _ = Win.media_type(mut t)
+    if t != 0 {
+        set_kind(t, MAJOR, format(major))
+        set_kind(t, MINOR, format(minor))
+    }
+    t
+}
+
+/// A reader with one stream switched on, or 0.
+priv fn reader(path: str, stream: u32) -> u64 needs { Win, std.Unsafe } {
+    let options: u64 = 0
+    if Win.attributes(mut options, 2u32) < 0i32 { return 0 }
+    defer win_drop(options)
+    if stream == PICTURES { set(options, CONVERT, 1) }
+    let r: u64 = 0
+    if Win.reader(wide(path.replace("/", "\\")).view_of(), options, mut r) < 0i32 { return 0 }
+    if stream != EVERY {
+        let _ = Win.call_nn(slot(r, 4), r, EVERY.to_u64(), 0)
+        if Win.call_nn(slot(r, 4), r, stream.to_u64(), 1) < 0i32 { win_drop(r); return 0 }
+    }
+    r
+}
+
+fn win_probe(path: str) -> Info needs { Win, std.Unsafe } {
+    let info = Info {}
+    let r = reader(path, EVERY)
+    if r == 0 { return info }
+    defer win_drop(r)
+    info.length = length(r)
+    let t: u64 = 0
+    if Win.call_nno(slot(r, 5), r, PICTURES.to_u64(), 0, mut t) >= 0i32 {
+        info.picture = true
+        let (w, h) = pair(t, SIZE)
+        info.w = w
+        info.h = h
+        info.turn = (number(t, TURN) ?? 0) / 90
+        win_drop(t)
+    }
+    t = 0
+    if Win.call_nno(slot(r, 5), r, SOUNDS.to_u64(), 0, mut t) >= 0i32 { info.sound = true; win_drop(t) }
+    info
+}
+
+/// Reads the picture's true size and color from the decoder's current answer.
+priv fn measure(mut f: Film) needs { Win, std.Unsafe } {
+    let t: u64 = 0
+    if Win.call_no(slot(f.h, 6), f.h, PICTURES.to_u64(), mut t) < 0i32 { return }
+    defer win_drop(t)
+    let (w, h) = pair(t, SIZE)
+    f.w = w
+    f.tall = h
+    f.rows = h
+    f.x = 0
+    f.y = 0
+    if number(t, MATRIX) is .Some(m) { f.hd = m == 1 } else { f.hd = h >= 720 }
+    f.wide = (number(t, RANGE) ?? 2) == 1
+    // MFVideoArea: two fixed-point offsets, then width and height.
+    let area: [u8; 16] = [0u8; 16]
+    let size: u32 = 0
+    if Win.blob(slot(t, 15), t, APERTURE, mut area, 16u32, mut size) >= 0i32 && size == 16u32 {
+        let aw = four(area, 8)
+        let ah = four(area, 12)
+        let x = four(area, 0) >> 16
+        let y = four(area, 4) >> 16
+        if aw > 0 && ah > 0 && x + aw <= w && y + ah <= h { f.x = x / 2 * 2; f.y = y / 2 * 2; f.w = aw; f.tall = ah }
+    }
+}
+
+priv fn four(b: [u8], i: u64) -> u64 {
+    b[i].to_u64() | b[i + 1].to_u64() << 8 | b[i + 2].to_u64() << 16 | b[i + 3].to_u64() << 24
+}
+
+/// A reader that hands out one stream decoded, as NV12 pictures or 32-bit float sound, or 0.
+priv fn decoder(path: str, stream: u32) -> u64 needs { Win, std.Unsafe } {
+    let r = reader(path, stream)
+    if r == 0 { return 0 }
+    let want = if stream == PICTURES { kind(VIDEO, NV12) } else { sound_kind(3, 32) }
+    defer win_drop(want)
+    if Win.call_nnn(slot(r, 7), r, stream.to_u64(), 0, want) < 0i32 { win_drop(r); return 0 }
+    r
+}
+
+/// Puts a new reader in the place of one that has been read from. Call it before every jump.
+///
+/// Windows' reader decodes ahead on a thread of its own. When a jump comes just as that thread reaches
+/// the end of the file, the reader can lose track: the thread waits for a packet that never comes, and
+/// the next read waits for the thread, for ever. It happens with pictures and sound alike, also after a
+/// flush, and the program can't see how far ahead the reader is. A reader that has not been read from
+/// has no such thread at work, so only those are ever moved. Closing one at that moment is safe.
+priv fn renew(mut h: u64, mut used: bool, path: str, stream: u32) needs { Win, std.Unsafe } {
+    if !used { return }
+    let old = h
+    h = decoder(path, stream)
+    used = false
+    win_drop(old)
+}
+
+fn win_film(path: str) -> Option<Film> needs { Win, std.Unsafe, std.sys.Fs } {
+    let r = decoder(path, PICTURES)
+    if r == 0 { return .None }
+    let times = times_of(path, VIDE)
+    let shift = drift(path, PICTURES, times)
+    let (order, safe) = run_up(times, shift)
+    let f = Film { path: path.clone(), h: r, shift, order: move order, safe }
+    let t: u64 = 0
+    if Win.call_nno(slot(r, 5), r, PICTURES.to_u64(), 0, mut t) >= 0i32 {
+        f.turn = (number(t, TURN) ?? 0) / 90
+        win_drop(t)
+    }
+    measure(mut f)
+    .Some(move f)
+}
+
+/// Jumps to the last key place before `at`, on Windows' own clock.
+priv fn jump(r: u64, at: f64) -> bool needs { Win, std.Unsafe } {
+    let to = Prop { kind: 20, n: (std.num.max(at, 0.0) * 10_000_000.0).round().to_i64(), rest: 0 }
+    Win.seek(slot(r, 8), r, NONE, to) >= 0i32
+}
+
+priv fn length(r: u64) -> f64 needs { Win, std.Unsafe } {
+    let span = Prop { kind: 0, n: 0, rest: 0 }
+    if Win.presented(slot(r, 12), r, WHOLE, LENGTH, mut span) < 0i32 { return 0.0 }
+    span.n.to_f64() / 10_000_000.0
+}
+
+/// Windows refuses to jump past a file's length. Older versions take the cut-off beginning off that
+/// length but not off their clock, so the last part has to be reached by reading on.
+fn win_seek(r: u64, at: f64) -> bool needs { Win, std.Unsafe } { jump(r, at) || jump(r, std.num.min(at, length(r)) - 0.1) }
+
+/// Goes on from the last key picture before `at`, or from the very first where times need counting.
+fn win_film_seek(mut f: Film, at: f64) -> bool needs { Win, std.Unsafe } {
+    if f.used {
+        renew(mut f.h, mut f.used, f.path, PICTURES)
+        if f.h == 0 { return false }
+        measure(mut f)
+    }
+    if f.order.len() > 0 && at < f.safe + 0.001 { f.seen = 0; return win_seek(f.h, 0.0) }
+    f.seen = f.order.len()
+    if win_seek(f.h, at - f.shift) { return true }
+    f.seen = 0
+    win_seek(f.h, 0.0)
+}
+
+/// What to add to Windows' times to get the movie's. Windows versions differ, so this looks at the first
+/// packet that it gives a time above zero. Lower ones may have been raised to zero.
+priv fn drift(path: str, stream: u32, t: Times) -> f64 needs { Win, std.Unsafe } {
+    if t.at.len() == 0 { return -t.lead }
+    let r = reader(path, stream)
+    if r == 0 { return -t.lead }
+    defer win_drop(r)
+    for due in t.at {
+        let at: f64 = 0.0
+        let changed = false
+        let s = sample(r, stream, mut at, mut changed)
+        if s == 0 { break }
+        win_drop(s)
+        if at > 0.001 { return due - at }
+    }
+    -t.lead
+}
+
+/// The next sample of a stream and its time in seconds, or 0 at the end. The caller drops it.
+priv fn sample(r: u64, stream: u32, mut at: f64, mut changed: bool) -> u64 needs { Win, std.Unsafe } {
+    if r == 0 { return 0 }
+    while true {
+        let flags: u64 = 0
+        let stamp: i64 = 0
+        let s: u64 = 0
+        if Win.read(slot(r, 9), r, stream, 0u32, 0, mut flags, mut stamp, mut s) < 0i32 { return 0 }
+        if (flags & 0x20) != 0 { changed = true }
+        if s != 0 { at = stamp.to_f64() / 10_000_000.0; return s }
+        // Bit 0 is an error and bit 1 the end. A gap in the stream carries neither.
+        if (flags & 3) != 0 { return 0 }
+    }
+    0
+}
+
+fn win_next(mut f: Film, mut out: Frame) -> bool needs { Win, std.Unsafe } {
+    let changed = false
+    f.used = true
+    let s = sample(f.h, PICTURES, mut out.at, mut changed)
+    if s == 0 { return false }
+    if f.seen < f.order.len() { out.at = f.order[f.seen]; f.seen += 1 } else { out.at += f.shift }
+    defer win_drop(s)
+    if changed { measure(mut f) }
+    let b: u64 = 0
+    if Win.call_no(slot(s, 40), s, 0, mut b) < 0i32 { return false }
+    defer win_drop(b)
+    let w = f.w / 2 * 2
+    let h = f.tall / 2 * 2
+    out.w = w
+    out.h = h
+    out.hd = f.hd
+    out.wide = f.wide
+    out.turn = f.turn
+    if out.y.len() != w * h { out.y = Vec.filled<u8>(w * h, 0u8); out.uv = Vec.filled<u8>(w * h / 2, 0u8) }
+    let flat: u64 = 0
+    let from: u64 = 0
+    let pitch: u64 = 0
+    if Win.call_g(slot(b, 0), b, PITCHED_FACE, mut flat) >= 0i32 {
+        defer win_drop(flat)
+        if Win.call_oo(slot(flat, 3), flat, mut from, mut pitch) < 0i32 { return false }
+        copy(from, pitch & 0xffffffff, f, w, h, mut out)
+        let _ = Win.call(slot(flat, 4), flat)
+        return true
+    }
+    let most: u64 = 0
+    let size: u64 = 0
+    if Win.lock(slot(b, 3), b, mut from, mut most, mut size) < 0i32 { return false }
+    let stride = (size & 0xffffffff) * 2 / 3 / f.rows
+    copy(from, stride, f, w, h, mut out)
+    let _ = Win.call(slot(b, 4), b)
+    true
+}
+
+priv fn copy(from: u64, pitch: u64, f: Film, w: u64, h: u64, mut out: Frame) needs { Win } {
+    for y in 0..h { let _ = Win.grab(mut out.y.items.slice_mut(y * w, y * w + w), from + (y + f.y) * pitch + f.x, w) }
+    let under = from + f.rows * pitch
+    for y in 0..(h / 2) { let _ = Win.grab(mut out.uv.items.slice_mut(y * w, y * w + w), under + (y + f.y / 2) * pitch + f.x, w) }
+}
+
+priv fn sound_kind(sub: u64, bits: u64) -> u64 needs { Win, std.Unsafe } {
+    let t = kind(AUDIO, sub)
+    set(t, CHANNELS, 2)
+    set(t, SAMPLES, HZ)
+    set(t, BITS, bits)
+    if sub != AAC {
+        set(t, BLOCK, bits / 4)
+        set(t, PACE, bits / 4 * HZ)
+    }
+    t
+}
+
+fn win_tape(path: str) -> Option<Tape> needs { Win, std.Unsafe, std.sys.Fs } {
+    let r = decoder(path, SOUNDS)
+    if r == 0 { return .None }
+    let times = times_of(path, SOUN)
+    let t = Tape { path: path.clone(), h: r, shift: drift(path, SOUNDS, times), known: times.at.len() > 0, start: if times.at.len() > 0 { times.at[0] } else { 0.0 }, slow: path.ends_with(".flac") || path.ends_with(".FLAC") }
+    let _ = win_wind(mut t, 0.0)
+    .Some(move t)
+}
+
+/// Starts a little early, because a compressed packet needs the one before it, and drops the extra.
+/// Windows misplaces seeks inside FLAC files, so those are read from the beginning.
+fn win_wind(mut t: Tape, at: f64) -> bool needs { Win, std.Unsafe } {
+    t.from = std.num.max(at, 0.0)
+    let back = t.from - 0.25 - t.shift
+    t.zero = t.slow || back < 0.05
+    renew(mut t.h, mut t.used, t.path, SOUNDS)
+    if t.h == 0 { return false }
+    win_seek(t.h, if t.zero { 0.0 } else { back })
+}
+
+fn win_read(mut t: Tape, mut out: Vec<f32>) -> bool needs { Win, std.Unsafe } {
+    let at = 0.0
+    let changed = false
+    t.used = true
+    let s = sample(t.h, SOUNDS, mut at, mut changed)
+    if s == 0 { return false }
+    defer win_drop(s)
+    let b: u64 = 0
+    if Win.call_o(slot(s, 41), s, mut b) < 0i32 { return false }
+    defer win_drop(b)
+    let from: u64 = 0
+    let most: u64 = 0
+    let size: u64 = 0
+    if Win.lock(slot(b, 3), b, mut from, mut most, mut size) < 0i32 { return false }
+    let pairs = (size & 0xffffffff) / 8
+    // A seek lands on the packet before the wanted moment.
+    if t.from >= 0.0 {
+        // From the start of the file, the first sample's time is in the index.
+        let due = if t.zero && t.known { t.start } else { at + t.shift }
+        t.skip = (std.num.max(t.from - due, 0.0) * HZ.to_f64()).round().to_u64()
+        // A track that starts late is silent until then. A small gap that no index states is only the
+        // decoder's own delay, as with MP3 sound in an AVI file.
+        let late = if t.known || due - t.from > 0.05 { std.num.max(due - t.from, 0.0) } else { 0.0 }
+        for _ in 0..(late * HZ.to_f64()).round().to_u64() * 2 { out.push(0.0) }
+        t.from = -1.0
+    }
+    let drop = std.num.min(t.skip, pairs)
+    t.skip -= drop
+    let n = (pairs - drop) * 2
+    let start = out.len()
+    for _ in 0..n { out.push(0.0) }
+    if n > 0 { let _ = Win.grab_floats(mut out.items.slice_mut(start, start + n), from + drop * 8, n * 4) }
+    let _ = Win.call(slot(b, 4), b)
+    true
+}
+
+fn win_speaker(pick: u64) -> Option<Speaker> needs { Win, std.Unsafe } {
+    let all: u64 = 0
+    if Win.create(DEVICES, 0, 1u32, DEVICES_FACE, mut all) < 0i32 { return .None }
+    defer win_drop(all)
+    let device: u64 = 0
+    if pick == 0 {
+        if Win.call_nno(slot(all, 4), all, 0, 0, mut device) < 0i32 { return .None }
+    } else {
+        let list: u64 = 0
+        if Win.call_nno(slot(all, 3), all, 0, 1, mut list) < 0i32 { return .None }
+        defer win_drop(list)
+        if Win.call_no(slot(list, 4), list, pick - 1, mut device) < 0i32 { return .None }
+    }
+    defer win_drop(device)
+    let client: u64 = 0
+    if Win.activate(slot(device, 3), device, CLIENT_FACE, 1u32, 0, mut client) < 0i32 { return .None }
+    let wave = Wave { tag: 3u16, channels: 2u16, hz: HZ.to_u32(), bytes: HZ.to_u32() * 8u32, block: 8u16, bits: 32u16, extra: 0u16 }
+    // Windows converts to whatever the device wants. Two tenths of a second are queued at most.
+    let s = Speaker { h: client }
+    let size: u64 = 0
+    if Win.listen(slot(client, 3), client, 0u32, 0x8800_0000u32, 2_000_000, 0, wave, 0) < 0i32
+        || Win.call_o(slot(client, 4), client, mut size) < 0i32
+        || Win.call_g(slot(client, 14), client, FEED_FACE, mut s.feed) < 0i32
+        || Win.call_g(slot(client, 14), client, CLOCK_FACE, mut s.clock) < 0i32 { win_hush(move s); return .None }
+    s.size = size & 0xffffffff
+    .Some(move s)
+}
+
+fn win_play(mut s: Speaker, pcm: [f32]) -> u64 needs { Win, std.Unsafe } {
+    let queued: u64 = 0
+    if Win.call_o(slot(s.h, 6), s.h, mut queued) < 0i32 { return 0 }
+    let n = std.num.min(pcm.len / 2, s.size - std.num.min(s.size, queued & 0xffffffff))
+    if n == 0 { return 0 }
+    let to: u64 = 0
+    if Win.call_no(slot(s.feed, 3), s.feed, n, mut to) < 0i32 { return 0 }
+    let _ = Win.put_floats(to, pcm[0..n * 2], n * 8)
+    let _ = Win.call_nn(slot(s.feed, 4), s.feed, n, 0)
+    s.sent += n
+    if !s.going { s.going = Win.call(slot(s.h, 10), s.h) >= 0i32 }
+    n
+}
+
+fn win_heard(mut s: Speaker) -> f64 needs { Win, std.Unsafe } {
+    let at: u64 = 0
+    let rate: u64 = 0
+    let when: u64 = 0
+    if Win.call_o(slot(s.clock, 3), s.clock, mut rate) < 0i32 || Win.call_oo(slot(s.clock, 4), s.clock, mut at, mut when) < 0i32 { return -1.0 }
+    std.num.min(at.to_f64() / rate.to_f64(), s.sent.to_f64() / HZ.to_f64())
+}
+
+fn win_hush(move s: Speaker) needs { Win, std.Unsafe } {
+    if s.h != 0 { let _ = Win.call(slot(s.h, 11), s.h) }
+    win_drop(s.feed)
+    win_drop(s.clock)
+    win_drop(s.h)
+}
+
+priv fn picture_kind(minor: u64, w: u64, h: u64) -> u64 needs { Win, std.Unsafe } {
+    let t = kind(VIDEO, minor)
+    set_pair(t, SIZE, w, h)
+    set_pair(t, RATE, 30, 1)
+    set_pair(t, SQUARE, 1, 1)
+    set(t, SCAN, 2)
+    set(t, MATRIX, 1)
+    set(t, RANGE, 2)
+    set(t, PRIMARIES, 2)
+    set(t, TRANSFER, 5)
+    t
+}
+
+fn win_maker(path: str, w: u64, h: u64, kbps: u64) -> Option<Maker> needs { Win, std.Unsafe } {
+    let options: u64 = 0
+    if Win.attributes(mut options, 2u32) < 0i32 { return .None }
+    defer win_drop(options)
+    set(options, UNPACED, 1)
+    let m = Maker { path: path.clone(), w, tall: h }
+    if Win.writer(wide(path.replace("/", "\\")).view_of(), 0, options, mut m.h) < 0i32 { return .None }
+    let film_out = picture_kind(H264, w, h)
+    defer win_drop(film_out)
+    set(film_out, BITRATE, kbps * 1000)
+    set(film_out, PROFILE, 100)
+    let film_in = picture_kind(NV12, w, h)
+    defer win_drop(film_in)
+    let tape_out = sound_kind(AAC, 16)
+    defer win_drop(tape_out)
+    set(tape_out, PACE, 24000)
+    let tape_in = sound_kind(1, 16)
+    defer win_drop(tape_in)
+    if Win.call_no(slot(m.h, 3), m.h, film_out, mut m.film) < 0i32
+        || Win.call_no(slot(m.h, 3), m.h, tape_out, mut m.tape) < 0i32
+        || Win.call_nnn(slot(m.h, 4), m.h, m.film & 0xffffffff, film_in, 0) < 0i32
+        || Win.call_nnn(slot(m.h, 4), m.h, m.tape & 0xffffffff, tape_in, 0) < 0i32
+        || Win.call(slot(m.h, 5), m.h) < 0i32 { win_drop(m.h); return .None }
+    .Some(move m)
+}
+
+/// Hands `bytes` to the writer. `fill` copies them to the address it is given.
+priv fn deliver(m: Maker, stream: u64, bytes: u64, at: u64, span: u64, fill: |u64| -> ()) -> bool from { fill } needs { Win, std.Unsafe } {
+    let b: u64 = 0
+    if Win.buffer(bytes.to_u32(), mut b) < 0i32 { return false }
+    defer win_drop(b)
+    let to: u64 = 0
+    let most: u64 = 0
+    let size: u64 = 0
+    if Win.lock(slot(b, 3), b, mut to, mut most, mut size) < 0i32 { return false }
+    fill(to)
+    let _ = Win.call(slot(b, 4), b)
+    let _ = Win.call_n(slot(b, 6), b, bytes)
+    let s: u64 = 0
+    if Win.sample(mut s) < 0i32 { return false }
+    defer win_drop(s)
+    let _ = Win.call_n(slot(s, 42), s, b)
+    let _ = Win.call_n(slot(s, 36), s, at)
+    let _ = Win.call_n(slot(s, 38), s, span)
+    Win.call_nn(slot(m.h, 6), m.h, stream & 0xffffffff, s) >= 0i32
+}
+
+fn win_picture(mut m: Maker, nv12: [u8]) -> bool needs { Win, std.Unsafe } {
+    let at = m.sent * 10_000_000 / 30
+    let next = (m.sent + 1) * 10_000_000 / 30
+    m.sent += 1
+    deliver(m, m.film, nv12.len, at, next - at, |to| { let _ = Win.put(to, nv12, nv12.len) })
+}
+
+fn win_sound(mut m: Maker, pcm: [f32], from: u64) -> bool needs { Win, std.Unsafe } {
+    let words = Vec.with_capacity<i16>(pcm.len)
+    for v in pcm { words.push((std.num.clamp(v, -1.0, 1.0) * 32767.0).round().to_i16()) }
+    let n = pcm.len / 2
+    deliver(m, m.tape, n * 4, from * 10_000_000 / HZ, n * 10_000_000 / HZ, |to| { let _ = Win.put_words(to, words.view_of(), n * 4) })
+}
+
+fn win_finish(move m: Maker) -> bool needs { Win, std.Unsafe, std.sys.Fs } {
+    let ok = Win.call(slot(m.h, 11), m.h) >= 0i32
+    win_drop(m.h)
+    if ok { polish(m.path) }
+    ok
+}

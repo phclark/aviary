@@ -1,0 +1,325 @@
+/// Titles, drawn straight from the outlines in the font file.
+namespace swift
+
+/// A title ready to lay over a frame. Empty when `w` is 0.
+pub struct Layer { x: u64 = 0, y: u64 = 0, w: u64 = 0, h: u64 = 0, rgba: Vec<u8> = [] }
+
+/// The parts of a TrueType file that drawing needs.
+pub struct Typeface { data: Vec<u8> = [], glyf: u64 = 0, loca: u64 = 0, wide_loca: bool = false, cmap: u64 = 0, hmtx: u64 = 0, metrics: u64 = 0, count: u64 = 0, em: f32 = 1000.0, up: f32 = 0.0, down: f32 = 0.0 }
+
+priv fn u16_at(b: [u8], i: u64) -> u64 { if i + 2 > b.len { 0 } else { b[i].to_u64() * 256 + b[i + 1].to_u64() } }
+priv fn i16_at(b: [u8], i: u64) -> i64 { let v = u16_at(b, i).to_i64(); if v > 32767 { v - 65536 } else { v } }
+priv fn u32_at(b: [u8], i: u64) -> u64 { u16_at(b, i) * 65536 + u16_at(b, i + 2) }
+
+/// Nothing when the file isn't a font this can read.
+fn Typeface.open(move data: Vec<u8>) -> Option<Typeface> {
+    let f = Typeface { data: move data }
+    let b = f.data.view_of()
+    let head: u64 = 0
+    let hhea: u64 = 0
+    let maxp: u64 = 0
+    let cmap: u64 = 0
+    for i in 0..u16_at(b, 4) {
+        let e = 12 + i * 16
+        let at = u32_at(b, e + 8)
+        match u32_at(b, e) {
+            0x68656164 => head = at
+            0x68686561 => hhea = at
+            0x6D617870 => maxp = at
+            0x636D6170 => cmap = at
+            0x686D7478 => f.hmtx = at
+            0x6C6F6361 => f.loca = at
+            0x676C7966 => f.glyf = at
+            _ => ()
+        }
+    }
+    if head == 0 || hhea == 0 || maxp == 0 || cmap == 0 || f.hmtx == 0 || f.loca == 0 || f.glyf == 0 { return .None }
+    f.em = std.num.max(16, u16_at(b, head + 18)).to_f32()
+    f.wide_loca = u16_at(b, head + 50) == 1
+    f.up = i16_at(b, hhea + 4).to_f32()
+    f.down = i16_at(b, hhea + 6).to_f32()
+    f.metrics = std.num.max(1, u16_at(b, hhea + 34))
+    f.count = u16_at(b, maxp + 4)
+    // Prefer the table that covers every character.
+    let best: u64 = 0
+    for i in 0..u16_at(b, cmap + 2) {
+        let at = cmap + u32_at(b, cmap + 4 + i * 8 + 4)
+        let form = u16_at(b, at)
+        if form == 12 { f.cmap = at; best = 2 } else if form == 4 && best < 2 { f.cmap = at; best = 1 }
+    }
+    if best == 0 { return .None }
+    .Some(move f)
+}
+
+fn Typeface.glyph(f: Typeface, ch: u64) -> u64 {
+    let b = f.data.view_of()
+    let at = f.cmap
+    if u16_at(b, at) == 12 {
+        for i in 0..u32_at(b, at + 12) {
+            let g = at + 16 + i * 12
+            if ch >= u32_at(b, g) && ch <= u32_at(b, g + 4) { return u32_at(b, g + 8) + ch - u32_at(b, g) }
+        }
+        return 0
+    }
+    let n = u16_at(b, at + 6) / 2
+    for i in 0..n {
+        let end = u16_at(b, at + 14 + i * 2)
+        if ch > end { continue }
+        let start = u16_at(b, at + 16 + n * 2 + i * 2)
+        if ch < start { return 0 }
+        let delta = u16_at(b, at + 16 + n * 4 + i * 2)
+        let place = at + 16 + n * 6 + i * 2
+        let jump = u16_at(b, place)
+        if jump == 0 { return (ch + delta) % 65536 }
+        let g = u16_at(b, place + jump + (ch - start) * 2)
+        return if g == 0 { 0 } else { (g + delta) % 65536 }
+    }
+    0
+}
+
+fn Typeface.advance(f: Typeface, g: u64) -> f32 { u16_at(f.data.view_of(), f.hmtx + std.num.min(g, f.metrics - 1) * 4).to_f32() }
+
+priv fn signed(v: u8) -> i64 { if v > 127u8 { v.to_i64() - 256 } else { v.to_i64() } }
+priv fn share_at(b: [u8], i: u64) -> f32 { i16_at(b, i).to_f32() / 16384.0 }
+
+/// Straight edges, two points each.
+priv struct Edges { list: Vec<(f32, f32, f32, f32)> = [] }
+
+priv fn Edges.curve(mut e: Edges, x0: f32, y0: f32, x1: f32, y1: f32, x2: f32, y2: f32) {
+    let bend = (x0 - 2.0 * x1 + x2).abs() + (y0 - 2.0 * y1 + y2).abs()
+    let n = std.num.clamp((bend * 2.0).sqrt().ceil(), 1.0, 24.0).to_u64()
+    let (px, py) = (x0, y0)
+    for i in 1..(n + 1) {
+        let t = i.to_f32() / n.to_f32()
+        let u = 1.0 - t
+        let x = u * u * x0 + 2.0 * u * t * x1 + t * t * x2
+        let y = u * u * y0 + 2.0 * u * t * y1 + t * t * y2
+        e.list.push((px, py, x, y))
+        px = x
+        py = y
+    }
+}
+
+/// Adds a glyph's outline. `m` maps font units to pixels: x' = a x + c y + e, y' = b x + d y + f.
+priv fn Typeface.outline(f: Typeface, g: u64, m: [f32; 6], mut out: Edges, depth: u64) {
+    if g >= f.count || depth > 5 { return }
+    let b = f.data.view_of()
+    let from = if f.wide_loca { u32_at(b, f.loca + g * 4) } else { u16_at(b, f.loca + g * 2) * 2 }
+    let to = if f.wide_loca { u32_at(b, f.loca + g * 4 + 4) } else { u16_at(b, f.loca + g * 2 + 2) * 2 }
+    if to <= from { return }
+    let at = f.glyf + from
+    let rings = i16_at(b, at)
+    let i = at + 10
+    if rings < 0 {
+        loop {
+            let flags = u16_at(b, i)
+            let part = u16_at(b, i + 2)
+            i += 4
+            let (dx, dy) = if flags % 2 == 1 { i += 4; (i16_at(b, i - 4), i16_at(b, i - 2)) } else {
+                i += 2
+                (signed(b[i - 2]), signed(b[i - 1]))
+            }
+            let s: [f32; 4] = [1.0, 0.0, 0.0, 1.0]
+            if flags / 8 % 2 == 1 { s[0] = share_at(b, i); s[3] = s[0]; i += 2 }
+            else if flags / 64 % 2 == 1 { s[0] = share_at(b, i); s[3] = share_at(b, i + 2); i += 4 }
+            else if flags / 128 % 2 == 1 { s[0] = share_at(b, i); s[1] = share_at(b, i + 2); s[2] = share_at(b, i + 4); s[3] = share_at(b, i + 6); i += 8 }
+            if flags / 2 % 2 == 1 {
+                let (x, y) = (dx.to_f32(), dy.to_f32())
+                let k: [f32; 6] = [
+                    m[0] * s[0] + m[2] * s[1], m[1] * s[0] + m[3] * s[1], m[0] * s[2] + m[2] * s[3], m[1] * s[2] + m[3] * s[3]
+                    m[0] * x + m[2] * y + m[4], m[1] * x + m[3] * y + m[5]
+                ]
+                f.outline(part, k, mut out, depth + 1)
+            }
+            if flags / 32 % 2 == 0 { return }
+        }
+    }
+    let ends: Vec<u64> = []
+    for k in 0..rings.to_u64() { ends.push(u16_at(b, i)); i += 2 }
+    if ends.len() == 0 { return }
+    let n = ends[ends.len() - 1] + 1
+    i += 2 + u16_at(b, i)
+    let flags: Vec<u8> = []
+    while flags.len() < n && i < b.len {
+        let v = b[i]
+        i += 1
+        flags.push(v)
+        if v.to_u64() / 8 % 2 == 1 && i < b.len { for _ in 0..b[i].to_u64() { flags.push(v) }; i += 1 }
+    }
+    if flags.len() < n { return }
+    let spots: [Vec<f32>; 2] = [[], []]
+    for axis in 0..2u64 {
+        let v: i64 = 0
+        for k in 0..n {
+            let q = flags[k].to_u64()
+            let short = q / (2 << axis) % 2 == 1
+            let same = q / (16 << axis) % 2 == 1
+            if short { if i >= b.len { return }; let d = b[i].to_i64(); v += if same { d } else { -d }; i += 1 } else if !same { v += i16_at(b, i); i += 2 }
+            spots[axis].push(v.to_f32())
+        }
+    }
+    let first: u64 = 0
+    for end in ends {
+        if end < first || end >= n { return }
+        let count = end - first + 1
+        let ring: Vec<(f32, f32, bool)> = []
+        for j in first..(end + 1) {
+            let (x, y) = (spots[0][j], spots[1][j])
+            ring.push((m[0] * x + m[2] * y + m[4], m[1] * x + m[3] * y + m[5], flags[j].to_u64() % 2 == 1))
+        }
+        // Start on a point the curve passes through, making one if there is none.
+        let begin: u64 = 0
+        while begin < count && !ring[begin % count].2 { begin += 1 }
+        let start = if begin < count { let p = ring[begin % count]; (p.0, p.1) } else { begin = 0; let p = ring[0]; let q = ring[count - 1]; ((p.0 + q.0) / 2.0, (p.1 + q.1) / 2.0) }
+        let steps = if ring[begin % count].2 { begin + 1 } else { begin }
+        let (px, py) = start
+        let bend: Option<(f32, f32)> = .None
+        for k in 0..count {
+            let (x, y, on) = ring[(steps + k) % count]
+            if bend is .Some(q) {
+                if on { out.curve(px, py, q.0, q.1, x, y); px = x; py = y; bend = .None }
+                else { let (mx, my) = ((q.0 + x) / 2.0, (q.1 + y) / 2.0); out.curve(px, py, q.0, q.1, mx, my); px = mx; py = my; bend = .Some((x, y)) }
+            } else if on { out.list.push((px, py, x, y)); px = x; py = y } else { bend = .Some((x, y)) }
+        }
+        if bend is .Some(q) { out.curve(px, py, q.0, q.1, start.0, start.1) } else if px != start.0 || py != start.1 { out.list.push((px, py, start.0, start.1)) }
+        first = end + 1
+    }
+}
+
+/// How much of each pixel the shape covers, 0 to 1. Each edge adds the exact area to its right.
+priv fn cover_of(e: Edges, w: u64, h: u64) -> Vec<f32> {
+    let sum = Vec.filled<f32>(w * h + 2, 0.0)
+    let limit = w.to_f32()
+    for (ax, ay, bx, by) in e.list {
+        if ay == by { continue }
+        let way = if ay < by { 1.0f32 } else { -1.0f32 }
+        let (x0, y0, x1, y1) = if ay < by { (ax, ay, bx, by) } else { (bx, by, ax, ay) }
+        let slope = (x1 - x0) / (y1 - y0)
+        let x = x0
+        if y0 < 0.0 { x -= y0 * slope }
+        let top = std.num.max(y0, 0.0).to_u64()
+        for y in top..std.num.min(h, std.num.max(y1, 0.0).ceil().to_u64()) {
+            let row = y * w
+            let dy = std.num.min((y + 1).to_f32(), y1) - std.num.max(y.to_f32(), y0)
+            if dy <= 0.0 { continue }
+            let next = x + slope * dy
+            let d = dy * way
+            let (l, r) = if x < next { (x, next) } else { (next, x) }
+            x = next
+            l = std.num.clamp(l, 0.0, limit - 0.001)
+            r = std.num.clamp(r, 0.0, limit - 0.001)
+            let li = l.to_u64()
+            let ri = r.ceil().to_u64()
+            if ri <= li + 1 {
+                let mid = (l + r) / 2.0 - li.to_f32()
+                sum[row + li] = sum[row + li] + d * (1.0 - mid)
+                sum[row + li + 1] = sum[row + li + 1] + d * mid
+            } else {
+                let s = 1.0 / (r - l)
+                let a = 1.0 - (l - li.to_f32())
+                let first = 0.5 * s * a * a
+                let last = r - ri.to_f32() + 1.0
+                let end = 0.5 * s * last * last
+                sum[row + li] = sum[row + li] + d * first
+                if ri == li + 2 {
+                    sum[row + li + 1] = sum[row + li + 1] + d * (1.0 - first - end)
+                } else {
+                    let second = s * (1.5 - (l - li.to_f32()))
+                    sum[row + li + 1] = sum[row + li + 1] + d * (second - first)
+                    for k in (li + 2)..(ri - 1) { sum[row + k] = sum[row + k] + d * s }
+                    let a2 = second + (ri - li - 3).to_f32() * s
+                    sum[row + ri - 1] = sum[row + ri - 1] + d * (1.0 - a2 - end)
+                }
+                sum[row + ri] = sum[row + ri] + d * end
+            }
+        }
+    }
+    let out = Vec.with_capacity<f32>(w * h)
+    let total: f32 = 0.0
+    for i in 0..(w * h) {
+        if i % w == 0 { total = 0.0 }
+        total += sum[i]
+        out.push(std.num.min(total.abs(), 1.0))
+    }
+    move out
+}
+
+fn hex(color: str) -> [u8; 3] {
+    let out: [u8; 3] = [255u8, 255u8, 255u8]
+    if color.len() != 7 { return out }
+    let n: [u64; 6] = [0, 0, 0, 0, 0, 0]
+    for i in 0..6u64 {
+        let c = color.byte(i + 1)
+        n[i] = if c >= 48u8 && c <= 57u8 { (c - 48u8).to_u64() } else if c >= 97u8 && c <= 102u8 { (c - 87u8).to_u64() } else if c >= 65u8 && c <= 70u8 { (c - 55u8).to_u64() } else { return out }
+    }
+    for i in 0..3u64 { out[i] = (n[i * 2] * 16 + n[i * 2 + 1]).to_u8() }
+    out
+}
+
+fn Typeface.measure(f: Typeface, text: str) -> f32 { let w: f32 = 0.0; for c in text.chars() { w += f.advance(f.glyph(c.to_u64())) }; w }
+
+/// Lines no wider than `room` font units. A single long word may stick out.
+fn Typeface.wrap(f: Typeface, text: str, room: f32) -> Vec<str> {
+    let out: Vec<str> = []
+    for paragraph in text.replace("\r", "").split("\n") {
+        let line = ""
+        for word in paragraph.split(" ") {
+            let trial = "${line} ${word}".trim().clone()
+            if line.len() > 0 && f.measure(trial) > room { out.push(move line); line = word.clone() } else { line = move trial }
+        }
+        out.push(move line)
+    }
+    move out
+}
+
+/// The title for a movie frame of size `z`: centered lines with a soft offset shadow.
+fn Typeface.title(f: Typeface, c: Clip, z: Size) -> Layer {
+    if c.title.trim().len() == 0 || f.count == 0 { return Layer {} }
+    let short = std.num.min(z.w, z.h).to_f32()
+    let px = std.num.max(2.0, (short * c.size.to_f32() / 100.0).round())
+    let k = px / f.em
+    let lines = f.wrap(c.title, z.w.to_f32() * 0.92 / k)
+    let pitch = (f.up * k).ceil() + short / 270.0
+    let edges = Edges {}
+    for i in 0..lines.len() {
+        let x = (z.w.to_f32() - f.measure(lines[i]) * k) / 2.0
+        let y = (f.up * k).ceil() + pitch * i.to_f32()
+        for ch in lines[i].chars() {
+            let g = f.glyph(ch.to_u64())
+            f.outline(g, [k, 0.0, 0.0, -k, x, y], mut edges, 0)
+            x += f.advance(g) * k
+        }
+    }
+    if edges.list.len() == 0 { return Layer {} }
+    let (left, top, right, bottom) = (1.0e9f32, 1.0e9f32, -1.0e9f32, -1.0e9f32)
+    for (ax, ay, bx, by) in edges.list {
+        left = std.num.min(left, std.num.min(ax, bx))
+        right = std.num.max(right, std.num.max(ax, bx))
+        top = std.num.min(top, std.num.min(ay, by))
+        bottom = std.num.max(bottom, std.num.max(ay, by))
+    }
+    top = top.floor()
+    bottom = bottom.ceil()
+    let tall = bottom - top
+    let (fw, fh) = (z.w.to_f32(), z.h.to_f32())
+    let y = std.num.max(0.0, std.num.min(fh - tall, fh * c.position.to_f32() / 100.0 - tall / 2.0)).round()
+    let off = std.num.max(1.0, (px * 0.04).round())
+    let x = std.num.clamp(left.floor(), 0.0, fw - 1.0)
+    let w = std.num.min(fw - x, right.ceil() - x + off + 1.0).to_u64()
+    let h = std.num.min(fh - std.num.min(y, fh - 1.0), tall + off + 1.0).to_u64()
+    for i in 0..edges.list.len() { let e = edges.list[i]; edges.list[i] = (e.0 - x, e.1 - top, e.2 - x, e.3 - top) }
+    let ink = cover_of(edges, w, h)
+    let rgb = hex(c.color)
+    let out = Layer { x: x.to_u64(), y: y.to_u64(), w, h, rgba: Vec.filled<u8>(w * h * 4, 0u8) }
+    let shift = off.to_u64()
+    for r in 0..h { for q in 0..w {
+        let a = ink[r * w + q]
+        let s = if r >= shift && q >= shift { ink[(r - shift) * w + q - shift] * 190.0 / 255.0 } else { 0.0 }
+        let all = a + s * (1.0 - a)
+        if all <= 0.0 { continue }
+        let i = (r * w + q) * 4
+        for n in 0..3u64 { out.rgba[i + n] = (rgb[n].to_f32() * a / all + 0.5).to_u8() }
+        out.rgba[i + 3] = (all * 255.0 + 0.5).to_u8()
+    } }
+    move out
+}
