@@ -5,6 +5,8 @@ on:
   push:
     branches: [main]
   pull_request:
+  # By hand it checks and builds everything.
+  workflow_dispatch:
 
 permissions:
   contents: read
