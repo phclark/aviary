@@ -90,7 +90,7 @@ Run everything from this folder with Python 3.12 and Blood 0.0.26 on PATH. The v
 py -3.12 -m venv .venv
 .\.venv\Scripts\Activate.ps1
 python -m pip install -r starling/requirements.txt -r starling/requirements-agent.txt -r starling/requirements-dev.txt
-python -m starling.build
+python -m starling.build --test
 python -m starling
 python -m pytest -q starling/tests
 python -m starling --self-test .work/views

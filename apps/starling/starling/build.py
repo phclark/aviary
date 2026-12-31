@@ -21,7 +21,7 @@ APP = (
 )
 
 
-def build(bundle=False):
+def build(bundle=False, test=False):
     # Blood reads the nearest workspace. A temporary one keeps Starling out of
     # the repository's own.
     with TemporaryDirectory(prefix="starling-") as d:
@@ -33,12 +33,9 @@ def build(bundle=False):
             ignore=shutil.ignore_patterns("__pycache__"),
         )
         shutil.copy(HERE / "workspace.blood", temp)
-        for args in (
-            ["check"],
-            ["test"],
-            ["lint"],
-            ["build", "studio", "--emit", "cdylib", "-o", library_name("starling")],
-        ):
+        checks = [["check"], ["test"], ["lint"]] if test else []
+        make = ["build", "studio", "--emit", "cdylib", "-o", library_name("starling")]
+        for args in (*checks, make):
             subprocess.run(["blood", *args], cwd=temp, check=True)
         shutil.copy(temp / library_name("starling"), HERE)
         if bundle:
@@ -202,6 +199,9 @@ def archive(path):
 
 if __name__ == "__main__":
     parser = argparse.ArgumentParser(description=__doc__)
+    parser.add_argument(
+        "--test", action="store_true", help="check, test and lint the library first"
+    )
     parser.add_argument("--bundle", action="store_true", help="package the app")
     parser.add_argument(
         "--archive",
@@ -211,6 +211,6 @@ if __name__ == "__main__":
         help="package the app and write its release archive",
     )
     options = parser.parse_args()
-    build(options.bundle or bool(options.archive))
+    build(options.bundle or bool(options.archive), options.test)
     if options.archive:
         archive(options.archive)

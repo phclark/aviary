@@ -6,7 +6,7 @@ Starling is a Python app. A Blood version comes later. Run every command from th
 | --- | --- |
 | Build the layout library, once and after a change to a `.blood` file | `python -m starling.build` |
 | Start the app | `python -m starling` |
-| Test | `python -m pytest -q starling/tests` |
+| Test | `python -m starling.build --test`, then `python -m pytest -q starling/tests` |
 | Draw every view without audio devices | `python -m starling --self-test .work/views` |
 | Lint | `python -m ruff check . && python -m ruff format --check .` |
 | Package | `python -m starling.build --archive` |
@@ -16,7 +16,7 @@ To prove a change in the window, use the [verify-starling](../../.agents/skills/
 ## What differs from Kestrel and Swift
 
 - The rule of Blood and the system only does not apply here. Pin each new package in `starling/requirements.txt`, and check its license: the package is GPLv3, so it must be compatible.
-- The Blood code in `starling/studio` and `hobby/media` is not in the root workspace. `starling.build` checks, tests and lints it in a temporary one.
+- The Blood code in `starling/studio` and `hobby/media` is not in the root workspace. `starling.build --test` checks, tests and lints it in a temporary one. Without `--test` it only builds.
 - Starling draws with `hobby`, not `packages/shell`, and updates itself with `starling/update.py`, not `packages/update`. All three apps share the release names and tags.
 
 ## Keep in mind

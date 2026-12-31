@@ -10,7 +10,7 @@
     ],
     "build": [["{python}", "-m", "starling.build"]],
     "test": [
-      ["{python}", "-m", "starling.build"],
+      ["{python}", "-m", "starling.build", "--test"],
       ["{python}", "-m", "pytest", "-q", "starling/tests"]
     ],
     "run": [["{python}", "-m", "starling"]],
