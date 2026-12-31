@@ -179,7 +179,8 @@ fn Repo.verify(r: Repo, name: str) -> bool needs { Sys } fails { Oops } {
     let b = r.build(name, true)?
     if !r.drive(name, "verify", b, [])? { return false }
     let made = try { [e.name.clone() for e in std.sys.Fs.list(proof)? if e.name != ".keep"] } catch { std.sys.IoError { .. } => [] }
-    say("ok    verify ${name}  look at .work/proof/${name}: ${std.text.join(made, ", ")}")
+    let some = std.text.join([made[i].clone() for i in 0..std.num.min(made.len(), 6u64)], ", ")
+    say("ok    verify ${name}  look at .work/proof/${name}: ${some}${if made.len() > 6 { " and ${made.len() - 6} more" } else { "" }}")
     true
 }
 

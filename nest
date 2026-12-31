@@ -79,4 +79,7 @@ if ! fresh; then
         exit 1
     fi
 fi
+# An app's own commands may call blood by name.
+PATH=$(cd "$(dirname "$blood")" && pwd):$PATH
+export PATH
 NEST_BLOOD=$blood NEST_ROOT=$root exec "$bin" "$@"

@@ -7,9 +7,12 @@ const HELP: str = "nest: one command for this repository
   doctor                    what this computer has and lacks
   check [path|name ...]     rules and types of what these files reach, everything by default
         --only              the named targets alone, without what is built on them
+        --blood             everything but the Python apps
         --since REF         what changed since a commit
   test  [name ...]          tests, by default for what you changed
         --all | --since REF
+        --deep              with everything the named ones are built from
+  prepare APP               install what a Python app lists
   build APP [--release]     out/APP, ready to start
   run APP [-- words]        build, then start it
   verify APP                build, then drive it as its nest.json says
@@ -58,13 +61,14 @@ fn start(args: [str]) -> u8 needs { Sys } fails { Oops } {
         "check" => {
             let typed = plain(rest)
             if since != "" { let p = r.changed(since)?; r.check(p, r.reached(p))? }
+            else if has(rest, "--blood") { r.check(r.files, [t.name.clone() for t in r.targets if !(t.kind is .Python)])? }
             else if typed.is_empty() { r.check(r.files, r.names())? }
             else { let p = r.paths(typed)?; r.check(p, if has(rest, "--only") { r.owners(p) } else { r.reached(p) })? }
         }
         "test" => {
             let typed = plain(rest)
             for t in typed { if r.find(t).is_none() { fail Oops { why: "there is no app or package called ${t}. Names: ${std.text.join(r.names(), ", ")}" } } }
-            let names = if has(rest, "--all") { r.names() } else if typed.is_empty() { r.reached(r.changed(since)?) } else { typed }
+            let names = if has(rest, "--all") { r.names() } else if typed.is_empty() { r.reached(r.changed(since)?) } else if has(rest, "--deep") { r.under_all(typed) } else { typed }
             if names.is_empty() { say("ok    nothing to test: no app or package changed") }
             r.each("test", names).is_empty()
         }
@@ -75,6 +79,7 @@ fn start(args: [str]) -> u8 needs { Sys } fails { Oops } {
             true
         }
         "lock" => { let _ = must([r.blood.clone(), "pkg", "lock"], r.root)?; let _ = must([r.blood.clone(), "pkg", "lock"], "${r.root}/tools/nest")?; say("ok    lock"); true }
+        "prepare" => { let name = one_app(rest, verb)?; let _ = r.app(name)?; if r.find(name) is .Some(t) { if t.kind is .Python { let p = r.listed(t, "setup")?; if !p.ok { fail Oops { why: "prepare ${name}\n${indent(p.out.trim())}" } } } }; say("ok    prepare ${name}"); true }
         "build" => { let _ = r.build(one_app(rest, verb)?, has(rest, "--release"))?; true }
         "run" => r.start(one_app(rest, verb)?, rest)?
         "verify" => r.verify(one_app(rest, verb)?)?
