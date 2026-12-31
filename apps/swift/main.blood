@@ -502,7 +502,7 @@ fn run(k: Desks) needs { std.Unsafe, std.tasks.Tasks, desk.Win, desk.Mac, desk.W
             if name == "Report" { say("shown ${d.shown} average ${plain(hundredth(if d.shown > 0 { d.late * 1000.0 / d.shown.to_f64() } else { 0.0 }))} ms late worst ${plain(hundredth(d.worst * 1000.0))} ms at ${clock(s.t)}"); continue }
             if name == "State" { say(std.json.encode(s.p)); continue }
             let msgs = s.named(name)
-            if msgs.len() == 0 { say("No step called ${name}"); r.request_quit() }
+            if msgs.len() == 0 { say("No step called ${name}"); d.leaving = true }
             for m in msgs { s.act(m.clone()) }
             continue
         }

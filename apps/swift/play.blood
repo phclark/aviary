@@ -51,6 +51,9 @@ priv fn Clock.set(c: Clock, round: u64, t: f64) {
 
 priv fn pause_ms(n: i64) needs { std.tasks.Tasks } { try { std.tasks.sleep(std.time.millis(n))? } catch { _ => () } }
 
+/// Whether there is something newer to do, or nothing more at all.
+priv fn called<T: std.Portable>(inbox: std.sync.Channel<T>) -> bool { inbox.len() > 0 || inbox.is_closed() }
+
 /// Makes pictures until its inbox closes. Only the newest request matters.
 fn watch(inbox: std.sync.Channel<See>, stills: std.sync.Channel<Shot>, shots: std.sync.Channel<Shot>, clock: Clock, font: str) needs { reel.Win, reel.Mac, std.Unsafe, std.sys.Fs, desk.Wic, desk.ImageIO, std.tasks.Tasks } {
     let _ = reel.enter()
@@ -78,7 +81,7 @@ priv fn roll(mut shelf: Shelf, round: u64, p: Project, from: f64, z: Size, inbox
     // The last picture sent, when it was a photo that hasn't changed since.
     let same: (u64, f64) = (std.u64.MAX, 0.0)
     while n.to_f64() / FPS < length - HAIR {
-        if inbox.len() > 0 { return }
+        if called(inbox) { return }
         let t = std.num.max(n.to_f64() / FPS, from)
         if clock.time(round) is .Some(now) { if now > t + 0.07 { n = std.num.max(n + 1, (now * FPS).floor().to_u64() + 1); continue } }
         let (i, local) = moment(starts, t)
@@ -88,7 +91,7 @@ priv fn roll(mut shelf: Shelf, round: u64, p: Project, from: f64, z: Size, inbox
         if c.photo() && same.0 == i && same.1 == level { continue }
         same = (if c.photo() { i } else { std.u64.MAX }, level)
         let picture = shelf.frame(c, z, local, false, false)
-        while shots.len() >= QUEUE { if inbox.len() > 0 { return }; pause_ms(3) }
+        while shots.len() >= QUEUE { if called(inbox) { return }; pause_ms(3) }
         let _ = shots.try_send(Shot { round, at: t, i, picture: move picture })
         made += 1
         if made == 3 { clock.ready.store(round, .Release) }
@@ -115,7 +118,7 @@ const BLOCK: u64 = 480
 
 priv fn sing(round: u64, p: Project, from: f64, inbox: std.sync.Channel<Hear>, clock: Clock) needs { reel.Win, reel.Mac, std.Unsafe, std.sys.Fs, std.tasks.Tasks } {
     let begun = std.perf.now_ns()
-    while clock.ready.load(.Acquire) != round && std.perf.now_ns() - begun < 1_500_000_000 { if inbox.len() > 0 { return }; pause_ms(2) }
+    while clock.ready.load(.Acquire) != round && std.perf.now_ns() - begun < 1_500_000_000 { if called(inbox) { return }; pause_ms(2) }
     let quiet = parts_of(p).len() == 0
     let at = from
     loop {
@@ -127,8 +130,8 @@ priv fn sing(round: u64, p: Project, from: f64, inbox: std.sync.Channel<Hear>, c
                 // Nothing to hear it on, or nothing to hear: the wall clock keeps time. A speaker may
                 // appear later.
                 clock.set(round, at)
-                for _ in 0..40u64 { if inbox.len() > 0 { return }; pause_ms(50) }
-                while quiet { if inbox.len() > 0 { return }; pause_ms(50) }
+                for _ in 0..40u64 { if called(inbox) { return }; pause_ms(50) }
+                while quiet { if called(inbox) { return }; pause_ms(50) }
                 at = clock.time(round) ?? at
             }
         }
@@ -146,7 +149,7 @@ priv fn speak(move out: reel.Speaker, round: u64, p: Project, at: f64, inbox: st
     let begun = std.perf.now_ns()
     let heard = 0.0f64
     let lost = false
-    while inbox.len() == 0 {
+    while !called(inbox) {
         if sent == block.len() / 2 {
             block = []
             sent = 0
