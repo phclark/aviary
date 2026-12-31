@@ -37,11 +37,14 @@ fn Repo.check_one(r: Repo, name: str) -> Ran needs { std.sys.Fs, std.sys.Process
     run([r.blood.clone(), "check"], at)
 }
 
+/// The whole target is checked before its tests run, because `blood test` never looks at code that no
+/// test reaches.
 fn Repo.test_one(r: Repo, name: str) -> Ran needs { std.sys.Fs, std.sys.Process } fails { Oops } {
-    if r.find(name) is .Some(t) { if t.kind is .Python { return r.listed(t, "test")? } }
-    let at = r.view(name)?
-    let ran = run([r.blood.clone(), "test", name.clone()], at)
-    if !ran.ok && no_tests(ran.out) { return run([r.blood.clone(), "check"], at) }
+    let first = r.check_one(name)?
+    if !first.ok { return move first }
+    let ran = if r.find(name) is .Some(t) && t.kind is .Python { r.listed(t, "test")? } else { run([r.blood.clone(), "test", name.clone()], r.view(name)?) }
+    if !ran.ok && no_tests(ran.out) { return move first }
+    ran.ms += first.ms
     move ran
 }
 

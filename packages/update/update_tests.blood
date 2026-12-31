@@ -149,3 +149,19 @@ test "with no connection nothing is shown, and the next start on the same day do
         assert again.stage is .Idle
     } }
 }
+
+@target(os: "windows")
+test "a start after a crash puts back even the note that names the app" {
+    provide { std.sys.Host } { provide { std.sys.Env.Test } {
+        let t = std.r#test.TempDir.with_prefix("aviary-lost")?
+        defer { let _ = try std.r#test.TempDir.close(move t) }
+        let at = t.path().replace("\\", "/")
+        let p = installed(at)?
+        put("${at}/assets/release.json", note("wren", "1.0.0"))?
+        put("${p.side}/swap", "LICENSE\nassets\n+extra.dll\nWren.exe")?
+        std.sys.Fs.make_dir_all("${p.side}/old")?
+        std.sys.Fs.rename("${at}/assets", "${p.side}/old/assets")?
+        let u = Updater.open("${at}/")
+        assert u.me.app == "wren" && whole(at, "one") && !there(p.side)
+    } }
+}

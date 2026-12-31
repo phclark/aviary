@@ -29,11 +29,17 @@ fn release(home: str) -> Option<Release> needs { std.sys.Fs } {
     } catch { std.json.Bad { .. } => .None }
 }
 
-/// Where the app at `home` lives. `home` ends with a slash and holds `assets`.
-fn place(home: str, r: Release) -> Option<Place> {
+fn windows_place(home: str, name: str) -> Place {
     let h = home.replace("\\", "/")
     while h.ends_with("/") { h = h[0..h.len() - 1].clone() }
-    if r.system.starts_with("windows") { return .Some(Place { base: h.clone(), side: "${h}/.update", main: "${r.name}.exe", start: "${h}/${r.name}.exe" }) }
+    Place { base: h.clone(), side: "${h}/.update", main: "${name}.exe", start: "${h}/${name}.exe" }
+}
+
+/// Where the app at `home` lives. `home` ends with a slash and holds `assets`.
+fn place(home: str, r: Release) -> Option<Place> {
+    if r.system.starts_with("windows") { return .Some(windows_place(home, r.name)) }
+    let h = home.clone()
+    while h.ends_with("/") { h = h[0..h.len() - 1].clone() }
     let tail = ".app/Contents/Resources"
     // macOS runs a freshly downloaded app from a hidden read-only copy until it is moved.
     if !h.ends_with(tail) || h.contains("/AppTranslocation/") { return .None }
@@ -71,32 +77,41 @@ fn move_in(p: Place, name: str) needs { std.sys.Fs } fails { std.sys.IoError } {
     std.sys.Fs.rename(new, at)?
 }
 
-/// Puts everything back as it was before the swap began. Safe to repeat.
+/// Puts everything back as it was before the swap began. Safe to repeat. A name marked `+` had no old
+/// version. Any other part without one is left where it is, so a program is never taken away with
+/// nothing to put in its place.
 fn undo(p: Place, names: [str]) needs { std.sys.Fs } fails { std.sys.IoError } {
     let i = names.len
     while i > 0 {
         i -= 1
-        let at = "${p.base}/${names[i]}"
-        let old = "${p.side}/old/${names[i]}"
-        let new = "${p.side}/new/${names[i]}"
+        let added = names[i].starts_with("+")
+        let name = names[i][(if added { 1u64 } else { 0u64 })..names[i].len()].clone()
+        let at = "${p.base}/${name}"
+        let old = "${p.side}/old/${name}"
+        let new = "${p.side}/new/${name}"
         if there(new) {
-            // Not moved in yet. Its old version may already be out of the way.
-            if !there(at) && there(old) { std.sys.Fs.rename(old, at)? }
+            // Not moved in yet. Its old version may already be out of the way, or still be here under two names.
+            if !there(at) && there(old) { std.sys.Fs.rename(old, at)? } else if there(old) { let _ = try std.sys.Fs.rename(old, at) }
             continue
         }
-        if there(at) { std.sys.Fs.rename(at, new)? }
-        if there(old) { std.sys.Fs.rename(old, at)? }
+        if there(old) {
+            // A second name for the new program lets the old one take its place in one move.
+            let linked = there(at) && std.os.target() is .Windows && (try std.sys.Fs.link_os(std.path.OsPath.from_str(at), std.path.OsPath.from_str(new))) is .Ok(_)
+            if there(at) && !linked { std.sys.Fs.rename(at, new)? }
+            std.sys.Fs.rename(old, at)?
+        } else if added && there(at) { std.sys.Fs.rename(at, new)? }
     }
 }
 
 /// Swaps the unpacked version in. `stop` ends early after that many parts, as a crash would, and is
 /// only for tests. A failure puts the old version back.
 fn swap(p: Place, stop: u64 = std.u64.MAX) -> bool needs { std.sys.Fs } {
-    let names: Vec<str> = []
+    let marked: Vec<str> = []
     try {
-        names = parts(p)?
+        let names = parts(p)?
+        for n in names { marked.push(if there("${p.base}/${n}") { n.clone() } else { "+${n}" }) }
         std.sys.Fs.make_dir_all("${p.side}/old")?
-        std.sys.Fs.write("${p.side}/swap", std.bytes.of_str(std.text.join(names, "\n")))?
+        std.sys.Fs.write("${p.side}/swap", std.bytes.of_str(std.text.join(marked, "\n")))?
         for i in 0..names.len() {
             if i == stop { return false }
             move_in(p, names[i])?
@@ -105,7 +120,7 @@ fn swap(p: Place, stop: u64 = std.u64.MAX) -> bool needs { std.sys.Fs } {
         true
     } catch {
         std.sys.IoError { .. } => {
-            if (try undo(p, names)) is .Ok(_) { let _ = try std.sys.Fs.remove("${p.side}/swap") }
+            if (try undo(p, marked)) is .Ok(_) { let _ = try std.sys.Fs.remove("${p.side}/swap") }
             false
         }
     }
@@ -113,7 +128,7 @@ fn swap(p: Place, stop: u64 = std.u64.MAX) -> bool needs { std.sys.Fs } {
 
 /// Run at every start: finishes undoing a swap that was cut short, then clears what is left over.
 /// Files another window is downloading stay.
-fn settle(p: Place) needs { std.sys.Fs, std.sys.Process } {
+fn settle(p: Place) needs { std.sys.Fs, std.sys.Process, std.sys.Clock } {
     if !there(p.side) { return }
     let list = "${p.side}/swap"
     if there(list) {
@@ -126,9 +141,14 @@ fn settle(p: Place) needs { std.sys.Fs, std.sys.Process } {
     let _ = try std.sys.Fs.remove_tree(p.side)
 }
 
+/// Says that this window is updating. Repeated while it is, so a window that crashed stops counting.
+fn mark_busy(p: Place) -> bool needs { std.sys.Fs, std.sys.Process } { (try std.sys.Fs.write_atomic("${p.side}/busy", "${std.sys.Process.pid()}")) is .Ok(_) }
+
 /// True while another running copy of the app is updating.
-fn busy(p: Place) -> bool needs { std.sys.Fs, std.sys.Process } {
-    let pid = (std.sys.Fs.read_text("${p.side}/busy") ?? "").trim().parse_u64() ?? 0
+fn busy(p: Place) -> bool needs { std.sys.Fs, std.sys.Process, std.sys.Clock } {
+    let file = "${p.side}/busy"
+    let pid = (std.sys.Fs.read_text(file) ?? "").trim().parse_u64() ?? 0
     if pid == 0 || pid == std.sys.Process.pid().to_u64() { return false }
-    (try std.sys.Process.kill(pid, 0i32)) is .Ok(_)
+    let marked = try { std.sys.Fs.stat(file)?.modified.ns } catch { std.sys.IoError { .. } => { return false } }
+    std.sys.Clock.wall().ns - marked < 90_000_000_000 && (try std.sys.Process.kill(pid, 0i32)) is .Ok(_)
 }

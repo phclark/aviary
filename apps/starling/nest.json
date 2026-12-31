@@ -3,6 +3,7 @@
   "bundle": "studio.hobby.starling",
   "max_lines": 1600,
   "commands": {
+    "setup": [["{python}", "-m", "pip", "install", "--quiet", "--disable-pip-version-check", "-r", "starling/requirements.txt", "-r", "starling/requirements-agent.txt", "-r", "starling/requirements-dev.txt"]],
     "check": [
       ["{python}", "-m", "ruff", "check", "."],
       ["{python}", "-m", "ruff", "format", "--check", "."]

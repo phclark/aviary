@@ -1,0 +1,50 @@
+# Design
+
+This is the shared design of the Blood apps. Each app has its own bird, accent color and tools. Someone who knows one app should find the library, undo, compare, export and the detailed controls in the next one at once.
+
+The parts live in `packages/shell`: glass, text, buttons, sliders, menus and icons. Use them before you draw something new.
+
+## The window
+
+- Show the work in its true proportions and keep the middle free. Fill unused space with a dim, blurred copy of the same picture. What the window shows around the work never reaches an exported file.
+- Upper left: the bird, the name, the library and the menu. Upper right: compare, undo, redo and an outlined export button that names what it exports, such as **Export photo**. They sit on a short dark fade.
+- Left: a narrow rail with one line icon for each tool. Each has a hint and can be reached with the keyboard. The chosen tool sits on a patch of the accent color. A tool that acts at once, such as Split, does not open a panel too.
+- Right: one panel with details. Opening it does not move the work. Its top holds an icon, a title, a reset for this panel and a close button. Put the most used controls first. In a long panel, one group is open at a time.
+- Bottom: a tray for things that need width, such as a timeline or a row of looks. It takes its space before the panel does. The quick slider hides when the panel already has that control.
+- Text fields, exact crop edges and long export settings may take space of their own.
+
+## Sizes
+
+In points, before the display's scale. The smallest window is 780 × 500.
+
+| Part | Normal | Compact |
+| --- | --- | --- |
+| Header | 62 high | 52 high |
+| Tool rail | 56 wide, 18 from the left | 48 wide, 10 from the left |
+| Space from tool to tool | 48 | 44, less when it is short |
+| Panel | 244 wide, 22 from the right | 224 wide, 12 from the right |
+| Panel title | 46 high | 46 high |
+| Group title, slider row | 42 each | 34 and 35 |
+| Quick slider | 304 × 54 | 254 × 54 |
+
+Compact starts below 930 wide or 520 high. Rows are shorter when the panel has less than 605 to end in. Let a panel scroll. Do not shrink the whole interface to fit.
+
+## Glass and type
+
+- Glass is a blurred, smaller copy of the work, never of the interface, under 74% graphite `#101316`. It has a thin light edge, a faint reflection at the top, a soft shadow and corners of 18 to 19.
+- Type is Manrope: 19 for the app's name, 16 for panel titles, 14 for groups, 13 for names and values, 11 to 12 for small readings. Values line up on the right.
+- Icons are Lucide at 17 to 21.
+- One accent color marks what is chosen, active slider tracks, values and selection edges. Slider handles are white. Show what is active by shape too, not by color alone.
+- Labels stay readable over a bright sky and over a night scene.
+
+## Behavior
+
+- One drag is one undo step. A slider also takes a double-click to reset and arrow keys, and shows its value as it moves.
+- Closing a panel keeps the changes. A change to one setting leaves the others alone.
+- I shows or hides details, Escape closes, H shows the work alone and Tab moves between controls.
+- Pointing at, focusing and disabling a control each look different.
+- The person's original file is never changed. Export makes a new file from the full-size original.
+
+## Look at it
+
+Check the real window, with real work open, at 1376 × 862, 810 × 565 and 780 × 500, with a bright, a dark and a tall picture. The panel must clear the tray, hidden rows must not take clicks, and the work must stay still when a panel opens. Try undo, redo and one real export. Do this on each system.
