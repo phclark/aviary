@@ -386,8 +386,10 @@ fn win_read(mut t: Tape, mut out: Vec<f32>) -> bool needs { Win, std.Unsafe } {
         // From the start of the file, the first sample's time is in the index.
         let due = if t.zero && t.known { t.start } else { at + t.shift }
         t.skip = (std.num.max(t.from - due, 0.0) * HZ.to_f64()).round().to_u64()
-        // A track that starts late is silent until then.
-        for _ in 0..(std.num.max(due - t.from, 0.0) * HZ.to_f64()).round().to_u64() * 2 { out.push(0.0) }
+        // A track that starts late is silent until then. A small gap that no index states is only the
+        // decoder's own delay, as with MP3 sound in an AVI file.
+        let late = if t.known || due - t.from > 0.05 { std.num.max(due - t.from, 0.0) } else { 0.0 }
+        for _ in 0..(late * HZ.to_f64()).round().to_u64() * 2 { out.push(0.0) }
         t.from = -1.0
     }
     let drop = std.num.min(t.skip, pairs)
