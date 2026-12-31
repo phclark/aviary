@@ -11,6 +11,21 @@ priv fn sample_app() -> App {
     move s
 }
 
+test "a Finder project waits for export and asks before replacing an edit" {
+    let s = sample_app()
+    let before = s.p.clone()
+    s.act(.Export)
+    assert !s.can_receive_document()
+    s.act(.Escape)
+    assert s.can_receive_document()
+    s.leave(.Open { path: "other.swiftproj" })
+    assert s.asking is .Some(Ask.Save { .. }) && !s.can_receive_document()
+    s.act(.Escape)
+    assert s.can_receive_document() && s.p == before
+    s.loading = .Some((0, 1))
+    assert !s.can_receive_document()
+}
+
 test "adding files is one edit and puts sound at the playhead" {
     let s = sample_app()
     assert s.length == 10.0 && s.undo.len() == 2 && s.p.tracks[0].offset == 1.0 && s.unsaved()
