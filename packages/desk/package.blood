@@ -1,4 +1,4 @@
-/// System services the interface needs: file dialogs, dropped files and the app's own folder.
+/// System services the interface needs: dialogs, dropped files, menus, photo codecs and the app's own folder.
 Package {
     name: "desk"
     version: "0.1.0"
@@ -6,21 +6,33 @@ Package {
         symbols: [
             "GetOpenFileNameW", "GetSaveFileNameW", "GetActiveWindow", "FindWindowW", "GetModuleFileNameW"
             "LoadLibraryW", "GetProcAddress", "GetPropW", "RemovePropW", "DragQueryFileW", "DragFinish"
-            "memmove", "@indirect", "CoInitializeEx", "CoCreateInstance", "SHCreateMemStream", "PropVariantClear"
-            "objc_autoreleasePoolPush", "objc_autoreleasePoolPop", "NSString", "stringWithUTF8String:"
-            "UTF8String", "NSMutableArray", "array", "addObject:", "count", "objectAtIndex:"
-            "NSApplication", "sharedApplication", "windows", "title", "NSBundle", "mainBundle"
-            "resourcePath", "executablePath", "stringByDeletingLastPathComponent", "NSOpenPanel"
-            "NSSavePanel", "openPanel", "savePanel", "UTType", "typeWithFilenameExtension:"
-            "setAllowedContentTypes:", "setTitle:", "setNameFieldStringValue:", "runModal", "URL"
-            "path", "objc_getClass", "sel_registerName", "class_addMethod"
-            "class_getMethodImplementation", "objc_setAssociatedObject", "objc_getAssociatedObject"
-            "hobby_drag_enter", "hobby_drag_perform", "contentView", "subviews", "isKindOfClass:"
-            "registerForDraggedTypes:", "window", "draggingSourceOperationMask", "draggingPasteboard"
-            "NSURL", "readObjectsForClasses:options:", "isFileURL", "pathExtension", "lowercaseString"
-            "removeAllObjects"
+            "memmove", "CoInitializeEx", "CoCreateInstance", "CoTaskMemFree", "wcslen", "SHCreateMemStream"
+            "PropVariantClear", "objc_autoreleasePoolPush", "objc_autoreleasePoolPop", "objc_getClass"
+            "sel_registerName", "class_addMethod", "class_getMethodImplementation", "objc_setAssociatedObject"
+            "objc_getAssociatedObject", "NSString", "stringWithUTF8String:", "UTF8String", "NSMutableArray"
+            "array", "addObject:", "count", "objectAtIndex:", "NSApplication", "sharedApplication", "windows"
+            "title", "NSBundle", "mainBundle", "resourcePath", "executablePath"
+            "stringByDeletingLastPathComponent", "NSOpenPanel", "NSSavePanel", "openPanel", "savePanel"
+            "UTType", "typeWithFilenameExtension:", "setAllowedContentTypes:", "setTitle:"
+            "setNameFieldStringValue:", "runModal", "URL", "path", "hobby_drag_enter", "hobby_drag_perform"
+            "contentView", "subviews", "isKindOfClass:", "registerForDraggedTypes:", "window"
+            "draggingSourceOperationMask", "draggingPasteboard", "NSURL", "readObjectsForClasses:options:"
+            "isFileURL", "removeAllObjects", "setAllowsMultipleSelection:", "setCanChooseDirectories:"
+            "setCanChooseFiles:", "URLs", "mainMenu", "numberOfItems", "itemAtIndex:", "removeItemAtIndex:"
+            "insertItem:atIndex:", "addItem:", "submenu", "setSubmenu:", "NSMenu", "NSMenuItem", "new"
+            "autorelease", "separatorItem", "setAutoenablesItems:", "setAction:", "setTarget:", "setTag:"
+            "tag", "setEnabled:", "setState:", "setKeyEquivalent:", "setKeyEquivalentModifierMask:"
+            "NSNumber", "numberWithLongLong:", "longLongValue", "hobby_menu_pick", "CFDataCreate"
+            "CFDataCreateMutable", "CFDataGetLength", "CFDataGetBytePtr", "CFStringCreateWithCString"
+            "CFNumberCreate", "CFNumberGetValue", "CFDictionaryCreateMutable", "CFDictionarySetValue"
+            "CFDictionaryGetValue", "CFRelease", "CGImageSourceCreateWithData"
+            "CGImageSourceCreateImageAtIndex", "CGImageSourceCopyPropertiesAtIndex", "CGImageGetWidth"
+            "CGImageGetHeight", "CGColorSpaceCreateWithName", "CGBitmapContextCreate"
+            "CGBitmapContextGetData", "CGBitmapContextCreateImage", "CGContextDrawImage"
+            "CGImageDestinationCreateWithData", "CGImageDestinationAddImage", "CGImageDestinationFinalize"
+            "@indirect"
         ]
-        macos: Link { frameworks: ["AppKit", "Foundation", "UniformTypeIdentifiers"] }
+        macos: Link { frameworks: ["AppKit", "Foundation", "UniformTypeIdentifiers", "ImageIO", "CoreGraphics", "CoreFoundation"] }
         windows: Link { libs: ["user32", "comdlg32", "shell32", "ole32", "shlwapi"] }
     }
 }

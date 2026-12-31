@@ -106,14 +106,15 @@ priv fn App.sync_photo(mut s: App, mut sh: ui.Window, settled: bool) -> bool nee
     changed
 }
 
+priv fn along(v: f32, side: f32, n: u64) -> u64 { std.num.clamp(v / side * n.to_f32(), 0.0, n.to_f32()).to_u64() }
+
 /// The part of the photo inside the window, at the sharpness the screen can show.
 priv fn App.near(s: App, m: shell.Area, shape: Shape) -> Close {
     let c = shape.crop.size()
-    let from = |v: f32, side: f32, n: u64| -> u64 { std.num.clamp(v / side * n.to_f32(), 0.0, n.to_f32()).to_u64() }
-    let x = from(-m.x, m.w, c.w)
-    let y = from(-m.y, m.h, c.h)
-    let right = std.num.min(c.w, from(s.info.w - m.x, m.w, c.w) + 1)
-    let bottom = std.num.min(c.h, from(s.info.h - m.y, m.h, c.h) + 1)
+    let x = along(-m.x, m.w, c.w)
+    let y = along(-m.y, m.h, c.h)
+    let right = std.num.min(c.w, along(s.info.w - m.x, m.w, c.w) + 1)
+    let bottom = std.num.min(c.h, along(s.info.h - m.y, m.h, c.h) + 1)
     if right <= x || bottom <= y { return Close {} }
     let k = s.info.scale
     let most_w = std.num.min(1.0, shape.size.w.to_f32() / c.w.to_f32())
@@ -128,7 +129,7 @@ priv fn App.near(s: App, m: shell.Area, shape: Shape) -> Close {
     }
 }
 
-fn App.kept(s: App, id: u64) -> Option<u64> { for i in 0..s.small.len() { if s.small[i].id == id { return .Some(i) } } .None }
+fn App.kept(s: App, id: u64) -> Option<u64> { for i in 0..s.small.len() { if s.small[i].id == id { return .Some(i) } }; .None }
 
 /// Which file to read next for the board: what is on screen first, then a little further on.
 fn App.unread(s: App) -> Option<u64> {

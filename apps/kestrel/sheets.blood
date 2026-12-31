@@ -1,0 +1,179 @@
+/// The All photos board, the Export window and the question before closing.
+namespace kestrel
+
+/// Every open photo at once. Edits go to the selected ones.
+fn board(mut v: ui.View<Msg>, s: App, p: Plan) {
+    let g = s.grid()
+    let clear = ui.Style { bg: .Some(ui.Color.clear()) }
+    let wheel = v.style(clear)
+    v.stack("board wheel", ui.Box { w: .Fill, h: .Fill }) { mut v =>
+        v.col("area", ui.Box { w: shell.pt(p.w), h: shell.pt(p.h), style: wheel }) { mut v =>
+            v.on_input_masked(ui.InputMask.of(.Wheel), |move ev| if ev.kind is .Wheel { dy, precise, .. } { ui.Reply<Msg>.Send(Msg.Scroll { by: if precise { dy } else { dy * 1.5 } }) } else { ui.Reply<Msg>.Pass })
+        }
+    }
+    let y = p.header + 4.0
+    let n = s.photos.len()
+    let some = s.picked()
+    let x = g.room.x
+    let right = g.room.x + g.room.w
+    shell.words(mut v, "board count", shell.Area { x: x + 2.0, y, w: 220.0, h: 30.0 }, if some > 0 { "${some} of ${n} selected" } else { "${n} ${if n == 1 { "photo" } else { "photos" }}" }, 15.0, .Semi, shell.ink(shell.TEXT), .Left)
+    shell.chip(mut v, "board all", if some == n { "Select none" } else { "Select all" }, shell.Area { x: x + 160.0, y, w: 92.0, h: 28.0 }, false, ACCENT, if some == n { Msg.PickNone } else { .PickAll })
+    if g.room.w > 480.0 { shell.slider(mut v, "tile size", "Size of the photos", shell.Area { x: right - 130.0, y: y + 1.0, w: 126.0, h: 28.0 }, 14.0, shell.Range { low: 138, high: 380, value: s.tile }, ACCENT, |m| Msg.TileSize { slide: m }) }
+    let clip = v.style(ui.Style { clip_children: true, bg: .Some(ui.Color.clear()) })
+    v.stack("board", shell.at(g.room)) { mut v =>
+        v.stack("room", ui.Box { w: shell.pt(g.room.w), h: shell.pt(g.room.h), style: clip }) { mut v =>
+            let (first, last) = g.seen()
+            for i in first..last { shell.spill(mut v, "tile ${s.photos[i].id}", g.cell(i)) { mut v => tile(mut v, s, g, i) } }
+        }
+    }
+    if g.longest > 0.0 {
+        let share = g.room.h / (g.room.h + g.longest)
+        let h = std.num.max(30.0, g.room.h * share)
+        shell.fill(mut v, "board bar", shell.Area { x: right + 5.0, y: g.room.y + (g.room.h - h) * g.scroll / g.longest, w: 4.0, h }, ui.Style { radius: 2.0, bg: .Some(shell.veil(0xffffff, 0.3)) })
+    }
+}
+
+priv fn tile(mut v: ui.View<Msg>, s: App, g: Grid, i: u64) {
+    let p = s.photos[i]
+    let h = g.h - CAPTION
+    let area = shell.Area { x: 0.0, y: 0.0, w: g.w, h }
+    let back = v.style(ui.Style { radius: 9.0, bg: .Some(shell.veil(0xffffff, if p.picked { 0.1 } else { 0.05 })), hover_bg: .Some(shell.veil(0xffffff, 0.13)) })
+    v.stack("press", ui.Box { w: .Fill, h: .Fill }) { mut v =>
+        v.button_box("press", "", shell.pt(g.w), shell.pt(g.h), back, .Tile { i, clicks: 1u32, extend: false })
+        v.describe_label("${p.name}${if p.picked { ", selected" } else { "" }}")
+        v.on_input_masked(ui.InputMask.of(.Down), |move ev| {
+            if ev.kind is .Down { button, clicks } {
+                if button == .Left && (clicks == 2u32 || ev.mods.shift) { return ui.Reply<Msg>.Send(Msg.Tile { i, clicks, extend: ev.mods.shift }) }
+            }
+            ui.Reply<Msg>.Pass
+        })
+    }
+    if s.kept(p.id) is .Some(k) {
+        let z = if p.recipe.shape.known() { p.recipe.shape.size } else { Size { w: s.small[k].plain.w, h: s.small[k].plain.h } }
+        shell.picture(mut v, "art", shell.fit(z.w, z.h, area.inset(8.0)), s.small[k].art)
+    } else { shell.words(mut v, "wait", area, if p.bad { "Can't be read" } else { "Loading…" }, 13.0, .Medium, shell.ink(shell.MUTED), .Center) }
+    let ring = if p.picked { shell.ink(ACCENT) } else { shell.veil(0xffffff, 0.55) }
+    if p.picked || i == s.cursor { shell.fill(mut v, "ring", area, ui.Style { radius: 9.0, border_w: if p.picked { 2.0 } else { 1.0 }, border: .Some(ring), bg: .Some(ui.Color.clear()) }) }
+    if p.picked {
+        shell.fill(mut v, "badge", shell.Area { x: g.w - 28.0, y: 8.0, w: 20.0, h: 20.0 }, ui.Style { radius: 10.0, bg: .Some(shell.ink(ACCENT)) })
+        shell.picture(mut v, "badge tick", shell.Area { x: g.w - 24.0, y: 12.0, w: 12.0, h: 12.0 }, s.art.get("check dark"))
+    }
+    let changed = p.settled(p.recipe) != p.settled(Recipe {})
+    shell.words(mut v, "caption", shell.Area { x: 4.0, y: h + 2.0, w: g.w - 8.0, h: CAPTION - 4.0 }, shell.short(p.name, ((g.w - (if changed { 26.0 } else { 12.0 })) / 7.2).to_u64()), 12.5, .Medium, shell.ink(if p.picked { shell.TEXT } else { shell.MUTED }), .Left)
+    if changed { shell.fill(mut v, "changed", shell.Area { x: g.w - 14.0, y: h + 10.0, w: 6.0, h: 6.0 }, ui.Style { radius: 3.0, bg: .Some(shell.ink(ACCENT)) }) }
+}
+
+/// The Export window: the finished picture on the left, what to make on the right.
+fn sheet(mut v: ui.View<Msg>, s: App) {
+    let w = s.info.w
+    let h = s.info.h
+    let e = s.sending
+    let all = shell.Area { x: 0.0, y: 0.0, w, h }
+    shell.block(mut v, "sheet block", all)
+    shell.fill(mut v, "sheet back", all, ui.Style { bg: .Some(shell.ink(0x0e0f13)) })
+    let room = proof_room(w, h)
+    let art = if e.plain { e.before_art } else { e.art }
+    if e.made.w > 0 && e.trouble.len() == 0 {
+        // A small photo shown at its real pixels stays small.
+        let k = s.info.scale
+        let a = shell.fit(e.made.w, e.made.h, room)
+        if e.actual {
+            let pw = std.num.min(room.w, e.made.w.to_f32() / k)
+            let ph = std.num.min(room.h, e.made.h.to_f32() / k)
+            a = shell.Area { x: (room.x + (room.w - pw) / 2.0).round(), y: (room.y + (room.h - ph) / 2.0).round(), w: pw, h: ph }
+        }
+        shell.picture(mut v, "proof", a, art)
+    } else { shell.words(mut v, "proof wait", room, if e.trouble.len() > 0 { "No preview" } else { "Making a preview…" }, 15.0, .Medium, shell.ink(shell.MUTED), .Center) }
+    touchable(mut v, "proof touch", room)
+    let n = e.ids.len()
+    let cy = room.y + room.h - 32.0
+    let wide = 252.0 + (if n > 1 { 128.0f32 } else { 0.0 })
+    let cx = (room.x + (room.w - wide) / 2.0).round()
+    shell.fill(mut v, "proof bar", shell.Area { x: cx - 6.0, y: cy - 6.0, w: wide + 12.0, h: 40.0 }, ui.Style { radius: 13.0, border_w: 1.0, bg: .Some(shell.ink(0x1b1d23)), border: .Some(shell.veil(0xffffff, 0.14)) })
+    shell.chip(mut v, "proof actual", "Actual pixels", shell.Area { x: cx, y: cy, w: 122.0, h: 28.0 }, e.actual, ACCENT, .Actual)
+    shell.chip(mut v, "proof plain", "Before export", shell.Area { x: cx + 130.0, y: cy, w: 122.0, h: 28.0 }, e.plain, ACCENT, .Plain)
+    if n > 1 {
+        shell.tool(mut v, "proof previous", "Previous photo", shell.Area { x: cx + 260.0, y: cy, w: 28.0, h: 28.0 }, s.art.get("chevron-left"), 18.0, false, ACCENT, .Browse { by: -1 })
+        shell.words(mut v, "proof place", shell.Area { x: cx + 288.0, y: cy, w: 64.0, h: 28.0 }, "${e.at + 1} / ${n}", 13.0, .Semi, shell.ink(shell.TEXT), .Center)
+        shell.tool(mut v, "proof next", "Next photo", shell.Area { x: cx + 352.0, y: cy, w: 28.0, h: 28.0 }, s.art.get("chevron-right"), 18.0, false, ACCENT, .Browse { by: 1 })
+    }
+    let side = shell.Area { x: w - SHEET - 20.0, y: 20.0, w: SHEET, h: h - 40.0 }
+    shell.fill(mut v, "side", side, ui.Style { radius: 18.0, border_w: 1.0, bg: .Some(shell.ink(0x1b1d23)), border: .Some(shell.veil(0xffffff, 0.12)) })
+    options(mut v, s, side)
+}
+
+/// The formats this computer can write.
+fn App.kinds(s: App) -> Vec<Kind> { let out: Vec<Kind> = []; for k in KINDS { if !k.lent() || s.extra.contains(k) { out.push(k) } }; move out }
+
+priv fn side_label(mut v: ui.View<Msg>, key: str, text: str, x: f32, y: f32) { shell.words(mut v, key, shell.Area { x, y, w: 130.0, h: 30.0 }, text, 13.0, .Semi, shell.ink(shell.TEXT), .Left) }
+
+priv fn options(mut v: ui.View<Msg>, s: App, a: shell.Area) {
+    let e = s.sending
+    let x = a.x + 18.0
+    let w = a.w - 36.0
+    let n = e.ids.len()
+    let y = a.y + 12.0
+    shell.words(mut v, "sheet title", shell.Area { x, y, w, h: 28.0 }, if n == 1 { "Export photo" } else { "Export ${n} photos" }, 17.0, .Semi, shell.ink(shell.TEXT), .Left)
+    y += 36.0
+    let kinds = s.kinds()
+    let cell = (w - 18.0) / 4.0
+    for i in 0..kinds.len() {
+        let at = shell.Area { x: x + (i % 4).to_f32() * (cell + 6.0), y: y + (i / 4).to_f32() * 32.0, w: cell, h: 27.0 }
+        let name = if kinds[i] == .Jp2 { "JP2" } else { kinds[i].name() }
+        shell.chip(mut v, "kind ${name}", name, at, e.kind == kinds[i], ACCENT, .Kind { kind: kinds[i] })
+    }
+    y += ((kinds.len() + 3) / 4).to_f32() * 32.0 + 8.0
+    if e.kind.lossy() {
+        shell.words(mut v, "quality name", shell.Area { x, y, w: 130.0, h: 20.0 }, "Quality", 13.0, .Semi, shell.ink(shell.TEXT), .Left)
+        let auto = e.kind == .Jpeg && number(e.target) > 0
+        shell.words(mut v, "quality value", shell.Area { x: x + w - 90.0, y, w: 90.0, h: 20.0 }, if auto { if e.used > 0 && !e.working() { "Auto, ${e.used}" } else { "Auto" } } else { "${e.quality}" }, 13.0, .Semi, shell.ink(ACCENT), .Right)
+        shell.slider(mut v, "quality", "Quality", shell.Area { x, y, w, h: 38.0 }, 28.0, shell.Range { low: 1, high: 100, value: if auto { std.num.max(1, e.used) } else { e.quality } }, ACCENT, |m| Msg.Quality { slide: m })
+    } else {
+        shell.words(mut v, "quality text", shell.Area { x, y, w, h: 30.0 }, if e.kind == .Gif { "Up to 256 colors" } else if e.kind == .Ico { "A square icon, up to 256 pixels" } else { "Keeps every pixel exactly" }, 13.0, .Medium, shell.ink(shell.MUTED), .Left)
+    }
+    y += 42.0
+    if e.kind != .Ico {
+        side_label(mut v, "limit name", "Longest side", x, y)
+        typed_field(mut v, "limit", "Longest side in pixels, empty for full size", "Full size", e.limit, x + w - 124.0, y, 100.0, .Limit)
+        shell.words(mut v, "limit unit", shell.Area { x: x + w - 20.0, y, w: 20.0, h: 30.0 }, "px", 12.5, .Medium, shell.ink(shell.MUTED), .Right)
+        y += 36.0
+    }
+    if e.kind == .Jpeg {
+        side_label(mut v, "target name", "Largest file", x, y)
+        typed_field(mut v, "target", "Largest file in kilobytes, empty for any", "Any", e.target, x + w - 124.0, y, 100.0, .Target)
+        shell.words(mut v, "target unit", shell.Area { x: x + w - 20.0, y, w: 20.0, h: 30.0 }, "KB", 12.5, .Medium, shell.ink(shell.MUTED), .Right)
+        y += 34.0
+        shell.check(mut v, "fine", "Full color detail", shell.Area { x: x - 6.0, y, w: w + 6.0, h: 28.0 }, e.fine, ACCENT, s.art.get("check dark"), .Fine)
+        y += 32.0
+    }
+    if n > 1 {
+        side_label(mut v, "prefix name", "Rename to", x, y)
+        typed_field(mut v, "prefix", "Shared name, empty to keep each name", "Keep each name", e.prefix, x + w - 164.0, y, 164.0, .Prefix)
+        y += 36.0
+    }
+    let low = a.y + a.h - 48.0
+    if e.trouble.len() > 0 { shell.words(mut v, "trouble", shell.Area { x, y: low - 62.0, w, h: 56.0 }, e.trouble, 12.5, .Medium, shell.ink(0xffb4a4), .Left) } else {
+        let ready = e.bytes > 0 && e.size.w > 0
+        shell.words(mut v, "weight", shell.Area { x, y: low - 30.0, w, h: 24.0 }, if ready { "${weight(e.bytes)}   ${e.size.w} × ${e.size.h}" } else { "" }, 14.0, .Semi, shell.ink(if e.working() { shell.MUTED } else { shell.TEXT }), .Left)
+    }
+    let half = (w - 8.0) / 2.0
+    shell.press(mut v, "sheet cancel", "Cancel", shell.Area { x, y: low, w: half, h: 34.0 }, 14.0, shell.veil(0xffffff, 0.1), shell.TEXT, .Escape)
+    shell.press(mut v, "sheet save", if n == 1 { "Export…" } else { "Choose folder…" }, shell.Area { x: x + half + 8.0, y: low, w: half, h: 34.0 }, 14.0, shell.ink(ACCENT), 0x17130a, .Send)
+}
+
+/// Asks before edits that were never exported are lost.
+fn question(mut v: ui.View<Msg>, s: App, p: Plan, ask: Ask) {
+    let all = shell.Area { x: 0.0, y: 0.0, w: p.w, h: p.h }
+    shell.block(mut v, "ask block", all)
+    shell.fill(mut v, "ask shade", all, ui.Style { bg: .Some(ui.Color.from_rgb(0x000000, 0.55)) })
+    let a = shell.Area { x: ((p.w - 420.0) / 2.0).round(), y: ((p.h - 168.0) / 2.0).round(), w: 420.0, h: 168.0 }
+    shell.fill(mut v, "ask back", a, ui.Style { radius: 18.0, border_w: 1.0, bg: .Some(shell.ink(0x1b1d23)), border: .Some(shell.veil(0xffffff, 0.16)) })
+    let n: u64 = 0
+    let name = ""
+    for i in 0..s.photos.len() { if s.photos[i].dirty() && (ask != .Remove || s.targets().contains(i)) { n += 1; name = s.photos[i].name.clone() } }
+    let what = if n == 1 { shell.short(name, 28) } else { "${n} edited photos" }
+    shell.words(mut v, "ask title", shell.Area { x: a.x + 24.0, y: a.y + 20.0, w: a.w - 48.0, h: 28.0 }, "Close ${what} without exporting?", 16.0, .Semi, shell.ink(shell.TEXT), .Left)
+    shell.words(mut v, "ask text", shell.Area { x: a.x + 24.0, y: a.y + 52.0, w: a.w - 48.0, h: 44.0 }, "The edits will be lost. The original files stay as they are.", 13.5, .Medium, shell.ink(shell.MUTED), .Left)
+    shell.press(mut v, "ask no", "Keep editing", shell.Area { x: a.x + a.w - 262.0, y: a.y + a.h - 52.0, w: 118.0, h: 34.0 }, 14.0, shell.veil(0xffffff, 0.1), shell.TEXT, .Answer { yes: false })
+    shell.press(mut v, "ask yes", "Close", shell.Area { x: a.x + a.w - 136.0, y: a.y + a.h - 52.0, w: 112.0, h: 34.0 }, 14.0, shell.ink(ACCENT), 0x17130a, .Answer { yes: true })
+}

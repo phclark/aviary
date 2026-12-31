@@ -57,9 +57,37 @@ pub extern service Mac {
     @objc_class("NSURL") fn url_class() -> Cocoa
     @objc("readObjectsForClasses:options:") fn objects(board: Cocoa, classes: Cocoa, options: u64) -> Option<Cocoa>
     @objc("isFileURL") fn file(url: Cocoa) -> bool
-    @objc("pathExtension") fn ext(url: Cocoa) -> Cocoa
-    @objc("lowercaseString") fn lower(text: Cocoa) -> Cocoa
     @objc("removeAllObjects") fn clear(array: Cocoa)
+    @objc("setAllowsMultipleSelection:") fn several(panel: Cocoa, on: bool)
+    @objc("setCanChooseDirectories:") fn folders(panel: Cocoa, on: bool)
+    @objc("setCanChooseFiles:") fn files(panel: Cocoa, on: bool)
+    @objc("URLs") fn urls(panel: Cocoa) -> Cocoa
+    @objc("mainMenu") fn main_menu(app: Cocoa) -> Option<Cocoa>
+    @objc("numberOfItems") fn rows(menu: Cocoa) -> i64
+    @objc("itemAtIndex:") fn row(menu: Cocoa, i: i64) -> Cocoa
+    @objc("removeItemAtIndex:") fn remove(menu: Cocoa, i: i64)
+    @objc("insertItem:atIndex:") fn insert(menu: Cocoa, item: Cocoa, i: i64)
+    @objc("addItem:") fn append(menu: Cocoa, item: Cocoa)
+    @objc("submenu") fn submenu(item: Cocoa) -> Option<Cocoa>
+    @objc("setSubmenu:") fn set_submenu(item: Cocoa, menu: Cocoa)
+    @objc_class("NSMenu") fn menu_class() -> Cocoa
+    @objc_class("NSMenuItem") fn item_class() -> Cocoa
+    @objc("new") fn fresh(cls: Cocoa) -> Cocoa
+    @objc("autorelease") fn later(thing: Cocoa) -> Cocoa
+    @objc("separatorItem") fn line(cls: Cocoa) -> Cocoa
+    @objc("setAutoenablesItems:") fn auto_enable(menu: Cocoa, on: bool)
+    @objc("setAction:") fn set_action(item: Cocoa, name: u64)
+    @objc("setTarget:") fn set_target(item: Cocoa, target: Cocoa)
+    @objc("setTag:") fn set_tag(item: Cocoa, n: i64)
+    @objc("tag") fn tag(item: Cocoa) -> i64
+    @objc("setEnabled:") fn enable(item: Cocoa, on: bool)
+    @objc("setState:") fn set_state(item: Cocoa, n: i64)
+    @objc("setKeyEquivalent:") fn set_key(item: Cocoa, key: Cocoa)
+    @objc("setKeyEquivalentModifierMask:") fn set_mods(item: Cocoa, mask: u64)
+    @objc_class("NSNumber") fn number_class() -> Cocoa
+    @objc("numberWithLongLong:") fn number(cls: Cocoa, n: i64) -> Cocoa
+    @objc("longLongValue") fn value(n: Cocoa) -> i64
+    @c_symbol("hobby_menu_pick") fn picked() -> std.ffi.CFn<fn(u64, u64, u64)>
 }
 
 priv fn cocoa_string(text: str) -> Cocoa needs { Mac } {
@@ -81,31 +109,52 @@ fn mac_window_named(title: str) -> u64 needs { Mac } {
     0
 }
 
-priv const EXTENSIONS: [str; 11] = ["jpg", "jpeg", "png", "webp", "tif", "tiff", "bmp", "gif", "tga", "qoi", "ppm"]
-
-priv fn photo_panel(saving: bool, name: str) -> Option<str> needs { Mac } {
-    let token = Mac.pool()
-    defer Mac.drain(token)
-    let panel = if saving { Mac.save_panel(Mac.save_class()) } else { Mac.open_panel(Mac.open_class()) }
+/// Limits a panel to these endings. A panel with none of them known allows everything.
+priv fn allow(panel: Cocoa, kinds: Files) needs { Mac } {
     let types = Mac.array(Mac.array_class())
-    for ext in EXTENSIONS {
-        if saving && ext != "jpg" { continue }
-        if Mac.file_type(Mac.type_class(), cocoa_string(ext)) is .Some(t) { Mac.add(types, t) }
-    }
-    if Mac.count(types) == 0 { return .None }
-    Mac.types(panel, types)
-    Mac.caption(panel, cocoa_string(if saving { "Export photo" } else { "Open photo" }))
-    if saving { Mac.filename(panel, cocoa_string(name)) }
-    if Mac.run(panel) == 1 {
-        if Mac.url(panel) is .Some(url) {
-            if Mac.path(url) is .Some(path) { return .Some(copied(path)) }
-        }
-    }
-    .None
+    for ext in kinds.endings { if Mac.file_type(Mac.type_class(), cocoa_string(ext)) is .Some(t) { Mac.add(types, t) } }
+    if Mac.count(types) > 0 { Mac.types(panel, types) }
 }
 
-fn mac_open_photo() -> Option<str> needs { Mac } { photo_panel(false, "") }
-fn mac_save_photo(name: str) -> Option<str> needs { Mac } { photo_panel(true, name) }
+fn mac_open_files(title: str, kinds: Files, several: bool) -> Vec<str> needs { Mac } {
+    let token = Mac.pool()
+    defer Mac.drain(token)
+    let out: Vec<str> = []
+    let panel = Mac.open_panel(Mac.open_class())
+    allow(panel, kinds)
+    Mac.caption(panel, cocoa_string(title))
+    Mac.several(panel, several)
+    if Mac.run(panel) == 1 {
+        let urls = Mac.urls(panel)
+        for i in 0..Mac.count(urls) { if Mac.path(Mac.at(urls, i)) is .Some(path) { out.push(copied(path)) } }
+    }
+    move out
+}
+
+fn mac_open_folder(title: str) -> Option<str> needs { Mac } {
+    let token = Mac.pool()
+    defer Mac.drain(token)
+    let panel = Mac.open_panel(Mac.open_class())
+    Mac.caption(panel, cocoa_string(title))
+    Mac.files(panel, false)
+    Mac.folders(panel, true)
+    finish(panel)
+}
+
+fn mac_save_file(title: str, kinds: Files, name: str) -> Option<str> needs { Mac } {
+    let token = Mac.pool()
+    defer Mac.drain(token)
+    let panel = Mac.save_panel(Mac.save_class())
+    allow(panel, kinds)
+    Mac.caption(panel, cocoa_string(title))
+    Mac.filename(panel, cocoa_string(name))
+    finish(panel)
+}
+
+priv fn finish(panel: Cocoa) -> Option<str> needs { Mac } {
+    if Mac.run(panel) == 1 { if Mac.url(panel) is .Some(url) { if Mac.path(url) is .Some(path) { return .Some(copied(path)) } } }
+    .None
+}
 
 fn mac_home() -> str needs { Mac } {
     let token = Mac.pool()
@@ -124,14 +173,7 @@ fn mac_home() -> str needs { Mac } {
 /// A retained array on the window owns the paths between AppKit's callback
 /// and the next turn of the app. No pasteboard or event survives the drag.
 priv fn pending(window: u64) -> Option<Cocoa> needs { Mac } {
-    Mac.associated(window, Mac.selector(c"hobbyDroppedPhotoPaths"))
-}
-
-priv fn supported(url: Cocoa) -> bool needs { Mac } {
-    if !Mac.file(url) { return false }
-    let suffix = copied(Mac.lower(Mac.ext(url)))
-    for ext in EXTENSIONS { if suffix == ext { return true } }
-    false
+    Mac.associated(window, Mac.selector(c"hobbyDroppedPaths"))
 }
 
 priv fn receive(view: u64, info: u64, commit: bool) -> bool needs { Mac } {
@@ -145,7 +187,7 @@ priv fn receive(view: u64, info: u64, commit: bool) -> bool needs { Mac } {
             let accepted = false
             for i in 0..Mac.count(files) {
                 let url = Mac.at(files, i)
-                if !supported(url) { continue }
+                if !Mac.file(url) { continue }
                 if Mac.path(url) is .Some(path) {
                     if !commit { return true }
                     Mac.add(queue, path)
@@ -192,7 +234,7 @@ fn mac_watch_drops(_folder: str, window: u64) -> bool needs { Mac, std.Unsafe } 
             if !method(cls, c"performDragOperation:", Mac.perform().raw(), c"B@:@") { return false }
             if pending(window) is .None {
                 let queue = Mac.array(Mac.array_class())
-                Mac.associate(window, Mac.selector(c"hobbyDroppedPhotoPaths"), queue.raw, 1)
+                Mac.associate(window, Mac.selector(c"hobbyDroppedPaths"), queue.raw, 1)
             }
             let types = Mac.array(Mac.array_class())
             Mac.add(types, cocoa_string("public.file-url"))
@@ -216,4 +258,107 @@ fn mac_take_drops(window: u64) -> Vec<str> needs { Mac } {
         }
     }
     move paths
+}
+
+// The Mac's menu bar. Blood's window already has App, Edit, View and Window menus, so an app menu with
+// the same name joins the front of that one, and the others go between the App menu and Edit.
+
+priv fn picks(window: u64) -> Option<Cocoa> needs { Mac } { Mac.associated(window, Mac.selector(c"hobbyMenuPicks")) }
+
+@c_fn("hobby_menu_pick")
+pub fn menu_pick(view: u64, _cmd: u64, sender: u64) needs { Mac } {
+    if !(std.os.target() is .MacOs) { return }
+    if Mac.window(Cocoa { raw: view }) is .Some(window) {
+        if picks(window.raw) is .Some(queue) { Mac.add(queue, Mac.number(Mac.number_class(), Mac.tag(Cocoa { raw: sender }))) }
+    }
+}
+
+priv fn stage(window: u64, cls: u64) -> Option<Cocoa> needs { Mac } {
+    if Mac.content(Cocoa { raw: window }) is .Some(root) {
+        let views = Mac.children(root)
+        for i in 0..Mac.count(views) { if Mac.is_kind(Mac.at(views, i), cls) { return .Some(Mac.at(views, i)) } }
+    }
+    .None
+}
+
+priv fn menu_named(bar: Cocoa, name: str) -> Option<i64> needs { Mac } {
+    for i in 0..Mac.rows(bar) { if Mac.submenu(Mac.row(bar, i)) is .Some(m) { if copied(Mac.title(m)) == name { return .Some(i) } } }
+    .None
+}
+
+const MINE: i64 = 1000
+
+fn mac_set_menus(window: u64, rows: Vec<MenuRow>) needs { Mac } {
+    if window == 0 { return }
+    let token = Mac.pool()
+    defer Mac.drain(token)
+    let cls = Mac.view_class(c"UiMetalView")
+    let view = if stage(window, cls) is .Some(v) { v } else { return }
+    if !method(cls, c"hobbyMenuPick:", Mac.picked().raw(), c"v@:@") { return }
+    if picks(window) is .None { Mac.associate(window, Mac.selector(c"hobbyMenuPicks"), Mac.array(Mac.array_class()).raw, 1) }
+    let bar = if Mac.main_menu(Mac.app(Mac.app_class())) is .Some(b) { b } else { return }
+    // Take out the rows from last time. The window's own rows, such as Copy and Paste, stay.
+    for i in 0..Mac.rows(bar) {
+        if Mac.submenu(Mac.row(bar, i)) is .Some(m) {
+            let k = Mac.rows(m) - 1
+            while k >= 0 { if Mac.tag(Mac.row(m, k)) >= MINE { Mac.remove(m, k) }; k -= 1 }
+        }
+    }
+    let menu: Option<Cocoa> = .None
+    let name = ""
+    let at: i64 = 0
+    let place: i64 = 1
+    for i in 0..rows.len() {
+        let r = rows[i]
+        if r.menu != name {
+            name = r.menu.clone()
+            at = 0
+            if menu_named(bar, name) is .Some(k) {
+                menu = Mac.submenu(Mac.row(bar, k))
+                place = k + 1
+                // Undo, redo and select all belong to the app now. The rows for text fields remain.
+                if name == "Edit" { if menu is .Some(m) {
+                    let n = Mac.rows(m) - 1
+                    while n >= 0 { let t = copied(Mac.title(Mac.row(m, n))); if t == "Undo" || t == "Redo" || t == "Select All" { Mac.remove(m, n) }; n -= 1 }
+                } }
+            } else {
+                let fresh = Mac.later(Mac.fresh(Mac.menu_class()))
+                Mac.caption(fresh, cocoa_string(name))
+                let head = Mac.later(Mac.fresh(Mac.item_class()))
+                Mac.set_submenu(head, fresh)
+                Mac.insert(bar, head, place)
+                place += 1
+                menu = .Some(fresh)
+            }
+            if menu is .Some(m) { Mac.auto_enable(m, name == "Edit") }
+        }
+        if menu is .Some(m) {
+            let item = if r.label.len() == 0 { Mac.line(Mac.item_class()) } else { Mac.later(Mac.fresh(Mac.item_class())) }
+            if r.label.len() > 0 {
+                Mac.caption(item, cocoa_string(r.label))
+                Mac.set_key(item, cocoa_string(r.key))
+                Mac.set_mods(item, if r.shift { 0x120000 } else { 0x100000 })
+                if r.on { Mac.set_target(item, view); Mac.set_action(item, Mac.selector(c"hobbyMenuPick:")) }
+                Mac.enable(item, r.on)
+                Mac.set_state(item, if r.tick { 1 } else { 0 })
+            }
+            Mac.set_tag(item, MINE + i.to_i64())
+            Mac.insert(m, item, at)
+            at += 1
+        }
+    }
+    // Command-W closes a photo, so the window's own Close gives it up.
+    if menu_named(bar, "Window") is .Some(k) { if Mac.submenu(Mac.row(bar, k)) is .Some(m) {
+        for i in 0..Mac.rows(m) { if copied(Mac.title(Mac.row(m, i))) == "Close" { Mac.set_key(Mac.row(m, i), cocoa_string("")) } }
+    } }
+}
+
+fn mac_take_picks(window: u64) -> Vec<u64> needs { Mac } {
+    let out: Vec<u64> = []
+    if window == 0 { return move out }
+    if picks(window) is .Some(queue) {
+        for i in 0..Mac.count(queue) { let n = Mac.value(Mac.at(queue, i)); if n >= MINE { out.push((n - MINE).to_u64()) } }
+        if out.len() > 0 { Mac.clear(queue) }
+    }
+    move out
 }
