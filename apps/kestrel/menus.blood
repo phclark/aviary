@@ -3,6 +3,8 @@ namespace kestrel
 
 priv fn key(c: str) -> u32 { c.byte(0).to_u32() }
 
+priv fn App.ruled(s: App, k: Key) -> bool { s.tray == (Tray.Ruler { key: k }) }
+
 fn App.menus(s: App) -> Vec<shell.Menu<Msg>> {
     let mac = std.os.target() is .MacOs
     let some = s.targets().len() > 0
@@ -10,7 +12,6 @@ fn App.menus(s: App) -> Vec<shell.Menu<Msg>> {
     let any = s.photos.len() > 0
     let many = s.photos.len() > 1
     let plural = s.board && s.picked() != 1
-    let ruled = |k: Key| -> bool { s.tray == (Tray.Ruler { key: k }) }
     let file: Vec<shell.Item<Msg>> = [
         shell.entry("Open Photos…", shell.Keys.Main { ch: key("o") }, true, Msg.Open)
         shell.entry("Open Folder…", shell.Keys.MainShift { ch: key("o") }, true, Msg.OpenFolder)
@@ -47,10 +48,10 @@ fn App.menus(s: App) -> Vec<shell.Menu<Msg>> {
         shell.entry("Auto", .None, some, Msg.Use { tool: .Auto })
         shell.option("Adjust", shell.Keys.Plain { ch: key("i") }, some || s.adjust, s.adjust, Msg.Use { tool: .Adjust })
         shell.option("Looks", .None, some, s.tray == .Looks, Msg.Use { tool: .Looks })
-        shell.option("Brightness", .None, some, ruled(.Brightness), Msg.Rule { key: .Brightness })
-        shell.option("Contrast", .None, some, ruled(.Contrast), Msg.Rule { key: .Contrast })
-        shell.option("Color", .None, some, ruled(.Saturation), Msg.Rule { key: .Saturation })
-        shell.option("Warmth", .None, some, ruled(.Warmth), Msg.Rule { key: .Warmth })
+        shell.option("Brightness", .None, some, s.ruled(.Brightness), Msg.Rule { key: .Brightness })
+        shell.option("Contrast", .None, some, s.ruled(.Contrast), Msg.Rule { key: .Contrast })
+        shell.option("Color", .None, some, s.ruled(.Saturation), Msg.Rule { key: .Saturation })
+        shell.option("Warmth", .None, some, s.ruled(.Warmth), Msg.Rule { key: .Warmth })
     ]
     let look: Vec<shell.Item<Msg>> = [
         shell.option("All Photos", shell.Keys.Plain { ch: key("g") }, any, s.board, Msg.Board)

@@ -29,6 +29,18 @@ pub extern service Win {
     fn address(@ptr mut buffer: [u16], from: u64, count: u64) -> u64 = "memmove"
     @indirect fn enter(at: u64) -> i32
     @indirect fn watch(at: u64, window: u64) -> i32
+    fn start(zero: u64, flags: u32) -> i32 = "CoInitializeEx"
+    fn make(@ptr cls: [u8], outer: u64, ctx: u32, @ptr id: [u8], mut out: u64) -> i32 = "CoCreateInstance"
+    fn free(at: u64) = "CoTaskMemFree"
+    fn peek(mut out: u64, from: u64, n: u64) -> u64 = "memmove"
+    fn read(@ptr mut out: [u16], from: u64, n: u64) -> u64 = "memmove"
+    fn length(at: u64) -> u64 = "wcslen"
+    @indirect fn plain(at: u64, me: u64) -> i32
+    @indirect fn owned(at: u64, me: u64, owner: u64) -> i32
+    @indirect fn number(at: u64, me: u64, n: u32) -> i32
+    @indirect fn text(at: u64, me: u64, @ptr s: [u16]) -> i32
+    @indirect fn get(at: u64, me: u64, mut out: u64) -> i32
+    @indirect fn get_as(at: u64, me: u64, form: u32, mut out: u64) -> i32
 }
 
 pub fn wide(s: str) -> Vec<u16> {
@@ -82,54 +94,107 @@ test "names survive the trip through Windows text" {
 
 priv fn keep<T>(_v: T) {}
 
-/// Filter pairs are joined with zeros and end with two.
-priv fn filters(label: str, pattern: str) -> Vec<u16> {
-    let out = wide(label)
+/// "Photos", then "*.jpg;*.png", each ending in a zero, with one more zero to close the list.
+priv fn filters(kinds: Files) -> Vec<u16> {
+    let pattern = ""
+    for e in kinds.endings { pattern = "${pattern}${if pattern.len() > 0 { ";" } else { "" }}*.${e}" }
+    let out = wide(kinds.label)
     for c in wide(pattern) { out.push(c) }
     out.push(0u16)
     move out
 }
 
-priv fn ask(saving: bool, title: str, label: str, pattern: str, name: str, ext: str) -> Option<str> needs { Win } {
-    let file = Vec.filled<u16>(32768, 0u16)
+/// One path, or a folder followed by the names chosen in it.
+fn chosen(text: [u16]) -> Vec<str> {
+    let parts: Vec<str> = []
+    let from: u64 = 0
+    while from < text.len && text[from] != 0u16 {
+        let to = from
+        while to < text.len && text[to] != 0u16 { to += 1 }
+        parts.push(narrow(text[from..to]))
+        from = to + 1
+    }
+    if parts.len() < 2 { return move parts }
+    let slash = if parts[0].ends_with("\\") { "" } else { "\\" }
+    let out: Vec<str> = []
+    for i in 1..parts.len() { out.push("${parts[0]}${slash}${parts[i]}") }
+    move out
+}
+
+test "several chosen files come back as full paths" {
+    let raw = wide("C:\\Trip")
+    for name in ["a b.jpg", "c.png"] { for c in wide(name) { raw.push(c) } }
+    raw.push(0u16)
+    assert chosen(raw.view_of()) == ["C:\\Trip\\a b.jpg", "C:\\Trip\\c.png"]
+    let one = wide("D:\\x.jpg")
+    one.push(0u16)
+    assert chosen(one.view_of()) == ["D:\\x.jpg"]
+}
+
+priv fn ask(saving: bool, several: bool, title: str, kinds: Files, name: str) -> Vec<str> needs { Win } {
+    let file = Vec.filled<u16>(262144, 0u16)
     let start = wide(name)
     for i in 0..std.num.min(start.len(), 260) { file[i] = start[i] }
-    let kinds = filters(label, pattern)
+    let list = filters(kinds)
     let heading = wide(title)
-    let suffix = wide(ext)
-    let kinds_n = kinds.len()
+    let suffix = wide(if kinds.endings.len() > 0 { kinds.endings[0] } else { "" })
+    let list_n = list.len()
     let heading_n = heading.len()
     let suffix_n = suffix.len()
     let b = FileBox {
         size: 152u32, owner: Win.active(), instance: 0
-        filter: Win.address(mut kinds.items.slice_mut(0, kinds_n), 0, 0), custom: 0, custom_len: 0u32, filter_index: 1u32
-        file: Win.address(mut file.items.slice_mut(0, 32768), 0, 0), file_len: 32768u32, title_out: 0, title_len: 0u32
+        filter: Win.address(mut list.items.slice_mut(0, list_n), 0, 0), custom: 0, custom_len: 0u32, filter_index: 1u32
+        file: Win.address(mut file.items.slice_mut(0, 262144), 0, 0), file_len: 262144u32, title_out: 0, title_len: 0u32
         folder: 0, title: Win.address(mut heading.items.slice_mut(0, heading_n), 0, 0)
         // Explorer style, keep the working folder, hide read-only, then file or overwrite checks.
-        flags: 0x80000u32 | 8u32 | 4u32 | (if saving { 2u32 } else { 0x1800u32 }), name_at: 0u16, ext_at: 0u16
+        flags: 0x80000u32 | 8u32 | 4u32 | (if saving { 2u32 } else { 0x1800u32 }) | (if several { 0x200u32 } else { 0u32 }), name_at: 0u16, ext_at: 0u16
         ext: Win.address(mut suffix.items.slice_mut(0, suffix_n), 0, 0), data: 0, hook: 0, template: 0
         reserved: 0, reserved2: 0u32, flags2: 0u32
     }
     let ok = if saving { Win.save_box(mut b) } else { Win.open_box(mut b) }
-    let result = if ok == 0i32 { Option<str>.None } else { Option<str>.Some(narrow(file.view_of())) }
-    keep(kinds)
+    let result: Vec<str> = if ok == 0i32 { [] } else { chosen(file.view_of()) }
+    keep(list)
     keep(heading)
     keep(suffix)
     move result
+}
+
+fn win_open_files(title: str, kinds: Files, several: bool) -> Vec<str> needs { Win } { ask(false, several, title, kinds, "") }
+fn win_save_file(title: str, kinds: Files, name: str) -> Option<str> needs { Win } { let paths = ask(true, false, title, kinds, name); try paths.pop() }
+
+priv fn slot_of(obj: u64, i: u64) -> u64 needs { Win } {
+    let table: u64 = 0
+    let at: u64 = 0
+    let _ = Win.peek(mut table, obj, 8)
+    let _ = Win.peek(mut at, table + i * 8, 8)
+    at
+}
+
+fn win_open_folder(title: str) -> Option<str> needs { Win, std.Unsafe } {
+    let _ = Win.start(0, 2u32)
+    let d: u64 = 0
+    if Win.make(guid("dc1c5a9c-e88a-4dde-a5a1-60f82a20aef7").view_of(), 0, 1u32, guid("d57c7288-d4ad-4768-be02-9d969532d960").view_of(), mut d) < 0i32 || d == 0 { return .None }
+    defer { let _ = Win.plain(slot_of(d, 2), d) }
+    // Folders only, real files only, keep the working folder.
+    let _ = Win.number(slot_of(d, 9), d, 0x20u32 | 0x40u32 | 8u32)
+    let _ = Win.text(slot_of(d, 17), d, wide(title).view_of())
+    if Win.owned(slot_of(d, 3), d, Win.active()) < 0i32 { return .None }
+    let item: u64 = 0
+    if Win.get(slot_of(d, 20), d, mut item) < 0i32 || item == 0 { return .None }
+    defer { let _ = Win.plain(slot_of(item, 2), item) }
+    let text: u64 = 0
+    if Win.get_as(slot_of(item, 5), item, 0x80058000u32, mut text) < 0i32 || text == 0 { return .None }
+    let n = Win.length(text)
+    let out = Vec.filled<u16>(n + 1, 0u16)
+    let _ = Win.read(mut out.items.slice_mut(0, n), text, n * 2)
+    Win.free(text)
+    .Some(narrow(out.view_of()))
 }
 
 /// This program's window by its title, or 0. The active window belongs to this thread, so it is preferred.
 fn win_window_named(title: str) -> u64 needs { Win } {
     let a = Win.active()
     if a != 0 { a } else { Win.named(0, wide(title).view_of()) }
-}
-
-fn win_open_photo() -> Option<str> needs { Win } {
-    ask(false, "Open photo", "Photos", "*.jpg;*.jpeg;*.png;*.webp;*.tif;*.tiff;*.bmp;*.gif;*.tga;*.qoi;*.ppm", "", "")
-}
-
-fn win_save_photo(name: str) -> Option<str> needs { Win } {
-    ask(true, "Export photo", "JPEG photo", "*.jpg", name, "jpg")
 }
 
 /// The folder holding the program, ending with a slash.
