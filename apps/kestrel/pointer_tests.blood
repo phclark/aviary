@@ -1,0 +1,118 @@
+/// Real pointer input, sent through the drawn window.
+namespace kestrel
+
+priv fn paint(s: App, mut v: ui.View<Msg>) { draw(ui.app.Main {}, s, mut v) }
+
+priv struct Hand { scene: ui.Scene<Msg>, screen: ui.Window, time: u64 = 1_000_000_000 }
+
+priv fn Hand.new(s: App) -> Hand {
+    let scene = ui.Scene.open<Msg>(1024u64, s.info.w, s.info.h)
+    scene.prefer(.Instant)
+    let h = Hand { scene: move scene, screen: ui.Window.headless(.Dark) }
+    h.frame(s)
+    move h
+}
+
+priv fn Hand.frame(mut h: Hand, s: App) { let _ = h.scene.step_with(s, mut h.screen, ui.OutlineText {}, paint) }
+
+/// Sends one input and draws the next frame, like the running app.
+priv fn Hand.send(mut h: Hand, mut s: App, ev: ui.Input, button: ui.Button, shift: bool) {
+    h.time += 20_000_000
+    let (drv, first) = ui.engine.InputDriver.begin_input_with_meta(mut h.scene, ev, 0, ui.engine.InputMeta { button, mods: ui.Mods { shift }, time_ns: h.time })
+    let pump = first
+    loop {
+        match move pump {
+            .Done => break
+            .Draw => { paint(s, mut h.scene.draft); pump = drv.after_draw(mut h.scene) }
+            .On { msg } => {
+                let out = ui.dispatch_prepare(mut h.scene)
+                s.act(move msg)
+                ui.dispatch_enqueue(mut h.scene, move out)
+                pump = drv.after_on(mut h.scene)
+            }
+        }
+    }
+    h.frame(s)
+}
+
+priv fn Hand.move_to(mut h: Hand, mut s: App, x: f32, y: f32) { h.send(mut s, .Move { x, y }, .Left, false) }
+priv fn Hand.press(mut h: Hand, mut s: App, x: f32, y: f32, button: ui.Button, shift: bool) {
+    h.move_to(mut s, x, y)
+    h.send(mut s, .Down { x, y }, button, shift)
+    h.send(mut s, .Up { x, y }, button, shift)
+}
+priv fn Hand.click(mut h: Hand, mut s: App, x: f32, y: f32) { h.time += 1_000_000_000; h.press(mut s, x, y, .Left, false) }
+priv fn Hand.drag(mut h: Hand, mut s: App, x: f32, y: f32, to_x: f32, to_y: f32) {
+    h.time += 1_000_000_000
+    h.move_to(mut s, x, y)
+    h.send(mut s, .Down { x, y }, .Left, false)
+    for i in 1..5u64 { h.move_to(mut s, x + (to_x - x) * i.to_f32() / 4.0, y + (to_y - y) * i.to_f32() / 4.0) }
+    h.send(mut s, .Up { x: to_x, y: to_y }, .Left, false)
+}
+
+priv fn near(a: u64, b: u64) -> bool { a < b + 3 && b < a + 3 }
+priv fn spot(g: Grid, i: u64) -> (f32, f32) { let c = g.cell(i); (g.room.x + c.x + 40.0, g.room.y + c.y + 40.0) }
+
+test "a right press on the photo opens a menu that stays while the pointer moves to it" {
+    let s = sample()
+    let h = Hand.new(s)
+    h.press(mut s, 700.0, 400.0, .Right, false)
+    assert s.menu.open == .Some(2) && s.menu.place == .Some((700.0, 400.0))
+    h.move_to(mut s, 680.0, 380.0)
+    h.move_to(mut s, 730.0, 430.0)
+    assert s.menu.open == .Some(2)
+    h.click(mut s, 400.0, 700.0)
+    assert s.menu.open is .None && !s.quiet
+}
+
+test "the crop frame follows the mouse from its corner and its middle, and Enter and Undo work" {
+    let s = sample()
+    s.act(.Use { tool: .Crop })
+    let h = Hand.new(s)
+    let m = s.plan().media
+    h.drag(mut s, m.x + m.w, m.y + m.h, m.x + m.w / 2.0, m.y + m.h / 2.0)
+    let c = s.trial.crop
+    assert c.x == 0 && c.y == 0 && near(c.right, 200) && near(c.bottom, 150)
+    h.drag(mut s, m.x + m.w / 4.0, m.y + m.h / 4.0, m.x + m.w / 2.0, m.y + m.h / 2.0)
+    let d = s.trial.crop
+    assert d.size() == c.size() && near(d.x, 100) && near(d.y, 75)
+    h.send(mut s, .Key { key: .Enter }, .Left, false)
+    assert s.recipe().shape.crop == d && s.undo.len() == 1
+    h.send(mut s, .Key { key: .Char { ch: 122u32 }, mods: ui.Mods { cmd: true } }, .Left, false)
+    assert s.recipe().shape.crop.size() == Size { w: 400, h: 300 }
+}
+
+test "on the board a click selects, Shift extends, a double click opens and the wheel scrolls over photos" {
+    let s = sample()
+    for i in 4..40u64 { s.photos.push(Photo { id: i, path: "C:/t/${i}.jpg", name: "${i}" }) }
+    s.act(.Board)
+    s.act(.PickNone)
+    let h = Hand.new(s)
+    let g = s.grid()
+    let (ax, ay) = spot(g, 0)
+    let (bx, by) = spot(g, 2)
+    h.click(mut s, ax, ay)
+    assert s.picked() == 1 && s.photos[0].picked && s.board
+    h.time += 1_000_000_000
+    h.press(mut s, bx, by, .Left, true)
+    assert s.picked() == 3 && s.photos[1].picked && s.board
+    h.send(mut s, .Wheel { x: bx, y: by, dy: 60.0 }, .Left, false)
+    assert s.scroll > 0.0
+    h.send(mut s, .Wheel { x: bx, y: by, dy: -900.0 }, .Left, false)
+    assert s.scroll == 0.0
+    h.click(mut s, bx, by)
+    h.press(mut s, bx, by, .Left, false)
+    assert !s.board && s.want == 3
+}
+
+test "a click on the photo waits before hiding the controls, and a click on a panel never does" {
+    let s = sample()
+    s.adjust = true
+    let h = Hand.new(s)
+    h.click(mut s, 700.0, 400.0)
+    assert s.tap > 0
+    s.tap = 0
+    let Option.Some(a) = s.plan().panel else { assert false; return }
+    h.click(mut s, a.x + 6.0, a.y + a.h - 6.0)
+    assert s.tap == 0
+}

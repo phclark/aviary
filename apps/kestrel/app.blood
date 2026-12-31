@@ -648,7 +648,8 @@ priv fn Msg.edits(m: Msg) -> bool {
 }
 
 fn App.act(mut s: App, move msg: Msg) {
-    if msg is .Window { .. } { } else if msg is .Menu { .. } { } else { s.menu = shell.MenuAt {} }
+    // Anything chosen closes the open menu. Moving the pointer over the photo behind it does not.
+    match msg { .Window { .. } | .Menu { .. } | .Snap => (), .Touch { touch, .. } => match touch { .Move | .Up => if s.menu.open is .Some(_) { return }, _ => s.menu = shell.MenuAt {} }, _ => s.menu = shell.MenuAt {} }
     if blocked(s, msg) { return }
     if s.board && msg.edits() && s.picked() == 0 { s.say("Select a photo first"); return }
     match msg {
