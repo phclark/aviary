@@ -1,0 +1,41 @@
+# Swift
+
+The video editor, in Blood. Run everything from the top folder through `./nest`.
+
+| To | Run |
+| --- | --- |
+| Check types and rules | `./nest check swift` |
+| Test | `./nest test swift` |
+| Start | `./nest run swift -- clip.mp4` |
+| Photograph the window | `./nest verify swift` |
+| Try the system's movie services alone | `blood run tools/reel-proof` |
+| Package | `./nest package swift` |
+
+To prove a change in the window, use the [verify-swift](../../.agents/skills/verify-swift/SKILL.md) skill.
+
+| File | Holds |
+| --- | --- |
+| `model.blood` | The movie: clips, sounds and every edit to them. Its names are the names in project files |
+| `app.blood` | The state, and `App.act`, which every click, key and menu row goes through |
+| `menus.blood` | The one list of menus. It feeds the Windows bar, the Mac's menu bar and every shortcut |
+| `plan.blood`, `panel.blood` | Where everything goes, for every window size |
+| `draw.blood`, `sheets.blood`, `film.blood` | Drawing only. `film.blood` paints the timeline as one picture |
+| `picture.blood`, `type.blood`, `sound.blood` | One movie frame, its title, and the mix. Preview and export both use them |
+| `load.blood`, `read.blood` | Looking inside files, and reading pictures from them |
+| `play.blood`, `make.blood` | Playing the movie, and writing it |
+| `paint.blood` | Makes the sample |
+| `main.blood` | Command-line options, helpers and the main loop |
+
+`packages/reel` asks Windows and macOS to read, write and play. No other file in the app may.
+
+## Keep in mind
+
+- The preview and the exported movie must match. Change how a frame looks or sounds in `picture.blood`, `type.blood` or `sound.blood`, never in `play.blood` or `make.blood`.
+- Pictures follow the sound that people have heard, not the sound that was handed over. With no speaker, a timer takes its place.
+- Do not rename a field in `model.blood`. Saved projects would lose it.
+- `App.act` changes state only. Work on files, windows and helpers waits in `jobs` for `main.blood`.
+- `on_input_masked`, `on_drag` and the `describe` calls attach to the node that closed last. Put them after the container, not inside it. Inside, nothing fails and nothing answers either.
+- A new area that takes clicks needs a case in `pointer_tests.blood`.
+- Every media call on the Mac runs in its own autorelease pool, and anything kept is retained.
+- Make test media in the test. Do not add downloaded films, photos or music.
+- Report Windows and Mac results separately. Never claim one from the other.

@@ -66,7 +66,6 @@ fn App.named(s: App, step: str) -> Vec<Msg> {
     match step {
         "Fold Trim" => [Msg.Fold { group: .Trim }], "Fold Playback" => [Msg.Fold { group: .Playback }], "Fold Sound" => [Msg.Fold { group: .Sound }]
         "Escape" => [Msg.Escape], "Enter" => [Msg.Enter], "Add Selected" => [Msg.AddPicked], "Save" => [Msg.Answer { reply: .Yes }], "Discard" => [Msg.Answer { reply: .No }]
-        "Sample" => [Msg.Sample], "Resume" => [Msg.Resume]
         _ => []
     }
 }

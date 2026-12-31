@@ -5,7 +5,7 @@ Three small desktop apps for Windows and Apple Silicon Macs.
 | App | What it does | Written in |
 | --- | --- | --- |
 | [Kestrel](apps/kestrel) | Edits photos | Blood |
-| Swift | Edits video. It is being moved here | Blood |
+| [Swift](apps/swift) | Edits video | Blood |
 | [Starling](apps/starling) | Records and arranges music | Python, with a Blood version to come |
 
 Downloads are under [Releases](https://github.com/phclark/aviary/releases). Each app looks for a newer release by itself.
