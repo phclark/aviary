@@ -1,0 +1,68 @@
+/// `apps/<name>/nest.json`, the one file in which an app describes itself to the build.
+namespace nest
+
+pub struct Document { name: str, endings: Vec<str>, role: str }
+
+pub struct App {
+    id: str
+    name: str
+    version: str
+    bundle: str = ""
+    category: str = ""
+    documents: Vec<Document> = []
+    /// Extra Info.plist texts, such as why the app wants the microphone.
+    asks: Vec<(str, str)> = []
+    raw: str = "{}"
+}
+
+fn Repo.app(r: Repo, name: str) -> App needs { std.sys.Fs } fails { Oops } {
+    let t = if r.find(name) is .Some(t) { t } else { fail Oops { why: "there is no app called ${name}. Apps: ${std.text.join([t.name.clone() for t in r.targets if t.kind is .App | .Python], ", ")}" } }
+    if !(t.kind is .App | .Python) { fail Oops { why: "${name} is a ${if t.kind is .Tool { "tool" } else { "package" }}, not an app" } }
+    let path = "${t.dir}/nest.json"
+    let raw = read(r.at(path))?
+    try {
+        let c = std.json.Cursor.new(raw)
+        let a = App { id: name.clone(), name: c.str_or("name", name)?, version: read(r.at("${t.dir}/VERSION"))?.trim(), bundle: c.str_or("bundle", "")?, category: c.str_or("category", "")?, raw: raw.clone() }
+        if c.opt_field("documents")? is .Some(found) {
+            let list = found
+            while list.next_elem()? is .Some(d) { a.documents.push(Document { name: d.str_or("name", "")?, endings: strings(d.opt_field("endings")?)?, role: d.str_or("role", "Editor")? }) }
+        }
+        if c.opt_field("asks")? is .Some(found) { let map = found; while map.next_field()? is .Some(f) { a.asks.push((f.key_str()?, f.value.as_str()?)) } }
+        move a
+    } catch {
+        std.json.Bad { .. } => fail Oops { why: "${path} is not valid. See tools/nest/README.md for its fields" }
+        Oops { why } => fail Oops { why }
+    }
+}
+
+fn strings(list: Option<std.json.Cursor>) -> Vec<str> fails { std.json.Bad } {
+    let out: Vec<str> = []
+    if list is .Some(c) { let c = c; while c.next_elem()? is .Some(s) { out.push(s.as_str()?) } }
+    move out
+}
+
+/// The programs an app lists under `step`, each as its words with `{names}` filled in. A step can be
+/// written for one system as `package.windows` or `package.macos`.
+fn App.commands(a: App, step: str, fill: [(str, str)]) -> Vec<Vec<str>> fails { Oops } {
+    let out: Vec<Vec<str>> = []
+    try {
+        let all = if std.json.Cursor.new(a.raw).opt_field("commands")? is .Some(c) { c } else { return out }
+        let own = all.opt_field("${step}.${if windows() { "windows" } else { "macos" }}")?
+        let list = if own is .Some(c) { c } else if all.opt_field(step)? is .Some(c) { c } else { return out }
+        while list.next_elem()? is .Some(one) {
+            let words = strings(.Some(one))?
+            for i in 0..words.len() { for (k, v) in fill { words[i] = words[i].replace("{${k}}", v) } }
+            out.push(words)
+        }
+    } catch { std.json.Bad { .. } => fail Oops { why: "apps/${a.id}/nest.json: \"${step}\" must be a list of commands, each a list of words" } }
+    move out
+}
+
+test "commands choose this system and fill in names" {
+    let a = App { id: "lark", name: "Lark", version: "1.2.3", raw: r#"{"commands":{"test":[["{python}","-m","pytest"],["x","{version}"]],"package.windows":[["w"]],"package.macos":[["m"]],"bad":"no"}}"# }
+    let t = a.commands("test", [("python", "py"), ("version", "1.2.3")])?
+    assert t.len() == 2 && t[0] == ["py", "-m", "pytest"] && t[1] == ["x", "1.2.3"]
+    assert a.commands("package", [])?.len() == 1
+    assert a.commands("none", [])?.is_empty()
+    assert (try a.commands("bad", [])) is .Err(_)
+}

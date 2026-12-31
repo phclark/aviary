@@ -1,0 +1,67 @@
+/// The app icon: the bird from `app.svg` on the shared dark tile.
+namespace nest
+
+const TILE: str = r##"<svg xmlns="http://www.w3.org/2000/svg" width="1024" height="1024" viewBox="0 0 1024 1024">
+<defs>
+<linearGradient id="ink" x1="0" y1="0" x2="0.25" y2="1"><stop stop-color="#484651"/><stop offset="0.65" stop-color="#242630"/><stop offset="1" stop-color="#16181e"/></linearGradient>
+<linearGradient id="rim" x1="0" y1="0" x2="0.2" y2="1"><stop stop-color="#66646b"/><stop offset="1" stop-color="#191920"/></linearGradient>
+</defs>
+<rect x="100" y="113" width="824" height="824" rx="190" fill="#07070b" opacity=".18"/>
+<rect x="100" y="100" width="824" height="824" rx="190" fill="url(#ink)" stroke="url(#rim)" stroke-width="5"/>
+<g transform="translate(162,156) scale(SCALE)">
+"##
+
+/// Puts the drawing inside `bird` on the tile. The drawing is a square of any size.
+fn tile(bird: str) -> str fails { Oops } {
+    let bad = Oops { why: "app.svg must be one <svg> with a viewBox that starts 0 0" }
+    let head = if seek(bird, "<svg", 0) is .Some(at) { at } else { fail bad }
+    let open = if seek(bird, ">", head) is .Some(at) { at + 1 } else { fail bad }
+    let close = if seek_last(bird, "</svg>") is .Some(at) { at } else { fail bad }
+    let box = (quoted(bird[head..open].clone(), "viewBox=", 0) ?? "").split(" ")
+    if box.len() != 4 || box[0] != "0" || box[1] != "0" { fail bad }
+    let side = std.num.parse_f64(box[2]) ?? 0.0
+    if side <= 0.0 { fail bad }
+    let out = TILE.replace("SCALE", "${704.0 / side}")
+    out.push(bird[open..close])
+    out.push("</g></svg>\n")
+    move out
+}
+
+fn png(picture: str, side: u32) -> Vec<u8> fails { Oops } {
+    try {
+        let p = svg.render(std.bytes.of_str(picture).view_of(), side.to_u64(), side.to_u64())?
+        image.png_encode(image.Image { w: side, h: side, pixels: move p.pixels })?
+    } catch { _ => fail Oops { why: "app.svg cannot be drawn. Keep to shapes, paths and gradients" } }
+}
+
+/// A Windows icon that holds a PNG for each size.
+fn ico(picture: str) -> Vec<u8> fails { Oops } {
+    let sizes: [u32; 6] = [16u32, 24u32, 32u32, 48u32, 64u32, 256u32]
+    let out = std.bytes.Bytes.new()
+    out.push_u16_le(0u16); out.push_u16_le(1u16); out.push_u16_le(sizes.len().to_u16())
+    let body = std.bytes.Bytes.new()
+    for s in sizes {
+        let one = png(picture, s)?
+        out.push_byte(if s == 256u32 { 0u8 } else { s.to_u8() }); out.push_byte(if s == 256u32 { 0u8 } else { s.to_u8() })
+        out.push_byte(0u8); out.push_byte(0u8)
+        out.push_u16_le(1u16); out.push_u16_le(32u16)
+        out.push_u32_le(one.len().to_u32())
+        out.push_u32_le((6 + 16 * sizes.len() + body.len()).to_u32())
+        body.push_bytes(one)
+    }
+    out.push_bytes(body.view_of())
+    std.bytes.Bytes.into_vec(move out)
+}
+
+test "the bird fills the same part of the tile at any drawing size" {
+    let t = tile("<svg viewBox=\"0 0 128 128\"><path d=\"M0 0h9v9z\"/></svg>")?
+    assert t.contains("scale(5.5)") && t.contains("M0 0h9v9z") && t.ends_with("</g></svg>\n")
+    assert (try tile("<svg><g/></svg>")) is .Err(_)
+}
+
+test "a Windows icon lists every size where its picture starts" {
+    let i = ico(tile("<svg viewBox=\"0 0 64 64\"><path fill=\"#fff\" d=\"M0 0h64v64z\"/></svg>")?)?
+    assert i[4] == 6u8 && i[6] == 16u8
+    let at = i[18].to_u64() + i[19].to_u64() * 256
+    assert at == 102 && i[at] == 137u8 && i[at + 1] == 'P'
+}

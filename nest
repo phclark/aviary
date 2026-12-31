@@ -1,0 +1,80 @@
+#!/bin/sh
+# The one command of this repository: ./nest help
+# Finds Blood, builds the runner in tools/nest when its source changed, and starts it.
+set -eu
+want=0.0.26
+cd "$(dirname "$0")"
+root=$(pwd -W 2>/dev/null || pwd)
+work=$root/.work
+bin=$work/bin/nest-$want
+exe=
+case $(uname -s) in MINGW* | MSYS* | CYGWIN*) exe=.exe bin=$bin.exe ;; esac
+
+fits() { [ -x "$1" ] && case $("$1" --version 2>/dev/null) in "blood $want "*) return 0 ;; esac; return 1; }
+
+download() {
+    base=https://github.com/anomalyco/blood/releases/download/v$want
+    case $(uname -s)-$(uname -m) in
+    Darwin-arm64) file=blood-$want-macos-arm64.tar.gz sum=d057a989731a975d68da322a5cee546b72dff5a0553ae9a7df0bf3cdbe2bf028 ;;
+    MINGW*-x86_64 | MSYS*-x86_64) file=blood-$want-windows-x86_64.zip sum=99ce754484151e748bb0a02d67c5e2889c25ba56f1b1a805a28bc4d96d3f3cbb ;;
+    *) echo "FAIL  Blood $want is used here on Windows x64 and Apple Silicon only" >&2; exit 1 ;;
+    esac
+    echo "ok    getting Blood $want, about 130 MB" >&2
+    part=$work/blood/part-$$
+    mkdir -p "$part/out"
+    curl -fsSL --retry 3 --proto =https -o "$part/$file" "$base/$file"
+    if command -v sha256sum >/dev/null; then got=$(sha256sum "$part/$file"); else got=$(shasum -a 256 "$part/$file"); fi
+    got=${got#\\}
+    if [ "${got%% *}" != "$sum" ]; then
+        rm -rf "$part"
+        echo "FAIL  $file does not have the expected SHA-256. Nothing was installed" >&2
+        exit 1
+    fi
+    case $file in *.zip) unzip -q "$part/$file" -d "$part/out" ;; *) tar -xzf "$part/$file" -C "$part/out" ;; esac
+    # The archive may hold one folder or the files themselves.
+    from=$part/out
+    [ -d "$from/bin" ] || from=$(echo "$from"/*)
+    rm -rf "$work/blood/$want"
+    mv "$from" "$work/blood/$want"
+    rm -rf "$part"
+}
+
+find_blood() {
+    if [ -r "$work/blood-path" ]; then read -r blood <"$work/blood-path"; [ -x "$blood" ] && return; fi
+    mkdir -p "$work"
+    for blood in "${NEST_BLOOD:-}" "$(command -v blood || true)" "$HOME/.blood/bin/blood$exe" "$work/blood/$want/bin/blood$exe"; do
+        [ -n "$blood" ] && fits "$blood" && break
+        blood=
+    done
+    if [ -z "$blood" ]; then
+        # A hook must stay quick, so it never starts a download.
+        if [ "${1:-}" = hook ]; then echo "Blood $want is missing. Run ./nest setup" >&2; exit 1; fi
+        download
+        blood=$work/blood/$want/bin/blood$exe
+    fi
+    if [ -n "$exe" ]; then blood=$(cygpath -m "$blood"); fi
+    echo "$blood" >"$work/blood-path"
+}
+
+fresh() {
+    [ -x "$bin" ] || return 1
+    for f in tools/nest/*.blood tools/nest/package.lock; do [ "$f" -nt "$bin" ] && return 1; done
+    return 0
+}
+
+find_blood "$@"
+if ! fresh; then
+    mkdir -p "$work/bin"
+    new=$work/bin/new-$$$exe
+    if out=$(cd tools/nest && "$blood" build nest.main --release -o "$new" 2>&1); then
+        # Windows can rename a running program but not replace it.
+        if [ -e "$bin" ]; then mv "$bin" "$work/bin/old-$$$exe"; fi
+        mv "$new" "$bin"
+        rm -f "$work"/bin/old-* 2>/dev/null || true
+    elif [ "${1:-} ${2:-}" != "hook edit" ] || [ ! -x "$bin" ]; then
+        echo "$out" >&2
+        echo "FAIL  the runner in tools/nest does not build" >&2
+        exit 1
+    fi
+fi
+NEST_BLOOD=$blood NEST_ROOT=$root exec "$bin" "$@"

@@ -1,0 +1,159 @@
+/// What the repository holds: its apps, packages and which of them a change can reach.
+namespace nest
+
+@derive(Copy, Eq, Show) pub enum Kind { App, Package, Tool, Python }
+
+/// One thing that is checked, tested or built on its own.
+pub struct Target { name: str, dir: str, kind: Kind, needs_: Vec<str> = [] }
+
+/// `root` is the checkout. `src` is where the files are read from: the checkout itself, or a copy
+/// of what is staged for a commit.
+pub struct Repo { root: str, src: str, staged: bool = false, blood: str = "blood", python: str = "", files: Vec<str> = [], targets: Vec<Target> = [] }
+
+/// A manifest's own name, its workspace members, and anything taken from outside Blood.
+pub struct Manifest { name: str = "", version: str = "", entry: str = "", inside: Vec<str> = [], outside: Vec<str> = [], symbols: Vec<str> = [] }
+
+/// Text without `//` comments. Quoted text is left alone.
+fn bare(text: str) -> str {
+    let out = std.bytes.Bytes.with_capacity(text.len())
+    for line in text.lines() {
+        let quoted = false
+        let to = line.len()
+        for i in 0..line.len() {
+            let c = line.byte(i)
+            if c == '"' && (i == 0 || line.byte(i - 1) != '\\') { quoted = !quoted }
+            if !quoted && c == '/' && i + 1 < line.len() && line.byte(i + 1) == '/' { to = i; break }
+        }
+        out.push_str(line[0..to])
+        out.push_byte('\n')
+    }
+    out.to_str() ?? ""
+}
+
+/// The quoted text after `key:` at or past `from`.
+fn quoted(text: str, key: str, from: u64) -> Option<str> {
+    let at = if seek(text, key, from) is .Some(i) { i + key.len() } else { return .None }
+    let open = if seek(text, "\"", at) is .Some(i) { i + 1 } else { return .None }
+    if text[at..open - 1].trim() != "" { return .None }
+    let close = if seek(text, "\"", open) is .Some(i) { i } else { return .None }
+    .Some(text[open..close].clone())
+}
+
+/// Every quoted text between `[` after `key` and its `]`.
+fn list_of(text: str, key: str) -> Vec<str> {
+    let out: Vec<str> = []
+    let at = if seek(text, key, 0) is .Some(i) { i + key.len() } else { return out }
+    let open = if seek(text, "[", at) is .Some(i) { i + 1 } else { return out }
+    let i = open
+    while i < text.len() && text.byte(i) != ']' {
+        if text.byte(i) == '"' {
+            let end = std.text.find_from(text, "\"", i + 1) ?? text.len()
+            out.push(text[i + 1..end].clone())
+            i = end
+        }
+        i += 1
+    }
+    move out
+}
+
+fn manifest(raw: str) -> Manifest {
+    let text = bare(raw)
+    let m = Manifest { name: quoted(text, "name:", 0) ?? "", version: quoted(text, "version:", 0) ?? "", entry: quoted(text, "entry:", 0) ?? "", symbols: list_of(text, "symbols:") }
+    let i: u64 = 0
+    while seek(text, "Dep {", i) is .Some(at) {
+        let end = std.text.find_from(text, "}", at) ?? text.len()
+        let dep = text[at..end].clone()
+        let name = quoted(dep, "name:", 0) ?? ""
+        if dep.contains("source: .Git") { m.outside.push(name) }
+        else if !dep.contains("source: .Blood") { m.inside.push(name) }
+        i = end
+    }
+    move m
+}
+
+fn Repo.at(r: Repo, path: str) -> str { "${r.src}/${path}" }
+
+fn Repo.find(r: Repo, name: str) -> Option<view Target> from { r } {
+    for t in r.targets { if t.name == name { return .Some(t) } }
+    .None
+}
+
+/// The target whose folder holds `path`.
+fn Repo.owner(r: Repo, path: str) -> Option<view Target> from { r } {
+    for t in r.targets { if under(path, t.dir) { return .Some(t) } }
+    .None
+}
+
+/// `name` and every workspace package it is built from, in a settled order.
+fn Repo.closure(r: Repo, name: str) -> Vec<str> {
+    let out: Vec<str> = [name.clone()]
+    let i: u64 = 0
+    while i < out.len() {
+        let more: Vec<str> = if r.find(out[i]) is .Some(t) { t.needs_.clone() } else { [] }
+        for n in more { if !out.contains(n) { out.push(n.clone()) } }
+        i += 1
+    }
+    out.sort()
+    move out
+}
+
+/// The targets a change to these files can reach: their owners and everything built on them.
+fn Repo.reached(r: Repo, paths: [str]) -> Vec<str> {
+    let hit: Vec<str> = []
+    let all = false
+    for p in paths {
+        if p == "workspace.blood" || p == "package.lock" { all = true }
+        if under(p, "assets") { for t in r.targets { if t.kind is .App { hit.push(t.name.clone()) } } }
+        if r.owner(p) is .Some(t) { hit.push(t.name.clone()) }
+    }
+    [t.name.clone() for t in r.targets if (all && !(t.kind is .Tool | .Python)) || hit.contains(t.name) || r.stands_on(t, hit)]
+}
+
+fn Repo.stands_on(r: Repo, t: Target, names: [str]) -> bool {
+    for n in r.closure(t.name) { if among(n, names) { return true } }
+    false
+}
+
+/// Walks up from `from` to the checkout that holds it.
+fn find_root(from: str) -> Option<str> needs { std.sys.Fs } {
+    let at = slashes(from)
+    loop (at: str = move at) {
+        if there("${at}/workspace.blood") && there("${at}/tools/nest/package.blood") { break .Some(move at) }
+        let up = above(at)
+        if up == "" || up == at { break .None }
+        continue(move up)
+    }
+}
+
+/// Reads the workspace. `files` are the paths to consider, relative to the root.
+fn Repo.read(root: str, src: str, move files: Vec<str>) -> Repo needs { std.sys.Fs, std.sys.Env } fails { Oops } {
+    let r = Repo { root: root.clone(), src: src.clone(), staged: root != src, blood: slashes(std.sys.Env.var("NEST_BLOOD") ?? "blood"), python: std.sys.Env.var("NEST_PYTHON") ?? "", files: move files }
+    let dirs = list_of(bare(read("${src}/workspace.blood")?), "members:")
+    dirs.push("tools/nest")
+    for d in dirs {
+        if !there("${src}/${d}/package.blood") { fail Oops { why: "workspace.blood names ${d}, which has no package.blood" } }
+        let m = manifest(read("${src}/${d}/package.blood")?)
+        let kind = if d == "tools/nest" { Kind.Tool } else if under(d, "apps") { Kind.App } else { Kind.Package }
+        r.targets.push(Target { name: move m.name, dir: d.clone(), kind, needs_: move m.inside })
+    }
+    for f in r.files {
+        if under(f, "apps") && leaf(f) == "nest.json" {
+            let d = above(f)
+            if r.owner(f).is_none() && above(d) == "apps" { r.targets.push(Target { name: leaf(d), dir: d, kind: .Python }) }
+        }
+    }
+    move r
+}
+
+/// The checkout as it stands on disk, with new files and without ignored ones.
+fn Repo.open(root: str) -> Repo needs { std.sys.Fs, std.sys.Process, std.sys.Env } fails { Oops } {
+    let listed = must(["git", "-c", "core.quotepath=off", "ls-files", "-co", "--exclude-standard", "--deduplicate"], root)?
+    let files: Vec<str> = []
+    for f in listed.lines() { if there("${root}/${f}") { files.push(f.clone()) } }
+    Repo.read(root, root, move files)?
+}
+
+/// The commit being made: a copy of the staged files, with their names in `.work/staged.txt`.
+fn Repo.staged(root: str) -> Repo needs { std.sys.Fs, std.sys.Env } fails { Oops } {
+    Repo.read(root, "${root}/.work/staged", read("${root}/.work/staged.txt")?.lines())?
+}

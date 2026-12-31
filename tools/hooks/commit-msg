@@ -1,0 +1,2 @@
+#!/bin/sh
+exec ./nest hook commit-msg "$1"

@@ -1,0 +1,11 @@
+/// The task runner for this repository. It is its own workspace, so a broken app never stops it.
+Package {
+    name: "nest"
+    version: "1.0.0"
+    entry: "nest.main"
+    deps: [
+        Dep { name: "zip", source: .Blood }
+        Dep { name: "svg", source: .Blood }
+        Dep { name: "image", source: .Blood }
+    ]
+}
