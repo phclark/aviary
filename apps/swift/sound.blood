@@ -1,0 +1,257 @@
+/// The movie's sound: every clip and track read, sped up or slowed down at its own pitch, faded, added
+/// together and kept from clipping. The preview and the exported movie use the same mix.
+namespace swift
+
+const HZ: f64 = 48000.0
+
+/// One stretch of sound in the movie. `from` and `to` count stereo pairs from the start.
+pub struct Part { path: str, from: u64, to: u64, begin: f64, rate: f64, volume: f32, fade: f64 }
+
+fn parts_of(p: Project) -> Vec<Part> {
+    let out: Vec<Part> = []
+    let starts = p.starts()
+    let total = starts[starts.len() - 1]
+    for k in 0..(p.clips.len() + p.tracks.len()) {
+        let track = k >= p.clips.len()
+        let c = if track { p.tracks[k - p.clips.len()].clone() } else { p.clips[k].clone() }
+        let at = if track { c.offset } else { starts[k] }
+        if !c.audio || c.photo() || c.volume == 0.0 || at >= total { continue }
+        // A track that outlasts the movie fades out where the movie ends.
+        let end = std.num.min(at + c.seconds(), total)
+        out.push(Part {
+            path: c.path.clone(), from: (at * HZ).round().to_u64(), to: (end * HZ).round().to_u64()
+            begin: c.begin, rate: c.rate, volume: c.volume.to_f32(), fade: std.num.min(c.fade, (end - at) / 2.0)
+        })
+    }
+    move out
+}
+
+const HOP: u64 = 1024
+const REACH: u64 = 600
+
+/// Changes speed and keeps pitch. Short overlapping pieces are taken from the source faster or slower
+/// than they are played, each from the nearby spot that best continues the piece before it.
+pub struct Stretch {
+    rate: f64
+    /// Pairs still needed, and how far into the source the first one is.
+    raw: Vec<f32> = [], base: u64 = 0
+    step: u64 = 0, last: u64 = 0
+    tail: Vec<f32> = []
+}
+
+/// How many pairs into the source must have been added before the next piece can be made.
+fn Stretch.need(s: Stretch) -> u64 { (s.step.to_f64() * HOP.to_f64() * s.rate).round().to_u64() + REACH + HOP * 2 + 4 }
+fn Stretch.have(s: Stretch) -> u64 { s.base + s.raw.len() / 2 }
+
+priv fn Stretch.mono(s: Stretch, at: u64) -> f32 { let i = (at - s.base) * 2; s.raw[i] + s.raw[i + 1] }
+
+/// How well the source at `at` continues the source at `like`.
+priv fn Stretch.match_at(s: Stretch, at: u64, like: u64, skip: u64) -> f32 {
+    let both: f32 = 0.0
+    let mine: f32 = 0.0001
+    let i: u64 = 0
+    while i < HOP {
+        let a = s.mono(at + i)
+        both += a * s.mono(like + i)
+        mine += a * a
+        i += skip
+    }
+    both / mine.sqrt()
+}
+
+/// Adds the next `HOP` pairs to `out`.
+fn Stretch.make(mut s: Stretch, mut out: Vec<f32>) {
+    let target = (s.step.to_f64() * HOP.to_f64() * s.rate).round().to_u64()
+    let at = target
+    if s.step > 0 {
+        let like = s.last + HOP
+        let low = std.num.max(target, s.base + REACH) - REACH
+        let best = std.f32.NEG_INFINITY
+        let d = low
+        while d <= target + REACH {
+            let v = s.match_at(d, like, 4)
+            if v > best { best = v; at = d }
+            d += 4
+        }
+        let around = std.num.max(at, low + 3) - 3
+        best = std.f32.NEG_INFINITY
+        for k in around..(around + 7) { let v = s.match_at(k, like, 1); if v > best { best = v; at = k } }
+    }
+    let i = (at - s.base) * 2
+    for k in 0..HOP {
+        // The two halves of the bell always add up to one.
+        let turn = std.f64.PI * (k.to_f64() + 0.5) / HOP.to_f64()
+        let rise = if s.step == 0 { 1.0f32 } else { (0.5 - 0.5 * turn.cos()).to_f32() }
+        for c in 0..2u64 {
+            let old = if s.step == 0 { 0.0f32 } else { s.tail[k * 2 + c] }
+            out.push(s.raw[i + k * 2 + c] * rise + old * (1.0 - rise))
+        }
+    }
+    s.tail = []
+    for k in 0..(HOP * 2) { s.tail.push(s.raw[i + HOP * 2 + k]) }
+    s.last = at
+    s.step += 1
+    // Let go of what no later piece can reach.
+    let next = (s.step.to_f64() * HOP.to_f64() * s.rate).round().to_u64()
+    let keep = std.num.min(at + HOP, std.num.max(next, REACH) - REACH)
+    if keep > s.base + HOP * 8 {
+        let rest: Vec<f32> = []
+        for v in s.raw.view_of()[((keep - s.base) * 2)..s.raw.len()] { rest.push(v) }
+        s.raw = move rest
+        s.base = keep
+    }
+}
+
+/// A part being read. `live` while `tape` is open.
+priv struct Voice { tape: reel.Tape = reel.Tape.none(), started: bool = false, live: bool = false, ready: Vec<f32> = [], used: u64 = 0, stretch: Stretch = Stretch { rate: 1.0 } }
+
+/// Reads on into `out`, or adds silence once the file is over.
+priv fn Voice.more(mut v: Voice, bent: bool) needs { reel.Win, reel.Mac, std.Unsafe } {
+    if v.live { if if bent { v.tape.read(mut v.stretch.raw) } else { v.tape.read(mut v.ready) } { return }; v.close_tape() }
+    for _ in 0..4096u64 { if bent { v.stretch.raw.push(0.0) } else { v.ready.push(0.0) } }
+}
+
+priv fn Voice.fill(mut v: Voice, p: Part, at: u64, pairs: u64) needs { reel.Win, reel.Mac, std.Unsafe, std.sys.Fs } {
+    if !v.started {
+        v.started = true
+        v.stretch = Stretch { rate: p.rate }
+        match reel.Tape.open(p.path) {
+            .Some(t) => { v.tape = move t; v.live = true; let _ = v.tape.seek(p.begin + (at - p.from).to_f64() / HZ * p.rate) }
+            .None => ()
+        }
+    }
+    if v.used > 48000 {
+        let rest: Vec<f32> = []
+        for x in v.ready.view_of()[v.used..v.ready.len()] { rest.push(x) }
+        v.ready = move rest
+        v.used = 0
+    }
+    while v.ready.len() - v.used < pairs * 2 {
+        if p.rate == 1.0 { v.more(false); continue }
+        while v.stretch.have() < v.stretch.need() { v.more(true) }
+        v.stretch.make(mut v.ready)
+    }
+}
+
+priv fn Voice.close_tape(mut v: Voice) needs { reel.Win, reel.Mac, std.Unsafe } {
+    if !v.live { return }
+    v.live = false
+    reel.Tape.close(std.mem.replace(mut v.tape, reel.Tape.none()))
+}
+
+priv fn Voice.close(mut v: Voice) needs { reel.Win, reel.Mac, std.Unsafe } {
+    v.close_tape()
+    v.started = true
+    v.ready = []
+    v.used = 0
+    v.stretch = Stretch { rate: 1.0 }
+}
+
+const LOOK: u64 = 240
+const CEILING: f32 = 0.98
+
+/// Turns loud moments down smoothly, starting 5 ms before each one. Anything quieter passes unchanged.
+pub struct Limiter {
+    /// The last few pairs waiting to go out, and the gain each one wanted.
+    held: Vec<f32> = [], wants: Vec<f32> = [], first: u64 = 0
+    low: Vec<(u64, f32)> = [], low_at: u64 = 0
+    count: u64 = 0, level: f32 = 1.0
+    recent: Vec<f32> = [], sum: f64 = 0.0
+}
+
+/// Takes one pair. Gives back the pair from `LOOK - 1` pairs ago, once there is one.
+fn Limiter.take(mut m: Limiter, l: f32, r: f32) -> Option<(f32, f32)> {
+    let slot = m.count % LOOK
+    let peak = std.num.max(l.abs(), r.abs())
+    let want = if peak > CEILING { CEILING / peak } else { 1.0f32 }
+    if m.held.len() < LOOK * 2 { m.held.push(l); m.held.push(r); m.recent.push(0.0) } else { m.held[slot * 2] = l; m.held[slot * 2 + 1] = r }
+    // `low` rises from front to back, so its front is the lowest gain wanted by any held pair.
+    while m.low.len() > m.low_at && m.low[m.low.len() - 1].1 >= want { m.low.truncate(m.low.len() - 1) }
+    m.low.push((m.count, want))
+    while m.low[m.low_at].0 + LOOK <= m.count { m.low_at += 1 }
+    if m.low_at > 4096 { let rest: Vec<(u64, f32)> = []; for i in m.low_at..m.low.len() { rest.push(m.low[i]) }; m.low = move rest; m.low_at = 0 }
+    m.level = std.num.min(m.low[m.low_at].1, m.level + (1.0 - m.level) / 2400.0)
+    if m.level > 0.99999 { m.level = 1.0 }
+    m.count += 1
+    m.sum += m.level.to_f64() - m.recent[slot].to_f64()
+    m.recent[slot] = m.level
+    if m.count < LOOK { return .None }
+    let gain = if m.level == 1.0 && m.sum > LOOK.to_f64() - 0.0001 { m.sum = LOOK.to_f64(); 1.0f32 } else { (m.sum / LOOK.to_f64()).to_f32() }
+    let back = m.count % LOOK
+    .Some((m.held[back * 2] * gain, m.held[back * 2 + 1] * gain))
+}
+
+pub struct Mixer { parts: Vec<Part>, voices: Vec<Voice> = [], at: u64, limit: Limiter = Limiter {}, sums: Vec<f32> = [] }
+
+/// A mix that starts `from` pairs into the movie.
+fn Mixer.new(p: Project, from: u64) -> Mixer {
+    let m = Mixer { parts: parts_of(p), at: from }
+    for _ in 0..m.parts.len() { m.voices.push(Voice {}) }
+    move m
+}
+
+fn Mixer.silent(m: Mixer) -> bool { m.parts.len() == 0 }
+
+/// Adds up the next pairs of every part that is sounding.
+priv fn Mixer.add(mut m: Mixer, pairs: u64) needs { reel.Win, reel.Mac, std.Unsafe, std.sys.Fs } {
+    m.sums = Vec.filled<f32>(pairs * 2, 0.0)
+    for i in 0..m.parts.len() {
+        let p = m.parts[i].clone()
+        if p.to <= m.at { m.voices[i].close(); continue }
+        if p.from >= m.at + pairs { continue }
+        let from = std.num.max(p.from, m.at)
+        let to = std.num.min(p.to, m.at + pairs)
+        m.voices[i].fill(p, from, to - from)
+        let length = (p.to - p.from).to_f64() / HZ
+        for k in from..to {
+            let t = (k - p.from).to_f64() / HZ
+            let gain = if p.fade > 0.0 { p.volume * std.num.clamp(std.num.min(t, length - t) / p.fade, 0.0, 1.0).to_f32() } else { p.volume }
+            let at = m.voices[i].used
+            let o = (k - m.at) * 2
+            m.sums[o] = m.sums[o] + m.voices[i].ready[at] * gain
+            m.sums[o + 1] = m.sums[o + 1] + m.voices[i].ready[at + 1] * gain
+            m.voices[i].used = at + 2
+        }
+    }
+    m.at += pairs
+}
+
+/// Appends the next `pairs` finished pairs. Past the last part this is silence.
+fn Mixer.pull(mut m: Mixer, pairs: u64, mut out: Vec<f32>) needs { reel.Win, reel.Mac, std.Unsafe, std.sys.Fs } {
+    let made: u64 = 0
+    while made < pairs {
+        m.add(std.num.min(pairs - made, 1024))
+        for k in 0..(m.sums.len() / 2) { if m.limit.take(m.sums[k * 2], m.sums[k * 2 + 1]) is .Some(v) { out.push(v.0); out.push(v.1); made += 1 } }
+    }
+}
+
+fn Mixer.close(mut m: Mixer) needs { reel.Win, reel.Mac, std.Unsafe } { for i in 0..m.voices.len() { m.voices[i].close() } }
+
+/// The loudest moments of a whole file, evenly spaced and scaled so the loudest is 1. For drawing.
+fn waveform(path: str, length: f64) -> Vec<f32> needs { reel.Win, reel.Mac, std.Unsafe, std.sys.Fs } {
+    let out: Vec<f32> = []
+    let size = std.num.max(480, (length * HZ).to_u64() / 4096)
+    match reel.Tape.open(path) {
+        .None => ()
+        .Some(o) => {
+            let t = move o
+            let block: Vec<f32> = []
+            let peak: f32 = 0.0
+            let n: u64 = 0
+            while t.read(mut block) {
+                for i in 0..(block.len() / 2) {
+                    peak = std.num.max(peak, ((block[i * 2] + block[i * 2 + 1]) * 0.5).abs())
+                    n += 1
+                    if n == size { out.push(peak); peak = 0.0; n = 0 }
+                }
+                block = []
+            }
+            if n > 0 { out.push(peak) }
+            reel.Tape.close(move t)
+        }
+    }
+    let top: f32 = 0.0001
+    for v in out { top = std.num.max(top, v) }
+    for i in 0..out.len() { out[i] = out[i] / top }
+    move out
+}

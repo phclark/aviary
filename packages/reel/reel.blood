@@ -28,6 +28,11 @@ pub struct Speaker { priv h: u64 = 0, priv feed: u64 = 0, priv clock: u64 = 0, p
 /// A movie being written.
 pub struct Maker { priv path: str = "", priv h: u64 = 0, priv film: u64 = 0, priv tape: u64 = 0, priv w: u64 = 0, priv tall: u64 = 0, priv sent: u64 = 0, priv extra: u64 = 0 }
 
+/// Empty holders, for keeping one of these in a place before it is opened.
+pub fn Film.none() -> Film { Film {} }
+pub fn Tape.none() -> Tape { Tape {} }
+pub fn Speaker.none() -> Speaker { Speaker {} }
+
 /// Every thread that uses this package calls this once.
 pub fn enter() -> bool needs { Win, Mac, std.Unsafe } {
     if std.os.target() is .Windows { return win_enter() }
