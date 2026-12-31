@@ -305,7 +305,8 @@ fn same_rows(a: Vec<desk.MenuRow>, b: Vec<desk.MenuRow>) -> bool {
     true
 }
 
-fn run(d: Desks) needs { std.Unsafe, std.tasks.Tasks, desk.Win, desk.Mac, ui.WindowHost, std.sys.Env, std.sys.Fs, std.sys.Stdio } {
+/// Runs the window. True when the person asked to come back in the new version.
+fn run(d: Desks, mut u: update.Updater) -> bool needs { std.Unsafe, std.tasks.Tasks, desk.Win, desk.Mac, ui.WindowHost, std.sys.Env, std.sys.Fs, std.sys.Stdio, std.sys.Process, std.sys.Clock } {
     let args = std.os.args()
     let o = launch(args.view_of())
     let folder = desk.home()
@@ -341,6 +342,10 @@ fn run(d: Desks) needs { std.Unsafe, std.tasks.Tasks, desk.Win, desk.Mac, ui.Win
         r.sample_clock()
         s.now = r.now_ns()
         let changed = false
+        // New versions arrive quietly. A failed one says nothing and is tried again another day.
+        if u.step() {
+            match u.state { .Offered(_) => u.accept(), .Ready(v) => { s.newer = v.clone(); changed = true }, _ => () }
+        }
         if r.window(id) is .Some(info) { if info != s.info { s.info = info; changed = true } } else { continue }
         if handle == 0 && tries < 200 {
             tries += 1
@@ -429,19 +434,22 @@ fn run(d: Desks) needs { std.Unsafe, std.tasks.Tasks, desk.Win, desk.Mac, ui.Win
         }
         if o.shot.len() > 0 || o.time || o.export.len() > 0 { r.request_quit() }
     }
+    s.restart && leaving
 }
 
-fn work_and_run() needs { std.Unsafe, std.tasks.Tasks, desk.Win, desk.Mac, desk.Wic, desk.ImageIO, ui.WindowHost, std.sys.Env, std.sys.Fs, std.sys.Stdio } {
+fn work_and_run() needs { std.Unsafe, std.tasks.Tasks, desk.Win, desk.Mac, desk.Wic, desk.ImageIO, ui.WindowHost, std.sys.Env, std.sys.Fs, std.sys.Stdio, std.sys.Process, std.sys.Clock } {
     let d = Desks {
         front: std.sync.Channel.unbounded<Work>(), bulk: std.sync.Channel.unbounded<Work>()
         small: std.sync.Channel.unbounded<Work>(), out: std.sync.Channel.unbounded<Done>()
     }
+    let u = update.Updater.open(desk.home())
+    let restart = false
     scope {
         let front = fork { serve(d.front, d.out) }
         let bulk = fork { serve(d.bulk, d.out) }
         let small = fork { serve(d.small, d.out) }
         let more = fork { serve(d.small, d.out) }
-        run(d)
+        restart = run(d, mut u)
         d.front.close()
         d.bulk.close()
         d.small.close()
@@ -454,8 +462,9 @@ fn work_and_run() needs { std.Unsafe, std.tasks.Tasks, desk.Win, desk.Mac, desk.
     d.bulk.release()
     d.small.release()
     d.out.release()
+    let _ = u.close(restart)
 }
 
-pub fn main() needs { std.sys.Env, std.sys.Fs, std.sys.Stdio } {
+pub fn main() needs { std.sys.Env, std.sys.Fs, std.sys.Stdio, std.sys.Process, std.sys.Clock } {
     provide { std.tasks.PoolTasks } { provide { std.Unsafe } { provide { desk.Win, desk.Mac, desk.Wic, desk.ImageIO, ui.WindowHost } { work_and_run() } } }
 }

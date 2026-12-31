@@ -1,44 +1,33 @@
-# Hobby Apps in Blood
+# Kestrel
 
-The replacement for the Python apps. The rule: Blood, its own packages, and what Windows or macOS already provides. No Python and no third-party libraries. The Python apps keep shipping until each replacement matches them.
+A photo editor for Windows 10 and later and Apple Silicon Macs. It is written in Blood and uses only Blood, its first-party packages and what the system provides. The download is about 2.5 MB.
 
-| Folder | What it is |
-| --- | --- |
-| `shell` | Glass, icons, text, buttons and sliders shared by every app |
-| `desk` | File dialogs, dropped files and the program folder. `desk.blood` is the shared front, `win.blood` and `mac.blood` do the work |
-| `drop` | Windows helper library for files dropped on the window |
-| `kestrel` | The photo editor |
+- Open JPEG, PNG, WebP, HEIC, TIFF, camera raw and more. Drop photos or a folder on the window, or use **File**.
+- Adjust light, color and detail, or start from a look: Honey, Pine, Coast, Dusk or Silver.
+- Crop, turn, flip and resize. Scroll to zoom, drag to move, double-click to jump between fit and close up.
+- Press G to see every open photo at once, and edit or export several together.
+- Export as JPEG, PNG, WebP, HEIC, TIFF, BMP, GIF, PDF, TGA, ICO or QOI. The Export window shows the real result and its size first.
 
-## Build on Windows (Blood 0.0.26)
+Every action is in the menus with its key. Your original files are never changed.
+
+## What it can't do
+
+- Which camera raw files open depends on the codecs your system has. AVIF, JPEG 2000 and JPEG XL files open only where the system reads them, and Kestrel can't write them.
+- JPEGs are never progressive, and WebP is always lossless.
+
+## Updates
+
+A downloaded Kestrel asks GitHub for a newer release at most once a day. It checks the download against the published SHA-256, unpacks it beside the app and swaps it in when you quit. Nothing else is sent. A copy built from source never checks.
+
+The apps are not signed by a registered developer, so Windows SmartScreen and macOS Gatekeeper warn the first time. On a Mac, open **System Settings → Privacy & Security** and choose **Open Anyway**.
+
+## Build
+
+From the top folder, on Windows with Git, or on a Mac with Apple's command line tools:
 
 ```sh
-blood check
-blood test kestrel shell desk
-blood build kestrel -o out/kestrel/kestrel.exe
-blood build drop --emit cdylib -o out/kestrel/hobby_drop.dll
+./nest setup
+./nest run kestrel
 ```
 
-Beside the program, `assets/icons` holds `hobby/assets/icons` plus `assets/app.svg` renamed `bird.svg`, and `assets/fonts` holds `hobby/assets/fonts`.
-
-## Build on Apple Silicon (Blood 0.0.26)
-
-Use the Apple command line tools and native arm64 Blood. From `native`, run the following commands. The last command takes the folder containing `icons` and `fonts`, followed by a new output directory.
-
-```sh
-blood pkg fetch
-blood check
-blood test kestrel shell desk
-sh mac.sh ../hobby/assets out/kestrel-mac
-```
-
-Open `out/kestrel-mac/Kestrel.app`. The app and its ZIP are locally ad hoc signed and have no Apple notarization. The executable uses the bundle’s Resources folder for assets. A standalone executable looks beside itself. The script makes the app icon from `bird.svg` using Blood's SVG and image packages and Apple's icon tools.
-
-On macOS use Command-O to open a photo, or drag an image from Finder onto the window. Command-E exports a JPEG. Command-Z undoes an edit and Shift-Command-Z redoes it. Press I for Adjust and Escape to dismiss it.
-
-## Check by eye
-
-`kestrel photo.jpg --size 780x500 --look Honey --set Contrast=18 --group 1 --shot out.png` photographs the window and quits. `--export out.jpg` saves the finished photo and quits. `--time` prints the cost of one slider change. `--snap path/s` makes F9 save numbered photographs.
-
-## Not here yet
-
-Crop, resize, turn and flip; zoom; albums and batch export; the More menu; other export formats; HEIC and raw files.
+`./nest package kestrel` writes the download to `dist`.
