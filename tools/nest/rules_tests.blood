@@ -1,0 +1,39 @@
+namespace nest
+
+// The samples are put together from pieces, so this file keeps the rules it tests.
+test "a person's folder is found and an example is not" {
+    assert home_owner("see C:\\\\Users\\\\you\\\\x and /Users/runner/work and /Users/ alone").is_none()
+    assert home_owner(std.text.join(["cd C:", "Users", "ada", "x"], "\\")) is .Some("ada")
+    assert home_owner(std.text.join(["", "home", "ada", "x"], "/")) is .Some("ada")
+    assert home_owner("https://x.org/home/page").is_none()
+}
+
+test "an address is found and look-alikes are not" {
+    let at = "@"
+    assert address("mail ada${at}lovelace.org now") is .Some(_)
+    for fine in ["icon_16x16@2x.png", "noreply@anthropic.com", "someone@example.com", "git@github.com:a/b", "actions/checkout@v4.2.2", "@derive(Copy)", "35+x@users.noreply.github.com"] { assert address(fine).is_none() }
+}
+
+test "keys are found by their shape" {
+    let tail = "abcdefghijklmnopqrstuvwxyz0123456789"
+    assert secret("token = gh${"p_"}${tail}")
+    assert !secret("the prefix ghp_ alone")
+}
+
+test "text problems name the line" {
+    let f = text_flaws("a/b.blood", "namespace a\nfn x() {} \n\tlet", 2)
+    assert f.len() == 4
+    assert f[0].what.contains("line break") && f[1].what.contains("3 lines")
+    assert f[2].at == "a/b.blood:2" && f[3].at == "a/b.blood:3"
+}
+
+test "system calls are read from extern services only" {
+    let src = "extern service Mac {\n    fn a() = \"objc_a\"\n    @objc(\"setTitle:\") fn t(x: u64)\n    @indirect fn i(f: u64)\n    // fn no() = \"nothing\"\n}\nfn b() { let title = \"plain\" }"
+    assert foreign(src) == ["objc_a", "setTitle:", "@indirect"]
+    assert declared(["objc_*"], "objc_a") && !declared(["objc_b"], "objc_a")
+}
+
+test "versions are three plain numbers" {
+    assert version_ok("2.0.0") && version_ok("0.10.3")
+    for bad in ["2.0", "2.0.0-beta", "02.0.0", "2.0.70000", ""] { assert !version_ok(bad) }
+}

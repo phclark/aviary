@@ -1,0 +1,10 @@
+#!/bin/sh
+# Copies what is staged, then lets the runner check and test everything it can reach.
+set -eu
+cd "$(git rev-parse --show-toplevel)"
+mkdir -p .work
+rm -rf .work/staged
+git checkout-index -a --prefix=.work/staged/
+git -c core.quotepath=off ls-files >.work/staged.txt
+git -c core.quotepath=off diff --cached --name-only --no-renames >.work/staged-changes.txt
+exec ./nest hook pre-commit

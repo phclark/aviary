@@ -1,0 +1,42 @@
+namespace nest
+
+const SAMPLE: str = "/// name: \"no\"\nPackage {\n name: \"kite\" // \"x\"\n version: \"2.1.0\"\n deps: [ Dep { name: \"desk\", allow_ffi: true }\n Dep { name: \"ui\", source: .Blood } Dep { name: \"far\", source: .Git { url: \"https://x\" } } ]\n ffi: Ffi { symbols: [ \"open\", \"shut*\" ] } }"
+
+fn sample() -> Repo {
+    Repo { root: "/r", src: "/r", targets: [
+        Target { name: "shell", dir: "packages/shell", kind: .Package }
+        Target { name: "desk", dir: "packages/desk", kind: .Package }
+        Target { name: "kite", dir: "apps/kite", kind: .App, needs_: ["shell"] }
+        Target { name: "wren", dir: "apps/wren", kind: .App, needs_: ["desk", "shell"] }
+        Target { name: "nest", dir: "tools/nest", kind: .Tool }
+        Target { name: "lark", dir: "apps/lark", kind: .Python }
+    ] }
+}
+
+test "a manifest gives its names, neighbours and symbols" {
+    let m = manifest(SAMPLE)
+    assert m.name == "kite" && m.version == "2.1.0"
+    assert m.inside == ["desk"] && m.outside == ["far"]
+    assert m.symbols == ["open", "shut*"]
+}
+
+test "a change reaches its owner and everything built on it" {
+    let r = sample()
+    assert r.reached(["packages/desk/win.blood"]) == ["desk", "wren"]
+    assert r.reached(["packages/shell/glass.blood"]) == ["shell", "kite", "wren"]
+    assert r.reached(["apps/kite/a.blood", "tools/nest/main.blood"]) == ["kite", "nest"]
+    assert r.reached(["docs/layout.md"]).is_empty()
+    assert r.reached(["apps/lark/a.py"]) == ["lark"]
+}
+
+test "shared pictures reach the apps and the lock file reaches all of Blood" {
+    let r = sample()
+    assert r.reached(["assets/icons/sun.svg"]) == ["kite", "wren"]
+    assert r.reached(["package.lock"]) == ["shell", "desk", "kite", "wren"]
+}
+
+test "a lock file must hold the same packages" {
+    let one = "Lock { deps: [ LockedDep { name: \"ui\" hash: \"blake3:1\" } LockedDep { name: \"svg\" hash: \"blake3:2\" } ] }"
+    assert unlocked(one, one).is_empty()
+    assert unlocked(one, "hash: \"blake3:1\"") == ["svg"]
+}

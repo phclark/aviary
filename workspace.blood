@@ -1,1 +1,1 @@
-Workspace { members: ["packages/shell", "packages/desk", "packages/drop", "apps/kestrel"] }
+Workspace { members: ["packages/shell", "packages/desk", "packages/drop", "packages/update", "apps/kestrel"] }

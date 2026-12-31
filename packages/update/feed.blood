@@ -1,0 +1,108 @@
+/// Reading what GitHub says about releases. Nothing here touches the network or the disk.
+namespace update
+
+/// A newer version and where its files are.
+pub struct Found { version: str, zip: str, sums: str, size: u64, file: str }
+
+const MAX_SIZE: u64 = 600_000_000
+
+/// `1.12.0` as numbers, or nothing when it is written any other way.
+fn numbers(v: str) -> Option<(u64, u64, u64)> {
+    let p = v.split(".")
+    if p.len() != 3 { return .None }
+    let n: Vec<u64> = []
+    for one in p {
+        let x = one.parse_u64() ?? 1_000_000
+        if x > 99_999 || "${x}" != one { return .None }
+        n.push(x)
+    }
+    .Some((n[0], n[1], n[2]))
+}
+
+/// True when version `a` comes after `b`.
+fn newer(a: str, b: str) -> bool {
+    match (numbers(a), numbers(b)) {
+        (.Some(x), .Some(y)) => x.0 > y.0 || (x.0 == y.0 && (x.1 > y.1 || (x.1 == y.1 && x.2 > y.2)))
+        _ => false
+    }
+}
+
+/// The highest release of `app` past `have` with a zip for `system` and its checksums. Drafts and
+/// previews are passed over.
+fn pick(list: str, app: str, name: str, system: str, have: str) -> Option<Found> {
+    let best: Option<Found> = .None
+    try {
+        let all = std.json.Cursor.new(list)
+        while all.next_elem()? is .Some(r) {
+            if r.bool_or("draft", false)? || r.bool_or("prerelease", false)? { continue }
+            let tag = r.str_or("tag_name", "")?
+            let lead = "${app}-v"
+            if !tag.starts_with(lead) { continue }
+            let version = tag[lead.len()..tag.len()].clone()
+            let over = if best is .Some(b) { b.version.clone() } else { have.clone() }
+            if !newer(version, over) { continue }
+            let file = "${name}-${version}-${system}.zip"
+            let f = Found { version, zip: "", sums: "", size: 0, file }
+            if r.opt_field("assets")? is .Some(found) {
+                let assets = found
+                while assets.next_elem()? is .Some(a) {
+                    let n = a.str_or("name", "")?
+                    let url = a.str_or("browser_download_url", "")?
+                    if n == f.file { f.zip = move url; f.size = a.u64_or("size", 0)? } else if n == "SHA256SUMS.txt" { f.sums = move url }
+                }
+            }
+            if f.zip != "" && f.sums != "" && f.size > 0 && f.size < MAX_SIZE { best = .Some(move f) }
+        }
+    } catch { std.json.Bad { .. } => { return .None } }
+    best
+}
+
+/// The checksum listed for `file`, in lower case.
+fn sum_of(sums: str, file: str) -> Option<str> {
+    for line in sums.lines() {
+        let p = std.text.split_whitespace(line)
+        if p.len() != 2 || p[0].len() != 64 { continue }
+        if p[1] == file || p[1] == "*${file}" { return .Some(std.text.ascii_lower_str(p[0])) }
+    }
+    .None
+}
+
+/// The server part of a web address, without its port.
+fn host(url: str) -> str {
+    let from = std.text.find(url, "://") ?? 0
+    let rest = if from == 0 { "" } else { url[from + 3..url.len()].clone() }
+    let to = rest.len()
+    for i in 0..rest.len() { let c = rest.byte(i); if c == '/' || c == ':' || c == '?' || c == '#' || c == '@' || c == '\\' { to = i; break } }
+    rest[0..to].clone()
+}
+
+/// True for GitHub over HTTPS. A test server on this computer counts only when `local` asks for it.
+fn allowed(url: str, local: bool) -> bool {
+    for i in 0..url.len() { if url.byte(i) <= ' ' || url.byte(i) == '"' { return false } }
+    let h = host(url)
+    // A name before @ would put the true host after it.
+    let authority = url.split("/")
+    if authority.len() < 3 || authority[2].contains("@") { return false }
+    if local && url.starts_with("http://") && (h == "127.0.0.1" || h == "localhost") { return true }
+    url.starts_with("https://") && (h == "github.com" || h == "api.github.com" || h.ends_with(".githubusercontent.com"))
+}
+
+/// True when a name inside the zip stays in `top` once unpacked, on either system.
+fn inside(path: str, top: str) -> bool {
+    if !path.starts_with("${top}/") { return false }
+    for i in 0..path.len() { let c = path.byte(i); if c < ' ' || c == '\\' || c == ':' || c == '*' || c == '?' || c == '"' || c == '<' || c == '>' || c == '|' { return false } }
+    let parts = path.split("/")
+    for i in 0..parts.len() {
+        let p = parts[i].clone()
+        // Only a folder's own entry ends with a slash.
+        if p == "" && i + 1 == parts.len() { continue }
+        if p == "" || p.ends_with(".") || p.ends_with(" ") { return false }
+        let stem = std.text.ascii_lower_str(p.split(".")[0])
+        for bad in ["con", "prn", "aux", "nul"] { if stem == bad { return false } }
+        if stem.len() == 4 && (stem.starts_with("com") || stem.starts_with("lpt")) && stem.byte(3) >= '0' && stem.byte(3) <= '9' { return false }
+    }
+    true
+}
+
+/// A check is due once a day. A clock that moved backwards also counts as due.
+fn due(now: u64, last: u64) -> bool { now < last || now - last >= 86_400 }

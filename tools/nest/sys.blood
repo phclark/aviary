@@ -1,0 +1,105 @@
+/// Files, child programs and output lines, with failures put in words.
+namespace nest
+
+/// Why a step stopped, in words for whoever ran it.
+@derive(Show) pub struct Oops { why: str }
+
+pub bundle Sys = { std.sys.Fs, std.sys.Process, std.sys.Env, std.sys.Stdio, std.sys.Clock, std.tasks.Tasks }
+
+/// What a child program left behind. `out` holds both streams.
+pub struct Ran { ok: bool, out: str, ms: u64 }
+
+fn windows() -> bool { std.os.target() is .Windows }
+
+fn say(line: str) needs { std.sys.Stdio } {
+    let whole = line.clone()
+    whole.push("\n")
+    // A closed pipe is the reader's choice, not a failed step.
+    let _ = try std.sys.Stdio.write_out(whole)
+}
+
+fn seconds(ms: u64) -> str { "${ms / 1000}.${ms % 1000 / 100} s" }
+
+fn slashes(path: str) -> str { path.replace("\\", "/") }
+
+/// Where `needle` starts in `text`, at or past `from`.
+fn seek(text: str, needle: str, from: u64) -> Option<u64> { try { .Some(std.text.find_from(text, needle, from)?) } catch { NotFound { .. } => .None } }
+
+/// Where the last `needle` starts in `text`.
+fn seek_last(text: str, needle: str) -> Option<u64> { try { .Some(std.text.rfind(text, needle)?) } catch { NotFound { .. } => .None } }
+
+/// The folder that holds `path`, with forward slashes. Empty for a bare name.
+fn above(path: str) -> str { let at = std.text.rfind(path, "/") ?? 0; path[0..at].clone() }
+
+/// The last part of `path`.
+fn leaf(path: str) -> str {
+    let from = if seek_last(path, "/") is .Some(at) { at + 1 } else { 0u64 }
+    path[from..path.len()].clone()
+}
+
+fn under(path: str, dir: str) -> bool { path == dir || path.starts_with("${dir}/") }
+
+fn there(path: str) -> bool needs { std.sys.Fs } { std.sys.Fs.exists(path) ?? false }
+
+fn read(path: str) -> str needs { std.sys.Fs } fails { Oops } {
+    try { std.sys.Fs.read_text(path)? } catch {
+        std.sys.IoError { kind, .. } => fail Oops { why: "cannot read ${path}: ${kind.message()}" }
+        std.Malformed { .. } => fail Oops { why: "${path} is not UTF-8 text" }
+    }
+}
+
+fn bytes(path: str) -> Vec<u8> needs { std.sys.Fs } fails { Oops } {
+    try { std.sys.Fs.read(path)? } catch { std.sys.IoError { kind, .. } => fail Oops { why: "cannot read ${path}: ${kind.message()}" } }
+}
+
+fn write(path: str, data: [u8]) needs { std.sys.Fs } fails { Oops } {
+    try {
+        std.sys.Fs.make_dir_all(above(path))?
+        std.sys.Fs.write_atomic(path, data)?
+    } catch { std.sys.IoError { kind, .. } => fail Oops { why: "cannot write ${path}: ${kind.message()}" } }
+}
+
+fn erase(path: str) needs { std.sys.Fs } fails { Oops } {
+    try { std.sys.Fs.remove_tree(path)? } catch {
+        std.sys.IoError { kind, .. } => fail Oops { why: "cannot remove ${path}: ${kind.message()}. Close the program that uses it" }
+    }
+}
+
+/// Runs a program to its end and keeps everything it printed.
+fn run(argv: [str], cwd: str) -> Ran needs { std.sys.Process } {
+    let c = std.sys.command(argv[0])
+    for i in 1..argv.len { std.sys.arg(mut c, argv[i]) }
+    std.sys.in_dir(mut c, cwd)
+    try {
+        let o = std.sys.Process.run_status(c)?
+        let all = o.stdout.clone()
+        if o.stderr.len() > 0 { if all.len() > 0 && !all.ends_with("\n") { all.push("\n") }; all.push(o.stderr) }
+        Ran { ok: o.status is .Code(0u8), out: move all, ms: o.elapsed_ms }
+    } catch { std.sys.IoError { kind, .. } => Ran { ok: false, out: "cannot start ${argv[0]}: ${kind.message()}", ms: 0 } }
+}
+
+/// Runs a program in this terminal, so its output shows as it comes.
+fn attach(argv: [str], cwd: str) -> bool needs { std.sys.Process } fails { Oops } {
+    let c = std.sys.command(argv[0])
+    for i in 1..argv.len { std.sys.arg(mut c, argv[i]) }
+    std.sys.in_dir(mut c, cwd)
+    try {
+        let child = std.sys.spawn_io(c, std.sys.SpawnOptions { stdin: .Inherit, stdout: .Inherit, stderr: .Inherit, own_group: false, reset_sigpipe: true })?
+        std.sys.IoChild.wait(move child)? is .Code(0u8)
+    } catch { std.sys.IoError { kind, .. } => fail Oops { why: "cannot start ${argv[0]}: ${kind.message()}" } }
+}
+
+/// Runs a program that must succeed.
+fn must(argv: [str], cwd: str) -> str needs { std.sys.Process } fails { Oops } {
+    let r = run(argv, cwd)
+    if !r.ok { fail Oops { why: "${argv[0]} failed\n${r.out.trim()}" } }
+    move r.out
+}
+
+test "paths keep their parts" {
+    assert above("a/b/c.txt") == "a/b" && leaf("a/b/c.txt") == "c.txt"
+    assert above("c.txt") == "" && leaf("c.txt") == "c.txt"
+    assert under("apps/swift/x", "apps/swift") && !under("apps/swiftly/x", "apps/swift")
+}
+
+test "times read as seconds" { assert seconds(1234) == "1.2 s" && seconds(90) == "0.0 s" }

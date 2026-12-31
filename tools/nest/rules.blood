@@ -1,0 +1,195 @@
+/// The rules every change has to keep. Each broken rule names the place and the way to fix it.
+namespace nest
+
+pub struct Flaw { at: str, what: str, fix: str }
+
+const MAX_LINES: u64 = 1000
+const MAX_BYTES: u64 = 4_000_000
+
+const WORDS: [str; 16] = [".blood", ".py", ".md", ".sh", ".json", ".yml", ".yaml", ".toml", ".svg", ".txt", ".cmd", ".ps1", ".lock", ".html", ".js", ".cfg"]
+const CODE: [str; 5] = [".blood", ".py", ".sh", ".cmd", ".yml"]
+
+/// Names that stand for "your own" in an example path.
+const ANYONE: [str; 8] = ["you", "me", "name", "user", "username", "runner", "runneradmin", "Shared"]
+
+fn among(one: str, all: [str]) -> bool { for a in all { if a == one { return true } }; false }
+
+fn ends_in(path: str, endings: [str]) -> bool { for e in endings { if path.ends_with(e) { return true } }; false }
+
+/// Files taken from someone else, kept exactly as they came.
+fn borrowed(path: str) -> bool {
+    (under(path, ".agents") && path != ".agents/README.md" && !path.starts_with(".agents/skills/verify-")) || path.contains("/licenses/") || leaf(path).contains("LICENSE")
+}
+
+/// True for files worth reading as text, including scripts with no ending.
+fn wordy(path: str) -> bool { ends_in(path, WORDS) || !leaf(path).contains(".") || leaf(path).starts_with(".git") }
+
+fn word_byte(c: u8) -> bool { (c >= 'a' && c <= 'z') || (c >= 'A' && c <= 'Z') || (c >= '0' && c <= '9') || c == '.' || c == '_' || c == '-' }
+
+fn word_at(line: str, from: u64) -> str {
+    let to = from
+    while to < line.len() && word_byte(line.byte(to)) { to += 1 }
+    line[from..to].clone()
+}
+
+fn slash_byte(c: u8) -> bool { c == '/' || c == '\\' }
+
+/// The account name in a home folder path, when it is a real one.
+fn home_owner(line: str) -> Option<str> {
+    for lead in ["Users", "home"] {
+        let i: u64 = 0
+        while seek(line, lead, i) is .Some(at) {
+            i = at + lead.len()
+            if at == 0 || !slash_byte(line.byte(at - 1)) || i >= line.len() || !slash_byte(line.byte(i)) { continue }
+            // "/home/" is a home folder only at the start of a path.
+            if lead == "home" && at > 1 && word_byte(line.byte(at - 2)) { continue }
+            while i < line.len() && slash_byte(line.byte(i)) { i += 1 }
+            let who = word_at(line, i)
+            if who.len() > 0 && !who.starts_with(".") && !among(who, ANYONE) { return .Some(who) }
+        }
+    }
+    .None
+}
+
+/// An email address that belongs to someone.
+fn address(line: str) -> Option<str> {
+    let i: u64 = 0
+    while seek(line, "@", i) is .Some(at) {
+        i = at + 1
+        let from = at
+        while from > 0 && (word_byte(line.byte(from - 1)) || line.byte(from - 1) == '+') { from -= 1 }
+        let domain = word_at(line, i)
+        let end = if (try std.text.rsplit_once(domain, ".")) is .Ok(p) { p.after.clone() } else { "" }
+        let real = end.len() >= 2 && end.len() <= 6 && !among(end, ["png", "jpg", "svg", "blood", "json", "yml", "md"])
+        let letters = true
+        for k in 0..end.len() { if !std.text.is_ascii_lower(std.text.ascii_lower(end.byte(k))) { letters = false } }
+        let who = line[from..at].clone()
+        if real && letters && who.len() > 0 && who != "noreply" && who != "git" && !domain.starts_with("example.") && !domain.ends_with("noreply.github.com") {
+            return .Some("${who}@${domain}")
+        }
+    }
+    .None
+}
+
+/// A credential, by the shape its issuer gives it.
+fn secret(line: str) -> bool {
+    for (lead, least) in [("ghp_", 30u64), ("gho_", 30u64), ("ghs_", 30u64), ("github_pat_", 30u64), ("AKIA", 16u64), ("sk-ant-", 20u64), ("sk-proj-", 20u64), ("xoxb-", 20u64)] {
+        if seek(line, lead, 0) is .Some(at) { if word_at(line, at + lead.len()).len() >= least { return true } }
+    }
+    let head = "-----BEGIN"
+    line.contains(head) && line.contains("PRIVATE KEY-----")
+}
+
+/// What is wrong inside one text file.
+fn text_flaws(path: str, text: str, limit: u64) -> Vec<Flaw> {
+    let out: Vec<Flaw> = []
+    if text.contains("\r") && !path.ends_with(".cmd") { out.push(Flaw { at: path.clone(), what: "has Windows line endings", fix: "save it with LF endings" }) }
+    if text.len() > 0 && !text.ends_with("\n") && ends_in(path, CODE) { out.push(Flaw { at: path.clone(), what: "does not end with a line break", fix: "add one" }) }
+    let lines = text.lines()
+    if lines.len() > limit && ends_in(path, CODE) {
+        out.push(Flaw { at: path.clone(), what: "has ${lines.len()} lines, more than ${limit}", fix: "split it by what each part does" })
+    }
+    for i in 0..lines.len() {
+        let line = lines[i].clone()
+        let at = "${path}:${i + 1}"
+        if home_owner(line) is .Some(who) { out.push(Flaw { at: at.clone(), what: "names a person's folder (${who})", fix: "use a path relative to the repository, or ~" }) }
+        if address(line) is .Some(who) { out.push(Flaw { at: at.clone(), what: "holds an email address (${who})", fix: "remove it, or use someone@example.com" }) }
+        if secret(line) { out.push(Flaw { at: at.clone(), what: "looks like a password or key", fix: "remove it, revoke it, and read it from the environment" }) }
+        if path.ends_with(".blood") {
+            if line.contains("\t") { out.push(Flaw { at: at.clone(), what: "has a tab", fix: "indent with four spaces" }) }
+            if line.ends_with(" ") { out.push(Flaw { at: at.clone(), what: "ends with a space", fix: "remove it" }) }
+        }
+        if line.starts_with("<<<<<<< ") || line.starts_with(">>>>>>> ") { out.push(Flaw { at, what: "has a merge conflict", fix: "choose one side and remove the marks" }) }
+    }
+    move out
+}
+
+/// True when `words` stand in the code of `line`, outside quotes.
+fn code_has(line: str, words: str) -> bool { if seek(line, words, 0) is .Some(at) { !line[0..at].contains("\"") } else { false } }
+
+/// The C names, Objective-C classes and selectors one source file calls.
+fn foreign(raw: str) -> Vec<str> {
+    let out: Vec<str> = []
+    let inside = false
+    for line in bare(raw).lines() {
+        if code_has(line, "extern service ") { inside = true }
+        for lead in ["@objc(", "@objc_class(", "@c_symbol(", "@export("] { if code_has(line, lead) { if quoted(line, lead, 0) is .Some(s) { if !out.contains(s) { out.push(s) } } } }
+        if inside {
+            if line.contains("@indirect") && !out.contains("@indirect") { out.push("@indirect") }
+            if seek_last(line, "= \"") is .Some(at) { if quoted(line, "= ", at) is .Some(s) { if !out.contains(s) { out.push(s) } } }
+            if line.starts_with("}") { inside = false }
+        }
+    }
+    move out
+}
+
+fn declared(symbols: [str], name: str) -> bool {
+    for s in symbols { if s == name || (s.ends_with("*") && s != "@*" && name.starts_with(s[0..s.len() - 1].clone())) { return true } }
+    false
+}
+
+fn version_ok(v: str) -> bool {
+    let parts = v.split(".")
+    if parts.len() != 3 { return false }
+    for p in parts { let n = p.parse_u64() ?? 70000; if n > 65535 || "${n}" != p { return false } }
+    true
+}
+
+/// What is wrong with one target as a whole.
+fn Repo.target_flaws(r: Repo, t: Target) -> Vec<Flaw> needs { std.sys.Fs } fails { Oops } {
+    let out: Vec<Flaw> = []
+    if t.kind is .App | .Python {
+        let need = [("${t.dir}/VERSION", "write its version there, such as 2.0.0"), ("${t.dir}/README.md", "say what the app does and how to use it"), ("${t.dir}/AGENTS.md", "say how to change and check this app"), ("${t.dir}/nest.json", "describe the app, see tools/nest/README.md"), (".agents/skills/verify-${t.name}/SKILL.md", "write it with the create-verification-skill skill")]
+        for (path, fix) in need { if !r.files.contains(path) { out.push(Flaw { at: path.clone(), what: "is missing", fix: fix.clone() }) } }
+        let v = (read(r.at("${t.dir}/VERSION")) ?? "0.0.0").trim()
+        if !version_ok(v) { out.push(Flaw { at: "${t.dir}/VERSION", what: "is not a version", fix: "write three numbers, such as 2.0.0" }) }
+        else if t.kind is .App && manifest(read(r.at("${t.dir}/package.blood"))?).version != v && r.files.contains("${t.dir}/VERSION") {
+            out.push(Flaw { at: "${t.dir}/package.blood", what: "has another version than VERSION (${v})", fix: "run ./nest version ${t.name} ${v}" })
+        }
+        for other in r.targets {
+            if !(other.kind is .App | .Python) || other.name == t.name { continue }
+            for f in r.files {
+                if !under(f, t.dir) || !(f.ends_with(".blood") || f.ends_with(".py")) { continue }
+                if (read(r.at(f)) ?? "").contains("${other.dir}/") { out.push(Flaw { at: f.clone(), what: "reaches into ${other.dir}", fix: "move the shared part to packages/" }) }
+            }
+        }
+    }
+    if t.kind is .Python { return out }
+    let where = "${t.dir}/package.blood"
+    let m = manifest(read(r.at(where))?)
+    for n in m.outside { out.push(Flaw { at: where.clone(), what: "takes ${n} from outside Blood", fix: "use Blood's own packages or what the system provides" }) }
+    for n in m.inside {
+        if r.find(n) is .Some(d) { if d.kind is .App { out.push(Flaw { at: where.clone(), what: "depends on the app ${n}", fix: "move the shared part to packages/" }) } }
+    }
+    let missing: Vec<str> = []
+    for f in r.files {
+        if !under(f, t.dir) || !f.ends_with(".blood") || f.ends_with("_tests.blood") || f == where { continue }
+        for s in foreign(read(r.at(f))?) { if !declared(m.symbols, s) && !missing.contains(s) { missing.push(s.clone()) } }
+    }
+    if missing.len() > 0 {
+        let names = std.text.join(["\"${s}\"" for s in missing], " ")
+        out.push(Flaw { at: where, what: "does not declare ${missing.len()} system calls", fix: "add to ffi.symbols: ${names}" })
+    }
+    move out
+}
+
+/// Checks the files in `paths` and the targets in `names`.
+fn Repo.flaws(r: Repo, paths: [str], names: [str]) -> Vec<Flaw> needs { std.sys.Fs } fails { Oops } {
+    let out: Vec<Flaw> = []
+    for p in paths {
+        if borrowed(p) || !there(r.at(p)) { continue }
+        let size = try { std.sys.Fs.stat(r.at(p))?.len } catch { std.sys.IoError { .. } => 0 }
+        if size > MAX_BYTES { out.push(Flaw { at: p.clone(), what: "is larger than ${MAX_BYTES / 1_000_000} MB", fix: "keep it out of the repository" }) }
+        if !wordy(p) || size > MAX_BYTES { continue }
+        let limit = if r.owner(p) is .Some(t) { r.line_limit(t) } else { MAX_LINES }
+        for f in move text_flaws(p, read(r.at(p)) ?? "", limit) { out.push(f) }
+    }
+    for n in names { if r.find(n) is .Some(t) { for f in move r.target_flaws(t)? { out.push(f) } } }
+    move out
+}
+
+fn Repo.line_limit(r: Repo, t: Target) -> u64 needs { std.sys.Fs } {
+    if !(t.kind is .Python) { return MAX_LINES }
+    let raw = read(r.at("${t.dir}/nest.json")) ?? "{}"
+    std.json.Cursor.new(raw).u64_or("max_lines", MAX_LINES) ?? MAX_LINES
+}

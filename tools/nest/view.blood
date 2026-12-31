@@ -1,0 +1,72 @@
+/// A private copy of one target and the packages it is built from. Blood loads a whole workspace
+/// at once, so without this a half-finished app would stop every other package from being checked.
+namespace nest
+
+const BLOOD: str = "0.0.26"
+
+fn Repo.view_dir(r: Repo, name: str) -> str { "${r.root}/.work/${if r.staged { "view-staged" } else { "view" }}/${name}" }
+
+/// Copies `from` over `to` when they differ. Large files are compared by size and age.
+fn refresh(from: str, to: str) needs { std.sys.Fs } fails { Oops } {
+    try {
+        let a = std.sys.Fs.stat(from)?
+        if std.sys.Fs.exists(to)? {
+            let b = std.sys.Fs.stat(to)?
+            if a.len == b.len && (if a.len > 400_000 { a.modified.ns <= b.modified.ns } else { std.sys.Fs.read(from)? == std.sys.Fs.read(to)? }) { return }
+        }
+        std.sys.Fs.make_dir_all(above(to))?
+        std.sys.Fs.write_atomic(to, std.sys.Fs.read(from)?.view_of())?
+    } catch { std.sys.IoError { path, kind } => fail Oops { why: "cannot copy ${path}: ${kind.message()}" } }
+}
+
+/// Brings the view of `name` up to date and returns its folder.
+fn Repo.view(r: Repo, name: str) -> str needs { std.sys.Fs, std.sys.Process } fails { Oops } {
+    let at = r.view_dir(name)
+    let names = r.closure(name)
+    let dirs: Vec<str> = []
+    for n in names {
+        if r.find(n) is .Some(t) { dirs.push(t.dir.clone()) } else { fail Oops { why: "${name} needs the package ${n}, which is not in workspace.blood" } }
+    }
+    let wanted = [f.clone() for f in r.files if under(f, "assets") || dirs.any { d => under(f, d) }]
+    let listed = std.text.join(wanted, "\n")
+    let list = "${at}/.files"
+    let before: Vec<str> = if there(list) { read(list)?.lines() } else { [] }
+    if before != wanted {
+        let keep: Set<str> = Set.new()
+        for f in wanted { let _ = keep.insert(f.clone()) }
+        for f in before { if !keep.contains(f) { erase("${at}/${f}")? } }
+        write(list, listed)?
+    }
+    for f in wanted { refresh(r.at(f), "${at}/${f}")? }
+    let members = std.text.join(["\"${d}\"" for d in dirs], ", ")
+    let space = "Workspace { members: [${members}] }\n"
+    let seed = read(r.at(if dirs[0] == "tools/nest" { "tools/nest/package.lock" } else { "package.lock" })) ?? ""
+    let stamp = "${space}${seed}"
+    for d in dirs { stamp.push(read(r.at("${d}/package.blood"))?) }
+    let mark = "${at}/.stamp"
+    if there(mark) && there("${at}/package.lock") && read(mark)? == stamp { return at }
+    write("${at}/workspace.blood", space)?
+    if seed != "" { write("${at}/package.lock", seed)? }
+    // The packages are normally in Blood's cache already. Only a new machine downloads them.
+    let locked = run([r.blood.clone(), "pkg", "lock", "--offline"], at)
+    if !locked.ok { locked = run([r.blood.clone(), "pkg", "lock"], at) }
+    if !locked.ok { fail Oops { why: locked.out.trim() } }
+    let stale = unlocked(read("${at}/package.lock")?, seed)
+    if stale.len() > 0 { fail Oops { why: "package.lock is missing ${std.text.join(stale, ", ")}. Run ./nest lock and commit the result" } }
+    write(mark, stamp)?
+    move at
+}
+
+/// Packages one lock file holds that the other does not hold at the same contents.
+fn unlocked(have: str, want: str) -> Vec<str> {
+    let out: Vec<str> = []
+    let i: u64 = 0
+    while seek(have, "LockedDep {", i) is .Some(at) {
+        let end = std.text.find_from(have, "LockedDep {", at + 11) ?? have.len()
+        let one = have[at..end].clone()
+        let hash = quoted(one, "hash:", 0) ?? ""
+        if hash != "" && !want.contains(hash) { out.push(quoted(one, "name:", 0) ?? "?") }
+        i = end
+    }
+    move out
+}

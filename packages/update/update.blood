@@ -1,0 +1,329 @@
+/// Updates in a few calls from an app's main loop:
+///
+/// ```
+/// let u = update.Updater.open(home)            // first thing in main, home holds `assets`
+/// if u.step() { redraw }                       // every turn
+/// if u.state is .Offered(v) { show it }        // a button calls u.accept()
+/// u.close(restart)                             // after the window is gone
+/// ```
+///
+/// Only a packaged app checks, at most once a day. No failure is shown unless the person asked for
+/// the update, and every failure leaves the version they have. The system's own curl does the
+/// network work in the background, so the window never waits.
+namespace update
+
+@derive(Eq, Show) pub enum State {
+    /// Nothing to show: no newer version, no connection, or not a packaged app.
+    Quiet
+    /// This version can be had.
+    Offered { version: str }
+    Loading { version: str, percent: u64 }
+    /// Checked and unpacked. `close` installs it.
+    Ready { version: str }
+    /// The person asked for it and it did not work. The words are for them.
+    Failed { why: str }
+}
+
+priv enum Stage { Idle, List, Sums, Zip, Hash, Names, Unpack, MacUnpack }
+
+pub struct Updater {
+    pub state: State = State.Quiet
+    priv stage: Stage = Stage.Idle
+    priv me: Release
+    priv place: Place
+    priv data: str = ""
+    priv feed: str = ""
+    priv local: bool = false
+    priv found: Found
+    priv sum: str = ""
+    priv hops: u64 = 0
+    priv until: u64 = 0
+    priv pid: u32 = 0u32
+    priv hash: std.crypto.Sha256
+    priv at: u64 = 0
+    priv zip: zip.Archive
+}
+
+const FEED: str = "https://api.github.com/repos/phclark/aviary/releases?per_page=30"
+const STEP: u64 = 4_000_000
+
+priv fn blank(url: str) -> Found { Found { version: "", zip: url.clone(), sums: "", size: 0, file: "" } }
+
+/// The per-user folder for this app's own notes.
+fn data_folder(app: str) -> str needs { std.sys.Env } {
+    let base = if std.os.target() is .Windows { std.sys.Env.var("LOCALAPPDATA") ?? "" } else {
+        let home = std.sys.Env.var("HOME") ?? ""
+        if home == "" { "" } else { "${home}/Library/Application Support" }
+    }
+    if base == "" { "" } else { "${base.replace("\\", "/")}/Aviary/${app}" }
+}
+
+/// Clears up after an earlier update and starts today's check when one is due.
+pub fn Updater.open(home: str) -> Updater needs { std.sys.Fs, std.sys.Process, std.sys.Env, std.sys.Clock } {
+    let none = Release { app: "", name: "", version: "0.0.0", system: "" }
+    let me = release(home) ?? none
+    let where = if me.app == "" { Option<Place>.None } else { place(home, me) }
+    let u = Updater { me: move me, place: Place { base: "", side: "", main: "", start: "" }, found: blank(""), hash: std.crypto.Sha256.new(), zip: zip.Archive.new() }
+    if move where is .Some(p) { u.place = move p } else { return u }
+    settle(u.place)
+    u.data = data_folder(u.me.app)
+    let other = std.sys.Env.var("AVIARY_UPDATE_URL") ?? ""
+    u.local = other != ""
+    u.feed = if u.local { other } else { FEED }
+    if u.data == "" || !allowed(u.feed, u.local) { return u }
+    let now = (std.sys.Clock.wall().ns / 1_000_000_000).to_u64()
+    let note = "${u.data}/update-check"
+    if !u.local && !due(now, (std.sys.Fs.read_text(note) ?? "").trim().parse_u64() ?? 0) { return u }
+    // Noted before asking, so a computer that is offline does not ask again at every start.
+    let noted = try { std.sys.Fs.make_dir_all(u.data)?; std.sys.Fs.write_atomic(note, "${now}")?; true } catch { std.sys.IoError { .. } => false }
+    if !noted || !u.fetch(u.feed.clone(), "${u.data}/releases.json", 5_000_000, 30) { return u }
+    u.stage = .List
+    u
+}
+
+/// Starts curl on `url`. It runs on its own and writes one line to `<to>.said` when it is done.
+priv fn Updater.fetch(mut u: Updater, url: str, to: str, most: u64, secs: u64) -> bool needs { std.sys.Fs, std.sys.Process, std.sys.Env, std.sys.Clock } {
+    if !allowed(url, u.local) { return false }
+    let curl = if std.os.target() is .Windows { "${std.sys.Env.var("SystemRoot") ?? "C:/Windows"}/System32/curl.exe" } else { "/usr/bin/curl" }
+    // -q first keeps the person's own curl settings out. Redirects are followed here, one checked
+    // address at a time.
+    u.launch(curl, ["-q", "-sS", "--proto", if u.local { "=http,https" } else { "=https" }, "--connect-timeout", "15", "--max-time", "${secs}", "--max-filesize", "${most}", "-A", "aviary-updater", "-o", to.clone(), "-w", "done %{http_code} %{redirect_url}\\n", "--url", url.clone()], to, secs)
+}
+
+priv fn Updater.launch(mut u: Updater, program: str, args: [str], to: str, secs: u64) -> bool needs { std.sys.Fs, std.sys.Process, std.sys.Clock } {
+    let c = std.sys.command(program)
+    for a in args { std.sys.arg(mut c, a) }
+    try {
+        std.sys.Fs.remove_tree(to)?
+        std.sys.Fs.remove_tree("${to}.said")?
+        let k = std.sys.spawn_io(c, std.sys.SpawnOptions { stdin: .Null, stdout: .File { path: "${to}.said" }, stderr: .Null, own_group: false, reset_sigpipe: true, detached: true })?
+        u.pid = match move std.sys.IoChild.detach(move k) {
+            .Ok(p) => p
+            .Err(e) => { let std.sys.IoDetachError { child, .. } = move e; std.sys.IoChild.abort(move child); return false }
+        }
+        u.until = std.sys.Clock.now() + (secs + 10) * 1_000_000_000
+        true
+    } catch { std.sys.IoError { .. } => false }
+}
+
+/// The person wants the offered version. Starts getting it.
+pub fn Updater.accept(mut u: Updater) needs { std.sys.Fs, std.sys.Process, std.sys.Env, std.sys.Clock } {
+    let version = if u.state is .Offered(v) { v.clone() } else { return }
+    if busy(u.place) { u.fail_with("Another window is already updating ${u.me.name}"); return }
+    let ready = try {
+        std.sys.Fs.remove_tree(u.place.side)?
+        std.sys.Fs.make_dir_all("${u.place.side}/new")?
+        std.sys.Fs.write_atomic("${u.place.side}/busy", "${std.sys.Process.pid()}")?
+        true
+    } catch { std.sys.IoError { .. } => false }
+    if !ready { u.fail_with("${u.me.name} can't change the folder it is in. Download ${version} from github.com/phclark/aviary/releases"); return }
+    u.hops = 0
+    if u.fetch(u.found.sums.clone(), "${u.place.side}/sums", 100_000, 60) { u.stage = .Sums; u.state = State.Loading { version, percent: 0 } } else { u.fail_with(LOST) }
+}
+
+const LOST: str = "The download stopped. Try again later"
+const DAMAGED: str = "The download was damaged, so it was not installed. Try again later"
+
+priv fn Updater.fail_with(mut u: Updater, why: str) needs { std.sys.Fs } {
+    u.stage = .Idle
+    u.zip = zip.Archive.new()
+    let _ = try std.sys.Fs.remove_tree(u.place.side)
+    u.state = State.Failed { why: why.clone() }
+}
+
+/// What curl reported once it is done: its status and where it was sent on to.
+priv fn Updater.said(u: Updater, to: str) -> Option<(u64, str)> needs { std.sys.Fs, std.sys.Clock } {
+    let text = std.sys.Fs.read_text("${to}.said") ?? ""
+    if !text.ends_with("\n") { return if std.sys.Clock.now() > u.until { .Some((0, "")) } else { .None } }
+    let p = std.text.split_whitespace(text)
+    if p.len() < 2 || p[0] != "done" { return .Some((0, "")) }
+    .Some((p[1].parse_u64() ?? 0, if p.len() > 2 { p[2].clone() } else { "" }))
+}
+
+/// Waits for a fetch, following redirects. `.Some(true)` once the file is here.
+priv fn Updater.arrived(mut u: Updater, to: str, most: u64, secs: u64) -> Option<bool> needs { std.sys.Fs, std.sys.Process, std.sys.Env, std.sys.Clock } {
+    let (code, next) = if u.said(to) is .Some(s) { s } else { return .None }
+    if code == 200 { u.pid = 0u32; return .Some(true) }
+    if code >= 300 && code < 400 && next != "" && u.hops < 5 {
+        u.hops += 1
+        if u.fetch(next, to, most, secs) { return .None }
+    }
+    .Some(false)
+}
+
+/// Moves the work along without waiting. True when `state` changed. Call it every turn.
+pub fn Updater.step(mut u: Updater) -> bool needs { std.sys.Fs, std.sys.Process, std.sys.Env, std.sys.Clock } {
+    let side = u.place.side.clone()
+    let version = u.found.version.clone()
+    match u.stage {
+        .Idle => false
+        .List => {
+            let to = "${u.data}/releases.json"
+            let ok = if u.arrived(to, 5_000_000, 30) is .Some(ok) { ok } else { return false }
+            u.stage = .Idle
+            let list = if ok { std.sys.Fs.read_text(to) ?? "" } else { "" }
+            let _ = try std.sys.Fs.remove_tree(to)
+            let _ = try std.sys.Fs.remove_tree("${to}.said")
+            if move pick(list, u.me.app, u.me.name, u.me.system, u.me.version) is .Some(f) {
+                if !allowed(f.zip, u.local) || !allowed(f.sums, u.local) { return false }
+                u.state = State.Offered { version: f.version.clone() }
+                u.found = move f
+                return true
+            }
+            false
+        }
+        .Sums => {
+            let ok = if u.arrived("${side}/sums", 100_000, 60) is .Some(ok) { ok } else { return false }
+            u.sum = sum_of(if ok { std.sys.Fs.read_text("${side}/sums") ?? "" } else { "" }, u.found.file) ?? ""
+            u.hops = 0
+            if u.sum == "" { u.fail_with(if ok { DAMAGED } else { LOST }); return true }
+            if !u.fetch(u.found.zip.clone(), "${side}/zip", u.found.size, 3600) { u.fail_with(LOST); return true }
+            u.stage = .Zip
+            false
+        }
+        .Zip => {
+            let have = size_of("${side}/zip")
+            if u.arrived("${side}/zip", u.found.size, 3600) is .Some(ok) {
+                // A dropped connection still reports success, only with less in the file.
+                if !ok || size_of("${side}/zip") < u.found.size { u.fail_with(LOST); return true }
+                u.hash = std.crypto.Sha256.new()
+                u.at = 0
+                u.stage = .Hash
+                return false
+            }
+            u.show(version, have * 90 / u.found.size)
+        }
+        .Hash => {
+            // A few megabytes a turn, so the window keeps moving.
+            let some = std.bytes.Bytes.new()
+            let n = try {
+                let fd = std.sys.Fs.open("${side}/zip", std.sys.OpenHow.Read)?
+                defer std.sys.Fs.close_quiet(move fd)
+                std.sys.Fs.read_at(fd, u.at, STEP, mut some)?
+            } catch { std.sys.IoError { .. } => { u.fail_with(DAMAGED); return true } }
+            u.hash.update(some.view_of())
+            u.at += n
+            if n == STEP { return false }
+            if u.at != u.found.size || std.enc.hex_str(u.hash.finish()) != u.sum { u.fail_with(DAMAGED); return true }
+            u.stage = .Names
+            u.show(version, 92)
+        }
+        .Names => {
+            if !u.read_zip() { u.fail_with(DAMAGED); return true }
+            u.at = 0
+            if u.me.system.starts_with("windows") { u.stage = .Unpack; return false }
+            u.zip = zip.Archive.new()
+            // Apple's own tool keeps what the signature covers, and the signature is checked here.
+            let script = "/usr/bin/ditto -x -k \"$$1\" \"$$2\" && /usr/bin/codesign --verify --deep --strict \"$$2/$$3\" && echo done 200 || echo done 500"
+            if !u.launch("/bin/sh", ["-c", script, "sh", "${side}/zip", "${side}/new", u.place_name()], "${side}/unpack", 300) { u.fail_with(DAMAGED); return true }
+            u.stage = .MacUnpack
+            false
+        }
+        .MacUnpack => {
+            let (code, _) = if u.said("${side}/unpack") is .Some(s) { s } else { return false }
+            u.finish(code == 200)
+            true
+        }
+        .Unpack => {
+            if u.at == u.zip.entries().len { u.finish(true); return true }
+            if !u.unpack_one() { u.fail_with(DAMAGED); return true }
+            u.at += 1
+            false
+        }
+    }
+}
+
+priv fn size_of(path: str) -> u64 needs { std.sys.Fs } { try { std.sys.Fs.stat(path)?.len } catch { std.sys.IoError { .. } => 0 } }
+
+priv fn Updater.show(mut u: Updater, version: str, percent: u64) -> bool {
+    let next = State.Loading { version: version.clone(), percent: std.num.min(percent, 99) }
+    if u.state == next { return false }
+    u.state = move next
+    true
+}
+
+priv const LIMITS: zip.Options = zip.Options { max_entries: 20_000, max_archive_bytes: 600_000_000, max_entry_bytes: 600_000_000, max_inflated_bytes: 2_000_000_000, max_inflate_bytes: 600_000_000 }
+
+/// Reads the list of files in the zip and refuses it when one would land outside the app.
+priv fn Updater.read_zip(mut u: Updater) -> bool needs { std.sys.Fs } {
+    try {
+        let data = std.sys.Fs.read("${u.place.side}/zip")?
+        let z = zip.Archive.from_bytes_with(data.view_of(), LIMITS)?
+        let top = if u.me.system.starts_with("windows") { u.me.name.clone() } else { u.place_name() }
+        for e in z.entries() {
+            // The upper half of the attributes is the Unix mode. 0xa000 marks a link.
+            if (e.external_attrs >> 28u32) == 0xau32 { return false }
+            if !inside(e.path, top) && !(!u.me.system.starts_with("windows") && inside(e.path, "__MACOSX")) { return false }
+        }
+        u.zip = move z
+        true
+    } catch { _ => false }
+}
+
+/// The app's name in the zip, which stays the same even if the person renamed their copy.
+priv fn Updater.place_name(u: Updater) -> str { "${u.me.name}.app" }
+
+/// Writes the next file. A Windows zip holds one folder, whose contents go straight into `new`.
+priv fn Updater.unpack_one(u: Updater) -> bool needs { std.sys.Fs } {
+    let path = u.zip.entries()[u.at].path.clone()
+    let to = "${u.place.side}/new/${path[u.me.name.len() + 1..path.len()]}"
+    try {
+        if path.ends_with("/") { std.sys.Fs.make_dir_all(to)?; return true }
+        std.sys.Fs.make_dir_all(std.path.parent(to)?)?
+        std.sys.Fs.write_atomic(to, u.zip.bytes_at(u.at, LIMITS)?.view_of())?
+        true
+    } catch { _ => false }
+}
+
+/// The last look before the version counts as ready: it is the app and version it claims to be.
+priv fn Updater.finish(mut u: Updater, unpacked: bool) needs { std.sys.Fs } {
+    let new = "${u.place.side}/new"
+    let home = if u.me.system.starts_with("windows") { "${new}/" } else { "${new}/${u.place_name()}/Contents/Resources/" }
+    let program = if u.me.system.starts_with("windows") { "${new}/${u.place.main}" } else { "${new}/${u.place_name()}/Contents/MacOS/${u.me.name}" }
+    let r = release(home) ?? Release { app: "", name: "", version: "", system: "" }
+    if !unpacked || r.app != u.me.app || r.version != u.found.version || r.system != u.me.system || !there(program) { u.fail_with(DAMAGED); return }
+    // On a Mac the person may have renamed their copy. The new one takes that name.
+    if u.me.system.starts_with("macos") && u.place.main != u.place_name() {
+        if (try std.sys.Fs.rename("${new}/${u.place_name()}", "${new}/${u.place.main}")) is .Err(_) { u.fail_with(DAMAGED); return }
+    }
+    u.zip = zip.Archive.new()
+    let _ = try std.sys.Fs.remove_tree("${u.place.side}/zip")
+    let _ = try std.sys.Fs.remove_tree("${new}/__MACOSX")
+    u.stage = .Idle
+    u.state = State.Ready { version: u.found.version.clone() }
+}
+
+/// Call after the window is gone. Installs a ready version and, with `restart`, opens it. Stops a
+/// download that is still running. True when the new version is in place.
+pub fn Updater.close(mut u: Updater, restart: bool) -> bool needs { std.sys.Fs, std.sys.Process } {
+    if u.pid != 0u32 && !(u.stage is .Idle) { let _ = try std.sys.Process.kill(u.pid.to_u64(), 9i32) }
+    if !(u.state is .Ready(_)) {
+        if u.place.side != "" && !busy(u.place) { let _ = try std.sys.Fs.remove_tree(u.place.side) }
+        return false
+    }
+    let done = swap(u.place)
+    let _ = try std.sys.Fs.remove("${u.place.side}/busy")
+    // The person asked to come back to the app, so it opens again even if the old version stayed.
+    if restart { u.reopen() }
+    done
+}
+
+priv fn Updater.reopen(u: Updater) needs { std.sys.Process } {
+    let c = if std.os.target() is .Windows { std.sys.command(u.place.start) } else { std.sys.command("/usr/bin/open") }
+    if std.os.target() is .Windows { std.sys.in_dir(mut c, u.place.base) } else { std.sys.arg(mut c, "-n"); std.sys.arg(mut c, u.place.start) }
+    let started = try { Option<std.sys.IoChild>.Some(std.sys.spawn_io(c, std.sys.SpawnOptions { stdin: .Null, stdout: .Null, stderr: .Null, own_group: false, reset_sigpipe: true, detached: true })?) } catch { std.sys.IoError { .. } => Option<std.sys.IoChild>.None }
+    if move started is .Some(k) {
+        match move std.sys.IoChild.detach(move k) { .Ok(_) => (), .Err(e) => { let std.sys.IoDetachError { child, .. } = move e; std.sys.IoChild.abort(move child) } }
+    }
+}
+
+/// One line for the person, or nothing when there is nothing to say.
+pub fn Updater.words(u: Updater) -> str {
+    match u.state {
+        .Quiet => ""
+        .Offered(v) => "${u.me.name} ${v} is available"
+        .Loading { version, percent } => "Getting ${u.me.name} ${version}, ${percent}%"
+        .Ready(v) => "${u.me.name} ${v} is ready. It installs when you quit"
+        .Failed(why) => why.clone()
+    }
+}

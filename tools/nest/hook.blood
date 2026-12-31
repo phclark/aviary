@@ -1,0 +1,100 @@
+/// What git and coding agents call by themselves.
+namespace nest
+
+/// The files an agent just changed. Claude Code names one, Codex sends the patch it applied.
+fn edited(input: str) -> Vec<str> fails { std.json.Bad } {
+    let out: Vec<str> = []
+    let c = std.json.Cursor.new(input)
+    let tool = c.field("tool_input")?
+    let one = tool.str_or("file_path", "")?
+    if one != "" { out.push(slashes(one)) }
+    for line in tool.str_or("command", "")?.lines() {
+        for lead in ["*** Update File: ", "*** Add File: ", "*** Move to: "] {
+            if !line.starts_with(lead) { continue }
+            let p = slashes(line[lead.len()..line.len()].trim())
+            let whole = p.starts_with("/") || (p.len() > 1 && p.byte(1) == ':')
+            out.push(if whole { p } else { "${slashes(c.str_or("cwd", ".")?)}/${p}" })
+        }
+    }
+    move out
+}
+
+/// After an agent edits files: the rules and a check for those files' own targets. Quiet when all
+/// is well. 2 tells the agent to read what was printed.
+fn hook_edit() -> u8 needs { Sys } fails { Oops } {
+    let input = try { std.sys.Stdio.read_all_bytes(16_000_000)?.to_str()? } catch { _ => fail Oops { why: "the hook got no readable input" } }
+    let files = try { edited(input)? } catch { std.json.Bad { .. } => fail Oops { why: "the hook input is not JSON" } }
+    let bad = false
+    let seen: Vec<str> = []
+    for file in files {
+        // An agent may edit another checkout of this repository, so start from the file.
+        let root = if find_root(above(file)) is .Some(r) { r } else { continue }
+        let r = Repo.open(root)?
+        let p = file[root.len() + 1..file.len()].clone()
+        if !r.files.contains(p) { continue }
+        let names = r.owners([p.clone()])
+        for f in r.flaws([p.clone()], names)? {
+            // A new app gains its files one by one. The commit hook asks for all of them.
+            if f.what == "is missing" { continue }
+            bad = true
+            std.sys.Stdio.eprintln("${f.at} ${f.what}. Fix: ${f.fix}")
+        }
+        if !(p.ends_with(".blood") || p.ends_with(".py") || leaf(p) == "nest.json") { continue }
+        for n in names {
+            if seen.contains("${root} ${n}") { continue }
+            seen.push("${root} ${n}")
+            let ran = r.check_one(n)?
+            if !ran.ok { bad = true; std.sys.Stdio.eprintln("${n} does not check:\n${ran.out.trim()}\nAgain: ./nest check ${r.dir_of(n)}") }
+        }
+    }
+    if bad { 2u8 } else { 0u8 }
+}
+
+test "edited files are read from either agent" {
+    assert edited(r#"{"tool_input":{"file_path":"C:\\a\\b.blood"}}"#)? == ["C:/a/b.blood"]
+    let patch = r#"{"cwd":"/r","tool_input":{"command":"*** Begin Patch\n*** Update File: x/y.blood\n@@\n*** Add File: /z/new.md\n*** End Patch"}}"#
+    assert edited(patch)? == ["/r/x/y.blood", "/z/new.md"]
+}
+
+/// Before a commit: rules, checks and tests for everything the staged files can reach, run on a
+/// copy of what is staged so unfinished work beside it cannot hide a problem.
+fn hook_commit(root: str) -> u8 needs { Sys } fails { Oops } {
+    let from = std.sys.Clock.now()
+    let r = Repo.staged(root)?
+    let paths = read("${root}/.work/staged-changes.txt")?.lines()
+    let names = r.reached(paths)
+    let kept = report(r.flaws(paths, names)?)
+    let failed = r.each("test", names)
+    let took = seconds((std.sys.Clock.now() - from) / 1_000_000)
+    if kept && failed.is_empty() { say("ok    commit checks, ${names.len()} parts  ${took}"); return 0u8 }
+    say("FAIL  commit stopped after ${took}. Fix the lines marked FAIL, stage the fix and commit again")
+    1u8
+}
+
+/// A light look at the commit message.
+fn message_flaws(text: str) -> Vec<str> {
+    let out: Vec<str> = []
+    let lines = [l.clone() for l in text.lines() if !l.starts_with("#")]
+    let first = if lines.is_empty() { "" } else { lines[0].trim() }
+    if first == "" { out.push("The first line is empty. Say what the change does") }
+    if first.len() > 100 { out.push("The first line has ${first.len()} letters. Keep it to 100 and put the rest below an empty line") }
+    if lines.len() > 1 && lines[1].trim() != "" { out.push("Leave the second line empty") }
+    for l in lines {
+        if home_owner(l) is .Some(_) { out.push("Remove the personal folder: ${l}") }
+        if address(l) is .Some(who) { out.push("Remove the email address ${who}") }
+        if secret(l) { out.push("Remove the password or key") }
+    }
+    move out
+}
+
+fn hook_message(path: str) -> u8 needs { std.sys.Fs, std.sys.Stdio } fails { Oops } {
+    let flaws = message_flaws(read(slashes(path))?)
+    for f in flaws { say("FAIL  commit message: ${f}") }
+    if flaws.is_empty() { 0u8 } else { 1u8 }
+}
+
+test "commit messages need a short first line" {
+    assert message_flaws("Add a ruler\n\nIt snaps.\n\nCo-Authored-By: X <noreply@anthropic.com>\n").is_empty()
+    assert message_flaws("# comment only\n").len() == 1
+    assert message_flaws("Add a ruler\nand more\n").len() == 1
+}

@@ -1,0 +1,213 @@
+/// Building an app, and the zip people download.
+namespace nest
+
+fn system() -> str { if windows() { "windows-x64" } else { "macos-arm64" } }
+
+/// Where a built app keeps its program and its pictures.
+pub struct Built { exe: str, top: str, version: str }
+
+fn Repo.build(r: Repo, name: str, release: bool) -> Built needs { Sys } fails { Oops } {
+    let a = r.app(name)?
+    let t = if r.find(name) is .Some(t) { t } else { fail Oops { why: "there is no app called ${name}" } }
+    let dir = "${r.root}/out/${name}"
+    if t.kind is .Python {
+        let ran = r.listed(t, "build")?
+        if !ran.ok { fail Oops { why: ran.out.trim() } }
+        say("ok    build ${name}  ${seconds(ran.ms)}")
+        return Built { exe: "", top: dir, version: a.version }
+    }
+    r.compose(a, t, dir, release)?
+}
+
+/// Builds a Blood app into `dir`, laid out the way it is shipped.
+fn Repo.compose(r: Repo, a: App, t: Target, dir: str, release: bool) -> Built needs { Sys } fails { Oops } {
+    let from = std.sys.Clock.now()
+    let at = r.view(a.id)?
+    let bird = read(r.at("${t.dir}/app.svg"))?
+    let icon = tile(bird)?
+    let build = "${r.root}/.work/view/${a.id}-build"
+    // The icon and version go into a second copy, so checking never sees generated files.
+    let made = Repo { root: r.root.clone(), src: at.clone(), files: [f.clone() for f in read("${at}/.files")?.lines()], targets: [] }
+    for f in made.files { refresh("${at}/${f}", "${build}/${f}")? }
+    for f in ["workspace.blood", "package.lock"] { refresh("${at}/${f}", "${build}/${f}")? }
+    write("${build}/${t.dir}/package.blood", stamped(read("${at}/${t.dir}/package.blood")?, a)?)?
+    write("${build}/${t.dir}/app.ico", ico(icon)?)?
+    erase(dir)?
+    let mac = "${dir}/${a.name}.app/Contents"
+    let top = if windows() { "${dir}/${a.name}" } else { "${mac}/Resources" }
+    let exe = if windows() { "${top}/${a.name}.exe" } else { "${mac}/MacOS/${a.name}" }
+    try { std.sys.Fs.make_dir_all(above(exe))?; std.sys.Fs.make_dir_all(top)? } catch { std.sys.IoError { path, kind } => fail Oops { why: "cannot make ${path}: ${kind.message()}" } }
+    let entry = manifest(read(r.at("${t.dir}/package.blood"))?).entry
+    let words: Vec<str> = [r.blood.clone(), "build", if entry == "" { "${a.id}.main" } else { entry }, "-o", exe.clone()]
+    if release { words.push("--release") }
+    let _ = must(words, build)?
+    if windows() && r.closure(a.id).contains("desk") && r.find("drop").is_some() {
+        let _ = must([r.blood.clone(), "build", "drop", "--release", "--emit", "cdylib", "-o", "${top}/hobby_drop.dll"], r.view("drop")?)?
+        erase("${top}/hobby_drop.lib")?
+    }
+    for f in r.files { if under(f, "assets") { refresh(r.at(f), "${top}/${f}")? } }
+    write("${top}/assets/icons/bird.svg", bird)?
+    write("${top}/assets/release.json", "{\"app\":\"${a.id}\",\"name\":\"${a.name}\",\"version\":\"${a.version}\",\"system\":\"${system()}\"}\n")?
+    refresh(r.at("LICENSE"), "${top}/LICENSE")?
+    let sdk = above(above(slashes(r.blood)))
+    for f in ["LICENSE", "THIRD-PARTY-NOTICES.md", "UNICODE-LICENSE.txt"] { if sdk != "" && there("${sdk}/${f}") { refresh("${sdk}/${f}", "${top}/licenses/blood/${f}")? } }
+    if !windows() { r.bundle(a, icon, dir)? }
+    say("ok    build ${a.id} ${a.version}${if release { " release" } else { "" }}  ${seconds((std.sys.Clock.now() - from) / 1_000_000)}  ${exe[r.root.len() + 1..exe.len()]}")
+    Built { exe, top, version: a.version.clone() }
+}
+
+/// The app's manifest with its version and what Windows shows about the program.
+fn stamped(raw: str, a: App) -> str fails { Oops } {
+    if raw.contains("windows: Windows") { return raw.clone() }
+    let end = if seek_last(raw, "}") is .Some(at) { at } else { fail Oops { why: "package.blood of ${a.id} is not a package" } }
+    let out = raw[0..end].clone()
+    out.push("    windows: Windows { icon: \"app.ico\", product: \"${a.name}\", description: \"${a.name}\", company: \"Aviary\", copyright: \"MIT License\" }\n}\n")
+    move out
+}
+
+fn xml(text: str) -> str { text.replace("&", "&amp;").replace("<", "&lt;").replace(">", "&gt;") }
+
+fn plist(a: App) -> str {
+    let row = "    <key>K</key><string>V</string>\n"
+    let out = "<?xml version=\"1.0\" encoding=\"UTF-8\"?>\n<!DOCTYPE plist PUBLIC \"-//Apple//DTD PLIST 1.0//EN\" \"http://www.apple.com/DTDs/PropertyList-1.0.dtd\">\n<plist version=\"1.0\"><dict>\n"
+    let rows: Vec<(str, str)> = [("CFBundleExecutable", a.name.clone()), ("CFBundleName", a.name.clone()), ("CFBundleDisplayName", a.name.clone()), ("CFBundleIdentifier", a.bundle.clone()), ("CFBundlePackageType", "APPL"), ("CFBundleVersion", a.version.clone()), ("CFBundleShortVersionString", a.version.clone()), ("CFBundleIconFile", "${a.name}.icns"), ("CFBundleInfoDictionaryVersion", "6.0")]
+    if a.category != "" { rows.push(("LSApplicationCategoryType", a.category.clone())) }
+    for (k, v) in a.asks { rows.push((k.clone(), v.clone())) }
+    for (k, v) in rows { out.push(row.replace("K", k).replace(">V<", ">${xml(v)}<")) }
+    out.push("    <key>NSHighResolutionCapable</key><true/>\n")
+    if a.documents.len() > 0 {
+        out.push("    <key>CFBundleDocumentTypes</key><array>\n")
+        for d in a.documents {
+            out.push("        <dict><key>CFBundleTypeName</key><string>${xml(d.name)}</string><key>CFBundleTypeRole</key><string>${xml(d.role)}</string><key>LSHandlerRank</key><string>Alternate</string><key>CFBundleTypeExtensions</key><array>")
+            for e in d.endings { out.push("<string>${xml(e)}</string>") }
+            out.push("</array></dict>\n")
+        }
+        out.push("    </array>\n")
+    }
+    out.push("</dict></plist>\n")
+    move out
+}
+
+/// Finishes a Mac app: its icon, its description and a signature made on this computer.
+fn Repo.bundle(r: Repo, a: App, icon: str, dir: str) needs { Sys } fails { Oops } {
+    if a.bundle == "" { fail Oops { why: "apps/${a.id}/nest.json needs \"bundle\", such as org.example.${a.id}" } }
+    let app = "${dir}/${a.name}.app"
+    let set = "${r.root}/.work/icon/${a.id}.iconset"
+    erase(set)?
+    for s in [16u32, 32u32, 128u32, 256u32, 512u32] {
+        write("${set}/icon_${s}x${s}.png", png(icon, s)?)?
+        write("${set}/icon_${s}x${s}@2x.png", png(icon, s * 2)?)?
+    }
+    let _ = must(["iconutil", "-c", "icns", set, "-o", "${app}/Contents/Resources/${a.name}.icns"], r.root)?
+    write("${app}/Contents/Info.plist", plist(a))?
+    let _ = must(["plutil", "-lint", "${app}/Contents/Info.plist"], r.root)?
+    let _ = must(["codesign", "--force", "--sign", "-", "--timestamp=none", app.clone()], r.root)?
+    let _ = must(["codesign", "--verify", "--deep", "--strict", app.clone()], r.root)?
+}
+
+/// `folder/` and everything in it as one zip.
+fn zipped(folder: str) -> Vec<u8> needs { std.sys.Fs } fails { Oops } {
+    let z = zip.Archive.new()
+    let waiting: Vec<str> = [leaf(folder)]
+    let base = above(folder)
+    try {
+        while waiting.len() > 0 {
+            let at = waiting.pop()?
+            for e in std.sys.Fs.list("${base}/${at}")? {
+                let p = "${at}/${e.name}"
+                if e.kind is .Dir { waiting.push(p) } else { z.put(p, std.sys.Fs.read("${base}/${p}")?, .Deflated)? }
+            }
+        }
+    } catch {
+        std.sys.IoError { path, kind } => fail Oops { why: "cannot read ${path}: ${kind.message()}" }
+        _ => fail Oops { why: "cannot pack ${folder}" }
+    }
+    zip.Archive.to_bytes(z)
+}
+
+fn Repo.package(r: Repo, name: str) needs { Sys } fails { Oops } {
+    let a = r.app(name)?
+    let t = if r.find(name) is .Some(t) { t } else { return }
+    let file = "${a.name}-${a.version}-${system()}.zip"
+    let to = "${r.root}/dist/${file}"
+    erase(to)?
+    if t.kind is .Python {
+        let ran = r.listed(t, "package")?
+        if !ran.ok { fail Oops { why: ran.out.trim() } }
+        if !there(to) { fail Oops { why: "the package commands in ${t.dir}/nest.json did not make dist/${file}" } }
+    } else {
+        let dir = "${r.root}/.work/package/${name}"
+        let _ = r.compose(a, t, dir, true)?
+        if windows() { write(to, zipped("${dir}/${a.name}")?)? } else {
+            write("${r.root}/dist/.keep", "")?
+            let _ = must(["ditto", "-c", "-k", "--sequesterRsrc", "--keepParent", "${dir}/${a.name}.app", to.clone()], r.root)?
+        }
+    }
+    let data = bytes(to)?
+    say("ok    package dist/${file}  ${data.len() / 100_000 / 10}.${data.len() / 100_000 % 10} MB\n      sha256 ${std.enc.hex_str(std.crypto.sha256(data))}")
+}
+
+fn Repo.start(r: Repo, name: str, args: [str]) -> bool needs { Sys } fails { Oops } {
+    let words: Vec<str> = []
+    let past = false
+    for a in args { if past { words.push(a.clone()) } else if a == "--" { past = true } }
+    let b = r.build(name, has(args, "--release"))?
+    if b.exe != "" { let all: Vec<str> = [b.exe.clone()]; for w in words { all.push(w.clone()) }; return attach(all, above(b.exe))? }
+    r.drive(name, "run", b, words)?
+}
+
+/// Runs the commands an app lists under `step`, in this terminal.
+fn Repo.drive(r: Repo, name: str, step: str, b: Built, more: [str]) -> bool needs { Sys } fails { Oops } {
+    let a = r.app(name)?
+    let t = if r.find(name) is .Some(t) { t } else { return false }
+    let fill = r.fill(t, a)
+    fill.push(("exe", b.exe.clone())); fill.push(("proof", "${r.root}/.work/proof/${name}"))
+    let list = a.commands(step, fill)?
+    if list.is_empty() { fail Oops { why: "${t.dir}/nest.json lists no \"${step}\" commands" } }
+    for one in list {
+        let all = one.clone()
+        for w in more { all.push(w.clone()) }
+        if !attach(all, r.at(t.dir))? { say("FAIL  ${step} ${name}: ${std.text.join(all, " ")}"); return false }
+    }
+    true
+}
+
+fn Repo.verify(r: Repo, name: str) -> bool needs { Sys } fails { Oops } {
+    let proof = "${r.root}/.work/proof/${name}"
+    erase(proof)?
+    write("${proof}/.keep", "")?
+    let b = r.build(name, true)?
+    if !r.drive(name, "verify", b, [])? { return false }
+    let made = try { [e.name.clone() for e in std.sys.Fs.list(proof)? if e.name != ".keep"] } catch { std.sys.IoError { .. } => [] }
+    say("ok    verify ${name}  look at .work/proof/${name}: ${std.text.join(made, ", ")}")
+    true
+}
+
+fn Repo.version(r: Repo, name: str, to: str) needs { Sys } fails { Oops } {
+    let a = r.app(name)?
+    if to == "" { say(a.version); return }
+    if !version_ok(to) { fail Oops { why: "${to} is not a version. Write three numbers, such as 2.1.0" } }
+    let dir = r.dir_of(name)
+    write("${r.root}/${dir}/VERSION", "${to}\n")?
+    let path = "${r.root}/${dir}/package.blood"
+    if there(path) {
+        let text = read(path)?
+        let old = manifest(text).version
+        if old == "" { fail Oops { why: "${dir}/package.blood has no version line" } }
+        write(path, text.replace("version: \"${old}\"", "version: \"${to}\""))?
+    }
+    say("ok    ${name} is now ${to}. Commit, then release with the tag ${name}-v${to}")
+}
+
+test "the manifest gains an icon once" {
+    let a = App { id: "kite", name: "Kite", version: "1.0.0" }
+    let s = stamped("Package {\n    name: \"kite\"\n}\n", a)?
+    assert s.contains("icon: \"app.ico\"") && s.ends_with("}\n}\n") && stamped(s, a)? == s
+}
+
+test "the Mac description names the app, its version and its documents" {
+    let p = plist(App { id: "kite", name: "Kite", version: "1.2.3", bundle: "org.example.kite", documents: [Document { name: "A & B", endings: ["kit", "kte"], role: "Editor" }] })
+    assert p.contains("<key>CFBundleShortVersionString</key><string>1.2.3</string>")
+    assert p.contains("<string>A &amp; B</string>") && p.contains("<string>kit</string><string>kte</string>")
+    assert p.contains("<key>CFBundleExecutable</key><string>Kite</string>")
+}
