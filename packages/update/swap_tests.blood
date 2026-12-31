@@ -54,7 +54,7 @@ test "a swap cut short between two renames is undone too" {
         defer { let _ = try std.r#test.TempDir.close(move t) }
         let at = t.path().replace("\\", "/")
         let p = installed(at)?
-        put("${p.side}/swap", "LICENSE\nassets\nextra.dll\nWren.exe")?
+        put("${p.side}/swap", "LICENSE\nassets\n+extra.dll\nWren.exe")?
         std.sys.Fs.make_dir_all("${p.side}/old")?
         std.sys.Fs.rename("${at}/assets", "${p.side}/old/assets")?
         settle(p)
@@ -83,4 +83,39 @@ test "each system's app folder is recognised" {
     assert place("/Applications/My Wren.app/Contents/Resources/", mac) is .Some(q) && q.base == "/Applications" && q.main == "My Wren.app" && q.start == "/Applications/My Wren.app"
     assert place("/private/var/folders/x/AppTranslocation/1/d/Wren.app/Contents/Resources/", mac).is_none()
     assert place("/home/me/out/", mac).is_none()
+}
+
+test "undoing never takes the program away when there is nothing to put back" {
+    provide { std.sys.Host } {
+        let t = std.r#test.TempDir.with_prefix("aviary-bare")?
+        defer { let _ = try std.r#test.TempDir.close(move t) }
+        let at = t.path().replace("\\", "/")
+        let p = installed(at)?
+        std.sys.Fs.remove_tree("${p.side}/new")?
+        std.sys.Fs.make_dir_all("${p.side}/new")?
+        put("${p.side}/swap", "LICENSE\nassets\nWren.exe")?
+        settle(p)
+        assert whole(at, "one") && !there(p.side)
+    }
+}
+
+test "a program cut off while it has two names is put back" {
+    provide { std.sys.Host } {
+        for back in [false, true] {
+            let t = std.r#test.TempDir.with_prefix("aviary-two")?
+            defer { let _ = try std.r#test.TempDir.close(move t) }
+            let at = t.path().replace("\\", "/")
+            let p = installed(at)?
+            assert swap(p, 3) == false
+            // Going in, the old program has the second name. Coming back, the new one has.
+            let exe = "${at}/Wren.exe"
+            std.sys.Fs.link_os(std.path.OsPath.from_str(exe), std.path.OsPath.from_str("${p.side}/old/Wren.exe"))?
+            if back {
+                std.sys.Fs.rename("${p.side}/new/Wren.exe", exe)?
+                std.sys.Fs.link_os(std.path.OsPath.from_str(exe), std.path.OsPath.from_str("${p.side}/new/Wren.exe"))?
+            }
+            settle(p)
+            assert whole(at, "one") && !there(p.side)
+        }
+    }
 }

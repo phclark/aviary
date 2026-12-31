@@ -36,8 +36,12 @@ pub struct Updater {
     priv local: bool = false
     priv found: Found
     priv sum: str = ""
+    /// Where this window's downloads go. Its own name, as one that crashed may have left curl running.
+    priv get: str = ""
     priv hops: u64 = 0
     priv until: u64 = 0
+    /// When to say again that this window is updating.
+    priv remark: u64 = 0
     priv pid: u32 = 0u32
     priv hash: std.crypto.Sha256
     priv at: u64 = 0
@@ -61,6 +65,8 @@ fn data_folder(app: str) -> str needs { std.sys.Env } {
 /// Clears up after an earlier update and starts today's check when one is due.
 pub fn Updater.open(home: str) -> Updater needs { std.sys.Fs, std.sys.Process, std.sys.Env, std.sys.Clock } {
     let none = Release { app: "", name: "", version: "0.0.0", system: "" }
+    // A swap cut short can have taken the release note away, so undoing it cannot depend on one.
+    if std.os.target() is .Windows { settle(windows_place(home, "")) }
     let me = release(home) ?? none
     let where = if me.app == "" { Option<Place>.None } else { place(home, me) }
     let u = Updater { me: move me, place: Place { base: "", side: "", main: "", start: "" }, found: blank(""), hash: std.crypto.Sha256.new(), zip: zip.Archive.new() }
@@ -87,7 +93,7 @@ priv fn Updater.fetch(mut u: Updater, url: str, to: str, most: u64, secs: u64) -
     let curl = if std.os.target() is .Windows { "${std.sys.Env.var("SystemRoot") ?? "C:/Windows"}/System32/curl.exe" } else { "/usr/bin/curl" }
     // -q first keeps the person's own curl settings out. Redirects are followed here, one checked
     // address at a time.
-    u.launch(curl, ["-q", "-sS", "--proto", if u.local { "=http,https" } else { "=https" }, "--connect-timeout", "15", "--max-time", "${secs}", "--max-filesize", "${most}", "-A", "aviary-updater", "-o", to.clone(), "-w", "done %{http_code} %{redirect_url}\\n", "--url", url.clone()], to, secs)
+    u.launch(curl, ["-q", "-sS", "--proto", if u.local { "=http,https" } else { "=https" }, "--connect-timeout", "15", "--speed-limit", "1", "--speed-time", "60", "--max-time", "${secs}", "--max-filesize", "${most}", "-A", "aviary-updater", "-o", to.clone(), "-w", "done %{http_code} %{redirect_url}\\n", "--url", url.clone()], to, secs)
 }
 
 priv fn Updater.launch(mut u: Updater, program: str, args: [str], to: str, secs: u64) -> bool needs { std.sys.Fs, std.sys.Process, std.sys.Clock } {
@@ -111,14 +117,16 @@ pub fn Updater.accept(mut u: Updater) needs { std.sys.Fs, std.sys.Process, std.s
     let version = if u.state is .Offered(v) { v.clone() } else { return }
     if busy(u.place) { u.fail_with("Another window is already updating ${u.me.name}"); return }
     let ready = try {
-        std.sys.Fs.remove_tree(u.place.side)?
+        let _ = try std.sys.Fs.remove_tree(u.place.side)
+        std.sys.Fs.remove_tree("${u.place.side}/new")?
+        std.sys.Fs.remove_tree("${u.place.side}/old")?
+        u.get = "${u.place.side}/get-${std.sys.Process.pid()}"
         std.sys.Fs.make_dir_all("${u.place.side}/new")?
-        std.sys.Fs.write_atomic("${u.place.side}/busy", "${std.sys.Process.pid()}")?
-        true
+        mark_busy(u.place)
     } catch { std.sys.IoError { .. } => false }
     if !ready { u.fail_with("${u.me.name} can't change the folder it is in. Download ${version} from github.com/phclark/aviary/releases"); return }
     u.hops = 0
-    if u.fetch(u.found.sums.clone(), "${u.place.side}/sums", 100_000, 60) { u.stage = .Sums; u.state = State.Loading { version, percent: 0 } } else { u.fail_with(LOST) }
+    if u.fetch(u.found.sums.clone(), "${u.get}.sums", 100_000, 60) { u.stage = .Sums; u.state = State.Loading { version, percent: 0 } } else { u.fail_with(LOST) }
 }
 
 const LOST: str = "The download stopped. Try again later"
@@ -155,6 +163,7 @@ priv fn Updater.arrived(mut u: Updater, to: str, most: u64, secs: u64) -> Option
 pub fn Updater.step(mut u: Updater) -> bool needs { std.sys.Fs, std.sys.Process, std.sys.Env, std.sys.Clock } {
     let side = u.place.side.clone()
     let version = u.found.version.clone()
+    if (u.state is .Loading { .. } | .Ready(_)) && std.sys.Clock.now() > u.remark { u.remark = std.sys.Clock.now() + 30_000_000_000; let _ = mark_busy(u.place) }
     match u.stage {
         .Idle => false
         .List => {
@@ -173,19 +182,19 @@ pub fn Updater.step(mut u: Updater) -> bool needs { std.sys.Fs, std.sys.Process,
             false
         }
         .Sums => {
-            let ok = if u.arrived("${side}/sums", 100_000, 60) is .Some(ok) { ok } else { return false }
-            u.sum = sum_of(if ok { std.sys.Fs.read_text("${side}/sums") ?? "" } else { "" }, u.found.file) ?? ""
+            let ok = if u.arrived("${u.get}.sums", 100_000, 60) is .Some(ok) { ok } else { return false }
+            u.sum = sum_of(if ok { std.sys.Fs.read_text("${u.get}.sums") ?? "" } else { "" }, u.found.file) ?? ""
             u.hops = 0
             if u.sum == "" { u.fail_with(if ok { DAMAGED } else { LOST }); return true }
-            if !u.fetch(u.found.zip.clone(), "${side}/zip", u.found.size, 3600) { u.fail_with(LOST); return true }
+            if !u.fetch(u.found.zip.clone(), "${u.get}.zip", u.found.size, 3600) { u.fail_with(LOST); return true }
             u.stage = .Zip
             false
         }
         .Zip => {
-            let have = size_of("${side}/zip")
-            if u.arrived("${side}/zip", u.found.size, 3600) is .Some(ok) {
+            let have = size_of("${u.get}.zip")
+            if u.arrived("${u.get}.zip", u.found.size, 3600) is .Some(ok) {
                 // A dropped connection still reports success, only with less in the file.
-                if !ok || size_of("${side}/zip") < u.found.size { u.fail_with(LOST); return true }
+                if !ok || size_of("${u.get}.zip") < u.found.size { u.fail_with(LOST); return true }
                 u.hash = std.crypto.Sha256.new()
                 u.at = 0
                 u.stage = .Hash
@@ -197,7 +206,7 @@ pub fn Updater.step(mut u: Updater) -> bool needs { std.sys.Fs, std.sys.Process,
             // A few megabytes a turn, so the window keeps moving.
             let some = std.bytes.Bytes.new()
             let n = try {
-                let fd = std.sys.Fs.open("${side}/zip", std.sys.OpenHow.Read)?
+                let fd = std.sys.Fs.open("${u.get}.zip", std.sys.OpenHow.Read)?
                 defer std.sys.Fs.close_quiet(move fd)
                 std.sys.Fs.read_at(fd, u.at, STEP, mut some)?
             } catch { std.sys.IoError { .. } => { u.fail_with(DAMAGED); return true } }
@@ -215,7 +224,7 @@ pub fn Updater.step(mut u: Updater) -> bool needs { std.sys.Fs, std.sys.Process,
             u.zip = zip.Archive.new()
             // Apple's own tool keeps what the signature covers, and the signature is checked here.
             let script = "/usr/bin/ditto -x -k \"$$1\" \"$$2\" && /usr/bin/codesign --verify --deep --strict \"$$2/$$3\" && echo done 200 || echo done 500"
-            if !u.launch("/bin/sh", ["-c", script, "sh", "${side}/zip", "${side}/new", u.place_name()], "${side}/unpack", 300) { u.fail_with(DAMAGED); return true }
+            if !u.launch("/bin/sh", ["-c", script, "sh", "${u.get}.zip", "${side}/new", u.place_name()], "${side}/unpack", 300) { u.fail_with(DAMAGED); return true }
             u.stage = .MacUnpack
             false
         }
@@ -247,7 +256,7 @@ priv const LIMITS: zip.Options = zip.Options { max_entries: 20_000, max_archive_
 /// Reads the list of files in the zip and refuses it when one would land outside the app.
 priv fn Updater.read_zip(mut u: Updater) -> bool needs { std.sys.Fs } {
     try {
-        let data = std.sys.Fs.read("${u.place.side}/zip")?
+        let data = std.sys.Fs.read("${u.get}.zip")?
         let z = zip.Archive.from_bytes_with(data.view_of(), LIMITS)?
         let top = if u.me.system.starts_with("windows") { u.me.name.clone() } else { u.place_name() }
         for e in z.entries() {
@@ -287,7 +296,7 @@ priv fn Updater.finish(mut u: Updater, unpacked: bool) needs { std.sys.Fs } {
         if (try std.sys.Fs.rename("${new}/${u.place_name()}", "${new}/${u.place.main}")) is .Err(_) { u.fail_with(DAMAGED); return }
     }
     u.zip = zip.Archive.new()
-    let _ = try std.sys.Fs.remove_tree("${u.place.side}/zip")
+    let _ = try std.sys.Fs.remove_tree("${u.get}.zip")
     let _ = try std.sys.Fs.remove_tree("${new}/__MACOSX")
     u.stage = .Idle
     u.state = State.Ready { version: u.found.version.clone() }
@@ -295,10 +304,12 @@ priv fn Updater.finish(mut u: Updater, unpacked: bool) needs { std.sys.Fs } {
 
 /// Call after the window is gone. Installs a ready version and, with `restart`, opens it. Stops a
 /// download that is still running. True when the new version is in place.
-pub fn Updater.close(mut u: Updater, restart: bool) -> bool needs { std.sys.Fs, std.sys.Process } {
+pub fn Updater.close(mut u: Updater, restart: bool) -> bool needs { std.sys.Fs, std.sys.Process, std.sys.Clock } {
     if u.pid != 0u32 && !(u.stage is .Idle) { let _ = try std.sys.Process.kill(u.pid.to_u64(), 9i32) }
     if !(u.state is .Ready(_)) {
-        if u.place.side != "" && !busy(u.place) { let _ = try std.sys.Fs.remove_tree(u.place.side) }
+        if u.place.side == "" || busy(u.place) { return false }
+        // Windows lets go of a stopped download's file a moment later.
+        for _ in 0..20u64 { if (try std.sys.Fs.remove_tree(u.place.side)) is .Ok(_) { break }; std.sys.Clock.sleep(std.time.millis(25)) }
         return false
     }
     let done = swap(u.place)
