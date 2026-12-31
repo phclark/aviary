@@ -79,6 +79,12 @@ def test_input_permission(window, capture, status, grant):
 
 
 @mac_only
+def test_private_font_is_available(window):
+    # A requested face name alone can still give us the system fallback.
+    assert wx.FontEnumerator.IsValidFacename("Manrope")
+
+
+@mac_only
 @pytest.mark.parametrize("action", ["document", "quit", "another input"])
 def test_late_grant(window, capture, action):
     window.connect_input("Old", 1)
