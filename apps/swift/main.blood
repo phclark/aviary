@@ -294,12 +294,26 @@ fn native_rows(menus: Vec<shell.Menu<Msg>>) -> (Vec<desk.MenuRow>, Vec<Option<Ms
     let msgs: Vec<Option<Msg>> = []
     for i in 0..menus.len() { for k in 0..menus[i].items.len() {
         let it = menus[i].items[k]
+        // AppKit already supplies Enter/Exit Full Screen with its system shortcut.
+        if it.msg is .Some(Msg.Full) { continue }
         // Only Command keys, because plain letters in a menu would swallow typing.
         let (key, shift) = match it.keys { .Main { ch } => (shell.small_letter(ch), false), .MainShift { ch } => (shell.small_letter(ch), true), _ => ("", false) }
         rows.push(desk.MenuRow { menu: menus[i].title.clone(), label: it.label.clone(), key, shift, on: it.on, tick: it.tick == .Some(true) })
         msgs.push(it.msg.clone())
     } }
     (move rows, move msgs)
+}
+
+test "the Mac View menu leaves full screen to AppKit and keeps its other actions aligned" {
+    let s = App {}
+    let (rows, msgs) = native_rows(s.menus())
+    assert rows.len() == msgs.len()
+    let found = false
+    for i in 0..rows.len() {
+        assert rows[i].label != "Full Screen"
+        if rows[i].label == "Fit Timeline" { found = msgs[i] is .Some(Msg.Fit) }
+    }
+    assert found
 }
 
 fn same_rows(a: Vec<desk.MenuRow>, b: Vec<desk.MenuRow>) -> bool {
