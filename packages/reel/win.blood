@@ -15,7 +15,7 @@ struct Prop { kind: u64, n: i64, rest: u64 }
 struct Wave { tag: u16, channels: u16, hz: u32, bytes: u32, block: u16, bits: u16, extra: u16 }
 
 @target(os: "windows")
-pub extern service Win {
+pub shareable extern service Win {
     fn com(reserved: u64, mode: u32) -> i32 = "CoInitializeEx"
     fn create(cls: Guid, outer: u64, context: u32, iid: Guid, mut out: u64) -> i32 = "CoCreateInstance"
     fn startup(version: u32, flags: u32) -> i32 = "MFStartup"

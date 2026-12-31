@@ -25,7 +25,7 @@ struct Turning { a: f64, b: f64, c: f64, d: f64, x: f64, y: f64 }
 struct Sound { hz: f64, id: u32, flags: u32, packet: u32, frames: u32, frame: u32, channels: u32, bits: u32, reserved: u32 }
 
 @target(os: "macos")
-pub extern service Mac {
+pub shareable extern service Mac {
     fn pool() -> u64 = "objc_autoreleasePoolPush"
     fn drain(token: u64) = "objc_autoreleasePoolPop"
     fn find(where_: i64, name: std.ffi.CStr) -> u64 = "dlsym"

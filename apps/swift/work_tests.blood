@@ -1,0 +1,183 @@
+/// The helpers, tried on media made here: a movie whose brightness counts its frames, a photo and a tone.
+namespace swift
+
+const FONT: str = "assets/fonts/Manrope-700.ttf"
+
+/// A folder of its own for each test, emptied first.
+priv fn space(name: str) -> str needs { std.sys.Fs } {
+    let f = "out/tests/${name}/"
+    std.sys.Fs.remove_tree(f) ?? ()
+    std.sys.Fs.make_dir_all(f) ?? ()
+    f
+}
+
+/// Brightness of frame `n` in the counting movie: steps of 6, starting over every 32 frames.
+priv fn count_light(n: u64) -> u8 { (20 + n % 32 * 6).to_u8() }
+
+priv fn counting(path: str, frames: u64) -> bool needs { reel.Win, reel.Mac, std.Unsafe, std.sys.Fs } {
+    if reel.Maker.open(path, 320, 180, 2000) is .Some(o) {
+        let m = o
+        for n in 0..frames {
+            let raw = Vec.filled<u8>(320 * 270, count_light(n))
+            for i in (320 * 180)..raw.len() { raw[i] = 128u8 }
+            // A click on every thirtieth frame.
+            let pcm = Vec.filled<f32>(3200, 0.0)
+            if n % 30 == 0 { for i in 0..240u64 { pcm[i] = 0.5 } }
+            if !m.picture(raw.view_of()) || !m.sound(pcm.view_of(), n * 1600) { return false }
+        }
+        return reel.Maker.finish(move m)
+    }
+    false
+}
+
+priv fn wav(path: str, seconds: u64, pitch: f64) needs { std.sys.Fs } {
+    let pairs = seconds * 48000
+    let b: Vec<u8> = []
+    b.push_bytes(std.bytes.of_str("RIFF").view_of()); b.push_u32_le((36 + pairs * 4).to_u32())
+    b.push_bytes(std.bytes.of_str("WAVEfmt ").view_of()); b.push_u32_le(16u32); b.push_u16_le(1u16); b.push_u16_le(2u16)
+    b.push_u32_le(48000u32); b.push_u32_le(192000u32); b.push_u16_le(4u16); b.push_u16_le(16u16)
+    b.push_bytes(std.bytes.of_str("data").view_of()); b.push_u32_le((pairs * 4).to_u32())
+    for i in 0..pairs { let v = ((i.to_f64() * pitch * 2.0 * std.f64.PI / 48000.0).sin() * 16000.0).round().to_i16().to_u16(); b.push_u16_le(v); b.push_u16_le(v) }
+    std.sys.Fs.write_atomic(path, b.view_of()) ?? ()
+}
+
+priv fn close_to(a: u8, b: u8, off: u64) -> bool { let (x, y) = (a.to_i64(), b.to_i64()); (x - y).abs() <= off.to_i64() }
+
+/// Average loudness between two moments, in seconds.
+priv fn loudness(pcm: Vec<f32>, from: f64, to: f64) -> f64 {
+    let e: f64 = 0.0
+    let (a, b) = ((from * 48000.0).to_u64(), (to * 48000.0).to_u64())
+    for k in a..b { e += pcm[k * 2].to_f64() * pcm[k * 2].to_f64() }
+    (e / (b - a).to_f64()).sqrt()
+}
+
+test "every moment of a clip finds its own frame, forwards, backwards and past the end" {
+    provide { std.sys.Host, std.Unsafe, std.tasks.PoolTasks } { provide { desk.Wic, desk.ImageIO, reel.Win, reel.Mac } {
+        assert reel.enter()
+        let path = "${space("read")}count.mp4"
+        assert counting(path, 90)
+        let r = Reader { path: path.clone() }
+        if reel.Film.open(path) is .Some(f) { r.film = f; r.live = true }
+        let c = Clip { path: path.clone(), length: 3.0, end: 3.0 }
+        for n in [0u64, 1, 2, 50, 51, 10, 89, 44, 43, 45, 0] {
+            assert r.go(c.source(n.to_f64() / 30.0))
+            assert close_to(r.now.frame.y[320 * 90 + 160], count_light(n), 2)
+        }
+        assert r.go(400.0) && close_to(r.now.frame.y[320 * 90 + 160], count_light(89), 2)
+        // Twice the speed shows every other frame, half the speed shows each one twice.
+        let quick = Clip { path: path.clone(), length: 3.0, begin: 1.0, end: 3.0, rate: 2.0 }
+        assert r.go(quick.source(10.0 / 30.0)) && close_to(r.now.frame.y[320 * 90 + 160], count_light(51), 2)
+        let slow = Clip { path: path.clone(), length: 3.0, end: 3.0, rate: 0.5 }
+        assert r.go(slow.source(20.0 / 30.0)) && close_to(r.now.frame.y[320 * 90 + 160], count_light(10), 2)
+        assert r.go(slow.source(21.0 / 30.0)) && close_to(r.now.frame.y[320 * 90 + 160], count_light(10), 2)
+        r.close()
+    } }
+}
+
+test "files added say what they are and unusable ones are named" {
+    provide { std.sys.Host, std.Unsafe, std.tasks.PoolTasks } { provide { desk.Wic, desk.ImageIO, reel.Win, reel.Mac } {
+        assert reel.enter()
+        let folder = space("load")
+        assert counting("${folder}b.mp4", 45)
+        wav("${folder}c.wav", 2, 440.0)
+        let art = image.Image { w: 600u32, h: 300u32, pixels: Vec.filled<u8>(600 * 300 * 4, 200u8) }
+        for i in 0..(600 * 300u64) { art.pixels[i * 4 + 3] = 255u8 }
+        std.sys.Fs.write_atomic("${folder}a.png", (image.png_encode(art) ?? []).view_of()) ?? ()
+        std.sys.Fs.write_atomic("${folder}d.mp4", Vec.filled<u8>(4000, 7u8).view_of()) ?? ()
+        std.sys.Fs.write_atomic("${folder}notes.txt", Vec.filled<u8>(4, 65u8).view_of()) ?? ()
+        let files = expand([folder.clone()])
+        assert files.len() == 4 && tail(files[0]) == "a.png" && tail(files[3]) == "d.mp4"
+        let photo = look_inside(files[0])
+        let movie = look_inside(files[1])
+        let sound = look_inside(files[2])
+        assert photo is .Some(p) && p.item.kind == "photo" && p.item.length == 5.0 && p.picture.w == 480 && p.picture.h == 240
+        assert movie is .Some(m) && m.item.kind == "video" && m.item.audio && (m.item.length - 1.5).abs() < 0.03 && m.picture.w == 320
+        assert sound is .Some(s) && s.item.kind == "audio" && (s.item.length - 2.0).abs() < 0.001
+        assert look_inside(files[3]) is .None
+    } }
+}
+
+test "an exported movie has every frame, title and sound where the project puts them" {
+    provide { std.sys.Host, std.Unsafe, std.tasks.PoolTasks } { provide { desk.Wic, desk.ImageIO, reel.Win, reel.Mac } {
+        assert reel.enter()
+        let folder = space("make")
+        assert counting("${folder}count.mp4", 90)
+        wav("${folder}tone.wav", 3, 440.0)
+        let art = image.Image { w: 160u32, h: 90u32, pixels: Vec.filled<u8>(160 * 90 * 4, 180u8) }
+        for i in 0..(160 * 90u64) { art.pixels[i * 4 + 3] = 255u8 }
+        std.sys.Fs.write_atomic("${folder}photo.png", (image.png_encode(art) ?? []).view_of()) ?? ()
+        let p = Project {
+            clips: [
+                Clip { path: "${folder}count.mp4", length: 3.0, begin: 0.9, end: 1.9 }
+                Clip { path: "${folder}photo.png", kind: "photo", audio: false, length: 1.0, end: 1.0, fade: 0.4 }
+            ]
+            tracks: [Clip { path: "${folder}tone.wav", kind: "audio", length: 3.0, begin: 0.0, end: 0.5, offset: 1.25 }]
+        }
+        let progress = Progress { part: std.sync.Atomic.new(0u64), stop: std.sync.Atomic.new(false) }
+        let made = "${folder}movie.mp4"
+        assert export(Order { project: p.clone(), path: "${folder}count.mp4", short: 720, kbps: 3500 }, progress, FONT) is .Failed { .. }
+        assert export(Order { project: p.clone(), path: made.clone(), short: 720, kbps: 3500 }, progress, FONT) is .Done { .. }
+        assert progress.part.load(.Relaxed) == 1000
+        let i = reel.probe(made)
+        assert i.w == 1280 && i.h == 720 && i.picture && i.sound && (i.length - 2.0).abs() < 0.03
+        let r = Reader { path: made.clone() }
+        if reel.Film.open(made) is .Some(f) { r.film = f; r.live = true }
+        let mid = 1280 * 360 + 640u64
+        for n in [0u64, 7, 29] { assert r.go((n.to_f64() + 0.5) / 30.0) && close_to(r.now.frame.y[mid], count_light(27 + n), 4) }
+        // The photo comes up from black, holds, and goes back down.
+        let full = 16.0 + 180.0 * 219.0 / 255.0
+        assert r.go(1.0 + 0.5 / 30.0) && r.now.frame.y[mid] < 20u8
+        assert r.go(1.5) && (r.now.frame.y[mid].to_f64() - full).abs() < 4.0
+        assert r.go(1.0 + 27.5 / 30.0) && r.now.frame.y[mid] < 70u8
+        r.close()
+        // The click of source second 1 comes at 0.1, and the tone runs from 1.25 to 1.75.
+        let pcm: Vec<f32> = []
+        if reel.Tape.open(made) is .Some(o) { let t = o; while t.read(mut pcm) {}; reel.Tape.close(move t) }
+        assert loudness(pcm, 0.1, 0.1025) > 0.3 && loudness(pcm, 0.11, 0.95) < 0.01 && loudness(pcm, 1.02, 1.24) < 0.01
+        assert (loudness(pcm, 1.26, 1.74) - 0.345).abs() < 0.02 && loudness(pcm, 1.77, 1.95) < 0.01
+        // Stopping removes everything it had written.
+        progress.stop.store(true, .Relaxed)
+        assert export(Order { project: p.clone(), path: "${folder}no.mp4", short: 720, kbps: 3500 }, progress, FONT) is .Stopped
+        assert (std.sys.Fs.list(folder) ?? []).len() == 4
+    } }
+}
+
+test "playing follows the clock and skips pictures it can no longer show in time" {
+    provide { std.sys.Host, std.Unsafe, std.tasks.PoolTasks } { provide { desk.Wic, desk.ImageIO, reel.Win, reel.Mac } {
+        assert reel.enter()
+        let folder = space("play")
+        let path = "${folder}count.mp4"
+        assert counting(path, 90)
+        let p = Project { clips: [Clip { path: path.clone(), length: 3.0, end: 3.0, audio: false }] }
+        let (sees, hears) = (std.sync.Channel.unbounded<See>(), std.sync.Channel.unbounded<Hear>())
+        let (stills, shots) = (std.sync.Channel.unbounded<Shot>(), std.sync.Channel.new<Shot>(QUEUE + 1))
+        let clock = Clock.new()
+        scope {
+            let a = fork { watch(sees, stills, shots, clock, FONT) }
+            let b = fork { listen(hears, clock) }
+            let _ = sees.try_send(.Show { round: 1, clip: p.clips[0].clone(), t: 1.0, size: Size { w: 320, h: 180 }, original: false })
+            match stills.recv_timeout(5_000_000_000) { .Ok(s) => assert s.round == 1 && s.picture.w == 320, .Err(_) => assert false }
+            let _ = sees.try_send(.Play { round: 2, project: p.clone(), from: 0.5, size: Size { w: 320, h: 180 }, original: false })
+            let _ = hears.try_send(.Play { round: 2, project: p.clone(), from: 0.5 })
+            let last = 0.0
+            let n: u64 = 0
+            let begun = std.perf.now_ns()
+            while std.perf.now_ns() - begun < 1_200_000_000 {
+                if shots.recv_timeout(20_000_000) is .Ok(s) { assert s.at > last && s.round == 2; last = s.at; n += 1
+                    while (clock.time(2) ?? 0.0) < s.at && std.perf.now_ns() - begun < 2_000_000_000 { std.tasks.sleep(std.time.millis(1)) ?? () }
+                }
+            }
+            assert last > 1.2 && last < 2.0 && n > 18
+            let _ = sees.try_send(.Rest { close: true })
+            let _ = hears.try_send(.Rest)
+            sees.close()
+            hears.close()
+            a.join_ok()
+            b.join_ok()
+        }
+        sees.release()
+        hears.release()
+        stills.release()
+        shots.release()
+    } }
+}

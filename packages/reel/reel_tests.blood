@@ -1,0 +1,25 @@
+namespace reel
+
+priv fn tone(i: u64) -> f32 { ((i.to_f64() * 0.05).sin() * 0.5).to_f32() }
+
+test "sound written to a movie comes back at the same moment" { provide { std.sys.Host, std.Unsafe } { provide { Win, Mac } {
+    assert enter()
+    std.sys.Fs.make_dir_all("out/tests") ?? ()
+    let path = "out/tests/tone.mp4"
+    match Maker.open(path, 320, 180, 2000) { .None => assert false, .Some(o) => {
+        let m = o
+        for n in 0..60u64 {
+            let raw = Vec.filled<u8>(320 * 270, 128u8)
+            let pcm = Vec.filled<f32>(3200, 0.0)
+            for i in 0..1600u64 { pcm[i * 2] = tone(n * 1600 + i); pcm[i * 2 + 1] = pcm[i * 2] }
+            assert m.picture(raw.view_of()) && m.sound(pcm.view_of(), n * 1600)
+        }
+        assert Maker.finish(move m)
+    } }
+    let i = probe(path)
+    assert i.w == 320 && i.h == 180 && (i.length - 2.0).abs() < 0.03
+    let back: Vec<f32> = []
+    match Tape.open(path) { .None => assert false, .Some(o) => { let t = o; while t.read(mut back) {}; Tape.close(move t) } }
+    // The Windows encoder keeps the first few milliseconds of any movie silent, so look after those.
+    for i in 1200..90000u64 { assert (back[i * 2] - tone(i)).abs() < 0.03 }
+} } }
