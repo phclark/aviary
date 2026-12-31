@@ -36,6 +36,7 @@ To prove a change in the window, use the [verify-swift](../../.agents/skills/ver
 - `App.act` changes state only. Work on files, windows and helpers waits in `jobs` for `main.blood`.
 - `on_input_masked`, `on_drag` and the `describe` calls attach to the node that closed last. Put them after the container, not inside it. Inside, nothing fails and nothing answers either.
 - A new area that takes clicks needs a case in `pointer_tests.blood`.
+- Windows versions disagree about files with a trimmed or late beginning. `packages/reel/edits.blood` says what is true. A picture one place off shows on some computers only, so run the tests on GitHub too.
 - Every media call on the Mac runs in its own autorelease pool, and anything kept is retained.
-- Make test media in the test. Do not add downloaded films, photos or music.
+- Make test media in the test. The small files in `packages/reel/proof` are generated too. Do not add downloaded films, photos or music.
 - Report Windows and Mac results separately. Never claim one from the other.

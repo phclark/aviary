@@ -20,9 +20,9 @@ pub struct Frame {
 }
 
 /// A movie being read for its pictures.
-pub struct Film { priv h: u64 = 0, priv w: u64 = 0, priv tall: u64 = 0, priv x: u64 = 0, priv y: u64 = 0, priv rows: u64 = 0, priv hd: bool = false, priv wide: bool = false, priv turn: u64 = 0, priv lead: f64 = 0.0, priv extra: u64 = 0, priv asset: u64 = 0, priv track: u64 = 0 }
+pub struct Film { priv h: u64 = 0, priv w: u64 = 0, priv tall: u64 = 0, priv x: u64 = 0, priv y: u64 = 0, priv rows: u64 = 0, priv hd: bool = false, priv wide: bool = false, priv turn: u64 = 0, priv shift: f64 = 0.0, priv order: Vec<f64> = [], priv safe: f64 = 0.0, priv seen: u64 = 0, priv extra: u64 = 0, priv asset: u64 = 0, priv track: u64 = 0 }
 /// A file being read for its sound.
-pub struct Tape { priv h: u64 = 0, priv extra: u64 = 0, priv skip: u64 = 0, priv from: f64 = -1.0, priv lead: f64 = 0.0, priv end: f64 = 0.0, priv slow: bool = false, priv asset: u64 = 0, priv track: u64 = 0 }
+pub struct Tape { priv h: u64 = 0, priv extra: u64 = 0, priv skip: u64 = 0, priv from: f64 = -1.0, priv lead: f64 = 0.0, priv end: f64 = 0.0, priv slow: bool = false, priv shift: f64 = 0.0, priv start: f64 = 0.0, priv known: bool = false, priv zero: bool = false, priv asset: u64 = 0, priv track: u64 = 0 }
 /// The default sound output.
 pub struct Speaker { priv h: u64 = 0, priv feed: u64 = 0, priv clock: u64 = 0, priv size: u64 = 0, priv sent: u64 = 0, priv going: bool = false, priv lost: u64 = 0, priv heard_time: f64 = 0.0 }
 /// A movie being written.
@@ -53,7 +53,7 @@ pub fn Film.open(path: str) -> Option<Film> needs { Win, Mac, std.Unsafe, std.sy
 
 /// Continues from the last key picture before `at`, in seconds.
 pub fn Film.seek(mut f: Film, at: f64) -> bool needs { Win, Mac, std.Unsafe } {
-    if std.os.target() is .Windows { return win_seek(f.h, at + f.lead) }
+    if std.os.target() is .Windows { return win_film_seek(mut f, at) }
     if std.os.target() is .MacOs { return mac_film_seek(mut f, at) }
     false
 }

@@ -11,8 +11,9 @@ priv fn space(name: str) -> str needs { std.sys.Fs } {
     f
 }
 
-/// Brightness of frame `n` in the counting movie: steps of 6, starting over every 32 frames.
-priv fn count_light(n: u64) -> u8 { (20 + n % 32 * 6).to_u8() }
+/// Brightness of frame `n` in the counting movie. Neighbours are at least 42 apart, so the wrong frame
+/// can't pass for a rough one.
+priv fn count_light(n: u64) -> u8 { (20 + n * 7 % 32 * 6).to_u8() }
 
 priv fn counting(path: str, frames: u64) -> bool needs { reel.Win, reel.Mac, std.Unsafe, std.sys.Fs } {
     if reel.Maker.open(path, 320, 180, 2000) is .Some(o) {

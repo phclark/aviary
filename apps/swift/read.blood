@@ -33,7 +33,7 @@ fn Reader.go(mut r: Reader, t: f64) -> bool needs { reel.Win, reel.Mac, std.Unsa
         if !r.has {
             // Some files report a length longer than their pictures. Show the last one there is.
             let back: f64 = 0.5
-            while !r.has && back < 64.0 { let _ = r.film.seek(std.num.max(t - back, 0.0)); r.has = r.film.next(mut r.now.frame); back = back * 2.0 }
+            while !r.has { let _ = r.film.seek(std.num.max(t - back, 0.0)); r.has = r.film.next(mut r.now.frame); if back >= t { break }; back = back * 2.0 }
             if !r.has { return false }
         }
         r.from = std.num.min(t, r.now.frame.at)

@@ -314,7 +314,7 @@ fn mac_tape(path: str) -> Option<Tape> needs { Mac, std.sys.Fs } {
     let .Some(a) = asset(path) else { return .None }
     let .Some(t) = asset_track(a, c"AVMediaTypeAudio") else { return .None }
     // Never trim an asset the system has already trimmed, including MP4 edits.
-    let timing = timing_of(path, SOUN)
+    let timing = timing_of(path)
     let padded = timing.encoded > 0.0 && (Mac.seconds(Mac.duration(a)) - timing.encoded).abs() < 0.5 / HZ.to_f64()
     let lead = if padded { timing.start } else { 0.0 }
     let end = if padded { timing.end } else { 0.0 }
@@ -357,6 +357,8 @@ fn mac_read(mut t: Tape, mut out: Vec<f32>) -> bool needs { Mac } {
     }
     if t.from >= 0.0 {
         t.skip = (std.num.max(t.from - stamp, 0.0) * HZ.to_f64()).round().to_u64()
+        // A track that starts late is silent until then.
+        for _ in 0..(std.num.max(stamp - t.from, 0.0) * HZ.to_f64()).round().to_u64() * 2 { out.push(0.0) }
         t.from = -1.0
     }
     let drop = std.num.min(t.skip, pairs)

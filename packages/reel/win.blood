@@ -170,8 +170,7 @@ fn win_probe(path: str) -> Info needs { Win, std.Unsafe } {
     let r = reader(path, EVERY)
     if r == 0 { return info }
     defer win_drop(r)
-    let span = Prop { kind: 0, n: 0, rest: 0 }
-    if Win.presented(slot(r, 12), r, WHOLE, LENGTH, mut span) >= 0i32 { info.length = span.n.to_f64() / 10_000_000.0 }
+    info.length = length(r)
     let t: u64 = 0
     if Win.call_nno(slot(r, 5), r, PICTURES.to_u64(), 0, mut t) >= 0i32 {
         info.picture = true
@@ -218,7 +217,10 @@ priv fn four(b: [u8], i: u64) -> u64 {
 fn win_film(path: str) -> Option<Film> needs { Win, std.Unsafe, std.sys.Fs } {
     let r = reader(path, PICTURES)
     if r == 0 { return .None }
-    let f = Film { h: r, lead: lead_of(path, VIDE) }
+    let times = times_of(path, VIDE)
+    let shift = drift(path, PICTURES, times)
+    let (order, safe) = run_up(times, shift)
+    let f = Film { h: r, shift, order: move order, safe }
     let t: u64 = 0
     if Win.call_nno(slot(r, 5), r, PICTURES.to_u64(), 0, mut t) >= 0i32 {
         f.turn = (number(t, TURN) ?? 0) / 90
@@ -231,9 +233,47 @@ fn win_film(path: str) -> Option<Film> needs { Win, std.Unsafe, std.sys.Fs } {
     .Some(move f)
 }
 
-fn win_seek(r: u64, at: f64) -> bool needs { Win, std.Unsafe } {
+/// Jumps to the last key place before `at`, on Windows' own clock.
+priv fn jump(r: u64, at: f64) -> bool needs { Win, std.Unsafe } {
     let to = Prop { kind: 20, n: (std.num.max(at, 0.0) * 10_000_000.0).round().to_i64(), rest: 0 }
     Win.seek(slot(r, 8), r, NONE, to) >= 0i32
+}
+
+priv fn length(r: u64) -> f64 needs { Win, std.Unsafe } {
+    let span = Prop { kind: 0, n: 0, rest: 0 }
+    if Win.presented(slot(r, 12), r, WHOLE, LENGTH, mut span) < 0i32 { return 0.0 }
+    span.n.to_f64() / 10_000_000.0
+}
+
+/// Windows refuses to jump past a file's length. Older versions take the cut-off beginning off that
+/// length but not off their clock, so the last part has to be reached by reading on.
+fn win_seek(r: u64, at: f64) -> bool needs { Win, std.Unsafe } { jump(r, at) || jump(r, std.num.min(at, length(r)) - 0.1) }
+
+/// Goes on from the last key picture before `at`, or from the very first where times need counting.
+fn win_film_seek(mut f: Film, at: f64) -> bool needs { Win, std.Unsafe } {
+    if f.order.len() > 0 && at < f.safe + 0.001 { f.seen = 0; return win_seek(f.h, 0.0) }
+    f.seen = f.order.len()
+    if win_seek(f.h, at - f.shift) { return true }
+    f.seen = 0
+    win_seek(f.h, 0.0)
+}
+
+/// What to add to Windows' times to get the movie's. Windows versions differ, so this looks at the first
+/// packet that it gives a time above zero. Lower ones may have been raised to zero.
+priv fn drift(path: str, stream: u32, t: Times) -> f64 needs { Win, std.Unsafe } {
+    if t.at.len() == 0 { return -t.lead }
+    let r = reader(path, stream)
+    if r == 0 { return -t.lead }
+    defer win_drop(r)
+    for due in t.at {
+        let at: f64 = 0.0
+        let changed = false
+        let s = sample(r, stream, mut at, mut changed)
+        if s == 0 { break }
+        win_drop(s)
+        if at > 0.001 { return due - at }
+    }
+    -t.lead
 }
 
 /// The next sample of a stream and its time in seconds, or 0 at the end. The caller drops it.
@@ -255,7 +295,7 @@ fn win_next(mut f: Film, mut out: Frame) -> bool needs { Win, std.Unsafe } {
     let changed = false
     let s = sample(f.h, PICTURES, mut out.at, mut changed)
     if s == 0 { return false }
-    out.at -= f.lead
+    if f.seen < f.order.len() { out.at = f.order[f.seen]; f.seen += 1 } else { out.at += f.shift }
     defer win_drop(s)
     if changed { measure(mut f) }
     let b: u64 = 0
@@ -312,7 +352,8 @@ fn win_tape(path: str) -> Option<Tape> needs { Win, std.Unsafe, std.sys.Fs } {
     let want = sound_kind(3, 32)
     defer win_drop(want)
     if Win.call_nnn(slot(r, 7), r, SOUNDS.to_u64(), 0, want) < 0i32 { win_drop(r); return .None }
-    let t = Tape { h: r, lead: lead_of(path, SOUN), slow: path.ends_with(".flac") || path.ends_with(".FLAC") }
+    let times = times_of(path, SOUN)
+    let t = Tape { h: r, shift: drift(path, SOUNDS, times), known: times.at.len() > 0, start: if times.at.len() > 0 { times.at[0] } else { 0.0 }, slow: path.ends_with(".flac") || path.ends_with(".FLAC") }
     let _ = win_wind(mut t, 0.0)
     .Some(move t)
 }
@@ -320,8 +361,10 @@ fn win_tape(path: str) -> Option<Tape> needs { Win, std.Unsafe, std.sys.Fs } {
 /// Starts a little early, because a compressed packet needs the one before it, and drops the extra.
 /// Windows misplaces seeks inside FLAC files, so those are read from the beginning.
 fn win_wind(mut t: Tape, at: f64) -> bool needs { Win, std.Unsafe } {
-    t.from = at + t.lead
-    win_seek(t.h, if t.slow { 0.0 } else { t.from - 0.25 })
+    t.from = std.num.max(at, 0.0)
+    let back = t.from - 0.25 - t.shift
+    t.zero = t.slow || back < 0.05
+    win_seek(t.h, if t.zero { 0.0 } else { back })
 }
 
 fn win_read(mut t: Tape, mut out: Vec<f32>) -> bool needs { Win, std.Unsafe } {
@@ -340,7 +383,11 @@ fn win_read(mut t: Tape, mut out: Vec<f32>) -> bool needs { Win, std.Unsafe } {
     let pairs = (size & 0xffffffff) / 8
     // A seek lands on the packet before the wanted moment.
     if t.from >= 0.0 {
-        t.skip = (std.num.max(t.from - at, 0.0) * HZ.to_f64()).round().to_u64()
+        // From the start of the file, the first sample's time is in the index.
+        let due = if t.zero && t.known { t.start } else { at + t.shift }
+        t.skip = (std.num.max(t.from - due, 0.0) * HZ.to_f64()).round().to_u64()
+        // A track that starts late is silent until then.
+        for _ in 0..(std.num.max(due - t.from, 0.0) * HZ.to_f64()).round().to_u64() * 2 { out.push(0.0) }
         t.from = -1.0
     }
     let drop = std.num.min(t.skip, pairs)

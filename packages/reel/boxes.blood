@@ -1,6 +1,6 @@
-/// The parts of the MP4 and MP3 formats that say when a track really begins. Windows ignores them, so
-/// without this a movie's sound and picture would each start a little late. This also gives finished
-/// movies an index at the front and a first picture at exactly zero.
+/// The parts of the MP4 and MP3 formats that say when a track really begins. Without them a movie's
+/// sound and picture would each start a little late. This also gives finished movies an index at the
+/// front and a first picture at exactly zero.
 namespace reel
 
 const MOOV: u64 = 0x6d6f6f76
@@ -165,10 +165,8 @@ priv fn index_of(fd: std.os.Fd) -> Option<(Vec<u8>, u64, u64)> needs { std.sys.F
     .None
 }
 
-/// How far a file's track runs behind the movie clock, in seconds. Zero for formats without this.
-fn lead_of(path: str, kind: u64) -> f64 needs { std.sys.Fs } { timing_of(path, kind).windows }
-
-fn timing_of(path: str, kind: u64) -> Timing needs { std.sys.Fs } {
+/// An MP3's padding. MP4 files answer nothing here: see edits.blood.
+fn timing_of(path: str) -> Timing needs { std.sys.Fs } {
     try {
         let fd = std.sys.Fs.open(path, .Read)?
         defer std.sys.Fs.close_quiet(move fd)
@@ -176,12 +174,7 @@ fn timing_of(path: str, kind: u64) -> Timing needs { std.sys.Fs } {
         if size < 512 { return Timing {} }
         let h = std.sys.Fs.read_exact_at(fd, 0, 12)?
         let b = h.view_of()
-        if big(b, 4, 4) == FTYP || big(b, 4, 4) == MOOV {
-            if std.os.target() is .Windows {
-                if index_of(fd)? is .Some(found) { return Timing { windows: lead(found.0.view_of(), kind) } }
-            }
-            return Timing {}
-        }
+        if big(b, 4, 4) == FTYP || big(b, 4, 4) == MOOV { return Timing {} }
         let at: u64 = 0
         if big(b, 0, 3) == 0x494433 {
             at = 10 + (big(b, 6, 1) << 21 | big(b, 7, 1) << 14 | big(b, 8, 1) << 7 | big(b, 9, 1))

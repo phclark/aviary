@@ -23,3 +23,63 @@ test "sound written to a movie comes back at the same moment" { provide { std.sy
     // The Windows encoder keeps the first few milliseconds of any movie silent, so look after those.
     for i in 1200..90000u64 { assert (back[i * 2] - tone(i)).abs() < 0.03 }
 } } }
+
+/// Brightness of picture `n` in the files in `proof`. Neighbours are at least 42 steps apart, so the
+/// wrong picture can't pass for a rough one.
+priv fn shade(n: u64) -> i64 { (20 + n * 7 % 32 * 6).to_i64() }
+
+/// The picture on screen at `t`, and how many were read to find it.
+priv fn on_screen(mut f: Film, t: f64) -> i64 needs { Win, Mac, std.Unsafe } {
+    let out: i64 = -1
+    let g = Frame {}
+    let _ = f.seek(t)
+    while f.next(mut g) && g.at <= t { out = g.y[g.w * g.h / 2 + g.w / 2].to_i64() }
+    out
+}
+
+/// When the click comes, for sound read from `from` on.
+priv fn click(mut t: Tape, from: f64) -> f64 needs { Win, Mac, std.Unsafe } {
+    let pcm: Vec<f32> = []
+    let _ = t.seek(from)
+    while t.read(mut pcm) {}
+    for i in 0..(pcm.len() / 2) { if pcm[i * 2].abs() > 0.2f32 { return from + i.to_f64() / HZ.to_f64() } }
+    -1.0
+}
+
+// Each file has 90 pictures and a click at 1.5 seconds. Their edit lists cut off the beginning, start
+// late or do both. Windows versions treat those differently, so all of them must give the same answer.
+test "cut and late tracks keep every picture and sound in its place" { provide { std.sys.Host, std.Unsafe } { provide { Win, Mac } {
+    assert enter()
+    for (name, wait, cut) in [("cut.mp4", 0.0f64, 1.2f64), ("late.mp4", 0.5, 0.0), ("both.mp4", 0.5, 0.6)] {
+        let path = "packages/reel/proof/${name}"
+        match Film.open(path) { .None => assert false, .Some(o) => {
+            let f = o
+            let first = (cut * 30.0).round().to_u64()
+            let wrong = ""
+            for n in [0u64, 1, 2, 5, 11, 12, 13, 30, 53, 29, 3, 0] {
+                let t = wait + (n.to_f64() + 0.5) / 30.0
+                let got = on_screen(mut f, t)
+                if (got - shade(first + n)).abs() > 3 { wrong = "${wrong} ${name} picture ${n}: ${got}, not ${shade(first + n)}." }
+            }
+            Film.close(move f)
+            assert wrong == ""
+        } }
+        match Tape.open(path) { .None => assert false, .Some(o) => {
+            let t = o
+            let wrong = ""
+            for from in [0.0f64, 0.03, 0.2, 0.28, 0.0] {
+                let got = click(mut t, from)
+                if (got - (1.5 - cut + wait)).abs() > 0.001 { wrong = "${wrong} ${name} click from ${from}: ${got}." }
+            }
+            Tape.close(move t)
+            assert wrong == ""
+        } }
+    }
+    match Tape.open("packages/reel/proof/cd.m4a") { .None => assert false, .Some(o) => {
+        let t = o
+        let wrong = ""
+        for from in [0.0f64, 0.03, 0.27, 0.3, 1.0] { let got = click(mut t, from); if (got - 1.5).abs() > 0.001 { wrong = "${wrong} click from ${from}: ${got}." } }
+        Tape.close(move t)
+        assert wrong == ""
+    } }
+} } }
