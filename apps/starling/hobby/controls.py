@@ -30,12 +30,41 @@ class App(wx.App):
         wx.CallAfter(forward)
 
 
+def _mac_fonts(faces):
+    """wxMac restricts AddPrivateFont to its own Fonts directory."""
+    import ctypes as c
+    import os
+
+    cf = c.CDLL("/System/Library/Frameworks/CoreFoundation.framework/CoreFoundation")
+    ct = c.CDLL("/System/Library/Frameworks/CoreText.framework/CoreText")
+    make_url = cf.CFURLCreateFromFileSystemRepresentation
+    make_url.argtypes = [c.c_void_p, c.c_char_p, c.c_long, c.c_bool]
+    make_url.restype = c.c_void_p
+    cf.CFRelease.argtypes = [c.c_void_p]
+    cf.CFRelease.restype = None
+    register = ct.CTFontManagerRegisterFontsForURL
+    register.argtypes = [c.c_void_p, c.c_uint32, c.c_void_p]
+    register.restype = c.c_bool
+    for face in faces:
+        path = os.fsencode(face)
+        url = make_url(None, path, len(path), False)
+        if url:
+            try:
+                register(url, 1, None)  # kCTFontManagerScopeProcess
+            finally:
+                cf.CFRelease(url)
+
+
 def setup(name):
     app = App(False)
     app.SetAppName(name)
     app.SetExitOnFrameDelete(True)
-    for face in (SHARED / "fonts").glob("*.ttf"):
-        wx.Font.AddPrivateFont(str(face))
+    faces = (SHARED / "fonts").glob("*.ttf")
+    if wx.Platform == "__WXMAC__":
+        _mac_fonts(faces)
+    else:
+        for face in faces:
+            wx.Font.AddPrivateFont(str(face))
     return app
 
 

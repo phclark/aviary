@@ -222,6 +222,34 @@ def test_failed_swap_restores_the_app(tmp_path, app):
     assert update.launcher(app).read_text() == "program " + update.VERSION
 
 
+@pytest.mark.skipif(sys.platform != "darwin", reason="Mac can unlink a running helper")
+@pytest.mark.parametrize("opens", [True, False])
+def test_cleanup_waits_for_helper(tmp_path, app, monkeypatch, opens):
+    stage = tmp_path / (update.STAGING + "install")
+    fresh = package(stage / update.APP, "9.9.9")
+    (stage / update.HELPER).touch()
+    previous = update.renamed(app, update.PREVIOUS)
+
+    def start(copy, *args):
+        if args[0] == "--updated":
+            # Simulate fast startup cleanup both before the event loop and
+            # between the first window event and the helper's next poll.
+            update.tidy(copy)
+            assert previous.exists() and stage.exists()
+            if opens:
+                marker = stage / update.OPENED
+                marker.touch()
+                update.tidy(copy)
+                assert previous.exists() and marker.exists()
+        return type("Process", (), {"poll": lambda self: 1})()
+
+    monkeypatch.setattr(update, "start", start)
+    assert update.finish(app, fresh, []) == opens
+    version = "9.9.9" if opens else update.VERSION
+    assert update.launcher(app).read_text() == "program " + version
+    assert not previous.exists() and not stage.exists()
+
+
 @pytest.mark.parametrize("opens", [True, False])
 def test_new_version_must_open(tmp_path, app, monkeypatch, opens):
     stage = tmp_path / (update.STAGING + "x")

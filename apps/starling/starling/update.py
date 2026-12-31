@@ -458,6 +458,11 @@ def finish(app, fresh, songs):
             break
         time.sleep(0.1)
     else:
+        if sys.platform == "darwin":
+            # macOS lets a running helper remove its own file. Only this
+            # process knows that the window's acknowledgement was received.
+            discard(staging)
+            tidy(app)
         return True
     try:
         patiently(lambda: app.rename(staging / "failed"))
@@ -471,6 +476,18 @@ def finish(app, fresh, songs):
 
 def tidy(app):
     """Remove the replaced version, used helpers and abandoned downloads."""
+    if sys.platform == "darwin":
+        # A new window starts its cleanup thread before its first event loop
+        # turn. Keep the rollback copy and the marker until the helper sees
+        # OPENED. A helper left by a crash expires like other stale downloads.
+        for folder in app.parent.glob(STAGING + "*"):
+            try:
+                if (
+                    folder / HELPER
+                ).is_file() and time.time() - folder.stat().st_mtime < DAY:
+                    return
+            except FileNotFoundError:
+                continue
     aside = renamed(app, PREVIOUS)
     if app != aside and ours(aside):
         shutil.rmtree(aside, ignore_errors=True)

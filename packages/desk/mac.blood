@@ -76,11 +76,13 @@ pub extern service Mac {
     @objc("autorelease") fn later(thing: Cocoa) -> Cocoa
     @objc("separatorItem") fn line(cls: Cocoa) -> Cocoa
     @objc("setAutoenablesItems:") fn auto_enable(menu: Cocoa, on: bool)
+    @objc("action") fn action(item: Cocoa) -> u64
     @objc("setAction:") fn set_action(item: Cocoa, name: u64)
     @objc("setTarget:") fn set_target(item: Cocoa, target: Cocoa)
     @objc("setTag:") fn set_tag(item: Cocoa, n: i64)
     @objc("tag") fn tag(item: Cocoa) -> i64
     @objc("setEnabled:") fn enable(item: Cocoa, on: bool)
+    @objc("setHidden:") fn hide(item: Cocoa, hidden: bool)
     @objc("setState:") fn set_state(item: Cocoa, n: i64)
     @objc("setKeyEquivalent:") fn set_key(item: Cocoa, key: Cocoa)
     @objc("setKeyEquivalentModifierMask:") fn set_mods(item: Cocoa, mask: u64)
@@ -347,9 +349,17 @@ fn mac_set_menus(window: u64, rows: Vec<MenuRow>) needs { Mac } {
             at += 1
         }
     }
-    // Command-W closes a photo, so the window's own Close gives it up.
+    // File owns both close commands. Keep the window host's item alive,
+    // but hide it and the alternate Close All that AppKit adds for Option.
     if menu_named(bar, "Window") is .Some(k) { if Mac.submenu(Mac.row(bar, k)) is .Some(m) {
-        for i in 0..Mac.rows(m) { if copied(Mac.title(Mac.row(m, i))) == "Close" { Mac.set_key(Mac.row(m, i), cocoa_string("")) } }
+        for i in 0..Mac.rows(m) {
+            let item = Mac.row(m, i)
+            let action = Mac.action(item)
+            if action == Mac.selector(c"performClose:") || action == Mac.selector(c"closeAll:") {
+                Mac.set_key(item, cocoa_string(""))
+                Mac.hide(item, true)
+            }
+        }
     } }
 }
 
