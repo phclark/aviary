@@ -12,6 +12,6 @@
 | `tools/hooks` | Git hooks |
 | `docs` | This page and the [design](design.md) |
 | `.agents` | Skills for coding agents. `./nest setup` links them into `.claude` |
-| `.github/workflows` | Checks for every change, and releases |
+| `.github/workflows` | Builds after every change on `main`, and releases |
 
 Code used by two apps belongs in `packages`. Kestrel and Swift use only Blood, its first-party packages and what the system provides. Starling still runs on Python until its Blood version matches it.

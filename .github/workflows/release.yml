@@ -1,4 +1,5 @@
-# Tests and packages one app on both systems, then publishes one release with both files.
+# Packages one app on both systems, then publishes one release with both files.
+# Tests do not run here. The commit hook runs them before a change reaches main.
 # Start it by pushing the tag <app>-v<version>, or by hand with an app and its version.
 name: release
 
@@ -84,8 +85,6 @@ jobs:
         with:
           python-version: "3.12"
       - run: ./nest prepare "$APP"
-      - run: ./nest check --only "$APP"
-      - run: ./nest test --deep "$APP"
       - run: ./nest package "$APP"
       - uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
         with:

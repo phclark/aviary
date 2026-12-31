@@ -27,7 +27,7 @@ Run `./nest setup` once after cloning, and once in each new worktree. It gets Bl
 
 Each step prints one line. A failure prints the error, how to fix it and the command to run again. [tools/nest/README.md](tools/nest/README.md) has the rest.
 
-The check runs by itself after each edit in Claude Code and Codex. The commit hook runs the full tests of everything the commit affects. When either fails, fix the cause.
+The check runs by itself after each edit in Claude Code and Codex. The commit hook runs the full tests of everything a commit or merge affects. When either fails, fix the cause. GitHub runs no tests, it only builds and publishes, so never skip the hook and never add tests to the workflows.
 
 `blood guide` explains the language, `blood map --sig '<pattern>'` finds a function, and `blood check` says what is wrong. Do not guess at Blood syntax.
 
@@ -57,7 +57,7 @@ Use plain words and short sentences. Say what something does and stop. No hype, 
 ## Release
 
 1. Set the version with `./nest version kestrel 2.1.0` and commit it. `apps/<name>/VERSION` is the only place that holds it.
-2. Once that commit is on `main` and its checks pass, push the tag `kestrel-v2.1.0`.
-3. The release workflow tests and packages both systems, then publishes one release with both zips and `SHA256SUMS.txt`. If either system fails, nothing is published.
+2. Once that commit is on `main` and its build passes, push the tag `kestrel-v2.1.0`.
+3. The release workflow packages both systems, then publishes one release with both zips and `SHA256SUMS.txt`. If either system fails, nothing is published.
 
 Installed apps find the new release themselves, so its tag and file names must not change. Only push a tag when the person asked for a release.
