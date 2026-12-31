@@ -116,3 +116,18 @@ test "a click on the photo waits before hiding the controls, and a click on a pa
     h.click(mut s, a.x + 6.0, a.y + a.h - 6.0)
     assert s.tap == 0
 }
+
+test "the update notice restarts only when asked, and keeping unsaved edits cancels the restart" {
+    let s = sample()
+    s.newer = "2.1.0"
+    let h = Hand.new(s)
+    h.click(mut s, 688.0 + 180.0, 92.0)
+    assert s.newer == "" && !s.restart && s.jobs.len() == 0
+    s.newer = "2.1.0"
+    s.act(.Pick { look: .Honey })
+    h.frame(s)
+    h.click(mut s, 688.0 + 50.0, 92.0)
+    assert s.restart && s.asking is .Some(_) && s.jobs.len() == 0
+    s.act(.Answer { yes: false })
+    assert !s.restart
+}
