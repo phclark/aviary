@@ -5,7 +5,7 @@ One command for checking, testing, building and releasing everything in this rep
 `./nest help` lists the commands.
 
 - `check` runs the repository rules and `blood check`. Given files, it checks the targets they belong to and everything built on those. `--only` leaves out what is built on them.
-- `test` runs the tests of what your changes affect. `--all` runs everything. `--deep` adds the packages a named app is built from.
+- `test` checks and tests what your changes affect. The check comes first because `blood test` does not look at code that no test reaches. `--all` runs everything. `--deep` adds the packages a named app is built from.
 - `build` puts a program that starts in `out/<name>`. `package` makes the zip people download, in `dist`.
 - `verify` builds the app, runs its `verify` commands and leaves the pictures in `.work/proof/<name>`. Look at them. A command that succeeds does not prove that a picture is right.
 - `affected` prints names as JSON for the workflows.
@@ -56,7 +56,7 @@ Windows: `<Name>/` with `<Name>.exe`, `assets`, `licenses`, `LICENSE`, and `hobb
 | --- | --- | --- |
 | After an agent's edit | `nest hook edit`: the rules for that file and `blood check` of the package it is in | 1 to 2 seconds |
 | `pre-commit` | `nest hook pre-commit`: rules, checks and all tests of everything the staged files affect, on the staged files alone | Seconds. Up to half a minute with Starling |
-| `commit-msg` | `nest hook commit-msg`: a first line that says something in under 100 characters | At once |
+| `commit-msg` | `nest hook commit-msg`: a first line of at most 100 characters, and nothing personal | At once |
 
 Claude Code starts the edit hook from `.claude/settings.json`. Codex starts it from `.codex/hooks.json` once you have reviewed and trusted it with `/hooks`. Both get the error back when it fails.
 

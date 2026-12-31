@@ -66,7 +66,7 @@ fn hook_commit(root: str) -> u8 needs { Sys } fails { Oops } {
     let kept = report(r.flaws(paths, names)?)
     let failed = r.each("test", names)
     let took = seconds((std.sys.Clock.now() - from) / 1_000_000)
-    if kept && failed.is_empty() { say("ok    commit checks, ${names.len()} parts  ${took}"); return 0u8 }
+    if kept && failed.is_empty() { say("ok    commit checks, ${names.len()} ${if names.len() == 1 { "part" } else { "parts" }}  ${took}"); return 0u8 }
     say("FAIL  commit stopped after ${took}. Fix the lines marked FAIL, stage the fix and commit again")
     1u8
 }
