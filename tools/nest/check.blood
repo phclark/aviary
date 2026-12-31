@@ -5,7 +5,7 @@ namespace nest
 const AT_ONCE: u64 = 4
 
 /// The words a test run prints when a target has no tests of its own.
-fn no_tests(out: str) -> bool { out.contains("listed=0") && out.contains("refused=0") && out.contains("failed=0") }
+fn no_tests(out: str) -> bool { out.contains("no matching tests") }
 
 fn Repo.python_for(r: Repo, t: Target) -> str needs { std.sys.Fs } {
     if r.python != "" { return r.python.clone() }
@@ -108,6 +108,6 @@ fn Repo.owners(r: Repo, paths: [str]) -> Vec<str> {
 }
 
 test "a run without tests is told apart from a failed one" {
-    assert no_tests("listed=0 picked=0 executed=0 passed=0 failed=0 skipped=0 refused=0")
-    assert !no_tests("listed=0 picked=0 executed=0 passed=0 failed=0 skipped=0 refused=1")
+    assert no_tests("refused : no matching tests\nlisted=0 picked=0 executed=0 passed=0 failed=0 skipped=0 refused=1")
+    assert !no_tests("refused request: [load] rejected syntax_error\nlisted=0 picked=0 executed=0 passed=0 failed=0 skipped=0 refused=1")
 }

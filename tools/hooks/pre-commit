@@ -7,6 +7,4 @@ rm -rf .work/staged
 git checkout-index -a --prefix=.work/staged/
 git -c core.quotepath=off ls-files >.work/staged.txt
 git -c core.quotepath=off diff --cached --name-only --no-renames >.work/staged-changes.txt
-# Git tells its hooks which index and folder to use. The runner's own git calls must not see that.
-unset $(git rev-parse --local-env-vars)
 exec ./nest hook pre-commit

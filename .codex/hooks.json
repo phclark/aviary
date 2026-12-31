@@ -1,0 +1,13 @@
+{
+  "description": "Checks each file right after it is edited",
+  "hooks": {
+    "PostToolUse": [
+      {
+        "matcher": "Edit|Write",
+        "hooks": [
+          { "type": "command", "command": "git -c \"alias.nest=!sh ./nest\" nest hook edit", "timeout": 60, "statusMessage": "Checking the edit" }
+        ]
+      }
+    ]
+  }
+}

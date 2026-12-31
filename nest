@@ -2,6 +2,8 @@
 # The one command of this repository: ./nest help
 # Finds Blood, builds the runner in tools/nest when its source changed, and starts it.
 set -eu
+# Git points its hooks and aliases at one checkout. Everything here starts from this folder instead.
+unset GIT_DIR GIT_WORK_TREE GIT_INDEX_FILE GIT_PREFIX
 want=0.0.26
 cd "$(dirname "$0")"
 root=$(pwd -W 2>/dev/null || pwd)

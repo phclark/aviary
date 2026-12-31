@@ -1,33 +1,59 @@
 /// What git and coding agents call by themselves.
 namespace nest
 
-/// After an agent edits a file: the rules and a check for that file's own target. Quiet when all is
-/// well. 2 tells the agent to read what was printed.
+/// The files an agent just changed. Claude Code names one, Codex sends the patch it applied.
+fn edited(input: str) -> Vec<str> fails { std.json.Bad } {
+    let out: Vec<str> = []
+    let c = std.json.Cursor.new(input)
+    let tool = c.field("tool_input")?
+    let one = tool.str_or("file_path", "")?
+    if one != "" { out.push(slashes(one)) }
+    for line in tool.str_or("command", "")?.lines() {
+        for lead in ["*** Update File: ", "*** Add File: ", "*** Move to: "] {
+            if !line.starts_with(lead) { continue }
+            let p = slashes(line[lead.len()..line.len()].trim())
+            let whole = p.starts_with("/") || (p.len() > 1 && p.byte(1) == ':')
+            out.push(if whole { p } else { "${slashes(c.str_or("cwd", ".")?)}/${p}" })
+        }
+    }
+    move out
+}
+
+/// After an agent edits files: the rules and a check for those files' own targets. Quiet when all
+/// is well. 2 tells the agent to read what was printed.
 fn hook_edit() -> u8 needs { Sys } fails { Oops } {
     let input = try { std.sys.Stdio.read_all_bytes(16_000_000)?.to_str()? } catch { _ => fail Oops { why: "the hook got no readable input" } }
-    let path = try { std.json.Cursor.new(input).field("tool_input")?.str_or("file_path", "")? } catch { std.json.Bad { .. } => fail Oops { why: "the hook input is not JSON" } }
-    if path == "" { return 0u8 }
-    // An agent may edit another checkout of this repository, so start from the file.
-    let file = slashes(path)
-    let root = if find_root(above(file)) is .Some(r) { r } else { return 0u8 }
-    let r = Repo.open(root)?
-    let p = file[root.len() + 1..file.len()].clone()
-    if !r.files.contains(p) { return 0u8 }
-    let names = r.owners([p.clone()])
+    let files = try { edited(input)? } catch { std.json.Bad { .. } => fail Oops { why: "the hook input is not JSON" } }
     let bad = false
-    for f in r.flaws([p.clone()], names)? {
-        // A new app gains its files one by one. The commit hook asks for all of them.
-        if f.what == "is missing" { continue }
-        bad = true
-        std.sys.Stdio.eprintln("${f.at} ${f.what}. Fix: ${f.fix}")
-    }
-    let wants = p.ends_with(".blood") || p.ends_with(".py") || leaf(p) == "nest.json"
-    for n in names {
-        if !wants { break }
-        let ran = r.check_one(n)?
-        if !ran.ok { bad = true; std.sys.Stdio.eprintln("${n} does not check:\n${ran.out.trim()}\nAgain: ./nest check ${r.dir_of(n)}") }
+    let seen: Vec<str> = []
+    for file in files {
+        // An agent may edit another checkout of this repository, so start from the file.
+        let root = if find_root(above(file)) is .Some(r) { r } else { continue }
+        let r = Repo.open(root)?
+        let p = file[root.len() + 1..file.len()].clone()
+        if !r.files.contains(p) { continue }
+        let names = r.owners([p.clone()])
+        for f in r.flaws([p.clone()], names)? {
+            // A new app gains its files one by one. The commit hook asks for all of them.
+            if f.what == "is missing" { continue }
+            bad = true
+            std.sys.Stdio.eprintln("${f.at} ${f.what}. Fix: ${f.fix}")
+        }
+        if !(p.ends_with(".blood") || p.ends_with(".py") || leaf(p) == "nest.json") { continue }
+        for n in names {
+            if seen.contains("${root} ${n}") { continue }
+            seen.push("${root} ${n}")
+            let ran = r.check_one(n)?
+            if !ran.ok { bad = true; std.sys.Stdio.eprintln("${n} does not check:\n${ran.out.trim()}\nAgain: ./nest check ${r.dir_of(n)}") }
+        }
     }
     if bad { 2u8 } else { 0u8 }
+}
+
+test "edited files are read from either agent" {
+    assert edited(r#"{"tool_input":{"file_path":"C:\\a\\b.blood"}}"#)? == ["C:/a/b.blood"]
+    let patch = r#"{"cwd":"/r","tool_input":{"command":"*** Begin Patch\n*** Update File: x/y.blood\n@@\n*** Add File: /z/new.md\n*** End Patch"}}"#
+    assert edited(patch)? == ["/r/x/y.blood", "/z/new.md"]
 }
 
 /// Before a commit: rules, checks and tests for everything the staged files can reach, run on a
