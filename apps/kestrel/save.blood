@@ -1,0 +1,296 @@
+/// Turning finished pixels into files.
+namespace kestrel
+
+@derive(Copy, Eq)
+pub enum Kind { Jpeg, Png, Webp, Heic, Avif, Tiff, Jp2, Bmp, Gif, Pdf, Tga, Ico, Qoi }
+
+/// The kinds Blood writes itself. HEIC, AVIF and JPEG 2000 join when the system can make them.
+const KINDS: [Kind; 13] = [.Jpeg, .Png, .Webp, .Heic, .Avif, .Tiff, .Jp2, .Bmp, .Gif, .Pdf, .Tga, .Ico, .Qoi]
+
+pub fn Kind.name(k: Kind) -> str {
+    match k {
+        .Jpeg => "JPEG", .Png => "PNG", .Webp => "WebP", .Heic => "HEIC", .Avif => "AVIF", .Tiff => "TIFF", .Jp2 => "JPEG 2000"
+        .Bmp => "BMP", .Gif => "GIF", .Pdf => "PDF", .Tga => "TGA", .Ico => "ICO", .Qoi => "QOI"
+    }
+}
+
+pub fn Kind.ext(k: Kind) -> str {
+    match k {
+        .Jpeg => "jpg", .Png => "png", .Webp => "webp", .Heic => "heic", .Avif => "avif", .Tiff => "tif", .Jp2 => "jp2"
+        .Bmp => "bmp", .Gif => "gif", .Pdf => "pdf", .Tga => "tga", .Ico => "ico", .Qoi => "qoi"
+    }
+}
+
+/// Whether the system has to write it.
+fn Kind.lent(k: Kind) -> bool { match k { .Heic | .Avif | .Jp2 => true, _ => false } }
+/// Whether the quality slider matters.
+fn Kind.lossy(k: Kind) -> bool { match k { .Jpeg | .Heic | .Avif | .Jp2 | .Pdf => true, _ => false } }
+priv fn Kind.opaque(k: Kind) -> bool { match k { .Jpeg | .Pdf | .Bmp | .Gif => true, _ => false } }
+
+@derive(Copy, Eq)
+pub struct Options { kind: Kind = .Jpeg, quality: u64 = 90, limit: u64 = 0, target: u64 = 0, fine: bool = false }
+
+pub enum SaveError { TooSmallTarget, Unavailable, Refused }
+
+priv fn over_white(mut p: shell.Pixels) {
+    let i: u64 = 0
+    while i + 3 < p.rgba.len() {
+        let a = p.rgba[i + 3].to_u32()
+        if a < 255u32 {
+            for c in 0..3u64 { p.rgba[i + c] = ((p.rgba[i + c].to_u32() * a + 255u32 * (255u32 - a) + 127u32) / 255u32).to_u8() }
+            p.rgba[i + 3] = 255u8
+        }
+        i += 4
+    }
+}
+
+priv fn jpeg(p: image.Image, o: Options, quality: u64) -> Vec<u8> fails { image.Error } {
+    if o.fine { image.jpeg.encode(p, quality.to_u32())? } else { image.jpeg.encode_420(p, quality.to_u32())? }
+}
+
+/// The finished file and the quality it was made at.
+fn encode(move p: shell.Pixels, o: Options) -> (Vec<u8>, u64) needs { desk.Wic, desk.ImageIO, std.Unsafe } fails { image.Error, SaveError } {
+    if o.kind.opaque() { over_white(mut p) }
+    if o.kind.lent() {
+        let made = desk.encode_photo(o.kind.ext(), desk.Bitmap { w: p.w, h: p.h, rgba: move p.rgba }, o.quality)
+        return match made { .Some(bytes) => (bytes, o.quality), .None => fail SaveError.Unavailable }
+    }
+    if o.kind == .Gif { palette(mut p) }
+    if o.kind == .Ico { p = icon_square(p) }
+    let q = image.Image { w: p.w.to_u32(), h: p.h.to_u32(), pixels: move p.rgba }
+    let bytes = match o.kind {
+        .Png => image.png_encode(q)?
+        .Webp => image.webp_encode(q)?
+        .Tiff => image.tiff_encode(q)?
+        .Bmp => image.bmp_encode(q)?
+        .Gif => image.gif_encode(q)?
+        .Tga => image.tga_encode(q)?
+        .Qoi => image.qoi_encode(q)?
+        .Ico => icon_file(image.png_encode(q)?.view_of(), q.w)
+        .Pdf => pdf_file(jpeg(q, o, o.quality)?.view_of(), q.w, q.h)
+        _ => {
+            if o.target == 0 { return (jpeg(q, o, o.quality)?, o.quality) }
+            // The best quality that still fits.
+            let low: u64 = 1
+            let high: u64 = 100
+            let best: Option<(Vec<u8>, u64)> = .None
+            while low <= high {
+                let mid = (low + high) / 2
+                let made = jpeg(q, o, mid)?
+                if made.len() <= o.target { best = .Some((move made, mid)); low = mid + 1 } else { if mid == 1 { break }; high = mid - 1 }
+            }
+            return best ?? fail SaveError.TooSmallTarget
+        }
+    }
+    (bytes, o.quality)
+}
+
+/// An icon file holding one PNG.
+priv fn icon_file(png: [u8], side: u32) -> Vec<u8> {
+    let s = if side >= 256u32 { 0u8 } else { side.to_u8() }
+    let out: Vec<u8> = [0u8, 0u8, 1u8, 0u8, 1u8, 0u8, s, s, 0u8, 0u8, 1u8, 0u8, 32u8, 0u8]
+    little(mut out, png.len, 4)
+    little(mut out, 22, 4)
+    out.push_bytes(png)
+    move out
+}
+
+priv fn little(mut out: Vec<u8>, n: u64, bytes: u64) { let v = n; for _ in 0..bytes { out.push((v % 256).to_u8()); v = v / 256 } }
+
+/// The photo centered on a clear square of up to 256 pixels.
+priv fn icon_square(p: shell.Pixels) -> shell.Pixels {
+    let side = std.num.min(256, std.num.max(p.w, p.h))
+    let z = (Size { w: p.w, h: p.h }).within(side)
+    let small = scaled(p, z.w, z.h)
+    let out = shell.Pixels.new(side, side)
+    let x = (side - z.w) / 2
+    let y = (side - z.h) / 2
+    for r in 0..z.h { for c in 0..(z.w * 4) { out.rgba[((y + r) * side + x) * 4 + c] = small.rgba[r * z.w * 4 + c] } }
+    move out
+}
+
+/// One page holding the JPEG as it is, at 144 pixels per inch.
+priv fn pdf_file(jpg: [u8], w: u32, h: u32) -> Vec<u8> {
+    let wide = w.to_f64() / 2.0
+    let high = h.to_f64() / 2.0
+    let draw = "q ${wide} 0 0 ${high} 0 0 cm /P Do Q"
+    let out: Vec<u8> = []
+    let places: Vec<u64> = []
+    out.push_bytes(b"%PDF-1.4\n%\xE2\xE3\xCF\xD3\n")
+    let parts: [str; 5] = [
+        "<< /Type /Catalog /Pages 2 0 R >>"
+        "<< /Type /Pages /Kids [3 0 R] /Count 1 >>"
+        "<< /Type /Page /Parent 2 0 R /MediaBox [0 0 ${wide} ${high}] /Contents 4 0 R /Resources << /XObject << /P 5 0 R >> >> >>"
+        "<< /Length ${draw.len()} >>\nstream\n${draw}\nendstream"
+        "<< /Type /XObject /Subtype /Image /Width ${w} /Height ${h} /ColorSpace /DeviceRGB /BitsPerComponent 8 /Filter /DCTDecode /Length ${jpg.len} >>\nstream\n"
+    ]
+    for i in 0..5u64 {
+        places.push(out.len())
+        write_text(mut out, "${i + 1} 0 obj\n${parts[i]}")
+        if i == 4 { out.push_bytes(jpg); write_text(mut out, "\nendstream") }
+        write_text(mut out, "\nendobj\n")
+    }
+    let table = out.len()
+    write_text(mut out, "xref\n0 6\n0000000000 65535 f \n")
+    for at in places {
+        let n = "${at}"
+        for _ in n.len()..10 { out.push(48u8) }
+        write_text(mut out, "${n} 00000 n \n")
+    }
+    write_text(mut out, "trailer\n<< /Size 6 /Root 1 0 R >>\nstartxref\n${table}\n%%EOF\n")
+    move out
+}
+
+priv fn write_text(mut out: Vec<u8>, s: str) { for i in 0..s.len() { out.push(s.byte(i)) } }
+
+@derive(Copy)
+priv struct Bin { at: u64, n: u64 }
+
+/// Reduces a picture to at most 256 colors: splits the busiest color ranges in half until there are
+/// enough, then spreads each pixel's rounding error over its neighbors.
+fn palette(mut p: shell.Pixels) {
+    // Counts and sums over a 32-step cube.
+    let count = Vec.filled<u64>(32768, 0)
+    let sums = Vec.filled<u64>(32768 * 3, 0)
+    let i: u64 = 0
+    while i + 3 < p.rgba.len() {
+        let k = p.rgba[i].to_u64() / 8 * 1024 + p.rgba[i + 1].to_u64() / 8 * 32 + p.rgba[i + 2].to_u64() / 8
+        count[k] = count[k] + 1
+        for c in 0..3u64 { sums[k * 3 + c] = sums[k * 3 + c] + p.rgba[i + c].to_u64() }
+        i += 4
+    }
+    let cells: Vec<u64> = []
+    for k in 0..32768u64 { if count[k] > 0 { cells.push(k) } }
+    let boxes: Vec<Vec<u64>> = [move cells]
+    let done: Vec<bool> = [false]
+    while boxes.len() < 256 {
+        // The box whose widest channel, weighted by how many pixels it holds, matters most.
+        let best: Option<(u64, u64)> = .None
+        let most = 0.0f64
+        for b in 0..boxes.len() {
+            if done[b] { continue }
+            if boxes[b].len() < 2 { done[b] = true; continue }
+            let low: [u64; 3] = [31, 31, 31]
+            let high: [u64; 3] = [0, 0, 0]
+            let n: u64 = 0
+            for k in boxes[b] { n += count[k]; for c in 0..3u64 { let v = channel(k, c); low[c] = std.num.min(low[c], v); high[c] = std.num.max(high[c], v) } }
+            for c in 0..3u64 {
+                let score = (high[c] - low[c]).to_f64() * n.to_f64().sqrt()
+                if score > most { most = score; best = .Some((b, c)) }
+            }
+        }
+        if best is .Some(t) {
+            let (b, c) = t
+            let steps: [u64; 32] = [0u64; 32]
+            let n: u64 = 0
+            for k in boxes[b] { steps[channel(k, c)] = steps[channel(k, c)] + count[k]; n += count[k] }
+            let low: u64 = 31
+            let high: u64 = 0
+            for k in boxes[b] { low = std.num.min(low, channel(k, c)); high = std.num.max(high, channel(k, c)) }
+            let split = low
+            let seen = steps[low]
+            while split + 1 < high && seen * 2 < n { split += 1; seen += steps[split] }
+            let left: Vec<u64> = []
+            let right: Vec<u64> = []
+            for k in boxes[b] { if channel(k, c) <= split { left.push(k) } else { right.push(k) } }
+            boxes[b] = move left
+            boxes.push(move right)
+            done.push(false)
+        } else { break }
+    }
+    let colors: Vec<[i32; 3]> = []
+    for b in boxes {
+        let n: u64 = 0
+        let s: [u64; 3] = [0, 0, 0]
+        for k in b { n += count[k]; for c in 0..3u64 { s[c] = s[c] + sums[k * 3 + c] } }
+        if n > 0 { colors.push([((s[0] + n / 2) / n).to_i32(), ((s[1] + n / 2) / n).to_i32(), ((s[2] + n / 2) / n).to_i32()]) }
+    }
+    // The nearest color for each step of the cube, found once.
+    let near = Vec.filled<u32>(32768, 999u32)
+    let carry = Vec.filled<i32>((p.w + 2) * 3, 0i32)
+    for y in 0..p.h {
+        let next = Vec.filled<i32>((p.w + 2) * 3, 0i32)
+        let ahead: [i32; 3] = [0i32, 0i32, 0i32]
+        for x in 0..p.w {
+            let o = (y * p.w + x) * 4
+            let v: [i32; 3] = [0i32, 0i32, 0i32]
+            for c in 0..3u64 { v[c] = std.num.clamp(p.rgba[o + c].to_i32() + (ahead[c] + carry[(x + 1) * 3 + c]) / 16i32, 0i32, 255i32) }
+            let k = (v[0].to_u64() / 8 * 1024 + v[1].to_u64() / 8 * 32 + v[2].to_u64() / 8)
+            if near[k] == 999u32 {
+                let least = 1_000_000i32
+                for j in 0..colors.len() {
+                    let d: i32 = 0i32
+                    for c in 0..3u64 { let e = channel(k, c).to_i32() * 8i32 + 4i32 - colors[j][c]; d += e * e * (if c == 1 { 6i32 } else if c == 0 { 3i32 } else { 1i32 }) }
+                    if d < least { least = d; near[k] = j.to_u32() }
+                }
+            }
+            let q = colors[near[k].to_u64()]
+            for c in 0..3u64 {
+                let e = v[c] - q[c]
+                ahead[c] = e * 7i32
+                next[x * 3 + c] = next[x * 3 + c] + e * 3i32
+                next[(x + 1) * 3 + c] = next[(x + 1) * 3 + c] + e * 5i32
+                next[(x + 2) * 3 + c] = next[(x + 2) * 3 + c] + e
+                p.rgba[o + c] = q[c].to_u8()
+            }
+        }
+        carry = move next
+    }
+}
+
+priv fn channel(k: u64, c: u64) -> u64 { match c { 0 => k / 1024, 1 => k / 32 % 32, _ => k % 32 } }
+
+test "a picture with thousands of colors becomes a GIF that still looks the same" {
+    let p = shell.Pixels.new(96, 64)
+    for y in 0..64u64 { for x in 0..96u64 { let i = (y * 96 + x) * 4; p.rgba[i] = (x * 2).to_u8(); p.rgba[i + 1] = (y * 4).to_u8(); p.rgba[i + 2] = (255 - x).to_u8(); p.rgba[i + 3] = 255u8 } }
+    let q = shell.Pixels { w: 96, h: 64, rgba: p.rgba.clone() }
+    palette(mut q)
+    let off: u64 = 0
+    for i in 0..p.rgba.len() { off += (p.rgba[i].to_i64() - q.rgba[i].to_i64()).abs().to_u64() }
+    assert off / (96 * 64 * 3) < 9
+    let made = image.gif_encode(image.Image { w: 96u32, h: 64u32, pixels: q.rgba.clone() }) ?? []
+    let back = image.decode(made.view_of(), image.Caps {}) ?? image.Image { w: 0u32, h: 0u32, pixels: [] }
+    assert back.pixels == q.rgba
+}
+
+test "icons are square, and icon and PDF files point at the picture inside" {
+    let p = shell.Pixels { w: 400, h: 200, rgba: Vec.filled<u8>(400 * 200 * 4, 255u8) }
+    let q = icon_square(p)
+    assert q.w == 256 && q.h == 256 && q.rgba[3] == 0u8 && q.rgba[(128 * 256 + 5) * 4 + 3] == 255u8
+    let f = icon_file(b"PNGDATA", 256u32)
+    assert f.len() == 29 && f[6] == 0u8 && f[14] == 7u8 && f[18] == 22u8 && f[22] == 80u8
+    let d = pdf_file(b"JPG", 300u32, 200u32)
+    let text = d.view_of()
+    assert text[0] == 37u8 && text[text.len - 2] == 70u8
+}
+
+/// "12.5 KB", the way people read file sizes.
+fn weight(n: u64) -> str {
+    if n < 1000 { return "${n} B" }
+    let (whole, part, unit) = if n < 1_000_000 { (n / 1000, n % 1000 / 100, "KB") } else { (n / 1_000_000, n % 1_000_000 / 100_000, "MB") }
+    "${whole}.${part} ${unit}"
+}
+
+/// A name nothing uses yet: "Lake.jpg", then "Lake-2.jpg".
+fn vacant(folder: str, stem: str, ext: str) -> str needs { std.sys.Fs } {
+    let slash = if folder.ends_with("/") || folder.ends_with("\\") { "" } else { "/" }
+    let path = "${folder}${slash}${stem}.${ext}"
+    let n: u64 = 2
+    while std.sys.Fs.exists(path) { path = "${folder}${slash}${stem}-${n}.${ext}"; n += 1 }
+    path
+}
+
+/// The name for photo `i` of an export: its own, or the shared one with a number.
+fn stem(prefix: str, own: str, i: u64) -> str {
+    let clean = std.bytes.Bytes.new()
+    for k in 0..prefix.len() { let c = prefix.byte(k); if c >= 32u8 && c != 47u8 && c != 92u8 && c != 58u8 && c != 42u8 && c != 63u8 && c != 34u8 && c != 60u8 && c != 62u8 && c != 124u8 { clean.push_byte(c) } }
+    let name = (clean.to_str() ?? "").trim()
+    if name.len() == 0 { return own.clone() }
+    let n = i + 1
+    "${name}-${if n < 10 { "00" } else if n < 100 { "0" } else { "" }}${n}"
+}
+
+test "exported names are tidy and numbered" {
+    assert stem("", "Lake", 4) == "Lake" && stem(" Trip: 1/2 ", "Lake", 4) == "Trip 12-005" && stem("A", "Lake", 99) == "A-100"
+    assert weight(999) == "999 B" && weight(12_540) == "12.5 KB" && weight(3_260_000) == "3.2 MB"
+}

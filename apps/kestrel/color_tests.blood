@@ -1,0 +1,35 @@
+namespace kestrel
+
+test "no adjustments leave every byte alone" {
+    let lut = table(Adjust {})
+    let px = Vec.filled<u8>(256 * 4, 0u8)
+    for i in 0..256u64 {
+        px[i * 4] = i.to_u8()
+        px[i * 4 + 1] = (255 - i).to_u8()
+        px[i * 4 + 2] = (i * 7 % 256).to_u8()
+        px[i * 4 + 3] = 9u8
+    }
+    let before = px.clone()
+    recolor(mut px.items.slice_mut(0, 1024), lut.view_of())
+    for i in 0..1024u64 {
+        let d = px[i].to_i64() - before[i].to_i64()
+        assert d >= -1 && d <= 1
+        if i % 4 == 3 { assert d == 0 }
+    }
+}
+
+test "looks add to manual values and stay in range" {
+    let a = Adjust {}.with(.Warmth, 90)
+    assert a.graded(.Honey, 100).get(.Warmth) == 100
+    assert a.graded(.Honey, 0) == a
+    assert a.graded(.Honey, 50).get(.Contrast) == 7
+    assert Adjust {}.with(.Exposure, 999).get(.Exposure) == 300
+    assert Adjust {}.with(.Clarity, -5).get(.Clarity) == 0
+}
+
+test "Silver removes all color" {
+    let lut = table(Adjust {}.graded(.Silver, 100))
+    let px: Vec<u8> = [200u8, 90u8, 30u8, 255u8]
+    recolor(mut px.items.slice_mut(0, 4), lut.view_of())
+    assert px[0] == px[1] && px[1] == px[2]
+}

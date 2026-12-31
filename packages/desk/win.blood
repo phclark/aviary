@@ -1,0 +1,171 @@
+namespace desk
+
+/// OPENFILENAMEW. Every pointer is an address inside a buffer the caller keeps alive.
+@repr(C) @derive(Copy)
+struct FileBox {
+    size: u32, owner: u64, instance: u64
+    filter: u64, custom: u64, custom_len: u32, filter_index: u32
+    file: u64, file_len: u32, title_out: u64, title_len: u32
+    folder: u64, title: u64, flags: u32, name_at: u16, ext_at: u16
+    ext: u64, data: u64, hook: u64, template: u64
+    reserved: u64, reserved2: u32, flags2: u32
+}
+
+/// The Windows calls behind desk.blood.
+@target(os: "windows")
+pub extern service Win {
+    fn open_box(mut b: FileBox) -> i32 = "GetOpenFileNameW"
+    fn save_box(mut b: FileBox) -> i32 = "GetSaveFileNameW"
+    fn active() -> u64 = "GetActiveWindow"
+    fn named(cls: u64, @ptr title: [u16]) -> u64 = "FindWindowW"
+    fn module_path(module: u64, mut out: [u16]) -> u32 = "GetModuleFileNameW"
+    fn load(@ptr name: [u16]) -> u64 = "LoadLibraryW"
+    fn find(module: u64, name: std.ffi.CStr) -> u64 = "GetProcAddress"
+    fn prop(window: u64, @ptr name: [u16]) -> u64 = "GetPropW"
+    fn take_prop(window: u64, @ptr name: [u16]) -> u64 = "RemovePropW"
+    fn dropped(drop: u64, index: u32, mut out: [u16]) -> u32 = "DragQueryFileW"
+    fn drop_done(drop: u64) = "DragFinish"
+    /// Copying nothing returns the buffer's own address.
+    fn address(@ptr mut buffer: [u16], from: u64, count: u64) -> u64 = "memmove"
+    @indirect fn enter(at: u64) -> i32
+    @indirect fn watch(at: u64, window: u64) -> i32
+}
+
+pub fn wide(s: str) -> Vec<u16> {
+    let out: Vec<u16> = []
+    for c in s.chars() {
+        if c < 0x10000u32 { out.push(c.to_u16()) } else {
+            let v = c - 0x10000u32
+            out.push((0xD800u32 + (v >> 10u32)).to_u16())
+            out.push((0xDC00u32 + (v & 1023u32)).to_u16())
+        }
+    }
+    out.push(0u16)
+    move out
+}
+
+/// Text up to the first zero. Broken pairs become the replacement character.
+pub fn narrow(s: [u16]) -> str {
+    let out = std.bytes.Bytes.new()
+    let i: u64 = 0
+    while i < s.len && s[i] != 0u16 {
+        let c = s[i].to_u32()
+        i += 1
+        if c >= 0xD800u32 && c < 0xE000u32 {
+            let low = if i < s.len { s[i].to_u32() } else { 0u32 }
+            if c < 0xDC00u32 && low >= 0xDC00u32 && low < 0xE000u32 {
+                c = 0x10000u32 + ((c - 0xD800u32) << 10u32) + (low - 0xDC00u32)
+                i += 1
+            } else { c = 0xFFFDu32 }
+        }
+        if c < 0x80u32 { out.push_byte(c.to_u8()) } else if c < 0x800u32 {
+            out.push_byte((0xC0u32 | c >> 6u32).to_u8())
+            out.push_byte((0x80u32 | c & 63u32).to_u8())
+        } else if c < 0x10000u32 {
+            out.push_byte((0xE0u32 | c >> 12u32).to_u8())
+            out.push_byte((0x80u32 | c >> 6u32 & 63u32).to_u8())
+            out.push_byte((0x80u32 | c & 63u32).to_u8())
+        } else {
+            out.push_byte((0xF0u32 | c >> 18u32).to_u8())
+            out.push_byte((0x80u32 | c >> 12u32 & 63u32).to_u8())
+            out.push_byte((0x80u32 | c >> 6u32 & 63u32).to_u8())
+            out.push_byte((0x80u32 | c & 63u32).to_u8())
+        }
+    }
+    out.to_str() ?? ""
+}
+
+test "names survive the trip through Windows text" {
+    for s in ["photo.jpg", "Café ñandú.png", "写真 🐦.jpeg", ""] { assert narrow(wide(s).view_of()) == s }
+    assert narrow([0xD83Du16, 65u16, 0u16]) == "\u{FFFD}A"
+}
+
+priv fn keep<T>(_v: T) {}
+
+/// Filter pairs are joined with zeros and end with two.
+priv fn filters(label: str, pattern: str) -> Vec<u16> {
+    let out = wide(label)
+    for c in wide(pattern) { out.push(c) }
+    out.push(0u16)
+    move out
+}
+
+priv fn ask(saving: bool, title: str, label: str, pattern: str, name: str, ext: str) -> Option<str> needs { Win } {
+    let file = Vec.filled<u16>(32768, 0u16)
+    let start = wide(name)
+    for i in 0..std.num.min(start.len(), 260) { file[i] = start[i] }
+    let kinds = filters(label, pattern)
+    let heading = wide(title)
+    let suffix = wide(ext)
+    let kinds_n = kinds.len()
+    let heading_n = heading.len()
+    let suffix_n = suffix.len()
+    let b = FileBox {
+        size: 152u32, owner: Win.active(), instance: 0
+        filter: Win.address(mut kinds.items.slice_mut(0, kinds_n), 0, 0), custom: 0, custom_len: 0u32, filter_index: 1u32
+        file: Win.address(mut file.items.slice_mut(0, 32768), 0, 0), file_len: 32768u32, title_out: 0, title_len: 0u32
+        folder: 0, title: Win.address(mut heading.items.slice_mut(0, heading_n), 0, 0)
+        // Explorer style, keep the working folder, hide read-only, then file or overwrite checks.
+        flags: 0x80000u32 | 8u32 | 4u32 | (if saving { 2u32 } else { 0x1800u32 }), name_at: 0u16, ext_at: 0u16
+        ext: Win.address(mut suffix.items.slice_mut(0, suffix_n), 0, 0), data: 0, hook: 0, template: 0
+        reserved: 0, reserved2: 0u32, flags2: 0u32
+    }
+    let ok = if saving { Win.save_box(mut b) } else { Win.open_box(mut b) }
+    let result = if ok == 0i32 { Option<str>.None } else { Option<str>.Some(narrow(file.view_of())) }
+    keep(kinds)
+    keep(heading)
+    keep(suffix)
+    move result
+}
+
+/// This program's window by its title, or 0. The active window belongs to this thread, so it is preferred.
+fn win_window_named(title: str) -> u64 needs { Win } {
+    let a = Win.active()
+    if a != 0 { a } else { Win.named(0, wide(title).view_of()) }
+}
+
+fn win_open_photo() -> Option<str> needs { Win } {
+    ask(false, "Open photo", "Photos", "*.jpg;*.jpeg;*.png;*.webp;*.tif;*.tiff;*.bmp;*.gif;*.tga;*.qoi;*.ppm", "", "")
+}
+
+fn win_save_photo(name: str) -> Option<str> needs { Win } {
+    ask(true, "Export photo", "JPEG photo", "*.jpg", name, "jpg")
+}
+
+/// The folder holding the program, ending with a slash.
+fn win_home() -> str needs { Win } {
+    let out = Vec.filled<u16>(32768, 0u16)
+    let _ = Win.module_path(0, mut out.items.slice_mut(0, 32768))
+    let path = narrow(out.view_of()).replace("\\", "/")
+    let cut: u64 = 0
+    for i in 0..path.len() { if path.byte(i) == 47u8 { cut = i + 1 } }
+    path[0..cut].clone()
+}
+
+const PROP: str = "HobbyDrop"
+
+/// Starts listening for dropped files. False means the helper library is missing.
+fn win_watch_drops(folder: str, window: u64) -> bool needs { Win, std.Unsafe } {
+    let module = Win.load(wide("${folder}hobby_drop.dll".replace("/", "\\")).view_of())
+    if module == 0 || window == 0 { return false }
+    let enter = Win.find(module, c"blood_thread_enter")
+    let watch = Win.find(module, c"hobby_drop_watch")
+    enter != 0 && watch != 0 && Win.enter(enter) == 0i32 && Win.watch(watch, window) == 1i32
+}
+
+/// Files dropped since the last call.
+fn win_take_drops(window: u64) -> Vec<str> needs { Win } {
+    let out: Vec<str> = []
+    let name = wide(PROP)
+    if window == 0 || Win.prop(window, name.view_of()) == 0 { return move out }
+    let drop = Win.take_prop(window, name.view_of())
+    let none: Vec<u16> = []
+    let count = Win.dropped(drop, 0xFFFFFFFFu32, mut none.items.slice_mut(0, 0))
+    let buffer = Vec.filled<u16>(32768, 0u16)
+    for i in 0..count.to_u64() {
+        let n = Win.dropped(drop, i.to_u32(), mut buffer.items.slice_mut(0, 32768)).to_u64()
+        out.push(narrow(buffer.view_of()[0..n]))
+    }
+    Win.drop_done(drop)
+    move out
+}

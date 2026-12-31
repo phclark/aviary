@@ -1,0 +1,45 @@
+/// What the apps ask of the system. Each call goes to win.blood or mac.blood, and the build drops
+/// the half that does not belong to its target.
+namespace desk
+
+/// This program's window by its title, or 0 before it exists.
+pub fn window_named(title: str) -> u64 needs { Win, Mac } {
+    if std.os.target() is .Windows { return win_window_named(title) }
+    if std.os.target() is .MacOs { return mac_window_named(title) }
+    0
+}
+
+/// Asks for a photo to open. Nothing when the person cancels.
+pub fn open_photo() -> Option<str> needs { Win, Mac } {
+    if std.os.target() is .Windows { return win_open_photo() }
+    if std.os.target() is .MacOs { return mac_open_photo() }
+    .None
+}
+
+/// Asks where to save a JPEG, offering `name`. The system confirms before replacing a file.
+pub fn save_photo(name: str) -> Option<str> needs { Win, Mac } {
+    if std.os.target() is .Windows { return win_save_photo(name) }
+    if std.os.target() is .MacOs { return mac_save_photo(name) }
+    .None
+}
+
+/// The folder that holds `assets`, ending with a slash.
+pub fn home() -> str needs { Win, Mac } {
+    if std.os.target() is .Windows { return win_home() }
+    if std.os.target() is .MacOs { return mac_home() }
+    ""
+}
+
+/// Starts listening for dropped files. False means dropping is unavailable.
+pub fn watch_drops(folder: str, window: u64) -> bool needs { Win, Mac, std.Unsafe } {
+    if std.os.target() is .Windows { return win_watch_drops(folder, window) }
+    if std.os.target() is .MacOs { return mac_watch_drops(folder, window) }
+    false
+}
+
+/// Files dropped since the last call.
+pub fn take_drops(window: u64) -> Vec<str> needs { Win, Mac } {
+    if std.os.target() is .Windows { return win_take_drops(window) }
+    if std.os.target() is .MacOs { return mac_take_drops(window) }
+    []
+}

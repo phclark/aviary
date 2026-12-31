@@ -1,0 +1,152 @@
+/// Kestrel's color recipe. One table drives the preview, the looks and the export.
+namespace kestrel
+
+@derive(Copy, Eq)
+pub enum Key {
+    Exposure, Brightness, Contrast, Highlights, Shadows, Whites, Blacks
+    Warmth, Tint, Saturation, Vibrance
+    Sharpness, Clarity, Denoise, Vignette
+}
+
+pub const KEYS: [Key; 15] = [
+    .Exposure, .Brightness, .Contrast, .Highlights, .Shadows, .Whites, .Blacks,
+    .Warmth, .Tint, .Saturation, .Vibrance,
+    .Sharpness, .Clarity, .Denoise, .Vignette
+]
+
+pub fn Key.slot(k: Key) -> u64 {
+    for i in 0..15u64 { if KEYS[i] == k { return i } }
+    0
+}
+
+pub fn Key.name(k: Key) -> str {
+    match k {
+        .Exposure => "Exposure", .Brightness => "Brightness", .Contrast => "Contrast"
+        .Highlights => "Highlights", .Shadows => "Shadows", .Whites => "Whites", .Blacks => "Blacks"
+        .Warmth => "Warmth", .Tint => "Tint", .Saturation => "Saturation", .Vibrance => "Vibrance"
+        .Sharpness => "Sharpness", .Clarity => "Clarity", .Denoise => "Denoise", .Vignette => "Vignette"
+    }
+}
+
+pub fn Key.high(k: Key) -> i64 { if k == .Exposure { 300 } else { 100 } }
+pub fn Key.low(k: Key) -> i64 { if k.slot() >= 11 { 0 } else { -k.high() } }
+
+@derive(Copy, Eq)
+pub struct Adjust { v: [i64; 15] = [0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0] }
+
+pub fn Adjust.get(a: Adjust, k: Key) -> i64 { a.v[k.slot()] }
+
+pub fn Adjust.with(a: Adjust, k: Key, n: i64) -> Adjust {
+    let out = a
+    out.v[k.slot()] = std.num.clamp(n, k.low(), k.high())
+    out
+}
+
+@derive(Copy, Eq)
+pub enum Look { Original, Honey, Pine, Coast, Dusk, Silver }
+
+pub const LOOKS: [Look; 6] = [.Original, .Honey, .Pine, .Coast, .Dusk, .Silver]
+
+pub fn Look.name(l: Look) -> str {
+    match l {
+        .Original => "Original", .Honey => "Honey", .Pine => "Pine"
+        .Coast => "Coast", .Dusk => "Dusk", .Silver => "Silver"
+    }
+}
+
+priv fn Look.recipe(l: Look) -> Vec<(Key, i64)> {
+    match l {
+        .Original => []
+        .Honey => [(.Warmth, 36), (.Contrast, 14), (.Vibrance, 24), (.Highlights, -16), (.Shadows, 10)]
+        .Pine => [(.Warmth, -12), (.Tint, -36), (.Shadows, -20), (.Saturation, 12), (.Contrast, 22)]
+        .Coast => [(.Warmth, -32), (.Tint, -17), (.Brightness, 10), (.Vibrance, 36), (.Highlights, -20)]
+        .Dusk => [(.Warmth, -15), (.Tint, 40), (.Contrast, 19), (.Brightness, -12), (.Saturation, 14)]
+        .Silver => [(.Saturation, -100), (.Contrast, 28), (.Shadows, 12)]
+    }
+}
+
+/// Looks add to the manual sliders and never replace them.
+pub fn Adjust.graded(a: Adjust, look: Look, strength: i64) -> Adjust {
+    let out = a
+    for step in look.recipe() {
+        let (key, delta) = step
+        let add = (delta * strength).to_f64() / 100.0
+        out.v[key.slot()] = std.num.clamp(a.get(key) + add.round_ties_even().to_i64(), -100, 100)
+    }
+    out
+}
+
+const SIDE: u64 = 25
+
+priv fn light(r: f32, g: f32, b: f32) -> f32 { r * 0.2126 + g * 0.7152 + b * 0.0722 }
+
+/// 25 steps per channel, red fastest.
+pub fn table(a: Adjust) -> Vec<f32> {
+    let gain = (a.get(.Exposure).to_f64() / 220.0).exp2().to_f32()
+    let contrast = 1.0 + a.get(.Contrast).to_f32() * 0.009
+    let warm = a.get(.Warmth).to_f32()
+    let tint = a.get(.Tint).to_f32()
+    let red = (warm + tint * 0.42) * 0.00175
+    let green = tint * -0.66 * 0.00175
+    let blue = (tint * 0.42 - warm) * 0.00175
+    let lift = a.get(.Brightness).to_f32() * 0.0035
+    let dark = a.get(.Shadows).to_f32()
+    let bright = a.get(.Highlights).to_f32()
+    let blacks = a.get(.Blacks).to_f32()
+    let whites = a.get(.Whites).to_f32()
+    let sat = 1.0 + a.get(.Saturation).to_f32() * 0.01
+    let vib = a.get(.Vibrance).to_f32() * 0.01
+    let out = Vec.with_capacity<f32>(SIDE * SIDE * SIDE * 3)
+    for i in 0..(SIDE * SIDE * SIDE) {
+        let r = (i % SIDE).to_f32() / 24.0
+        let g = (i / SIDE % SIDE).to_f32() / 24.0
+        let b = (i / (SIDE * SIDE)).to_f32() / 24.0
+        let l = light(r, g, b)
+        let d = 1.0 - l
+        let add = lift + (dark * d * d + bright * l * l) * 0.004 + (blacks * d * d * d * d * d + whites * l * l * l * l * l) * 0.003
+        let rr = (r * gain - 0.5) * contrast + 0.5 + add + red
+        let gg = (g * gain - 0.5) * contrast + 0.5 + add + green
+        let bb = (b * gain - 0.5) * contrast + 0.5 + add + blue
+        let y = light(rr, gg, bb)
+        let flat = 1.0 - std.num.max(r, std.num.max(g, b)) + std.num.min(r, std.num.min(g, b))
+        let s = sat * (1.0 + vib * flat * flat)
+        out.push(std.num.clamp(y + (rr - y) * s, 0.0, 1.0))
+        out.push(std.num.clamp(y + (gg - y) * s, 0.0, 1.0))
+        out.push(std.num.clamp(y + (bb - y) * s, 0.0, 1.0))
+    }
+    move out
+}
+
+/// Looks each pixel up in the table, blending the eight nearest entries.
+pub fn recolor(mut rgba: [u8], lut: [f32]) {
+    let n = rgba.len / 4
+    // A byte always lands on the same pair of entries, so work those out once.
+    let base: [u64; 256] = [0u64; 256]
+    let part: [f32; 256] = [0.0f32; 256]
+    for i in 0..256u64 {
+        let p = i.to_f32() * 24.0 / 255.0
+        let k = std.num.min(p.to_u64(), 23)
+        base[i] = k
+        part[i] = p - k.to_f32()
+    }
+    for i in 0..n {
+        let o = i * 4
+        let r = rgba[o].to_u64()
+        let g = rgba[o + 1].to_u64()
+        let b = rgba[o + 2].to_u64()
+        let at = (base[r] + (base[g] + base[b] * SIDE) * SIDE) * 3
+        let fr = part[r]
+        let fg = part[g]
+        let fb = part[b]
+        for c in 0..3u64 {
+            let j = at + c
+            let a0 = lut[j] + (lut[j + 3] - lut[j]) * fr
+            let a1 = lut[j + 75] + (lut[j + 78] - lut[j + 75]) * fr
+            let b0 = lut[j + 1875] + (lut[j + 1878] - lut[j + 1875]) * fr
+            let b1 = lut[j + 1950] + (lut[j + 1953] - lut[j + 1950]) * fr
+            let lo = a0 + (a1 - a0) * fg
+            let hi = b0 + (b1 - b0) * fg
+            rgba[o + c] = ((lo + (hi - lo) * fb) * 255.0 + 0.5).to_u8()
+        }
+    }
+}

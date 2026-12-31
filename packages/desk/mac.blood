@@ -1,0 +1,219 @@
+/// AppKit keeps the UI and the file panels on the same thread. Only paths
+/// copied to Blood strings leave a panel or a drag operation.
+namespace desk
+
+@derive(Copy)
+@repr(transparent) struct Cocoa { priv raw: u64 }
+
+@target(os: "macos")
+pub extern service Mac {
+    fn pool() -> u64 = "objc_autoreleasePoolPush"
+    fn drain(token: u64) = "objc_autoreleasePoolPop"
+    @objc_class("NSString") fn string_class() -> Cocoa
+    @objc("stringWithUTF8String:") fn string(cls: Cocoa, text: std.ffi.CStr) -> Cocoa
+    @objc("UTF8String") fn utf8(text: Cocoa) -> std.ffi.CStr
+    @objc_class("NSMutableArray") fn array_class() -> Cocoa
+    @objc("array") fn array(cls: Cocoa) -> Cocoa
+    @objc("addObject:") fn add(array: Cocoa, value: Cocoa)
+    @objc("count") fn count(array: Cocoa) -> u64
+    @objc("objectAtIndex:") fn at(array: Cocoa, i: u64) -> Cocoa
+    @objc_class("NSApplication") fn app_class() -> Cocoa
+    @objc("sharedApplication") fn app(cls: Cocoa) -> Cocoa
+    @objc("windows") fn windows(app: Cocoa) -> Cocoa
+    @objc("title") fn title(window: Cocoa) -> Cocoa
+    @objc_class("NSBundle") fn bundle_class() -> Cocoa
+    @objc("mainBundle") fn bundle(cls: Cocoa) -> Cocoa
+    @objc("resourcePath") fn resources(bundle: Cocoa) -> Option<Cocoa>
+    @objc("executablePath") fn executable(bundle: Cocoa) -> Option<Cocoa>
+    @objc("stringByDeletingLastPathComponent") fn parent(path: Cocoa) -> Cocoa
+    @objc_class("NSOpenPanel") fn open_class() -> Cocoa
+    @objc_class("NSSavePanel") fn save_class() -> Cocoa
+    @objc("openPanel") fn open_panel(cls: Cocoa) -> Cocoa
+    @objc("savePanel") fn save_panel(cls: Cocoa) -> Cocoa
+    @objc_class("UTType") fn type_class() -> Cocoa
+    @objc("typeWithFilenameExtension:") fn file_type(cls: Cocoa, ext: Cocoa) -> Option<Cocoa>
+    @objc("setAllowedContentTypes:") fn types(panel: Cocoa, types: Cocoa)
+    @objc("setTitle:") fn caption(panel: Cocoa, title: Cocoa)
+    @objc("setNameFieldStringValue:") fn filename(panel: Cocoa, name: Cocoa)
+    @objc("runModal") fn run(panel: Cocoa) -> i64
+    @objc("URL") fn url(panel: Cocoa) -> Option<Cocoa>
+    @objc("path") fn path(url: Cocoa) -> Option<Cocoa>
+
+    fn view_class(name: std.ffi.CStr) -> u64 = "objc_getClass"
+    fn selector(name: std.ffi.CStr) -> u64 = "sel_registerName"
+    fn install(cls: u64, name: u64, imp: u64, encoding: std.ffi.CStr) -> bool = "class_addMethod"
+    fn implementation(cls: u64, name: u64) -> u64 = "class_getMethodImplementation"
+    fn associate(obj: u64, key: u64, value: u64, policy: u64) = "objc_setAssociatedObject"
+    fn associated(obj: u64, key: u64) -> Option<Cocoa> = "objc_getAssociatedObject"
+    @c_symbol("hobby_drag_enter") fn entered() -> std.ffi.CFn<fn(u64, u64, u64) -> u64>
+    @c_symbol("hobby_drag_perform") fn perform() -> std.ffi.CFn<fn(u64, u64, u64) -> bool>
+    @objc("contentView") fn content(window: Cocoa) -> Option<Cocoa>
+    @objc("subviews") fn children(root: Cocoa) -> Cocoa
+    @objc("isKindOfClass:") fn is_kind(view: Cocoa, cls: u64) -> bool
+    @objc("registerForDraggedTypes:") fn register(view: Cocoa, types: Cocoa)
+    @objc("window") fn window(view: Cocoa) -> Option<Cocoa>
+    @objc("draggingSourceOperationMask") fn operations(sender: Cocoa) -> u64
+    @objc("draggingPasteboard") fn pasteboard(sender: Cocoa) -> Cocoa
+    @objc_class("NSURL") fn url_class() -> Cocoa
+    @objc("readObjectsForClasses:options:") fn objects(board: Cocoa, classes: Cocoa, options: u64) -> Option<Cocoa>
+    @objc("isFileURL") fn file(url: Cocoa) -> bool
+    @objc("pathExtension") fn ext(url: Cocoa) -> Cocoa
+    @objc("lowercaseString") fn lower(text: Cocoa) -> Cocoa
+    @objc("removeAllObjects") fn clear(array: Cocoa)
+}
+
+priv fn cocoa_string(text: str) -> Cocoa needs { Mac } {
+    provide { std.mem.Arena } {
+        Mac.string(Mac.string_class(), std.ffi.CStr.from_str(text) ?? c"")
+    }
+}
+
+priv fn copied(text: Cocoa) -> str needs { Mac } { Mac.utf8(text).to_str() ?? "" }
+
+fn mac_window_named(title: str) -> u64 needs { Mac } {
+    let token = Mac.pool()
+    defer Mac.drain(token)
+    let windows = Mac.windows(Mac.app(Mac.app_class()))
+    for i in 0..Mac.count(windows) {
+        let w = Mac.at(windows, i)
+        if copied(Mac.title(w)) == title { return w.raw }
+    }
+    0
+}
+
+priv const EXTENSIONS: [str; 11] = ["jpg", "jpeg", "png", "webp", "tif", "tiff", "bmp", "gif", "tga", "qoi", "ppm"]
+
+priv fn photo_panel(saving: bool, name: str) -> Option<str> needs { Mac } {
+    let token = Mac.pool()
+    defer Mac.drain(token)
+    let panel = if saving { Mac.save_panel(Mac.save_class()) } else { Mac.open_panel(Mac.open_class()) }
+    let types = Mac.array(Mac.array_class())
+    for ext in EXTENSIONS {
+        if saving && ext != "jpg" { continue }
+        if Mac.file_type(Mac.type_class(), cocoa_string(ext)) is .Some(t) { Mac.add(types, t) }
+    }
+    if Mac.count(types) == 0 { return .None }
+    Mac.types(panel, types)
+    Mac.caption(panel, cocoa_string(if saving { "Export photo" } else { "Open photo" }))
+    if saving { Mac.filename(panel, cocoa_string(name)) }
+    if Mac.run(panel) == 1 {
+        if Mac.url(panel) is .Some(url) {
+            if Mac.path(url) is .Some(path) { return .Some(copied(path)) }
+        }
+    }
+    .None
+}
+
+fn mac_open_photo() -> Option<str> needs { Mac } { photo_panel(false, "") }
+fn mac_save_photo(name: str) -> Option<str> needs { Mac } { photo_panel(true, name) }
+
+fn mac_home() -> str needs { Mac } {
+    let token = Mac.pool()
+    defer Mac.drain(token)
+    let bundle = Mac.bundle(Mac.bundle_class())
+    if Mac.executable(bundle) is .Some(exe) {
+        let folder = copied(Mac.parent(exe))
+        if folder.ends_with(".app/Contents/MacOS") {
+            if Mac.resources(bundle) is .Some(path) { return "${copied(path)}/" }
+        }
+        return "${folder}/"
+    }
+    ""
+}
+
+/// A retained array on the window owns the paths between AppKit's callback
+/// and the next turn of the app. No pasteboard or event survives the drag.
+priv fn pending(window: u64) -> Option<Cocoa> needs { Mac } {
+    Mac.associated(window, Mac.selector(c"hobbyDroppedPhotoPaths"))
+}
+
+priv fn supported(url: Cocoa) -> bool needs { Mac } {
+    if !Mac.file(url) { return false }
+    let suffix = copied(Mac.lower(Mac.ext(url)))
+    for ext in EXTENSIONS { if suffix == ext { return true } }
+    false
+}
+
+priv fn receive(view: u64, info: u64, commit: bool) -> bool needs { Mac } {
+    let sender = Cocoa { raw: info }
+    if (Mac.operations(sender) & 1) == 0 { return false }
+    let classes = Mac.array(Mac.array_class())
+    Mac.add(classes, Mac.url_class())
+    let paths = if Mac.window(Cocoa { raw: view }) is .Some(window) { pending(window.raw) } else { Option<Cocoa>.None }
+    if paths is .Some(queue) {
+        if Mac.objects(Mac.pasteboard(sender), classes, 0) is .Some(files) {
+            let accepted = false
+            for i in 0..Mac.count(files) {
+                let url = Mac.at(files, i)
+                if !supported(url) { continue }
+                if Mac.path(url) is .Some(path) {
+                    if !commit { return true }
+                    Mac.add(queue, path)
+                    accepted = true
+                }
+            }
+            return accepted
+        }
+    }
+    false
+}
+
+@c_fn("hobby_drag_enter")
+pub fn drag_enter(view: u64, _cmd: u64, sender: u64) -> u64 needs { Mac } {
+    if !(std.os.target() is .MacOs) { return 0 }
+    if receive(view, sender, false) { 1 } else { 0 }
+}
+
+@c_fn("hobby_drag_perform")
+pub fn drag_perform(view: u64, _cmd: u64, sender: u64) -> bool needs { Mac } {
+    if !(std.os.target() is .MacOs) { return false }
+    receive(view, sender, true)
+}
+
+priv fn method(cls: u64, name: std.ffi.CStr, imp: u64, types: std.ffi.CStr) -> bool needs { Mac } {
+    let sel = Mac.selector(name)
+    Mac.install(cls, sel, imp, types) || Mac.implementation(cls, sel) == imp
+}
+
+/// Only extend Blood's own full-window view. Never replace existing methods
+/// or change the behaviour of NSView or a system panel.
+fn mac_watch_drops(_folder: str, window: u64) -> bool needs { Mac, std.Unsafe } {
+    if window == 0 { return false }
+    let token = Mac.pool()
+    defer Mac.drain(token)
+    let cls = Mac.view_class(c"UiMetalView")
+    if cls == 0 { return false }
+    if Mac.content(Cocoa { raw: window }) is .Some(root) {
+        let views = Mac.children(root)
+        for i in 0..Mac.count(views) {
+            let view = Mac.at(views, i)
+            if !Mac.is_kind(view, cls) { continue }
+            if !method(cls, c"draggingEntered:", Mac.entered().raw(), c"Q@:@") { return false }
+            if !method(cls, c"performDragOperation:", Mac.perform().raw(), c"B@:@") { return false }
+            if pending(window) is .None {
+                let queue = Mac.array(Mac.array_class())
+                Mac.associate(window, Mac.selector(c"hobbyDroppedPhotoPaths"), queue.raw, 1)
+            }
+            let types = Mac.array(Mac.array_class())
+            Mac.add(types, cocoa_string("public.file-url"))
+            Mac.register(view, types)
+            return true
+        }
+    }
+    false
+}
+
+fn mac_take_drops(window: u64) -> Vec<str> needs { Mac } {
+    let paths: Vec<str> = []
+    if window == 0 { return move paths }
+    if pending(window) is .Some(queue) {
+        let count = Mac.count(queue)
+        if count > 0 {
+            let token = Mac.pool()
+            defer Mac.drain(token)
+            for i in 0..count { paths.push(copied(Mac.at(queue, i))) }
+            Mac.clear(queue)
+        }
+    }
+    move paths
+}

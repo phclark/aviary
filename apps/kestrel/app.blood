@@ -1,0 +1,744 @@
+/// What Kestrel remembers and how each action changes it.
+namespace kestrel
+
+@derive(Copy, Eq)
+pub struct Edit { values: Adjust = Adjust {}, look: Look = .Original, strength: i64 = 100 }
+
+fn Edit.result(e: Edit) -> Adjust { e.values.graded(e.look, e.strength) }
+
+/// Everything done to one photo. The file itself never changes.
+@derive(Copy, Eq)
+pub struct Recipe { edit: Edit = Edit {}, shape: Shape = Shape {} }
+
+pub struct Photo {
+    id: u64, path: str, name: str
+    recipe: Recipe = Recipe {}
+    /// The recipe at the last export. Anything newer would be lost by closing.
+    saved: Recipe = Recipe {}
+    /// Unknown, all zero, until the file has been read.
+    size: Size = Size {}
+    picked: bool = false
+    bad: bool = false
+}
+
+fn Photo.settled(p: Photo, r: Recipe) -> Recipe { if r.shape.known() || p.size.w == 0 { r } else { Recipe { edit: r.edit, shape: Shape.of(p.size) } } }
+fn Photo.dirty(p: Photo) -> bool {
+    let now = p.settled(p.recipe)
+    now != p.settled(p.saved) && now != p.settled(Recipe {})
+}
+
+@derive(Copy, Eq)
+struct Change { id: u64, before: Recipe, after: Recipe }
+
+@derive(Copy, Eq)
+enum Tool { Crop, Adjust, Looks, Light, Color, Auto, Size }
+
+const TOOLS: [(Tool, str, str); 7] = [
+    (.Crop, "Crop", "crop"), (.Adjust, "Adjust", "sliders-horizontal"), (.Looks, "Looks", "copy"), (.Light, "Brightness", "sun")
+    (.Color, "Color", "droplets"), (.Auto, "Auto", "wand-sparkles"), (.Size, "Resize", "scaling")
+]
+
+/// The glass strip along the bottom.
+@derive(Copy, Eq)
+pub enum Tray { None, Looks, Ruler { key: Key }, Crop, Size }
+
+const RATIOS: [(str, u64, u64); 9] = [("Free", 0, 0), ("Square", 1, 1), ("4:3", 4, 3), ("3:2", 3, 2), ("16:9", 16, 9), ("4:5", 4, 5), ("3:4", 3, 4), ("2:3", 2, 3), ("9:16", 9, 16)]
+
+/// How Resize reads its numbers when several photos are selected.
+@derive(Copy, Eq)
+pub enum Fit { Longest, Wide, High, Percent, Fill, Native }
+const FITS: [(Fit, str); 6] = [(.Longest, "Longest side"), (.Wide, "Width"), (.High, "Height"), (.Percent, "Percent"), (.Fill, "Fill frame"), (.Native, "Native")]
+
+@derive(Copy, Eq)
+pub enum Field { Wide, High, Prefix, Limit, Target }
+
+@derive(Copy, Eq)
+pub enum Touch { Down { clicks: u32 }, Menu, Move, Up, Wheel { by: f32 } }
+
+/// What a drag on the photo is doing.
+@derive(Copy, Eq)
+enum Grab { None, Pan { x: f32, y: f32, from_x: f32, from_y: f32 }, Corner { i: u64 }, Whole { x: i64, y: i64 }, New { x: u64, y: u64 } }
+
+@derive(Copy, Eq)
+pub enum Ask { Remove, CloseAll, Quit }
+
+@derive(Clone, Eq)
+pub enum Msg {
+    Window { info: ui.WindowInfo }
+    Menu { step: shell.MenuStep }
+    Use { tool: Tool }
+    Rule { key: Key }
+    Turn { key: Key, slide: shell.Slide }
+    Strength { slide: shell.Slide }
+    Pick { look: Look }
+    Group { i: u64 }
+    Undo, Redo, Reset, ResetPhoto
+    Compare { on: bool }
+    CompareFlip
+    CloseAdjust, Hide, Escape, Enter
+    Shape { step: Step }
+    Ratio { i: u64 }
+    Text { field: Field, text: str }
+    Link, Enlarge
+    Fit { fit: Fit }
+    Percent { n: u64 }
+    Apply
+    Touch { touch: Touch, x: f32, y: f32 }
+    Zoom { by: f32 }
+    ZoomFit, ZoomActual
+    Board
+    Step { by: i64 }
+    Tile { i: u64, clicks: u32, extend: bool }
+    Walk { dx: i64, dy: i64, extend: bool }
+    ToggleTile
+    Scroll { by: f32 }
+    TileSize { slide: shell.Slide }
+    PickAll, PickNone, Match
+    Close, CloseAll, Quit
+    Answer { yes: bool }
+    Open, OpenFolder, Export
+    Kind { kind: Kind }
+    Quality { slide: shell.Slide }
+    More, Fine, Actual, Plain
+    Browse { by: i64 }
+    Send, StopSending
+    Snap
+}
+
+@derive(Copy, Eq)
+enum Job { Open, OpenFolder, Send, Measure, Auto, Quit }
+
+/// One drawn piece of glass and the inputs it was made from.
+@derive(Copy)
+struct Tile { id: ui.ImageId = ui.ImageId.none(), area: shell.Area = shell.Area { x: 0.0, y: 0.0, w: 0.0, h: 0.0 }, scale: f32 = 0.0, round: u64 = 0 }
+
+@derive(Copy, Eq)
+struct Sampled { w: u64 = 0, h: u64 = 0, photo: u64 = 0, shape: Shape = Shape {} }
+
+/// The part of the photo drawn at full sharpness while zoomed in, in shares of the picture.
+@derive(Copy, Eq)
+struct Close { photo: u64 = 0, shape: Shape = Shape {}, part: Rect = Rect {}, w: u64 = 0, h: u64 = 0 }
+
+/// A small copy of a photo for the All photos board.
+struct Small { id: u64, plain: shell.Pixels, art: ui.ImageId = ui.ImageId.none(), made: Option<Recipe> = .None, used: u64 = 0 }
+
+/// The open Export window.
+struct Sending {
+    open: bool = false
+    ids: Vec<u64> = [], at: u64 = 0
+    prefix: str = "", limit: str = "", target: str = ""
+    kind: Kind = .Jpeg, quality: i64 = 90
+    more: bool = false, fine: bool = false, actual: bool = false, plain: bool = false
+    /// Goes up with every change, so late previews can be told apart.
+    round: u64 = 1, asked: u64 = 0, shown: u64 = 0, changed_at: u64 = 0
+    bytes: u64 = 0, size: Size = Size {}, used: i64 = 0
+    trouble: str = ""
+    made: shell.Pixels = shell.Pixels.new(0, 0), before: shell.Pixels = shell.Pixels.new(0, 0)
+    art: ui.ImageId = ui.ImageId.none(), before_art: ui.ImageId = ui.ImageId.none()
+    x: f32 = 0.5, y: f32 = 0.5, grab: Option<(f32, f32, f32, f32)> = .None
+    cut: Option<(Rect, u64, bool)> = .None
+}
+
+pub struct App {
+    info: ui.WindowInfo = ui.WindowInfo { w: 1376.0, h: 862.0 }
+    now: u64 = 0
+    photos: Vec<Photo> = [], at: u64 = 0, next_id: u64 = 1
+    undo: Vec<Vec<Change>> = [], redo: Vec<Vec<Change>> = []
+    /// The photo being opened, and the one whose pixels are in `full`.
+    want: u64 = 0, asked: u64 = 0, asked_at: u64 = 0, photo: u64 = 0
+    full: shell.Pixels = shell.Pixels.new(0, 0)
+    base: shell.Pixels = shell.Pixels.new(0, 0), base_shape: Shape = Shape {}
+    shown: Option<Edit> = .None
+    before: Vec<Change> = [], dragging: bool = false
+    menu: shell.MenuAt = shell.MenuAt {}
+    adjust: bool = false, tray: Tray = .Looks, group: u64 = 0
+    quiet: bool = false, comparing: bool = false, tap: u64 = 0
+    trial: Shape = Shape {}, ratio: u64 = 0, grab: Grab = .None
+    wide: str = "", high: str = "", linked: bool = true, enlarge: bool = false, fit: Fit = .Longest
+    zoom: f32 = 1.0, pan_x: f32 = 0.0, pan_y: f32 = 0.0, moved_at: u64 = 0
+    board: bool = false, tile: i64 = 211, scroll: f32 = 0.0, cursor: u64 = 0, anchor: u64 = 0
+    small: Vec<Small> = [], reading: Vec<u64> = []
+    held: Option<Step> = .None
+    asking: Option<Ask> = .None
+    sending: Sending = Sending {}, extra: Vec<Kind> = [], saving: u64 = 0, saved: u64 = 0, failed: u64 = 0, last_saved: str = "", stop: bool = false
+    jobs: Vec<Job> = []
+    snap: bool = false
+    note: str = "", note_until: u64 = 0
+    /// Goes up whenever the picture changes, so glass knows to refresh.
+    round: u64 = 0
+    backdrop: Option<shell.Backdrop> = .None
+    art: shell.Art = shell.Art {}, art_scale: f32 = 0.0
+    picture: ui.ImageId = ui.ImageId.none(), original: ui.ImageId = ui.ImageId.none(), wash: ui.ImageId = ui.ImageId.none()
+    close: Close = Close {}, close_raw: shell.Pixels = shell.Pixels.new(0, 0), close_art: ui.ImageId = ui.ImageId.none(), close_plain: ui.ImageId = ui.ImageId.none(), close_edit: Option<Edit> = .None
+    chart: ui.ImageId = ui.ImageId.none(), chart_round: u64 = 0
+    samples: Vec<ui.ImageId> = [], samples_at: Sampled = Sampled {}
+    glass: [Tile; 5] = [Tile {}, Tile {}, Tile {}, Tile {}, Tile {}]
+}
+
+fn App.say(mut s: App, text: str) { s.note = text.clone(); s.note_until = s.now + 3_000_000_000 }
+
+/// A photo is on screen and can be edited.
+fn App.ready(s: App) -> bool { s.photo != 0 && s.full.w > 0 }
+fn App.index(s: App, id: u64) -> Option<u64> { for i in 0..s.photos.len() { if s.photos[i].id == id { return .Some(i) } } .None }
+
+/// The photos an edit applies to: the selection on the board, otherwise the open photo.
+fn App.targets(s: App) -> Vec<u64> {
+    let out: Vec<u64> = []
+    if s.board { for i in 0..s.photos.len() { if s.photos[i].picked { out.push(i) } } }
+    else if s.ready() && s.at < s.photos.len() { out.push(s.at) }
+    move out
+}
+fn App.picked(s: App) -> u64 { let n: u64 = 0; for i in 0..s.photos.len() { if s.photos[i].picked { n += 1 } }; n }
+
+/// The recipe the controls show. With several photos it is the first one's.
+fn App.recipe(s: App) -> Recipe {
+    if !s.board { return if s.at < s.photos.len() { s.photos[s.at].recipe } else { Recipe {} } }
+    for i in 0..s.photos.len() { if s.photos[i].picked { return s.photos[i].recipe } }
+    Recipe {}
+}
+fn App.edit(s: App) -> Edit { s.recipe().edit }
+
+/// Whether the selected photos disagree about a slider.
+fn App.mixed(s: App, k: Key) -> bool {
+    if !s.board { return false }
+    let first: Option<i64> = .None
+    for i in 0..s.photos.len() {
+        if !s.photos[i].picked { continue }
+        let n = s.photos[i].recipe.edit.values.get(k)
+        if first is .Some(f) { if f != n { return true } } else { first = .Some(n) }
+    }
+    false
+}
+
+/// The shape on screen. Cropping shows the whole photo with the frame drawn over it.
+fn App.shape(s: App) -> Shape {
+    let r = if s.at < s.photos.len() { s.photos[s.at].recipe.shape } else { Shape {} }
+    if s.tray == .Crop && !s.board && s.trial.known() { Shape { original: s.trial.original, angle: s.trial.angle, mirror: s.trial.mirror, crop: s.trial.whole(), size: s.trial.frame() } } else { r }
+}
+
+fn App.record(mut s: App, move group: Vec<Change>) {
+    if group.len() == 0 { return }
+    s.undo.push(move group)
+    if s.undo.len() > 200 { let _ = s.undo.remove(0) ?? [] }
+    s.redo = []
+}
+
+/// Applies one action to every target as a single undo step.
+fn App.change(mut s: App, how: |Recipe| -> Recipe) {
+    let group: Vec<Change> = []
+    for i in s.targets() {
+        let before = s.photos[i].recipe
+        let after = how(before)
+        if after != before { group.push(Change { id: s.photos[i].id, before, after }); s.photos[i].recipe = after }
+    }
+    s.record(move group)
+}
+
+fn App.travel(mut s: App, back: bool) {
+    let from = try { if back { s.undo.pop()? } else { s.redo.pop()? } } catch { _ => { return } }
+    let here = false
+    for c in from {
+        if s.index(c.id) is .Some(i) {
+            s.photos[i].recipe = s.photos[i].settled(if back { c.before } else { c.after })
+            if i == s.at { here = true }
+        }
+    }
+    if !here && !s.board { if from.len() > 0 { if s.index(from[0].id) is .Some(i) { s.want = s.photos[i].id } } }
+    if back { s.redo.push(move from) } else { s.undo.push(move from) }
+}
+
+/// Every kind of slider change goes through here, so a drag is always one undo step.
+fn App.slide(mut s: App, move slide: shell.Slide, r: shell.Range, set: |Edit, i64| -> Edit, rest: i64) {
+    match slide {
+        .Begin { n } => {
+            s.before = []
+            for i in s.targets() { s.before.push(Change { id: s.photos[i].id, before: s.photos[i].recipe, after: s.photos[i].recipe }) }
+            s.dragging = true
+            s.nudge(set, n)
+        }
+        .Move { n } => s.nudge(set, n)
+        .End => s.settle()
+        .Step { by } => { let n = std.num.clamp(r.value + by, r.low, r.high); s.change(|p| Recipe { edit: set(p.edit, n), shape: p.shape }) }
+        .Reset => {
+            if s.dragging { s.nudge(set, rest); s.settle() } else { s.change(|p| Recipe { edit: set(p.edit, rest), shape: p.shape }) }
+        }
+    }
+}
+
+priv fn App.nudge(mut s: App, set: |Edit, i64| -> Edit, n: i64) {
+    for i in s.targets() { s.photos[i].recipe.edit = set(s.photos[i].recipe.edit, n) }
+}
+
+/// Ends a drag, keeping it as one undo step if anything changed.
+fn App.settle(mut s: App) {
+    if !s.dragging { return }
+    s.dragging = false
+    let group: Vec<Change> = []
+    for c in s.before {
+        if s.index(c.id) is .Some(i) {
+            let after = s.photos[i].recipe
+            if after != c.before { group.push(Change { id: c.id, before: c.before, after }) }
+        }
+    }
+    s.before = []
+    s.record(move group)
+}
+
+/// Turns, flips, crops or resizes every target. All of them must accept the step, or nothing changes.
+fn App.reshape(mut s: App, step: Step) {
+    let to = s.targets()
+    for i in to {
+        if s.photos[i].bad { continue }
+        if !s.photos[i].recipe.shape.known() { s.held = .Some(step); s.jobs.push(.Measure); return }
+        let trial = s.photos[i].recipe.shape
+        let wrong = trial.apply(step)
+        if wrong.len() > 0 { s.say(wrong); return }
+    }
+    s.change(|p| { let shape = p.shape; let _ = shape.apply(step); Recipe { edit: p.edit, shape } })
+}
+
+/// Learns a photo's real size. Recipes made earlier start using it.
+fn App.sized(mut s: App, id: u64, size: Size) {
+    if s.index(id) is .Some(i) {
+        s.photos[i].size = size
+        s.photos[i].recipe = s.photos[i].settled(s.photos[i].recipe)
+        s.photos[i].saved = s.photos[i].settled(s.photos[i].saved)
+    }
+}
+
+fn App.fit_view(mut s: App) { s.zoom = 1.0; s.pan_x = 0.0; s.pan_y = 0.0; s.moved_at = s.now }
+
+/// Zooms around a point given in shares of the photo from its middle.
+fn App.zoom_to(mut s: App, to: f32, x: f32, y: f32) {
+    let z = std.num.clamp(to, 1.0, std.num.max(12.0, s.actual() * 2.0))
+    // The spot under the pointer stays under the pointer.
+    s.pan_x = x - (x - s.pan_x) * z / s.zoom
+    s.pan_y = y - (y - s.pan_y) * z / s.zoom
+    s.zoom = z
+    s.hold_pan()
+}
+fn App.hold_pan(mut s: App) {
+    let m = s.plan().media
+    s.pan_x = std.num.clamp(s.pan_x, -m.w * 0.46, m.w * 0.46)
+    s.pan_y = std.num.clamp(s.pan_y, -m.h * 0.46, m.h * 0.46)
+    if s.zoom <= 1.001 { s.zoom = 1.0; s.pan_x = 0.0; s.pan_y = 0.0 }
+    s.moved_at = s.now
+}
+
+/// The zoom where one photo pixel covers one screen pixel.
+fn App.actual(s: App) -> f32 {
+    let base = s.plan().media.w / s.zoom
+    if base <= 0.0 { 1.0 } else { std.num.max(1.0, s.shape().size.w.to_f32() / (base * s.info.scale)) }
+}
+
+fn App.leave_tray(mut s: App) { if s.tray == .Crop || s.tray == .Size { s.tray = .Looks; s.trial = Shape {}; s.grab = .None } }
+
+fn App.enter_size(mut s: App) {
+    if s.board { if s.wide.len() == 0 { s.wide = "1200"; s.high = "800" }; return }
+    let z = s.recipe().shape.size
+    s.wide = "${z.w}"
+    s.high = "${z.h}"
+    s.linked = true
+}
+
+fn number(text: str) -> u64 { std.num.clamp(text.trim().parse_i64() ?? 0, 0, 1_000_000).to_u64() }
+
+/// Keeps the other side in proportion while the link is on.
+fn App.typed(mut s: App, field: Field, text: str) {
+    let digits = std.bytes.Bytes.new()
+    for i in 0..text.len() { let c = text.byte(i); if c >= 48u8 && c <= 57u8 && digits.len() < 6 { digits.push_byte(c) } }
+    let clean = digits.to_str() ?? ""
+    let z = s.recipe().shape.size
+    let n = number(clean)
+    match field {
+        .Wide => { s.wide = move clean; if s.linked && !s.board && n > 0 && z.w > 0 { s.high = "${(Size { w: z.w, h: z.h }).scaled(n.to_f64() / z.w.to_f64()).h}" } }
+        .High => { s.high = move clean; if s.linked && !s.board && n > 0 && z.h > 0 { s.wide = "${(Size { w: z.w, h: z.h }).scaled(n.to_f64() / z.h.to_f64()).w}" } }
+        _ => if s.sending.open {
+            match field { .Prefix => s.sending.prefix = text.clone(), .Limit => s.sending.limit = move clean, _ => s.sending.target = move clean }
+            if field != .Prefix { s.sending.round += 1; s.sending.changed_at = s.now }
+        }
+    }
+}
+
+/// Whether anything that would be closed has edits newer than its last export.
+fn App.unsaved(s: App, ask: Ask) -> bool {
+    if ask != .Remove { for i in 0..s.photos.len() { if s.photos[i].dirty() { return true } }; return false }
+    for i in s.targets() { if s.photos[i].dirty() { return true } }
+    false
+}
+
+fn App.request(mut s: App, ask: Ask) { if s.unsaved(ask) { s.asking = .Some(ask) } else { s.discard(ask) } }
+
+fn App.discard(mut s: App, ask: Ask) {
+    s.asking = .None
+    match ask {
+        .Quit => s.jobs.push(.Quit)
+        .CloseAll => { s.photos = []; s.forget() }
+        .Remove => {
+            let gone = s.targets()
+            let keep: Vec<Photo> = []
+            let here = s.at
+            let id = if s.at < s.photos.len() { s.photos[s.at].id } else { 0 }
+            let all = std.mem.replace(mut s.photos, [])
+            let i: u64 = 0
+            for p in all { if !gone.contains(i) { keep.push(move p) }; i += 1 }
+            s.photos = move keep
+            if s.photos.len() == 0 { s.forget(); return }
+            s.cursor = std.num.min(s.cursor, s.photos.len() - 1)
+            if s.index(id) is .Some(k) { s.at = k } else { s.at = std.num.min(here, s.photos.len() - 1); s.want = s.photos[s.at].id; s.photo = 0 }
+        }
+    }
+}
+
+/// Back to the welcome screen.
+priv fn App.forget(mut s: App) {
+    s.full = shell.Pixels.new(0, 0)
+    s.base = shell.Pixels.new(0, 0)
+    s.photo = 0
+    s.want = 0
+    s.at = 0
+    s.undo = []
+    s.redo = []
+    s.board = false
+    s.backdrop = .None
+    s.tray = .Looks
+    s.fit_view()
+}
+
+/// Adds files that are not already here. Several at once open the board with the new ones selected.
+fn App.import(mut s: App, paths: Vec<str>) {
+    let fresh: Vec<u64> = []
+    let known: Option<u64> = .None
+    for path in paths {
+        let twin: Option<u64> = .None
+        for i in 0..s.photos.len() { if s.photos[i].path == path { twin = .Some(i) } }
+        if twin is .Some(i) { known = .Some(i); continue }
+        s.photos.push(Photo { id: s.next_id, path: path.clone(), name: leaf(path) })
+        fresh.push(s.photos.len() - 1)
+        s.next_id += 1
+    }
+    if fresh.len() == 0 { if known is .Some(i) { s.want = s.photos[i].id; s.board = false }; return }
+    s.leave_tray()
+    s.quiet = false
+    if fresh.len() == 1 && s.photos.len() - 1 != s.at || s.photos.len() == 1 { s.want = s.photos[fresh[0]].id; s.board = false; return }
+    for i in 0..s.photos.len() { s.photos[i].picked = fresh.contains(i) }
+    s.board = true
+    s.cursor = fresh[0]
+    s.anchor = fresh[0]
+    s.tray = .None
+    if s.want == 0 && s.photo == 0 { s.want = s.photos[fresh[0]].id }
+}
+
+fn App.open_board(mut s: App) {
+    if s.photos.len() == 0 { return }
+    s.board = true
+    s.leave_tray()
+    s.tray = .None
+    s.quiet = false
+    s.comparing = false
+    s.cursor = s.at
+    s.anchor = s.at
+    if s.picked() == 0 && s.at < s.photos.len() { s.photos[s.at].picked = true }
+    s.reveal()
+}
+
+fn App.edit_one(mut s: App, i: u64) {
+    if i >= s.photos.len() || s.photos[i].bad { return }
+    s.board = false
+    s.want = s.photos[i].id
+    s.leave_tray()
+    if s.tray == .None { s.tray = .Looks }
+}
+
+/// Scrolls the board so the photo with the keyboard is visible.
+fn App.reveal(mut s: App) {
+    let g = s.grid()
+    let r = g.cell(s.cursor)
+    if r.y < 0.0 { s.scroll += r.y } else if r.y + r.h > g.room.h { s.scroll += r.y + r.h - g.room.h }
+    s.scroll = std.num.clamp(s.scroll, 0.0, g.longest)
+}
+
+fn App.pick(mut s: App, i: u64, extend: bool) {
+    if i >= s.photos.len() { return }
+    s.cursor = i
+    if extend {
+        for k in 0..s.photos.len() { s.photos[k].picked = k >= std.num.min(i, s.anchor) && k <= std.num.max(i, s.anchor) }
+    } else { s.photos[i].picked = !s.photos[i].picked; s.anchor = i }
+}
+
+/// Moves through the photos in order, skipping any that cannot be read.
+fn App.browse(mut s: App, by: i64) {
+    let n = s.photos.len().to_i64()
+    if n < 2 { return }
+    let i = (if s.index(s.want) is .Some(k) { k } else { s.at }).to_i64()
+    for _ in 0..n {
+        i = ((i + by) % n + n) % n
+        if !s.photos[i.to_u64()].bad { s.want = s.photos[i.to_u64()].id; s.leave_tray(); return }
+    }
+}
+
+fn App.touch(mut s: App, touch: Touch, x: f32, y: f32) {
+    if s.sending.open {
+        match touch {
+            .Down { .. } => s.sending.grab = .Some((x, y, s.sending.x, s.sending.y))
+            .Move => if s.sending.grab is .Some(g) {
+                let (gx, gy, fx, fy) = g
+                s.sending.x = std.num.clamp(fx - (x - gx) * s.info.scale / std.num.max(1, s.sending.made.w).to_f32(), 0.0, 1.0)
+                s.sending.y = std.num.clamp(fy - (y - gy) * s.info.scale / std.num.max(1, s.sending.made.h).to_f32(), 0.0, 1.0)
+            }
+            _ => s.sending.grab = .None
+        }
+        return
+    }
+    let p = s.plan()
+    let m = p.media
+    if s.tray == .Crop && !s.comparing { match touch { .Wheel { .. } => (), .Menu => (), _ => s.frame_touch(touch, x, y, m) }; return }
+    match touch {
+        .Down { clicks } => {
+            if clicks >= 2u32 {
+                s.tap = 0
+                if s.zoom > 1.0 { s.fit_view() } else { s.zoom_to(std.num.max(s.actual(), 1.6), x - p.w / 2.0, y - p.h / 2.0) }
+            } else {
+                s.tap = s.now + 330_000_000
+                s.grab = .Pan { x, y, from_x: s.pan_x, from_y: s.pan_y }
+            }
+        }
+        .Menu => s.menu = shell.MenuAt { open: .Some(2), place: .Some((x, y)) }
+        .Move => if s.grab is .Pan { x: gx, y: gy, from_x, from_y } {
+            if (x - gx).abs() + (y - gy).abs() > 4.0 { s.tap = 0 }
+            if s.zoom > 1.0 { s.pan_x = from_x + x - gx; s.pan_y = from_y + y - gy; s.hold_pan() }
+        }
+        .Up => s.grab = .None
+        .Wheel { by } => s.zoom_to(s.zoom * (1.18f32).to_f64().pow(-by.to_f64()).to_f32(), x - p.w / 2.0, y - p.h / 2.0)
+    }
+}
+
+/// Dragging on the photo while cropping: a corner resizes, inside moves, outside draws a new frame.
+fn App.frame_touch(mut s: App, touch: Touch, x: f32, y: f32, m: shell.Area) {
+    let f = s.trial.frame()
+    let px = std.num.clamp((x - m.x) / m.w, 0.0, 1.0) * f.w.to_f32()
+    let py = std.num.clamp((y - m.y) / m.h, 0.0, 1.0) * f.h.to_f32()
+    let c = s.trial.crop
+    match touch {
+        .Down { .. } => {
+            let near = 20.0 * f.w.to_f32() / m.w
+            let corners: [(u64, u64); 4] = [(c.x, c.y), (c.right, c.y), (c.right, c.bottom), (c.x, c.bottom)]
+            s.grab = .New { x: px.round().to_u64(), y: py.round().to_u64() }
+            if px > c.x.to_f32() && px < c.right.to_f32() && py > c.y.to_f32() && py < c.bottom.to_f32() { s.grab = .Whole { x: px.to_i64() - c.x.to_i64(), y: py.to_i64() - c.y.to_i64() } }
+            for i in 0..4u64 { if (px - corners[i].0.to_f32()).abs() < near && (py - corners[i].1.to_f32()).abs() < near { s.grab = .Corner { i } } }
+        }
+        .Move => match s.grab {
+            .Whole { x: ox, y: oy } => {
+                let z = c.size()
+                let nx = std.num.clamp(px.to_i64() - ox, 0, (f.w - z.w).to_i64()).to_u64()
+                let ny = std.num.clamp(py.to_i64() - oy, 0, (f.h - z.h).to_i64()).to_u64()
+                s.trial.crop = Rect { x: nx, y: ny, right: nx + z.w, bottom: ny + z.h }
+            }
+            .Corner { i } => {
+                let ax = if i == 0 || i == 3 { c.right } else { c.x }
+                let ay = if i == 0 || i == 1 { c.bottom } else { c.y }
+                s.trial.crop = drawn(ax, ay, px, py, f, RATIOS[s.ratio])
+                let left = px < ax.to_f32()
+                let up = py < ay.to_f32()
+                s.grab = .Corner { i: if up { if left { 0 } else { 1 } } else { if left { 3 } else { 2 } } }
+            }
+            .New { x: ax, y: ay } => if (px - ax.to_f32()).abs() * m.w / f.w.to_f32() > 8.0 && (py - ay.to_f32()).abs() * m.w / f.w.to_f32() > 8.0 {
+                s.trial.crop = drawn(ax, ay, px, py, f, RATIOS[s.ratio])
+            }
+            _ => ()
+        }
+        _ => s.grab = .None
+    }
+}
+
+/// The frame from a fixed corner to the pointer, in the chosen proportions and inside the photo.
+fn drawn(ax: u64, ay: u64, px: f32, py: f32, f: Size, ratio: (str, u64, u64)) -> Rect {
+    let left = px < ax.to_f32()
+    let up = py < ay.to_f32()
+    let room_w = if left { ax.to_f32() } else { (f.w - ax).to_f32() }
+    let room_h = if up { ay.to_f32() } else { (f.h - ay).to_f32() }
+    let w = std.num.min((px - ax.to_f32()).abs(), room_w)
+    let h = std.num.min((py - ay.to_f32()).abs(), room_h)
+    if ratio.1 > 0 {
+        let r = ratio.1.to_f32() / ratio.2.to_f32()
+        w = std.num.min(std.num.max(w, h * r), std.num.min(room_w, room_h * r))
+        h = w / r
+    }
+    let least = std.num.min(8, std.num.min(f.w, f.h))
+    let wide = std.num.clamp(w.round().to_u64(), least, std.num.max(least, room_w.to_u64()))
+    let high = std.num.clamp(h.round().to_u64(), least, std.num.max(least, room_h.to_u64()))
+    let x = std.num.min(if left { ax - std.num.min(ax, wide) } else { ax }, f.w - wide)
+    let y = std.num.min(if up { ay - std.num.min(ay, high) } else { ay }, f.h - high)
+    Rect { x, y, right: x + wide, bottom: y + high }
+}
+
+fn App.apply(mut s: App) {
+    if s.tray == .Crop && !s.board {
+        let was = s.recipe().shape
+        let t = s.trial
+        // Turns and flips made while cropping come first, then the frame, at the scale of any earlier resize.
+        let next = Shape { original: was.original, angle: t.angle, mirror: t.mirror, crop: t.whole(), size: resized_whole(was, t.angle) }
+        let wrong = next.apply(.Crop { box: t.crop })
+        s.leave_tray()
+        if wrong.len() > 0 { s.say(wrong) } else { s.change(|p| Recipe { edit: p.edit, shape: next }); s.fit_view() }
+    } else if s.tray == .Size {
+        let w = number(s.wide)
+        let h = number(s.high)
+        if !s.board {
+            if !(Size { w, h }).sane() { s.say(SIZE_ERROR); return }
+            s.reshape(.Exact { w, h })
+            s.leave_tray()
+        } else {
+            s.reshape(match s.fit {
+                .Longest => Step.Longest { n: w, enlarge: s.enlarge }, .Wide => .Wide { n: w, enlarge: s.enlarge }, .High => .High { n: w, enlarge: s.enlarge }
+                .Percent => .Percent { n: w }, .Fill => .Fill { w, h }, .Native => .Native
+            })
+        }
+    }
+}
+
+/// The size the whole turned photo would have at the scale of an earlier resize.
+priv fn resized_whole(was: Shape, angle: u64) -> Size {
+    let c = was.crop.size()
+    let f = was.frame()
+    let z = Size { w: std.num.max(1, (f.w.to_f64() * was.size.w.to_f64() / c.w.to_f64()).round().to_u64()), h: std.num.max(1, (f.h.to_f64() * was.size.h.to_f64() / c.h.to_f64()).round().to_u64()) }
+    z.turned(angle + was.angle)
+}
+
+fn blocked(s: App, msg: Msg) -> bool {
+    if msg is .Window { .. } { return false }
+    if msg is .Menu { .. } { return false }
+    if msg is .Snap { return false }
+    if s.asking is .Some(_) { return match msg { .Answer { .. } | .Escape | .Enter => false, _ => true } }
+    if s.sending.open {
+        return match msg {
+            .Escape | .Enter | .Text { .. } | .Kind { .. } | .Quality { .. } | .More | .Fine | .Actual | .Plain | .Browse { .. } | .Send | .Touch { .. } | .StopSending | .Quit => false
+            _ => true
+        }
+    }
+    if s.ready() || s.board { return false }
+    match msg { .Open | .OpenFolder | .Quit | .Escape | .Board | .StopSending | .Close | .CloseAll => false, _ => true }
+}
+
+fn update(mut s: App, move msg: Msg, mut _cmds: ui.Cmds<Msg>) {
+    if msg is .Window { .. } { } else if msg is .Menu { .. } { } else { s.menu = shell.MenuAt {} }
+    if blocked(s, msg) { return }
+    match msg {
+        .Window { info } => { s.info = info; s.hold_pan(); if s.board { s.scroll = std.num.clamp(s.scroll, 0.0, s.grid().longest) } }
+        .Menu { step } => { s.tap = 0; s.menu.go(step, shell.choices(s.menus())) }
+        .Use { tool } => {
+            s.quiet = false
+            let low = s.info.h < 625.0
+            match tool {
+                .Adjust => { s.leave_tray(); s.adjust = !s.adjust; if s.adjust && low { s.tray = .None } }
+                .Looks => { let on = s.tray != .Looks; s.leave_tray(); s.tray = if on { .Looks } else { .None }; if on && low { s.adjust = false } }
+                .Light => return update(mut s, .Rule { key: .Brightness }, mut _cmds)
+                .Color => return update(mut s, .Rule { key: .Saturation }, mut _cmds)
+                .Auto => {
+                    if s.board { s.jobs.push(.Auto) } else { let a = automatic(s.base); s.change(|p| Recipe { edit: Edit { values: a, look: p.edit.look, strength: p.edit.strength }, shape: p.shape }) }
+                }
+                .Crop => if s.tray == .Crop { s.leave_tray(); s.fit_view() } else {
+                    s.fit_view()
+                    s.comparing = false
+                    s.trial = if s.board { Shape {} } else { s.recipe().shape }
+                    s.ratio = 0
+                    s.tray = .Crop
+                }
+                .Size => if s.tray == .Size { s.leave_tray() } else { s.leave_tray(); s.enter_size(); s.tray = .Size }
+            }
+        }
+        .Rule { key } => { s.quiet = false; s.leave_tray(); s.tray = if s.tray == (Tray.Ruler { key }) { .Looks } else { .Ruler { key } }; if s.info.h < 625.0 { s.adjust = false } }
+        .Turn { key, slide } => s.slide(slide, shell.Range { low: key.low(), high: key.high(), value: s.edit().values.get(key) }, |e, n| Edit { values: e.values.with(key, n), look: e.look, strength: e.strength }, 0)
+        .Strength { slide } => s.slide(slide, shell.Range { low: 0, high: 100, value: s.edit().strength }, |e, n| Edit { values: e.values, look: e.look, strength: n }, 100)
+        .Pick { look } => s.change(|p| if p.edit.look == look { p } else { Recipe { edit: Edit { values: p.edit.values, look, strength: 100 }, shape: p.shape } })
+        .Group { i } => s.group = if s.group == i { 3 } else { i }
+        .Undo => { s.settle(); s.leave_tray(); s.travel(true) }
+        .Redo => { s.settle(); s.leave_tray(); s.travel(false) }
+        .Reset => s.change(|p| Recipe { edit: Edit { values: Adjust {}, look: p.edit.look, strength: p.edit.strength }, shape: p.shape })
+        .ResetPhoto => { s.leave_tray(); s.fit_view(); s.change(|p| Recipe { edit: Edit {}, shape: if p.shape.known() { Shape.of(p.shape.original) } else { Shape {} } }) }
+        .Compare { on } => s.comparing = on
+        .CompareFlip => s.comparing = !s.comparing
+        .CloseAdjust => s.adjust = false
+        .Hide => if !s.board { s.leave_tray(); s.quiet = !s.quiet }
+        .Escape => {
+            if s.asking is .Some(_) { s.asking = .None }
+            else if s.sending.open { s.sending = Sending { open: false, art: s.sending.art, before_art: s.sending.before_art, kind: s.sending.kind, quality: s.sending.quality, limit: s.sending.limit.clone() } }
+            else if s.tray == .Crop || s.tray == .Size { s.leave_tray(); if s.board { s.tray = .None } }
+            else if s.comparing || s.quiet { s.comparing = false; s.quiet = false }
+            else if s.zoom > 1.0 && !s.board { s.fit_view() }
+            else if s.adjust { s.adjust = false }
+            else if s.board { if s.picked() > 0 { for i in 0..s.photos.len() { s.photos[i].picked = false } } else if s.ready() { s.board = false; s.tray = .Looks } }
+        }
+        .Enter => {
+            if s.asking is .Some(a) { s.discard(a) }
+            else if s.sending.open { s.jobs.push(.Send) }
+            else if s.tray == .Crop || s.tray == .Size { s.apply() }
+            else if s.board { s.edit_one(s.cursor) }
+        }
+        .Shape { step } => if s.tray == .Crop && !s.board {
+            let _ = s.trial.apply(step)
+            if step == .Full { s.ratio = 0 }
+        } else { let sizing = s.tray == .Size; s.reshape(step); if !s.board { s.fit_view(); if sizing { s.enter_size() } } }
+        .Ratio { i } => { s.ratio = i; let (_, a, b) = RATIOS[i]; if s.board { if i > 0 { s.reshape(.Ratio { a, b }) } } else { let _ = s.trial.apply(.Ratio { a, b }) } }
+        .Text { field, text } => s.typed(field, text)
+        .Link => { s.linked = !s.linked; if s.linked { let w = s.wide.clone(); s.typed(.Wide, w) } }
+        .Enlarge => s.enlarge = !s.enlarge
+        .Fit { fit } => { s.fit = fit; if fit == .Percent { s.wide = "50" } else if number(s.wide) <= 100 { s.wide = "1200" } }
+        .Percent { n } => { let z = s.recipe().shape.crop.size().scaled(n.to_f64() / 100.0); s.wide = "${z.w}"; s.high = "${z.h}"; s.linked = true }
+        .Apply => s.apply()
+        .Touch { touch, x, y } => s.touch(touch, x, y)
+        .Zoom { by } => if !s.board && s.tray != .Crop { s.zoom_to(s.zoom * by, 0.0, 0.0) }
+        .ZoomFit => s.fit_view()
+        .ZoomActual => if !s.board && s.tray != .Crop { s.zoom_to(s.actual(), 0.0, 0.0) }
+        .Board => if s.board { if s.ready() { s.board = false; s.leave_tray(); s.tray = .Looks } } else { s.open_board() }
+        .Step { by } => if !s.board { s.browse(by) }
+        .Tile { i, clicks, extend } => if clicks >= 2u32 { s.edit_one(i) } else { s.pick(i, extend) }
+        .Walk { dx, dy, extend } => if s.photos.len() > 0 {
+            let to = s.cursor.to_i64() + dx + dy * s.grid().across.to_i64()
+            if to >= 0 && to < s.photos.len().to_i64() { s.cursor = to.to_u64(); if extend { s.pick(s.cursor, true) } }
+            s.reveal()
+        }
+        .ToggleTile => s.pick(s.cursor, false)
+        .Scroll { by } => s.scroll = std.num.clamp(s.scroll + by, 0.0, s.grid().longest)
+        .TileSize { slide } => {
+            match slide { .Begin { n } | .Move { n } => s.tile = n, .End => (), .Step { by } => s.tile = std.num.clamp(s.tile + by * 5, 138, 380), .Reset => s.tile = 211 }
+            s.scroll = std.num.clamp(s.scroll, 0.0, s.grid().longest)
+        }
+        .PickAll => if s.board { for i in 0..s.photos.len() { s.photos[i].picked = true } } else { s.open_board(); for i in 0..s.photos.len() { s.photos[i].picked = true } }
+        .PickNone => for i in 0..s.photos.len() { s.photos[i].picked = false }
+        .Match => if s.board && s.at < s.photos.len() {
+            let from = s.photos[s.at].recipe.edit
+            s.change(|p| Recipe { edit: from, shape: p.shape })
+            s.say("Matched ${s.photos[s.at].name}")
+        }
+        .Close => if s.targets().len() > 0 { s.request(.Remove) }
+        .CloseAll => if s.photos.len() > 0 { s.request(.CloseAll) }
+        .Quit => { s.sending = Sending { open: false, art: s.sending.art, before_art: s.sending.before_art, kind: s.sending.kind, quality: s.sending.quality, limit: s.sending.limit.clone() }; s.request(.Quit) }
+        .Answer { yes } => if s.asking is .Some(a) { if yes { s.discard(a) } else { s.asking = .None } }
+        .Open => s.jobs.push(.Open)
+        .OpenFolder => s.jobs.push(.OpenFolder)
+        .Export => {
+            let ids: Vec<u64> = []
+            for i in s.targets() { if !s.photos[i].bad { ids.push(s.photos[i].id) } }
+            s.leave_tray()
+            if ids.len() > 0 { s.comparing = false; s.sending = Sending { open: true, ids: move ids, changed_at: s.now, art: s.sending.art, before_art: s.sending.before_art, kind: s.sending.kind, quality: s.sending.quality, limit: s.sending.limit.clone() } }
+        }
+        .Snap => s.snap = true
+        .StopSending => s.stop = true
+        .Send => s.jobs.push(.Send)
+        _ => if s.sending.open {
+            match msg {
+                .Kind { kind } => { s.sending.kind = kind; if kind != .Jpeg { s.sending.more = false } }
+                .Quality { slide } => match slide { .Begin { n } | .Move { n } => s.sending.quality = std.num.clamp(n, 1, 100), .End => (), .Step { by } => s.sending.quality = std.num.clamp(s.sending.quality + by, 1, 100), .Reset => s.sending.quality = 90 }
+                .More => s.sending.more = !s.sending.more
+                .Fine => s.sending.fine = !s.sending.fine
+                .Actual => { s.sending.actual = !s.sending.actual; s.sending.x = 0.5; s.sending.y = 0.5 }
+                .Plain => s.sending.plain = !s.sending.plain
+                .Browse { by } => { let n = s.sending.ids.len().to_i64(); s.sending.at = ((s.sending.at.to_i64() + by + n) % n).to_u64() }
+                _ => ()
+            }
+            let same = match msg { .Actual | .Plain | .More => true, _ => false }
+            if !same { s.sending.round += 1; s.sending.changed_at = s.now }
+        }
+    }
+}

@@ -1,0 +1,101 @@
+/// Every action, by menu. The bar, the Mac's own menu and all shortcuts come from here.
+namespace kestrel
+
+priv fn key(c: str) -> u32 { c.byte(0).to_u32() }
+
+fn App.menus(s: App) -> Vec<shell.Menu<Msg>> {
+    let mac = std.os.target() is .MacOs
+    let some = s.targets().len() > 0
+    let one = s.ready() && !s.board
+    let any = s.photos.len() > 0
+    let many = s.photos.len() > 1
+    let plural = s.board && s.picked() != 1
+    let ruled = |k: Key| -> bool { s.tray == (Tray.Ruler { key: k }) }
+    let file: Vec<shell.Item<Msg>> = [
+        shell.entry("Open Photos…", shell.Keys.Main { ch: key("o") }, true, Msg.Open)
+        shell.entry("Open Folder…", shell.Keys.MainShift { ch: key("o") }, true, Msg.OpenFolder)
+        shell.gap<Msg>()
+        shell.entry(if plural { "Export Selected…" } else { "Export…" }, shell.Keys.Main { ch: key("s") }, some, Msg.Export)
+        shell.gap<Msg>()
+        shell.entry(if plural { "Close Selected" } else { "Close Photo" }, shell.Keys.Main { ch: key("w") }, some, Msg.Close)
+        shell.entry("Close All", shell.Keys.MainShift { ch: key("w") }, any, Msg.CloseAll)
+    ]
+    if !mac {
+        file.push(shell.gap<Msg>())
+        file.push(shell.entry("Exit", .None, true, Msg.Quit))
+    }
+    let edit: Vec<shell.Item<Msg>> = [
+        shell.entry("Undo", shell.Keys.Main { ch: key("z") }, s.undo.len() > 0, Msg.Undo)
+        shell.entry("Redo", if mac { shell.Keys.MainShift { ch: key("z") } } else { shell.Keys.Main { ch: key("y") } }, s.redo.len() > 0, Msg.Redo)
+        shell.gap<Msg>()
+        shell.entry("Reset Adjustments", .None, some, Msg.Reset)
+        shell.entry(if plural { "Reset Photos" } else { "Reset Photo" }, .None, some, Msg.ResetPhoto)
+        shell.gap<Msg>()
+        shell.entry("Match Current Photo", .None, s.board && some && s.ready(), Msg.Match)
+        shell.entry("Select All", shell.Keys.Main { ch: key("a") }, any, Msg.PickAll)
+        shell.entry("Select None", .None, s.board && some, Msg.PickNone)
+    ]
+    let photo: Vec<shell.Item<Msg>> = [
+        shell.option("Crop", shell.Keys.Plain { ch: key("c") }, some, s.tray == .Crop, Msg.Use { tool: .Crop })
+        shell.option("Resize", .None, some, s.tray == .Size, Msg.Use { tool: .Size })
+        shell.gap<Msg>()
+        shell.entry("Rotate Right", shell.Keys.Plain { ch: key("r") }, some, Msg.Shape { step: .Turn { n: 1 } })
+        shell.entry("Rotate Left", .None, some, Msg.Shape { step: .Turn { n: 3 } })
+        shell.entry("Flip Across", .None, some, Msg.Shape { step: .Across })
+        shell.entry("Flip Upside Down", .None, some, Msg.Shape { step: .Down })
+        shell.gap<Msg>()
+        shell.entry("Auto", .None, some, Msg.Use { tool: .Auto })
+        shell.option("Adjust", shell.Keys.Plain { ch: key("i") }, some || s.adjust, s.adjust, Msg.Use { tool: .Adjust })
+        shell.option("Looks", .None, some, s.tray == .Looks, Msg.Use { tool: .Looks })
+        shell.option("Brightness", .None, some, ruled(.Brightness), Msg.Rule { key: .Brightness })
+        shell.option("Contrast", .None, some, ruled(.Contrast), Msg.Rule { key: .Contrast })
+        shell.option("Color", .None, some, ruled(.Saturation), Msg.Rule { key: .Saturation })
+        shell.option("Warmth", .None, some, ruled(.Warmth), Msg.Rule { key: .Warmth })
+    ]
+    let look: Vec<shell.Item<Msg>> = [
+        shell.option("All Photos", shell.Keys.Plain { ch: key("g") }, any, s.board, Msg.Board)
+        shell.entry("Previous Photo", if s.board { .None } else { shell.Keys.Named { key: .Left } }, one && many, Msg.Step { by: -1 })
+        shell.entry("Next Photo", if s.board { .None } else { shell.Keys.Named { key: .Right } }, one && many, Msg.Step { by: 1 })
+        shell.gap<Msg>()
+        shell.entry("Fit to Window", shell.Keys.Plain { ch: key("0") }, one, Msg.ZoomFit)
+        shell.entry("Actual Size", shell.Keys.Plain { ch: key("1") }, one, Msg.ZoomActual)
+        shell.entry("Zoom In", shell.Keys.Plain { ch: key("=") }, one, Msg.Zoom { by: 1.25 })
+        shell.entry("Zoom Out", shell.Keys.Plain { ch: key("-") }, one, Msg.Zoom { by: 0.8 })
+        shell.gap<Msg>()
+        shell.option("Compare with Original", .None, one, s.comparing, Msg.CompareFlip)
+        shell.option("Hide Controls", shell.Keys.Plain { ch: key("h") }, one, s.quiet, Msg.Hide)
+    ]
+    [
+        shell.Menu<Msg> { title: "File", items: move file }
+        shell.Menu<Msg> { title: "Edit", items: move edit }
+        shell.Menu<Msg> { title: "Photo", items: move photo }
+        shell.Menu<Msg> { title: "View", items: move look }
+    ]
+}
+
+/// The left end of the menu titles in the header.
+fn menu_left(p: Plan) -> f32 { if p.compact { 122.0 } else { 146.0 } }
+
+fn App.sheet_area(s: App, menus: Vec<shell.Menu<Msg>>, i: u64, p: Plan) -> shell.Area {
+    let spots = shell.titles(menus, menu_left(p), p.header / 2.0)
+    shell.sheet(menus[i], spots[i], s.menu, p.w, p.h)
+}
+
+test "every action has a menu row, and no shortcut is used twice" {
+    let s = App { photos: [Photo { id: 1, path: "a.jpg", name: "a" }, Photo { id: 2, path: "b.jpg", name: "b" }], photo: 1, full: shell.Pixels.new(4, 4) }
+    let menus = s.menus()
+    assert menus.len() == 4 && menus[0].title == "File"
+    let used: Vec<str> = []
+    let labels: Vec<str> = []
+    for i in 0..4u64 { for k in 0..menus[i].items.len() {
+        let it = menus[i].items[k]
+        if it.msg is .None { continue }
+        assert !labels.contains(it.label)
+        labels.push(it.label.clone())
+        let name = "${it.keys.label()}${if it.keys is .Named { .. } { it.label } else { "" }}"
+        if it.keys is .None { continue }
+        assert !used.contains(name)
+        used.push(name)
+    } }
+    for need in ["Open Photos…", "Open Folder…", "Export…", "Crop", "Resize", "Auto", "Looks", "Warmth", "All Photos", "Hide Controls"] { assert labels.contains(need) }
+}

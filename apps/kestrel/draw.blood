@@ -1,0 +1,211 @@
+/// The window's contents, drawn from the plan.
+namespace kestrel
+
+fn shown(k: Key, n: i64) -> str {
+    if k == .Exposure {
+        let c = (n.abs() * 100 + 110) / 220
+        let cents = c % 100
+        return "${if n < 0 { "-" } else { "+" }}${c / 100}.${if cents < 10 { "0" } else { "" }}${cents}"
+    }
+    if n > 0 { "+${n}" } else { "${n}" }
+}
+
+test "values read the way photographers write them" {
+    assert shown(.Exposure, 0) == "+0.00" && shown(.Exposure, 220) == "+1.00" && shown(.Exposure, -11) == "-0.05"
+    assert shown(.Contrast, 18) == "+18" && shown(.Contrast, -35) == "-35" && shown(.Contrast, 0) == "0"
+}
+
+fn draw(_id: ui.app.Main, s: App, mut v: ui.View<Msg>) {
+    let bg = v.style(ui.Style { bg: .Some(shell.ink(shell.DARK)), clip_children: true })
+    v.stack("window", ui.Box { w: .Fill, h: .Fill, style: bg }) { mut v =>
+        keys(mut v)
+        let p = s.plan()
+        if s.ready() {
+            photo(mut v, s, p)
+            if !s.quiet {
+                header(mut v, s, p)
+                rail(mut v, s, p)
+                if p.tray is .Some(t) { looks(mut v, s, p, t) }
+                if p.panel is .Some(a) { adjust(mut v, s, p, a) }
+            }
+        } else { welcome(mut v, s, p) }
+        if s.note.len() > 0 {
+            let a = shell.Area { x: p.w / 2.0 - 210.0, y: 72.0, w: 420.0, h: 34.0 }
+            shell.fill(mut v, "note back", a, ui.Style { radius: 14.0, bg: .Some(shell.ink(0x1c1e24)) })
+            shell.words(mut v, "note", a, s.note, 14.0, .Semi, shell.ink(shell.TEXT), .Center)
+        }
+    }
+}
+
+priv fn keys(mut v: ui.View<Msg>) {
+    let ctrl = ui.Mods { cmd: true }
+    v.key(.Char { ch: 111u32 }, ctrl, .Open)
+    v.key(.Char { ch: 101u32 }, ctrl, .Export)
+    v.key(.Char { ch: 122u32 }, ctrl, .Undo)
+    v.key(.Char { ch: 121u32 }, ctrl, .Redo)
+    v.key(.Char { ch: 122u32 }, ui.Mods { cmd: true, shift: true }, .Redo)
+    // Capitals too, so Caps Lock does not switch these off.
+    for ch in [105u32, 73u32] { v.key(.Char { ch }, ui.Mods {}, .Use { tool: .Adjust }) }
+    for ch in [104u32, 72u32] { v.key(.Char { ch }, ui.Mods {}, .Hide) }
+    v.key(.Escape, ui.Mods {}, .Escape)
+    v.key(.F { n: 9u8 }, ui.Mods {}, .Snap)
+}
+
+priv fn welcome(mut v: ui.View<Msg>, s: App, p: Plan) {
+    let x = p.w / 2.0
+    let y = p.h / 2.0 - 30.0
+    shell.picture(mut v, "bird", shell.Area { x: x - 81.0, y: y - 100.0, w: 44.0, h: 44.0 }, s.art.get("bird large"))
+    shell.words(mut v, "name", shell.Area { x: x - 28.0, y: y - 100.0, w: 150.0, h: 44.0 }, "Kestrel", 30.0, .Bold, shell.ink(shell.TEXT), .Left)
+    shell.words(mut v, "invite", shell.Area { x: x - 250.0, y: y - 34.0, w: 500.0, h: 34.0 }, "Drop a photo here", 22.0, .Semi, shell.ink(shell.TEXT), .Center)
+    shell.words(mut v, "detail", shell.Area { x: x - 250.0, y, w: 500.0, h: 26.0 }, "JPEG, PNG, WebP, TIFF and more", 15.0, .Medium, shell.ink(shell.MUTED), .Center)
+    shell.press(mut v, "open", "Open photo", shell.Area { x: x - 90.0, y: y + 45.0, w: 180.0, h: 42.0 }, 15.0, shell.ink(ACCENT), 0x17130a, .Open)
+}
+
+priv fn photo(mut v: ui.View<Msg>, s: App, p: Plan) {
+    shell.picture(mut v, "wash", shell.Area { x: 0.0, y: 0.0, w: p.w, h: p.h }, s.wash)
+    shell.picture(mut v, "photo", p.media, if s.comparing { s.original } else { s.picture })
+}
+
+priv fn action(p: Plan, i: f32) -> shell.Area {
+    shell.Area { x: p.w - 180.0 - i * 40.0, y: p.header / 2.0 - 18.0, w: 36.0, h: 36.0 }
+}
+
+priv fn header_positions(p: Plan) -> (f32, f32) {
+    if std.os.target() is .MacOs {
+        // Center the 29 pt bird, 6 pt gap and 64 pt wordmark over the photo.
+        // Leave room for AppKit's buttons even when they slide back in over full screen.
+        return ((p.w - 99.0) / 2.0, 82.0)
+    }
+    if p.compact { (14.0, 126.0) } else { (25.0, 151.0) }
+}
+
+test "the editor header keeps the title clear of the window controls and tools" {
+    for size in [(780.0f32, 500.0f32), (810.0, 565.0), (930.0, 625.0), (1376.0, 810.0), (1512.0, 982.0)] {
+        let (w, h) = size
+        let p = plan(w, h, 900, 1200, 3, true, true, 0)
+        let (bird, open) = header_positions(p)
+        if std.os.target() is .MacOs {
+            assert open >= 70.0 + 12.0 && open + 34.0 < bird
+            assert bird + 49.5 == w / 2.0 && bird + 35.0 + 80.0 < action(p, 2.0).x
+        } else if p.compact {
+            assert bird == 14.0 && open == 126.0
+        } else {
+            assert bird == 25.0 && open == 151.0
+        }
+    }
+}
+
+priv fn header(mut v: ui.View<Msg>, s: App, p: Plan) {
+    let y = p.header / 2.0
+    shell.fill(mut v, "fade", shell.Area { x: 0.0, y: 0.0, w: p.w, h: 108.0 }, ui.Style {
+        gradient: .Some(ui.Gradient { from: shell.veil(0x050912, 0.79), to: shell.veil(0x050912, 0.0), vertical: true })
+    })
+    let (x, first) = header_positions(p)
+    shell.picture(mut v, "bird", shell.Area { x, y: y - 14.5, w: 29.0, h: 29.0 }, s.art.get("bird"))
+    shell.words(mut v, "name", shell.Area { x: x + 35.0, y: y - 15.0, w: 80.0, h: 30.0 }, "Kestrel", 19.0, .Semi, shell.ink(shell.TEXT), .Left)
+    shell.tool(mut v, "open", "Open photo", shell.Area { x: first, y: y - 17.0, w: 34.0, h: 34.0 }, s.art.get("folder-open"), 18.0, false, ACCENT, .Open)
+    shell.tool(mut v, "redo", "Redo", action(p, 0.0), s.art.get(if s.redo.len() > 0 { "redo-2" } else { "redo-2 dim" }), 18.0, false, ACCENT, .Redo)
+    shell.tool(mut v, "undo", "Undo", action(p, 1.0), s.art.get(if s.undo.len() > 0 { "undo-2" } else { "undo-2 dim" }), 18.0, false, ACCENT, .Undo)
+    shell.tool(mut v, "compare", "Hold to compare", action(p, 2.0), s.art.get(if s.comparing { "columns-2 lit" } else { "columns-2" }), 18.0, s.comparing, ACCENT, .CompareFlip)
+    // The drag belongs to a clear layer over the button, so holding shows the original.
+    let clear = v.style(ui.Style { bg: .Some(ui.Color.clear()) })
+    let c = action(p, 2.0)
+    v.stack("compare hold", shell.at(c)) { mut v =>
+        v.col("area", ui.Box { w: shell.pt(c.w), h: shell.pt(c.h), style: clear }) { mut v =>
+            v.on_drag(|ev: ui.DragEvent| -> Option<Msg> {
+                match ev.kind { .Start => .Some(.Compare { on: true }), .Move => .None, .End => .Some(.Compare { on: false }), .Cancel => .Some(.Compare { on: false }) }
+            })
+        }
+    }
+    glass(mut v, "export glass", s, 3)
+    shell.press(mut v, "export", "Export photo", p.export, 14.0, ui.Color.clear(), shell.TEXT, .Export)
+}
+
+priv fn glass(mut v: ui.View<Msg>, key: str, s: App, i: u64) {
+    let t = s.glass[i]
+    shell.picture(mut v, key, t.area.inset(-shell.HALO), t.id)
+}
+
+priv fn rail(mut v: ui.View<Msg>, s: App, p: Plan) {
+    glass(mut v, "rail glass", s, 0)
+    for i in 0..TOOLS.len {
+        let (tool, name, art) = TOOLS[i]
+        let on = match tool { .Adjust => s.adjust, .Looks => p.tray is .Some(_), .Auto => false }
+        let size = std.num.min(p.cell - 2.0, p.rail.w - 10.0)
+        let a = shell.Area { x: p.rail.x + (p.rail.w - size) / 2.0, y: p.rail.y + 6.0 + p.cell * i.to_f32() + (p.cell - size) / 2.0, w: size, h: size }
+        shell.tool(mut v, "tool ${name}", name, a, s.art.get(if on { "${art} lit" } else { art }), 21.0, on, ACCENT, .Use { tool })
+    }
+}
+
+priv fn looks(mut v: ui.View<Msg>, s: App, p: Plan, t: shell.Area) {
+    glass(mut v, "looks glass", s, 2)
+    let cy = t.y + (if p.tray_small { 18.0 } else { 23.0 })
+    shell.words(mut v, "looks title", shell.Area { x: t.x + 20.0, y: cy - 12.0, w: 120.0, h: 24.0 }, "Looks", 15.0, .Semi, shell.ink(shell.TEXT), .Left)
+    if s.edit.look != .Original {
+        let x = t.x + t.w - 214.0
+        shell.slider(mut v, "strength", "Look strength", shell.Area { x, y: cy - 13.0, w: 136.0, h: 26.0 }, 13.0, shell.Range { low: 0, high: 100, value: s.edit.strength }, ACCENT, |m| Msg.Strength { slide: m })
+        shell.words(mut v, "strength value", shell.Area { x: t.x + t.w - 69.0, y: cy - 12.0, w: 50.0, h: 24.0 }, "${s.edit.strength}%", 13.0, .Semi, shell.ink(shell.TEXT), .Right)
+    }
+    shell.rule(mut v, "looks rule", t.x + 17.0, cy + (if p.tray_small { 13.0 } else { 21.0 }), t.w - 34.0)
+    for i in 0..LOOKS.len {
+        let look = LOOKS[i]
+        let a = p.thumb(i)
+        let on = look == s.edit.look
+        let hit = shell.Area { x: a.x - 2.0, y: a.y - 2.0, w: a.w + 4.0, h: a.h + 4.0 }
+        if i < s.samples.len() { shell.picture(mut v, "look ${i}", a, s.samples[i]) }
+        let edge = v.style(ui.Style {
+            radius: 5.0, border_w: 1.0, bg: .Some(ui.Color.clear())
+            border: .Some(if on { shell.ink(ACCENT) } else { ui.Color.clear() }), hover_border: .Some(if on { shell.ink(ACCENT) } else { shell.ink(shell.TEXT) })
+        })
+        v.stack("pick ${i}", shell.at(hit)) { mut v =>
+            v.button_box("press", "", shell.pt(hit.w), shell.pt(hit.h), edge, .Pick { look })
+            v.describe_label("${look.name()} look")
+        }
+        shell.words(mut v, "look name ${i}", shell.Area { x: a.x, y: a.y + a.h + 4.0, w: a.w, h: 20.0 }, look.name(), 12.0, .Semi, shell.ink(if on { ACCENT } else { shell.TEXT }), .Center)
+    }
+}
+
+priv fn adjust(mut v: ui.View<Msg>, s: App, p: Plan, a: shell.Area) {
+    glass(mut v, "adjust glass", s, 1)
+    let x = a.x + 16.0
+    let w = a.w - 33.0
+    shell.picture(mut v, "adjust icon", shell.Area { x: x, y: a.y + 15.0, w: 17.0, h: 17.0 }, s.art.get("sliders-horizontal small lit"))
+    shell.words(mut v, "adjust title", shell.Area { x: x + 27.0, y: a.y + 8.0, w: 100.0, h: 30.0 }, "Adjust", 16.0, .Semi, shell.ink(shell.TEXT), .Left)
+    shell.tool(mut v, "adjust reset", "Reset adjustments", shell.Area { x: a.x + a.w - 72.0, y: a.y + 8.0, w: 30.0, h: 30.0 }, s.art.get("rotate-ccw"), 17.0, false, ACCENT, .Reset)
+    shell.tool(mut v, "adjust close", "Close Adjust", shell.Area { x: a.x + a.w - 38.0, y: a.y + 8.0, w: 30.0, h: 30.0 }, s.art.get("x"), 17.0, false, ACCENT, .CloseAdjust)
+    shell.rule(mut v, "adjust rule", a.x + 1.0, a.y + 46.0, a.w - 2.0)
+    let y = a.y + 46.0
+    if p.chart_h > 0.0 {
+        shell.picture(mut v, "chart", shell.Area { x, y: y + 10.0, w, h: 52.0 }, s.chart)
+        for i in 1..4u64 {
+            shell.fill(mut v, "chart line ${i}", shell.Area { x: x + (w * i.to_f32() / 4.0).round(), y: y + 10.0, w: 1.0, h: 52.0 }, ui.Style { bg: .Some(shell.veil(0xffffff, 0.12)) })
+        }
+        y += p.chart_h
+    }
+    for g in 0..3u64 {
+        let open = s.group == g
+        if g > 0 || p.chart_h > 0.0 { shell.rule(mut v, "group rule ${g}", x, y, w) }
+        let row = shell.Area { x: a.x + 6.0, y: y + 2.0, w: a.w - 12.0, h: p.group_h - 4.0 }
+        let plain = v.style(ui.Style { radius: 9.0, bg: .Some(ui.Color.clear()), hover_bg: .Some(shell.veil(0xffffff, 0.07)) })
+        v.stack("group ${g}", shell.at(row)) { mut v =>
+            v.button_box("press", "", shell.pt(row.w), shell.pt(row.h), plain, .Group { i: g })
+            v.describe_label("${GROUPS[g]}, ${if open { "open" } else { "closed" }}")
+        }
+        let mid = y + p.group_h / 2.0
+        shell.picture(mut v, "group icon ${g}", shell.Area { x, y: (mid - 8.5).round(), w: 17.0, h: 17.0 }, s.art.get("${GROUP_ICONS[g]} small${if open { " lit" } else { "" }}"))
+        shell.words(mut v, "group name ${g}", shell.Area { x: x + 27.0, y: mid - 12.0, w: 120.0, h: 24.0 }, GROUPS[g], 14.0, .Semi, shell.ink(shell.TEXT), .Left)
+        shell.picture(mut v, "group arrow ${g}", shell.Area { x: a.x + a.w - 31.0, y: (mid - 7.0).round(), w: 14.0, h: 14.0 }, s.art.get(if open { "chevron-down" } else { "chevron-right" }))
+        y += p.group_h
+        if !open { continue }
+        let (from, to) = GROUP_KEYS[g]
+        for i in from..to {
+            let k = KEYS[i]
+            let n = s.edit.values.get(k)
+            let line = if p.short { 25.0 } else { 29.0 }
+            shell.words(mut v, "field ${i}", shell.Area { x, y, w: 130.0, h: 20.0 }, k.name(), 13.0, .Semi, shell.ink(shell.TEXT), .Left)
+            shell.words(mut v, "value ${i}", shell.Area { x: x + w - 70.0, y, w: 70.0, h: 20.0 }, shown(k, n), 13.0, .Semi, shell.ink(ACCENT), .Right)
+            shell.slider(mut v, "slider ${i}", k.name(), shell.Area { x, y, w, h: p.row_h }, line, shell.Range { low: k.low(), high: k.high(), value: n }, ACCENT, |m| Msg.Turn { key: k, slide: m })
+            y += p.row_h
+        }
+    }
+}

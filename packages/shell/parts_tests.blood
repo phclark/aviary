@@ -1,0 +1,20 @@
+namespace shell
+
+test "slider positions round to the nearest step and stay in range" {
+    let r = Range { low: -100, high: 100, value: 0 }
+    assert r.at(0.0) == -100 && r.at(0.5) == 0 && r.at(1.0) == 100
+    assert r.at(-3.0) == -100 && r.at(9.0) == 100
+    for n in -100..101i64 { assert r.at(r.share(n)) == n }
+}
+
+test "a cropped thumbnail keeps the middle and rounds its corners" {
+    let p = Pixels.new(300, 100)
+    for y in 0..100u64 { for x in 0..300u64 {
+        let i = (y * 300 + x) * 4
+        p.rgba[i] = if x >= 100 && x < 200 { 200u8 } else { 10u8 }
+        p.rgba[i + 3] = 255u8
+    } }
+    let q = cover(p, 20, 20, 5.0)
+    for i in 0..400u64 { assert q.rgba[i * 4] == 200u8 }
+    assert q.rgba[3] == 0u8 && q.rgba[(10 * 20 + 10) * 4 + 3] == 255u8
+}

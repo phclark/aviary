@@ -1,0 +1,268 @@
+/// Turns the edits into pictures the window can show: the photo, its glass, thumbnails and graph.
+namespace kestrel
+
+const LONGEST: f32 = 1800.0
+
+/// A freshly opened photo takes the screen.
+fn App.accept(mut s: App, id: u64, move full: shell.Pixels) {
+    let first = s.photo == 0 && s.undo.len() == 0 && !s.board
+    s.sized(id, Size { w: full.w, h: full.h })
+    s.full = move full
+    s.base = shell.Pixels.new(0, 0)
+    s.shown = .None
+    s.photo = id
+    if s.index(id) is .Some(i) { s.at = i }
+    s.comparing = false
+    s.grab = .None
+    s.close = Close {}
+    s.close_raw = shell.Pixels.new(0, 0)
+    s.fit_view()
+    if s.board { return }
+    s.leave_tray()
+    if first { s.adjust = s.info.w >= 1100.0; s.tray = .Looks; s.quiet = false }
+}
+
+/// The size the picture needs when it fills the window, one picture pixel per screen pixel.
+fn App.wanted(s: App) -> (u64, u64) {
+    let m = s.plan().media
+    let k = std.num.min(s.info.scale, LONGEST / std.num.max(m.w, m.h) * s.zoom) / s.zoom
+    let most = s.shape()
+    let c = most.crop.size()
+    (std.num.clamp((m.w * k).round().to_u64(), 1, std.num.min(c.w, most.size.w)), std.num.clamp((m.h * k).round().to_u64(), 1, std.num.min(c.h, most.size.h)))
+}
+
+priv fn put(mut sh: ui.Window, mut id: ui.ImageId, p: shell.Pixels) needs { ui.WindowHost } {
+    if p.w == 0 || p.h == 0 { return }
+    id = if id.is_none() { sh.upload_image(p.rgba.view_of(), p.w, p.h) } else { sh.replace_image(id, p.rgba.view_of(), p.w, p.h) }
+}
+
+priv fn copy(p: shell.Pixels) -> shell.Pixels { shell.Pixels { w: p.w, h: p.h, rgba: p.rgba.clone() } }
+
+/// Brings every picture up to date. Returns whether anything changed.
+fn App.sync(mut s: App, mut sh: ui.Window, settled: bool) -> bool needs { ui.WindowHost, std.tasks.Tasks } {
+    let changed = false
+    if s.sending.open { return s.sync_proof(mut sh) }
+    if s.board { changed = s.sync_board(mut sh) }
+    if s.ready() && s.at < s.photos.len() && s.photos[s.at].id == s.photo { if s.sync_photo(mut sh, settled) { changed = true } }
+    if s.sync_samples(mut sh, settled) { changed = true }
+    if s.sync_glass(mut sh) { changed = true }
+    changed
+}
+
+priv fn App.sync_photo(mut s: App, mut sh: ui.Window, settled: bool) -> bool needs { ui.WindowHost, std.tasks.Tasks } {
+    let changed = false
+    let (w, h) = s.wanted()
+    let shape = s.shape()
+    let edit = s.photos[s.at].recipe.edit
+    if s.base.w == 0 || s.base_shape != shape || settled && (s.base.w != w || s.base.h != h) {
+        s.base = shaped(s.full, shape, shape.crop, w, h)
+        s.base_shape = shape
+        put(mut sh, mut s.original, s.base)
+        s.shown = .None
+    }
+    // While zoomed in, the sharp part follows a drag and the rest catches up afterwards.
+    let near = s.zoom > 1.0 && s.close.photo == s.photo && s.close.shape == shape
+    let fresh = if s.shown is .Some(e) { e != edit } else { true }
+    if fresh && !(near && s.dragging) {
+        let p = copy(s.base)
+        develop(mut p, edit.result())
+        put(mut sh, mut s.picture, p)
+        let b = shell.Backdrop.of(p)
+        put(mut sh, mut s.wash, b.wash())
+        s.backdrop = .Some(move b)
+        s.shown = .Some(edit)
+        s.round += 1
+        changed = true
+        if s.adjust && !s.board { s.graph(mut sh, p) }
+    } else if s.adjust && !s.board && !fresh && s.chart_round != s.round {
+        let p = copy(s.base)
+        develop(mut p, edit.result())
+        s.graph(mut sh, p)
+        changed = true
+    }
+    if s.zoom > 1.0 && !s.board && s.tray != .Crop {
+        let m = s.plan().media
+        if s.now - s.moved_at > 120_000_000 && s.grab is .None {
+            let next = s.near(m, shape)
+            if next != s.close && next.w > 0 {
+                s.close = next
+                s.close_raw = shaped(s.full, shape, next.part, next.w, next.h)
+                put(mut sh, mut s.close_plain, s.close_raw)
+                s.close_edit = .None
+            }
+        }
+        let late = if s.close_edit is .Some(e) { e != edit } else { true }
+        if late && s.close.photo == s.photo && s.close.shape == shape && s.close.w > 0 {
+            let p = copy(s.close_raw)
+            let c = shape.crop.size()
+            let kx = s.close.w.to_f32() / s.close.part.size().w.to_f32()
+            let ky = s.close.h.to_f32() / s.close.part.size().h.to_f32()
+            develop_part(mut p, edit.result(), Place { x: (s.close.part.x - shape.crop.x).to_f32() * kx, y: (s.close.part.y - shape.crop.y).to_f32() * ky, w: c.w.to_f32() * kx, h: c.h.to_f32() * ky })
+            put(mut sh, mut s.close_art, p)
+            s.close_edit = .Some(edit)
+            changed = true
+        }
+    }
+    changed
+}
+
+/// The part of the photo inside the window, at the sharpness the screen can show.
+priv fn App.near(s: App, m: shell.Area, shape: Shape) -> Close {
+    let c = shape.crop.size()
+    let from = |v: f32, side: f32, n: u64| -> u64 { std.num.clamp(v / side * n.to_f32(), 0.0, n.to_f32()).to_u64() }
+    let x = from(-m.x, m.w, c.w)
+    let y = from(-m.y, m.h, c.h)
+    let right = std.num.min(c.w, from(s.info.w - m.x, m.w, c.w) + 1)
+    let bottom = std.num.min(c.h, from(s.info.h - m.y, m.h, c.h) + 1)
+    if right <= x || bottom <= y { return Close {} }
+    let k = s.info.scale
+    let most_w = std.num.min(1.0, shape.size.w.to_f32() / c.w.to_f32())
+    let most_h = std.num.min(1.0, shape.size.h.to_f32() / c.h.to_f32())
+    let w = std.num.min(m.w * k / c.w.to_f32(), most_w) * (right - x).to_f32()
+    let h = std.num.min(m.h * k / c.h.to_f32(), most_h) * (bottom - y).to_f32()
+    // Nothing to gain when the fitted picture already holds every pixel.
+    if s.base.w >= std.num.min(c.w, shape.size.w) { return Close {} }
+    Close {
+        photo: s.photo, shape, w: std.num.max(1, w.round().to_u64()), h: std.num.max(1, h.round().to_u64())
+        part: Rect { x: shape.crop.x + x, y: shape.crop.y + y, right: shape.crop.x + right, bottom: shape.crop.y + bottom }
+    }
+}
+
+fn App.kept(s: App, id: u64) -> Option<u64> { for i in 0..s.small.len() { if s.small[i].id == id { return .Some(i) } } .None }
+
+/// Which file to read next for the board: what is on screen first, then a little further on.
+fn App.unread(s: App) -> Option<u64> {
+    if !s.board || s.photos.len() == 0 { return .None }
+    let (first, last) = s.grid().seen()
+    for i in first..std.num.min(s.photos.len(), last + (last - first)) {
+        let p = s.photos[i]
+        if !p.bad && s.kept(p.id) is .None && !s.reading.contains(p.id) { return .Some(i) }
+    }
+    .None
+}
+
+priv fn App.sync_board(mut s: App, mut sh: ui.Window) -> bool needs { ui.WindowHost, std.tasks.Tasks } {
+    let changed = false
+    let (first, last) = s.grid().seen()
+    let left: u64 = 10
+    for i in first..last {
+        let r = s.photos[i].recipe
+        if s.kept(s.photos[i].id) is .Some(k) {
+            s.small[k].used = s.now
+            if s.small[k].made == .Some(r) || left == 0 { continue }
+            left -= 1
+            let plain = Size { w: s.small[k].plain.w, h: s.small[k].plain.h }
+            let shape = if r.shape.known() { r.shape.onto(plain) } else { Shape.of(plain) }
+            let z = shape.crop.size()
+            let p = shaped(s.small[k].plain, shape, shape.crop, z.w, z.h)
+            develop(mut p, r.edit.result())
+            let id = s.small[k].art
+            put(mut sh, mut id, p)
+            s.small[k].art = id
+            s.small[k].made = .Some(r)
+            changed = true
+        }
+    }
+    // Keep a couple of screens' worth and let the longest unseen go.
+    while s.small.len() > std.num.max(120, (last - first) * 3) {
+        let old: u64 = 0
+        for i in 0..s.small.len() { if s.small[i].used < s.small[old].used { old = i } }
+        if !s.small[old].art.is_none() { sh.release_image(s.small[old].art) }
+        let _ = try s.small.remove(old)
+    }
+    changed
+}
+
+priv fn App.sync_samples(mut s: App, mut sh: ui.Window, settled: bool) -> bool needs { ui.WindowHost, std.tasks.Tasks } {
+    if s.tray != .Looks { return false }
+    let p = s.plan()
+    if p.tray is .None { return false }
+    let t = p.thumb(0)
+    let source: Option<shell.Pixels> = if !s.board { if s.ready() && s.base.w > 0 { .Some(copy(s.base)) } else { .None } } else {
+        let out: Option<shell.Pixels> = .None
+        for i in s.targets() { if s.kept(s.photos[i].id) is .Some(k) { out = .Some(copy(s.small[k].plain)); break } }
+        move out
+    }
+    let from = if s.board { let to = s.targets(); if to.len() > 0 { s.photos[to[0]].id } else { 0 } } else { s.photo }
+    let at = Sampled { w: (t.w * s.info.scale).round().to_u64(), h: (t.h * s.info.scale).round().to_u64(), photo: from, shape: if s.board { Shape {} } else { s.base_shape } }
+    if s.samples_at == at || !(settled || s.samples.len() == 0 || s.samples_at.photo != from) { return false }
+    if source is .Some(q0) {
+        for i in 0..LOOKS.len {
+            let q = shell.cover(q0, at.w, at.h, 4.0 * s.info.scale)
+            develop(mut q, (Adjust {}).graded(LOOKS[i], 100))
+            let id = if i < s.samples.len() { s.samples[i] } else { ui.ImageId.none() }
+            put(mut sh, mut id, q)
+            if i < s.samples.len() { s.samples[i] = id } else { s.samples.push(id) }
+        }
+        s.samples_at = at
+        return true
+    }
+    false
+}
+
+priv fn App.sync_glass(mut s: App, mut sh: ui.Window) -> bool needs { ui.WindowHost, std.tasks.Tasks } {
+    let changed = false
+    let p = s.plan()
+    let open: Option<shell.Area> = if s.menu.open is .Some(i) { let menus = s.menus(); .Some(s.sheet_area(menus, i, p)) } else { .None }
+    let places: [Option<shell.Area>; 5] = [.Some(p.rail), p.panel, p.tray, .Some(p.export), open]
+    let curves: [f32; 5] = [19.0, 18.0, 18.0, 10.0, 12.0]
+    // Glass bends the light of the picture as it fits the window. Zooming leaves it alone.
+    let m = shell.fit(std.num.max(1, s.base.w), std.num.max(1, s.base.h), shell.Area { x: 0.0, y: 0.0, w: p.w, h: p.h })
+    if s.backdrop is .Some(b) {
+        for i in 0..5u64 {
+            if places[i] is .Some(a) {
+                let t = s.glass[i]
+                if t.area == a && t.scale == s.info.scale && t.round == s.round { continue }
+                let id = t.id
+                put(mut sh, mut id, b.panel(a, curves[i], m, s.info.scale))
+                s.glass[i] = Tile { id, area: a, scale: s.info.scale, round: s.round }
+                changed = true
+            }
+        }
+    }
+    changed
+}
+
+priv fn App.graph(mut s: App, mut sh: ui.Window, p: shell.Pixels) needs { ui.WindowHost } {
+    let a = s.plan()
+    let w = (if a.panel is .Some(b) { b.w } else { 244.0 }) - 33.0
+    put(mut sh, mut s.chart, histogram(p, (w * s.info.scale).round().to_u64(), (52.0 * s.info.scale).round().to_u64()))
+    s.chart_round = s.round
+}
+
+/// The preview in the Export window: the whole result, or its real pixels around one spot.
+priv fn App.sync_proof(mut s: App, mut sh: ui.Window) -> bool needs { ui.WindowHost, std.tasks.Tasks } {
+    let room = proof_room(s.info.w, s.info.h)
+    let scale = s.info.scale
+    if s.sending.open {
+        if s.sending.made.w == 0 { return false }
+        let full = Size { w: s.sending.made.w, h: s.sending.made.h }
+        let part = Rect { x: 0, y: 0, right: full.w, bottom: full.h }
+        let z = full
+        if s.sending.actual {
+            let w = std.num.min(full.w, (room.w * scale).to_u64())
+            let h = std.num.min(full.h, (room.h * scale).to_u64())
+            let x = std.num.clamp(s.sending.x * full.w.to_f32() - w.to_f32() / 2.0, 0.0, (full.w - w).to_f32()).to_u64()
+            let y = std.num.clamp(s.sending.y * full.h.to_f32() - h.to_f32() / 2.0, 0.0, (full.h - h).to_f32()).to_u64()
+            part = Rect { x, y, right: x + w, bottom: y + h }
+            z = Size { w, h }
+        } else {
+            let a = shell.fit(full.w, full.h, room)
+            z = Size { w: std.num.clamp((a.w * scale).round().to_u64(), 1, full.w), h: std.num.clamp((a.h * scale).round().to_u64(), 1, full.h) }
+        }
+        let key = (part, s.sending.shown, s.sending.actual)
+        if s.sending.cut is .Some(k) { if k == key { return false } }
+        let plain = Shape.of(full)
+        put(mut sh, mut s.sending.art, shaped(s.sending.made, plain, part, z.w, z.h))
+        put(mut sh, mut s.sending.before_art, shaped(s.sending.before, plain, part, z.w, z.h))
+        s.sending.cut = .Some(key)
+        return true
+    }
+    false
+}
+
+const SHEET: f32 = 300.0
+
+fn proof_room(w: f32, h: f32) -> shell.Area {
+    shell.Area { x: 24.0, y: 24.0, w: w - SHEET - 64.0, h: h - 48.0 }
+}

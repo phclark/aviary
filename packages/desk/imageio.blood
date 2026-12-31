@@ -1,0 +1,134 @@
+/// Photos through the codecs macOS already has, the counterpart of wic.blood.
+namespace desk
+
+@derive(Copy)
+@repr(C) struct Box { x: f64, y: f64, w: f64, h: f64 }
+
+/// Every function here is safe to call from any thread, and no object leaves the call that made it.
+@target(os: "macos")
+pub shareable extern service ImageIO {
+    fn data(alloc: u64, @ptr bytes: [u8], n: i64) -> u64 = "CFDataCreate"
+    fn growing(alloc: u64, limit: i64) -> u64 = "CFDataCreateMutable"
+    fn data_size(d: u64) -> i64 = "CFDataGetLength"
+    fn data_at(d: u64) -> u64 = "CFDataGetBytePtr"
+    fn text(alloc: u64, s: std.ffi.CStr, encoding: u32) -> u64 = "CFStringCreateWithCString"
+    fn number(alloc: u64, kind: i64, mut value: f64) -> u64 = "CFNumberCreate"
+    fn number_get(n: u64, kind: i64, mut value: i64) -> bool = "CFNumberGetValue"
+    fn table(alloc: u64, n: i64, keys: u64, values: u64) -> u64 = "CFDictionaryCreateMutable"
+    fn put(table: u64, key: u64, value: u64) = "CFDictionarySetValue"
+    fn look(table: u64, key: u64) -> u64 = "CFDictionaryGetValue"
+    fn drop_ref(thing: u64) = "CFRelease"
+    fn source(d: u64, options: u64) -> u64 = "CGImageSourceCreateWithData"
+    fn frame(s: u64, i: u64, options: u64) -> u64 = "CGImageSourceCreateImageAtIndex"
+    fn facts(s: u64, i: u64, options: u64) -> u64 = "CGImageSourceCopyPropertiesAtIndex"
+    fn wide(i: u64) -> u64 = "CGImageGetWidth"
+    fn high(i: u64) -> u64 = "CGImageGetHeight"
+    fn space(name: u64) -> u64 = "CGColorSpaceCreateWithName"
+    fn canvas(data: u64, w: u64, h: u64, bits: u64, row: u64, space: u64, info: u32) -> u64 = "CGBitmapContextCreate"
+    fn canvas_at(c: u64) -> u64 = "CGBitmapContextGetData"
+    fn canvas_image(c: u64) -> u64 = "CGBitmapContextCreateImage"
+    fn draw(c: u64, move box: Box, i: u64) = "CGContextDrawImage"
+    fn copy_out(@ptr mut to: [u8], from: u64, n: u64) -> u64 = "memmove"
+    fn copy_in(to: u64, @ptr from: [u8], n: u64) -> u64 = "memmove"
+    fn target(d: u64, kind: u64, n: u64, options: u64) -> u64 = "CGImageDestinationCreateWithData"
+    fn add(t: u64, i: u64, options: u64) = "CGImageDestinationAddImage"
+    fn finish(t: u64) -> bool = "CGImageDestinationFinalize"
+}
+
+const UTF8: u32 = 0x08000100
+
+priv fn let_go(own: Vec<u64>) needs { ImageIO } { for i in 0..own.len() { let k = own.len() - 1 - i; if own[k] != 0 { ImageIO.drop_ref(own[k]) } } }
+
+priv fn standard_space(mut own: Vec<u64>) -> u64 needs { ImageIO } {
+    let name = ImageIO.text(0, c"kCGColorSpaceSRGB", UTF8)
+    own.push(name)
+    let s = ImageIO.space(name)
+    own.push(s)
+    s
+}
+
+/// Reads one photo in the standard color space and its rotation tag.
+fn mac_decode(bytes: [u8]) -> Option<(Bitmap, u64)> needs { ImageIO } {
+    let own: Vec<u64> = []
+    let out = mac_read(bytes, mut own)
+    let_go(own)
+    move out
+}
+
+priv fn mac_read(bytes: [u8], mut own: Vec<u64>) -> Option<(Bitmap, u64)> needs { ImageIO } {
+    let d = ImageIO.data(0, bytes, bytes.len.to_i64())
+    if d == 0 { return .None }
+    own.push(d)
+    let s = ImageIO.source(d, 0)
+    if s == 0 { return .None }
+    own.push(s)
+    let i = ImageIO.frame(s, 0, 0)
+    if i == 0 { return .None }
+    own.push(i)
+    let turn: i64 = 1
+    let facts = ImageIO.facts(s, 0, 0)
+    if facts != 0 {
+        own.push(facts)
+        let key = ImageIO.text(0, c"Orientation", UTF8)
+        own.push(key)
+        let n = ImageIO.look(facts, key)
+        if n != 0 { let _ = ImageIO.number_get(n, 4, mut turn) }
+    }
+    let w = ImageIO.wide(i)
+    let h = ImageIO.high(i)
+    if w == 0 || h == 0 || w * h > 300_000_000 { return .None }
+    // Red, green, blue, then alpha already multiplied in.
+    let c = ImageIO.canvas(0, w, h, 8, w * 4, standard_space(mut own), 1u32)
+    if c == 0 { return .None }
+    own.push(c)
+    ImageIO.draw(c, Box { x: 0.0, y: 0.0, w: w.to_f64(), h: h.to_f64() }, i)
+    let rgba = Vec.filled<u8>(w * h * 4, 0u8)
+    let _ = ImageIO.copy_out(mut rgba.items.slice_mut(0, w * h * 4), ImageIO.canvas_at(c), w * h * 4)
+    let k: u64 = 0
+    while k + 3 < rgba.len() {
+        let a = rgba[k + 3].to_u32()
+        if a > 0u32 && a < 255u32 { for j in 0..3u64 { rgba[k + j] = std.num.min(255u32, (rgba[k + j].to_u32() * 255u32 + a / 2u32) / a).to_u8() } }
+        k += 4
+    }
+    .Some((Bitmap { w, h, rgba: move rgba }, if turn >= 1 && turn <= 8 { turn.to_u64() } else { 1 }))
+}
+
+/// Writes HEIC, AVIF or JPEG 2000, or nothing when this Mac cannot.
+fn mac_encode(ext: str, p: Bitmap, quality: u64) -> Option<Vec<u8>> needs { ImageIO } {
+    let own: Vec<u64> = []
+    let out = mac_write(ext, p, quality, mut own)
+    let_go(own)
+    move out
+}
+
+priv fn mac_write(ext: str, p: Bitmap, quality: u64, mut own: Vec<u64>) -> Option<Vec<u8>> needs { ImageIO } {
+    let c = ImageIO.canvas(0, p.w, p.h, 8, p.w * 4, standard_space(mut own), 5u32)
+    if c == 0 { return .None }
+    own.push(c)
+    let _ = ImageIO.copy_in(ImageIO.canvas_at(c), p.rgba.view_of(), p.rgba.len())
+    let i = ImageIO.canvas_image(c)
+    if i == 0 { return .None }
+    own.push(i)
+    let d = ImageIO.growing(0, 0)
+    own.push(d)
+    let kind = ImageIO.text(0, match ext { "heic" => c"public.heic", "avif" => c"public.avif", _ => c"public.jpeg-2000" }, UTF8)
+    own.push(kind)
+    let t = ImageIO.target(d, kind, 1, 0)
+    if t == 0 { return .None }
+    own.push(t)
+    let share = quality.to_f64() / 100.0
+    let n = ImageIO.number(0, 13, mut share)
+    own.push(n)
+    let key = ImageIO.text(0, c"kCGImageDestinationLossyCompressionQuality", UTF8)
+    own.push(key)
+    let options = ImageIO.table(0, 0, 0, 0)
+    own.push(options)
+    ImageIO.put(options, key, n)
+    ImageIO.add(t, i, options)
+    if !ImageIO.finish(t) { return .None }
+    let size = ImageIO.data_size(d).to_u64()
+    if size == 0 { return .None }
+    let out = Vec.filled<u8>(size, 0u8)
+    let _ = ImageIO.copy_out(mut out.items.slice_mut(0, size), ImageIO.data_at(d), size)
+    .Some(move out)
+}

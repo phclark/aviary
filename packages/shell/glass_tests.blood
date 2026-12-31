@@ -1,0 +1,39 @@
+namespace shell
+
+priv fn flat(w: u64, h: u64, r: u8, g: u8, b: u8) -> Pixels {
+    let p = Pixels.new(w, h)
+    for i in 0..(w * h) {
+        p.rgba[i * 4] = r
+        p.rgba[i * 4 + 1] = g
+        p.rgba[i * 4 + 2] = b
+        p.rgba[i * 4 + 3] = 255u8
+    }
+    move p
+}
+
+test "a flat picture stays flat through the blur" {
+    let b = Backdrop.of(flat(640, 480, 200u8, 100u8, 50u8))
+    assert b.w == 216 && b.h == 162
+    for i in 0..(b.w * b.h) { assert (b.rgb[i * 3] - 200.0).abs() < 0.05 }
+    let wash = b.wash()
+    assert wash.rgba[0] == 104u8 && wash.rgba[1] == 58u8 && wash.rgba[2] == 35u8
+}
+
+test "glass is opaque inside, clear at the corners and dark over a white picture" {
+    let b = Backdrop.of(flat(400, 300, 255u8, 255u8, 255u8))
+    let box = Area { x: 40.0, y: 40.0, w: 120.0, h: 80.0 }
+    let p = b.panel(box, 18.0, Area { x: 0.0, y: 0.0, w: 400.0, h: 300.0 }, 2.0)
+    assert p.w == 280 && p.h == 200
+    let mid = (100 * p.w + 140) * 4
+    assert p.rgba[mid + 3] == 255u8
+    assert p.rgba[mid] > 70u8 && p.rgba[mid] < 95u8
+    assert p.rgba[3] < 8u8
+}
+
+test "portrait and landscape pictures are centered without distortion" {
+    let room = Area { x: 0.0, y: 0.0, w: 780.0, h: 500.0 }
+    let p = fit(1000, 2000, room)
+    assert p.h == 500.0 && p.w == 250.0 && p.x == 265.0
+    let l = fit(3000, 1000, room)
+    assert l.w == 780.0 && l.h == 260.0 && l.y == 120.0
+}

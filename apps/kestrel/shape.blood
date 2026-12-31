@@ -1,0 +1,223 @@
+/// Turning, flipping, cropping and resizing, in the coordinates the person sees.
+namespace kestrel
+
+@derive(Copy, Eq)
+pub struct Size { w: u64 = 0, h: u64 = 0 }
+
+@derive(Copy, Eq)
+pub struct Rect { x: u64 = 0, y: u64 = 0, right: u64 = 0, bottom: u64 = 0 }
+
+/// `angle` counts clockwise quarter turns. The mirror comes after the turn, then the crop, then the size.
+@derive(Copy, Eq)
+pub struct Shape { original: Size = Size {}, angle: u64 = 0, mirror: bool = false, crop: Rect = Rect {}, size: Size = Size {} }
+
+@derive(Copy, Eq)
+pub enum Step {
+    Turn { n: u64 }
+    Across, Down
+    Crop { box: Rect }
+    Ratio { a: u64, b: u64 }
+    Full
+    Exact { w: u64, h: u64 }
+    Fill { w: u64, h: u64 }
+    Native
+    Longest { n: u64, enlarge: bool }
+    Wide { n: u64, enlarge: bool }
+    High { n: u64, enlarge: bool }
+    Percent { n: u64 }
+}
+
+const SIZE_ERROR: str = "Choose up to 65,500 pixels per side and 110 megapixels in total"
+const CROP_ERROR: str = "Drag out a larger area inside the photo"
+
+priv fn even(n: f64) -> u64 { std.num.max(1, n.round_ties_even().to_u64()) }
+
+pub fn Size.turned(s: Size, turns: u64) -> Size { if turns % 2 == 0 { s } else { Size { w: s.h, h: s.w } } }
+pub fn Size.scaled(s: Size, by: f64) -> Size { Size { w: even(s.w.to_f64() * by), h: even(s.h.to_f64() * by) } }
+
+/// Keeps proportions and never enlarges. A limit of 0 keeps the size.
+pub fn Size.within(s: Size, limit: u64) -> Size {
+    let side = std.num.max(s.w, s.h)
+    if limit == 0 || side <= limit { s } else { s.scaled(limit.to_f64() / side.to_f64()) }
+}
+
+fn Size.sane(s: Size) -> bool { s.w >= 1 && s.h >= 1 && s.w <= 65500 && s.h <= 65500 && s.w * s.h <= 110_000_000 }
+
+pub fn Rect.size(r: Rect) -> Size { Size { w: r.right - r.x, h: r.bottom - r.y } }
+fn Rect.inside(r: Rect, s: Size) -> bool { r.x < r.right && r.right <= s.w && r.y < r.bottom && r.bottom <= s.h }
+
+priv fn scaled_edge(at: u64, to: u64, from: u64) -> u64 { ((at * to).to_f64() / from.to_f64()).round_ties_even().to_u64() }
+
+/// The same area on a picture of another size. Edges are rounded, so tiny areas never vanish.
+pub fn Rect.project(r: Rect, from: Size, to: Size) -> Rect {
+    let x = std.num.min(to.w - 1, scaled_edge(r.x, to.w, from.w))
+    let y = std.num.min(to.h - 1, scaled_edge(r.y, to.h, from.h))
+    Rect { x, y, right: std.num.max(x + 1, scaled_edge(r.right, to.w, from.w)), bottom: std.num.max(y + 1, scaled_edge(r.bottom, to.h, from.h)) }
+}
+
+pub fn Shape.of(s: Size) -> Shape { Shape { original: s, crop: Rect { x: 0, y: 0, right: s.w, bottom: s.h }, size: s } }
+pub fn Shape.known(s: Shape) -> bool { s.original.w > 0 }
+/// The whole photo after turning, before cropping.
+pub fn Shape.frame(s: Shape) -> Size { s.original.turned(s.angle) }
+pub fn Shape.whole(s: Shape) -> Rect { let f = s.frame(); Rect { x: 0, y: 0, right: f.w, bottom: f.h } }
+
+/// The same edit measured on a smaller copy of the photo, at one picture pixel per pixel.
+pub fn Shape.onto(s: Shape, small: Size) -> Shape {
+    let crop = s.crop.project(s.frame(), small.turned(s.angle))
+    Shape { original: small, angle: s.angle, mirror: s.mirror, crop, size: crop.size() }
+}
+
+fn Shape.turn(mut s: Shape, turns: u64) {
+    for _ in 0..(turns % 4) {
+        let r = s.crop
+        let h = s.frame().h
+        s.angle = (s.angle + (if s.mirror { 3 } else { 1 })) % 4
+        s.crop = Rect { x: h - r.bottom, y: r.x, right: h - r.y, bottom: r.right }
+        s.size = s.size.turned(1)
+    }
+}
+
+fn Shape.select(mut s: Shape, box: Rect) {
+    let old = s.crop.size()
+    let next = box.size()
+    s.size = Size { w: std.num.max(1, scaled_edge(next.w, s.size.w, old.w)), h: std.num.max(1, scaled_edge(next.h, s.size.h, old.h)) }
+    s.crop = box
+}
+
+fn Shape.center(mut s: Shape, ratio: f64) {
+    let c = s.crop.size()
+    let w = s.size.w.to_f64()
+    let h = s.size.h.to_f64()
+    let wide = c.scaled(std.num.min(1.0, ratio * h / w)).w
+    let high = c.scaled(std.num.min(1.0, w / h / ratio)).h
+    let x = s.crop.x + (c.w - wide) / 2
+    let y = s.crop.y + (c.h - high) / 2
+    s.select(Rect { x, y, right: x + wide, bottom: y + high })
+}
+
+/// Changes the shape and returns what is wrong, or nothing. A refused step may leave `s` half
+/// changed, so callers work on a copy.
+pub fn Shape.apply(mut s: Shape, step: Step) -> str {
+    let along: Option<(u64, u64, bool)> = .None
+    match step {
+        .Turn { n } => s.turn(n)
+        .Across | .Down => {
+            let w = s.frame().w
+            let r = s.crop
+            s.mirror = !s.mirror
+            s.crop = Rect { x: w - r.right, y: r.y, right: w - r.x, bottom: r.bottom }
+            if step == .Down { s.turn(2) }
+        }
+        .Crop { box } => { if !box.inside(s.frame()) { return CROP_ERROR }; s.select(box) }
+        .Ratio { a, b } => if a > 0 && b > 0 { s.center(a.to_f64() / b.to_f64()) }
+        .Full => { s.crop = s.whole(); s.size = s.frame() }
+        .Exact { w, h } => s.size = Size { w, h }
+        .Fill { w, h } => { if !(Size { w, h }).sane() { return SIZE_ERROR }; s.center(w.to_f64() / h.to_f64()); s.size = Size { w, h } }
+        .Native => s.size = s.crop.size()
+        .Longest { n, enlarge } => along = .Some((n, std.num.max(s.size.w, s.size.h), enlarge))
+        .Wide { n, enlarge } => along = .Some((n, s.size.w, enlarge))
+        .High { n, enlarge } => along = .Some((n, s.size.h, enlarge))
+        .Percent { n } => along = .Some((n, 100, true))
+    }
+    if along is .Some(t) {
+        let (n, from, enlarge) = t
+        if n == 0 || n > 65500 { return SIZE_ERROR }
+        let by = n.to_f64() / from.to_f64()
+        s.size = s.size.scaled(if enlarge { by } else { std.num.min(1.0, by) })
+    }
+    if s.size.sane() { "" } else { SIZE_ERROR }
+}
+
+test "turning after flipping keeps the crop and size lined up" {
+    let s = Shape { original: Size { w: 80, h: 60 }, crop: Rect { x: 10, y: 2, right: 30, bottom: 12 }, size: Size { w: 40, h: 20 } }
+    assert s.apply(.Across) == "" && s.apply(.Turn { n: 1 }) == ""
+    assert s.angle == 3 && s.mirror && s.crop.x == 48 && s.crop.y == 50 && s.size.w == 20 && s.size.h == 40
+}
+
+test "filling a frame works from the last crop and refuses impossible sizes" {
+    let s = Shape { original: Size { w: 80, h: 60 }, crop: Rect { x: 10, y: 2, right: 30, bottom: 12 }, size: Size { w: 40, h: 20 } }
+    assert s.apply(.Fill { w: 40, h: 40 }) == ""
+    assert s.crop.x == 15 && s.crop.right == 25 && s.size.h == 40
+    assert s.apply(.Exact { w: 50000, h: 50000 }) == SIZE_ERROR && s.apply(.Crop { box: Rect { x: 4, y: 0, right: 4, bottom: 9 } }) == CROP_ERROR
+}
+
+test "the last pixel can still be selected on a thumbnail" {
+    let r = (Rect { x: 79, y: 59, right: 80, bottom: 60 }).project(Size { w: 80, h: 60 }, Size { w: 8, h: 6 })
+    assert r.x == 7 && r.y == 5 && r.right == 8 && r.bottom == 6
+    assert scaled_edge(1, 5, 2) == 2 && scaled_edge(1, 7, 2) == 4
+}
+
+test "four turns and two flips come back to the start" {
+    let start = Shape.of(Size { w: 81, h: 60 })
+    let s = start
+    for step in [Step.Turn { n: 1 }, .Turn { n: 3 }, .Across, .Across, .Down, .Down, .Turn { n: 2 }, .Turn { n: 2 }] { assert s.apply(step) == "" }
+    assert s == start
+    assert s.apply(.Longest { n: 40, enlarge: false }) == "" && s.size.w == 40 && s.size.h == 30
+    assert s.apply(.Wide { n: 90, enlarge: false }) == "" && s.size.w == 40
+    assert s.apply(.Percent { n: 200 }) == "" && s.size.w == 80 && s.apply(.Native) == "" && s.size == start.size
+}
+
+/// The part of the photo as shot that ends up at `r`, an area of the turned photo.
+fn Shape.source(s: Shape, r: Rect) -> Rect {
+    let f = s.frame()
+    let (x, right) = if s.mirror { (f.w - r.right, f.w - r.x) } else { (r.x, r.right) }
+    match s.angle {
+        0 => Rect { x, y: r.y, right, bottom: r.bottom }
+        1 => Rect { x: r.y, y: f.w - right, right: r.bottom, bottom: f.w - x }
+        2 => Rect { x: f.w - right, y: f.h - r.bottom, right: f.w - x, bottom: f.h - r.y }
+        _ => Rect { x: f.h - r.bottom, y: x, right: f.h - r.y, bottom: right }
+    }
+}
+
+/// The camera rotation tag that means the same turn and mirror.
+fn Shape.tag(s: Shape) -> u64 {
+    let plain: [u64; 4] = [1, 6, 3, 8]
+    let mirrored: [u64; 4] = [2, 5, 4, 7]
+    if s.mirror { mirrored[s.angle] } else { plain[s.angle] }
+}
+
+priv fn cut(p: shell.Pixels, r: Rect) -> shell.Pixels {
+    let s = r.size()
+    let out = Vec.with_capacity<u8>(s.w * s.h * 4)
+    for y in r.y..r.bottom { out.push_bytes(p.rgba.view_of()[((y * p.w + r.x) * 4)..((y * p.w + r.right) * 4)]) }
+    shell.Pixels { w: s.w, h: s.h, rgba: move out }
+}
+
+/// Best-quality scaling in both directions. Falls back to averaging only beyond the scaler's limits.
+fn scaled(p: shell.Pixels, w: u64, h: u64) -> shell.Pixels {
+    if w == p.w && h == p.h { return shell.Pixels { w, h, rgba: p.rgba.clone() } }
+    let source = image.Image { w: p.w.to_u32(), h: p.h.to_u32(), pixels: p.rgba.clone() }
+    let out = try { image.resize_with_cap(source, w.to_u32(), h.to_u32(), 120_000_000)? } catch { _ => { return shell.cover(p, w, h, 0.0) } }
+    shell.Pixels { w, h, rgba: move out.pixels }
+}
+
+/// Part of the shaped photo at `w` by `h`. `part` is an area of the turned photo, inside the crop.
+fn shaped(full: shell.Pixels, s: Shape, part: Rect, w: u64, h: u64) -> shell.Pixels needs { std.tasks.Tasks } {
+    let from = s.source(part)
+    let turned = (Size { w, h }).turned(s.angle)
+    let whole = from.x == 0 && from.y == 0 && from.right == full.w && from.bottom == full.h
+    let small = if whole { scaled(full, turned.w, turned.h) } else { scaled(cut(full, from), turned.w, turned.h) }
+    upright(move small, s.tag())
+}
+
+test "a crop of a turned and mirrored photo shows the right pixels" {
+    provide { std.tasks.PoolTasks } {
+        // Each pixel says where it came from.
+        let p = shell.Pixels.new(5, 3)
+        for y in 0..3u64 { for x in 0..5u64 { let i = (y * 5 + x) * 4; p.rgba[i] = x.to_u8(); p.rgba[i + 1] = y.to_u8(); p.rgba[i + 3] = 255u8 } }
+        for angle in 0..4u64 { for mirror in [false, true] {
+            let s = Shape.of(Size { w: 5, h: 3 })
+            s.turn(angle)
+            if mirror { let _ = s.apply(.Across) }
+            let f = s.frame()
+            let all = shaped(p, s, s.whole(), f.w, f.h)
+            let box = Rect { x: 1, y: 0, right: 3, bottom: 2 }
+            let some = shaped(p, s, box, 2, 2)
+            for y in 0..2u64 { for x in 0..2u64 { for c in 0..2u64 {
+                assert some.rgba[(y * 2 + x) * 4 + c] == all.rgba[(y * f.w + x + 1) * 4 + c]
+            } } }
+            // One clockwise turn brings the bottom left corner to the top left.
+            if angle == 1 && !mirror { assert all.rgba[0] == 0u8 && all.rgba[1] == 2u8 && all.rgba[4] == 0u8 && all.rgba[5] == 1u8 }
+        } }
+    }
+}

@@ -1,0 +1,18 @@
+<svg xmlns="http://www.w3.org/2000/svg" width="128" height="128" viewBox="0 0 128 128">
+  <title>Kestrel</title>
+  <defs>
+    <linearGradient id="amber" x1="20%" y1="0%" x2="60%" y2="100%">
+      <stop offset="0%" stop-color="#fff4bb"/>
+      <stop offset="52%" stop-color="#ffda62"/>
+      <stop offset="100%" stop-color="#f79a38"/>
+    </linearGradient>
+  </defs>
+  <path fill="url(#amber)" fill-rule="evenodd" d="
+    M6 89 C20 70 15 41 42 21 C61 7 90 10 104 33
+    C114 36 124 46 120 62 C113 55 106 54 99 55
+    L82 59 C79 71 73 80 60 87 L63 62
+    C49 68 37 86 6 89 Z
+    M55 32 Q65 46 75 46 Q87 46 94 38 Q73 38 55 32 Z
+    M8 104 C29 102 43 95 53 86 L51 103
+    C74 94 90 75 93 63 C96 79 84 105 53 117 Z"/>
+</svg>

@@ -1,0 +1,185 @@
+/// The program: opens the window, answers dialogs and dropped files, and keeps pictures current.
+namespace kestrel
+
+/// Command-line options, used by the build checks to photograph and time the window.
+struct Options {
+    photo: str = ""
+    w: f32 = 1376.0, h: f32 = 862.0
+    shot: str = ""
+    look: str = ""
+    sets: Vec<(str, i64)> = []
+    group: u64 = 0
+    time: bool = false
+    export: str = ""
+    /// Checks only: F9 photographs the window to this path plus a number.
+    snap: str = ""
+}
+
+fn options(args: [str]) -> Options {
+    let o = Options {}
+    let i: u64 = 0
+    while i < args.len {
+        let next = if i + 1 < args.len { args[i + 1].clone() } else { "" }
+        let used: u64 = 2
+        match args[i] {
+            "--size" => {
+                let part = next.split("x")
+                if part.len() == 2 { o.w = (part[0].parse_i64() ?? 1376).to_f32(); o.h = (part[1].parse_i64() ?? 862).to_f32() }
+            }
+            "--shot" => o.shot = move next
+            "--look" => o.look = move next
+            "--group" => o.group = std.num.clamp(next.parse_i64() ?? 0, 0, 3).to_u64()
+            "--set" => {
+                let part = next.split("=")
+                if part.len() == 2 { o.sets.push((part[0].clone(), part[1].parse_i64() ?? 0)) }
+            }
+            "--export" => o.export = move next
+            "--snap" => o.snap = move next
+            "--time" => { o.time = true; used = 1 }
+            _ => { o.photo = args[i].clone(); used = 1 }
+        }
+        i += used
+    }
+    move o
+}
+
+test "command-line options are read in any order" {
+    let o = options(["--size", "780x500", "a b.jpg", "--set", "Contrast=18", "--look", "Honey"])
+    assert o.w == 780.0 && o.h == 500.0 && o.photo == "a b.jpg" && o.look == "Honey"
+    assert o.sets.len() == 1 && o.sets[0].1 == 18
+}
+
+fn leaf(path: str) -> str {
+    let from: u64 = 0
+    let to = path.len()
+    for i in 0..path.len() {
+        let c = path.byte(i)
+        if c == 47u8 || c == 92u8 { from = i + 1; to = path.len() }
+        if c == 46u8 && i > from { to = i }
+    }
+    path[from..to].clone()
+}
+
+test "file names lose their folder and ending" {
+    assert leaf("C:\\My.Photos\\Highland Mist.v2.jpg") == "Highland Mist.v2"
+    assert leaf("a/b") == "b"
+}
+
+/// Draws every icon for this window's pixel density.
+fn App.stock(mut s: App, mut sh: ui.Window, folder: str) needs { ui.WindowHost, std.sys.Fs } {
+    for id in s.art.ids { sh.release_image(id) }
+    s.art = shell.Art {}
+    s.art_scale = s.info.scale
+    let sets: [(str, str, f32, u32); 27] = [
+        ("folder-open", "folder-open", 18.0, 0xfafafa), ("redo-2", "redo-2", 18.0, 0xfafafa), ("undo-2", "undo-2", 18.0, 0xfafafa)
+        ("redo-2 dim", "redo-2", 18.0, 0x767a84), ("undo-2 dim", "undo-2", 18.0, 0x767a84)
+        ("columns-2", "columns-2", 18.0, 0xfafafa), ("columns-2 lit", "columns-2", 18.0, ACCENT)
+        ("sliders-horizontal", "sliders-horizontal", 21.0, 0xfafafa), ("sliders-horizontal lit", "sliders-horizontal", 21.0, ACCENT)
+        ("copy", "copy", 21.0, 0xfafafa), ("copy lit", "copy", 21.0, ACCENT)
+        ("wand-sparkles", "wand-sparkles", 21.0, 0xfafafa), ("wand-sparkles lit", "wand-sparkles", 21.0, ACCENT)
+        ("sliders-horizontal small lit", "sliders-horizontal", 17.0, ACCENT)
+        ("rotate-ccw", "rotate-ccw", 17.0, 0xfafafa), ("x", "x", 17.0, 0xfafafa)
+        ("chevron-down", "chevron-down", 14.0, 0xfafafa), ("chevron-right", "chevron-right", 14.0, 0xfafafa)
+        ("sun small", "sun", 17.0, 0xfafafa), ("sun small lit", "sun", 17.0, ACCENT)
+        ("palette small", "palette", 17.0, 0xfafafa), ("palette small lit", "palette", 17.0, ACCENT)
+        ("scan small", "scan", 17.0, 0xfafafa), ("scan small lit", "scan", 17.0, ACCENT)
+        ("bird", "bird", 29.0, 0), ("bird large", "bird", 44.0, 0), ("sun", "sun", 21.0, 0xfafafa)
+    ]
+    for (name, file, size, rgb) in sets {
+        let svg = read("${folder}assets/icons/${file}.svg") ?? []
+        let px = (size * s.info.scale).round().to_u64()
+        let p = if file == "bird" { shell.mark(svg.view_of(), px) } else { shell.icon(svg.view_of(), px, rgb) }
+        s.art.add(name, sh.upload_image(p.rgba.view_of(), p.w, p.h))
+    }
+}
+
+fn run() needs { std.Unsafe, desk.Win, desk.Mac, ui.WindowHost, std.sys.Env, std.sys.Fs, std.sys.Stdio } {
+    let args = std.os.args()
+    let o = options(args.view_of())
+    let folder = desk.home()
+    let s = App { info: ui.WindowInfo { w: o.w, h: o.h }, group: o.group }
+    let r = ui.app.Runner<ui.app.Main, Msg>.open()
+    defer r.close()
+    r.font(16u8, "${folder}assets/fonts/Manrope-500.ttf", 0u8)
+    r.font(17u8, "${folder}assets/fonts/Manrope-600.ttf", 0u8)
+    r.font(18u8, "${folder}assets/fonts/Manrope-700.ttf", 0u8)
+    r.set_idle_wait_ms(50)
+    let id = ui.app.Main {}
+    let handle: u64 = 0
+    let tries: u64 = 0
+    let turns: u64 = 0
+    let begun = false
+    let sized: (f32, f32, f32) = (0.0, 0.0, 0.0)
+    let sized_at: u64 = 0
+    let snaps: u64 = 0
+    while r.next(mut s, |s, mut sh| {
+        sh.window_with(ui.app.Main {}, if s.ready() { "${s.name} - Kestrel" } else { "Kestrel" }, ui.app.WindowSpec {
+            kind: .Standard { initial_size: ui.Size.new(o.w, o.h), min: .Some(ui.Size.new(780.0, 500.0)) }, capacity: 1024
+        })
+        sh.on_change(|info| Msg.Window { info })
+    }, draw, update) {
+        turns += 1
+        r.sample_clock()
+        let now = r.now_ns()
+        if r.window(id) is .Some(info) { if info != s.info { s.info = info; r.invalidate(id) } } else { continue }
+        if handle == 0 && tries < 200 {
+            tries += 1
+            handle = desk.window_named("Kestrel")
+            if handle != 0 { let _ = desk.watch_drops(folder, handle) }
+        }
+        if !begun && o.photo.len() > 0 {
+            begun = true
+            s.load(o.photo, now)
+            for (name, n) in o.sets { for k in KEYS { if k.name() == name { s.edit.values = s.edit.values.with(k, n) } } }
+            for look in LOOKS { if look.name() == o.look { s.edit.look = look; s.edit.strength = 75 } }
+            if o.export.len() > 0 { s.save(o.export, now); r.request_quit() }
+            r.invalidate(id)
+        }
+        for path in desk.take_drops(handle) { s.load(path, now); r.invalidate(id) }
+        while s.jobs.len() > 0 {
+            let job = s.jobs[0]
+            s.jobs = []
+            match job {
+                .Open => if desk.open_photo() is .Some(path) { s.load(path, now) }
+                .Export => if desk.save_photo("${s.name} edited.jpg") is .Some(path) { s.save(path, now) }
+            }
+            r.invalidate(id)
+        }
+        if s.note.len() > 0 && now > s.note_until { s.note = ""; r.invalidate(id) }
+        let size = (s.info.w, s.info.h, s.info.scale)
+        if size != sized { sized = size; sized_at = now }
+        let settled = now - sized_at > 120_000_000
+        let changed = false
+        let _ = r.with_window(id) { mut sh =>
+            if s.art_scale != s.info.scale { s.stock(mut sh, folder); changed = true }
+            if s.sync(mut sh, settled) { changed = true }
+        }
+        if changed { r.invalidate(id) }
+        if s.snap && !changed {
+            s.snap = false
+            snaps += 1
+            if o.snap.len() > 0 { let _ = r.with_window(id) { mut sh => let _ = sh.screenshot("${o.snap}${snaps}.png") } }
+        }
+        if o.time && turns == 20 {
+            r.sample_clock()
+            let from = r.now_ns()
+            for n in 0..30i64 {
+                s.edit.values = s.edit.values.with(.Contrast, n)
+                let _ = r.with_window(id) { mut sh => let _ = s.sync(mut sh, true) }
+            }
+            r.sample_clock()
+            let each = (r.now_ns() - from) / 30_000
+            try { std.sys.Stdio.write_out("${s.base.w}x${s.base.h} each_us=${each}\n")? } catch { _ => () }
+            r.request_quit()
+        }
+        if o.shot.len() > 0 && turns > 12 && settled && !changed {
+            let _ = r.with_window(id) { mut sh => let _ = sh.screenshot(o.shot) }
+            r.request_quit()
+        }
+        if o.shot.len() > 0 || o.time { r.wake_now() }
+    }
+}
+
+pub fn main() needs { std.sys.Env, std.sys.Fs, std.sys.Stdio } {
+    provide { std.Unsafe } { provide { desk.Win, desk.Mac, ui.WindowHost } { run() } }
+}

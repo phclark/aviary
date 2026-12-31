@@ -1,0 +1,26 @@
+/// System services the interface needs: file dialogs, dropped files and the app's own folder.
+Package {
+    name: "desk"
+    version: "0.1.0"
+    ffi: Ffi {
+        symbols: [
+            "GetOpenFileNameW", "GetSaveFileNameW", "GetActiveWindow", "FindWindowW", "GetModuleFileNameW"
+            "LoadLibraryW", "GetProcAddress", "GetPropW", "RemovePropW", "DragQueryFileW", "DragFinish"
+            "memmove", "@indirect", "CoInitializeEx", "CoCreateInstance", "SHCreateMemStream", "PropVariantClear"
+            "objc_autoreleasePoolPush", "objc_autoreleasePoolPop", "NSString", "stringWithUTF8String:"
+            "UTF8String", "NSMutableArray", "array", "addObject:", "count", "objectAtIndex:"
+            "NSApplication", "sharedApplication", "windows", "title", "NSBundle", "mainBundle"
+            "resourcePath", "executablePath", "stringByDeletingLastPathComponent", "NSOpenPanel"
+            "NSSavePanel", "openPanel", "savePanel", "UTType", "typeWithFilenameExtension:"
+            "setAllowedContentTypes:", "setTitle:", "setNameFieldStringValue:", "runModal", "URL"
+            "path", "objc_getClass", "sel_registerName", "class_addMethod"
+            "class_getMethodImplementation", "objc_setAssociatedObject", "objc_getAssociatedObject"
+            "hobby_drag_enter", "hobby_drag_perform", "contentView", "subviews", "isKindOfClass:"
+            "registerForDraggedTypes:", "window", "draggingSourceOperationMask", "draggingPasteboard"
+            "NSURL", "readObjectsForClasses:options:", "isFileURL", "pathExtension", "lowercaseString"
+            "removeAllObjects"
+        ]
+        macos: Link { frameworks: ["AppKit", "Foundation", "UniformTypeIdentifiers"] }
+        windows: Link { libs: ["user32", "comdlg32", "shell32", "ole32", "shlwapi"] }
+    }
+}

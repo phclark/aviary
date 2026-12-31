@@ -1,0 +1,170 @@
+/// Smoked glass: a dimmed, blurred copy of the current picture. Never of the desktop.
+namespace shell
+
+@derive(Copy, Eq)
+pub struct Area { x: f32, y: f32, w: f32, h: f32 }
+
+pub fn Area.inset(a: Area, by: f32) -> Area {
+    Area { x: a.x + by, y: a.y + by, w: a.w - by * 2.0, h: a.h - by * 2.0 }
+}
+
+pub fn Area.contains(a: Area, x: f32, y: f32) -> bool {
+    x >= a.x && x < a.x + a.w && y >= a.y && y < a.y + a.h
+}
+
+/// Straight RGBA8 pixels, top to bottom.
+pub struct Pixels { w: u64, h: u64, rgba: Vec<u8> }
+
+pub fn Pixels.new(w: u64, h: u64) -> Pixels {
+    Pixels { w, h, rgba: Vec.filled<u8>(w * h * 4, 0u8) }
+}
+
+/// The largest box with the picture's shape that fits inside `room`, centered.
+pub fn fit(w: u64, h: u64, room: Area) -> Area {
+    let k = std.num.min(room.w / w.to_f32(), room.h / h.to_f32())
+    let fw = w.to_f32() * k
+    let fh = h.to_f32() * k
+    Area { x: room.x + (room.w - fw) / 2.0, y: room.y + (room.h - fh) / 2.0, w: fw, h: fh }
+}
+
+const GRAPHITE: [f32; 3] = [16.0, 19.0, 22.0]
+const SMALL: f32 = 216.0
+/// Room around a tile for its shadow, in points.
+pub const HALO: f32 = 10.0
+
+/// Interleaved RGB floats.
+pub struct Backdrop { w: u64, h: u64, rgb: Vec<f32> }
+
+priv fn blur_axis(src: [f32], mut out: [f32], w: u64, h: u64, across: bool, kernel: [f32]) {
+    let reach = (kernel.len() - 1) / 2
+    let limit = if across { w } else { h }
+    for y in 0..h {
+        for x in 0..w {
+            let at = if across { x } else { y }
+            let r = 0.0f32
+            let g = 0.0f32
+            let b = 0.0f32
+            for k in 0..kernel.len() {
+                let p = std.num.min(limit - 1, std.num.max(at + k, reach) - reach)
+                let i = if across { y * w + p } else { p * w + x } * 3
+                r += src[i] * kernel[k]
+                g += src[i + 1] * kernel[k]
+                b += src[i + 2] * kernel[k]
+            }
+            let o = (y * w + x) * 3
+            out[o] = r
+            out[o + 1] = g
+            out[o + 2] = b
+        }
+    }
+}
+
+pub fn Backdrop.of(p: Pixels) -> Backdrop {
+    let k = std.num.min(1.0, SMALL / std.num.max(p.w, p.h).to_f32())
+    let w = std.num.max(1, (p.w.to_f32() * k).round().to_u64())
+    let h = std.num.max(1, (p.h.to_f32() * k).round().to_u64())
+    let rgb = Vec.filled<f32>(w * h * 3, 0.0)
+    for y in 0..h {
+        for x in 0..w {
+            let i = ((y * 2 + 1) * p.h / (h * 2) * p.w + (x * 2 + 1) * p.w / (w * 2)) * 4
+            let o = (y * w + x) * 3
+            for c in 0..3u64 { rgb[o + c] = p.rgba[i + c].to_f32() }
+        }
+    }
+    let kernel: Vec<f32> = []
+    let total = 0.0f32
+    for i in 0..17u64 {
+        let d = (i.to_f32() - 8.0) / 2.8
+        let v = (d * d * -0.5).exp()
+        kernel.push(v)
+        total += v
+    }
+    for i in 0..17u64 { kernel[i] = kernel[i] / total }
+    let half = Vec.filled<f32>(w * h * 3, 0.0)
+    blur_axis(rgb.view_of(), mut half.items.slice_mut(0, w * h * 3), w, h, true, kernel.view_of())
+    blur_axis(half.view_of(), mut rgb.items.slice_mut(0, w * h * 3), w, h, false, kernel.view_of())
+    Backdrop { w, h, rgb: move rgb }
+}
+
+/// Bilinear sample at 0..1 coordinates. Anything outside repeats the nearest edge.
+fn Backdrop.at(b: Backdrop, u: f32, v: f32) -> [f32; 3] {
+    let x = std.num.clamp(u * b.w.to_f32() - 0.5, 0.0, (b.w - 1).to_f32())
+    let y = std.num.clamp(v * b.h.to_f32() - 0.5, 0.0, (b.h - 1).to_f32())
+    let x0 = x.to_u64()
+    let y0 = y.to_u64()
+    let fx = x - x0.to_f32()
+    let fy = y - y0.to_f32()
+    let x1 = std.num.min(b.w - 1, x0 + 1)
+    let y1 = std.num.min(b.h - 1, y0 + 1)
+    let out: [f32; 3] = [0.0, 0.0, 0.0]
+    for c in 0..3u64 {
+        let top = b.rgb[(y0 * b.w + x0) * 3 + c] * (1.0 - fx) + b.rgb[(y0 * b.w + x1) * 3 + c] * fx
+        let low = b.rgb[(y1 * b.w + x0) * 3 + c] * (1.0 - fx) + b.rgb[(y1 * b.w + x1) * 3 + c] * fx
+        out[c] = top * (1.0 - fy) + low * fy
+    }
+    out
+}
+
+/// The dim, defocused extension of the picture that fills unused space.
+pub fn Backdrop.wash(b: Backdrop) -> Pixels {
+    let p = Pixels.new(b.w, b.h)
+    for i in 0..(b.w * b.h) {
+        for c in 0..3u64 {
+            p.rgba[i * 4 + c] = (b.rgb[i * 3 + c] * 0.48 + GRAPHITE[c] * 0.52 + 0.5).to_u8()
+        }
+        p.rgba[i * 4 + 3] = 255u8
+    }
+    move p
+}
+
+/// Signed distance to a rounded box, negative inside.
+priv fn edge(x: f32, y: f32, w: f32, h: f32, r: f32) -> f32 {
+    let qx = (x - w / 2.0).abs() - w / 2.0 + r
+    let qy = (y - h / 2.0).abs() - h / 2.0 + r
+    let ox = std.num.max(qx, 0.0)
+    let oy = std.num.max(qy, 0.0)
+    (ox * ox + oy * oy).sqrt() + std.num.min(std.num.max(qx, qy), 0.0) - r
+}
+
+/// One panel with its shadow, sheen and hairline. The result covers `box` plus `HALO` on each side.
+/// `media` is where the picture sits in the window. `scale` is physical pixels per point.
+pub fn Backdrop.panel(b: Backdrop, box: Area, radius: f32, media: Area, scale: f32) -> Pixels {
+    let halo = HALO
+    let w = ((box.w + halo * 2.0) * scale).ceil().to_u64()
+    let h = ((box.h + halo * 2.0) * scale).ceil().to_u64()
+    let p = Pixels.new(w, h)
+    let slope = 0.32 * box.w
+    let span = slope * slope + box.h * box.h
+    for py in 0..h {
+        let y = (py.to_f32() + 0.5) / scale - halo
+        for px in 0..w {
+            let x = (px.to_f32() + 0.5) / scale - halo
+            let d = edge(x, y, box.w, box.h, radius)
+            let cover = std.num.clamp(0.5 - d * scale, 0.0, 1.0)
+            let i = (py * w + px) * 4
+            // Shadow sits 3 points low and fades over the halo.
+            let s = edge(x, y - 3.0, box.w, box.h, radius)
+            let fall = std.num.clamp(1.0 - s / (halo - 3.0), 0.0, 1.0)
+            let shade = 0.16 * fall * fall
+            if cover <= 0.0 {
+                p.rgba[i + 3] = (shade * 255.0 + 0.5).to_u8()
+                continue
+            }
+            let c = b.at((box.x + x - media.x) / media.w, (box.y + y - media.y) / media.h)
+            let t = std.num.clamp((x * slope + y * box.h) / span, 0.0, 1.0)
+            let line = 0.227 * std.num.clamp(1.0 - (d + 0.5).abs() * scale, 0.0, 1.0)
+            // Hairlines keep a full physical pixel on low-density screens.
+            let rim = if scale < 1.5 { 0.227 * std.num.clamp(1.0 - (d * scale + 0.5).abs(), 0.0, 1.0) } else { line }
+            let alpha = cover + shade * (1.0 - cover)
+            for k in 0..3u64 {
+                let v = c[k] * 0.26 + GRAPHITE[k] * 0.74
+                v = v + (255.0 - v) * 0.067 * (1.0 - t)
+                v = v * (1.0 - 0.086 * t)
+                v = v + (255.0 - v) * rim
+                p.rgba[i + k] = std.num.clamp(v * cover / alpha + 0.5, 0.0, 255.0).to_u8()
+            }
+            p.rgba[i + 3] = (alpha * 255.0 + 0.5).to_u8()
+        }
+    }
+    move p
+}

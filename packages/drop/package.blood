@@ -1,0 +1,10 @@
+/// File drop for Windows. Windows calls a window procedure by address, and only a Blood
+/// library exports one, so this builds as hobby_drop.dll beside the app.
+Package {
+    name: "drop"
+    version: "0.1.0"
+    ffi: Ffi {
+        symbols: ["hobby_drop_watch", "hobby_drop_proc", "GetModuleHandleW", "GetProcAddress", "SetWindowSubclass", "DefSubclassProc", "SetPropW", "DragAcceptFiles"]
+        windows: Link { libs: ["user32", "comctl32", "shell32"] }
+    }
+}

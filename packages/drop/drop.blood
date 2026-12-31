@@ -1,0 +1,41 @@
+namespace drop
+
+extern service Win {
+    fn module(@ptr name: [u16]) -> u64 = "GetModuleHandleW"
+    fn find(m: u64, name: std.ffi.CStr) -> u64 = "GetProcAddress"
+    fn subclass(window: u64, proc: u64, id: u64, data: u64) -> i32 = "SetWindowSubclass"
+    fn pass(window: u64, message: u32, a: u64, b: i64) -> i64 = "DefSubclassProc"
+    fn keep(window: u64, @ptr name: [u16], value: u64) -> i32 = "SetPropW"
+    fn accept(window: u64, on: i32) = "DragAcceptFiles"
+}
+
+const DROPFILES: u32 = 0x233u32
+// "HobbyDrop"
+const PROP: [u16; 10] = [72u16, 111u16, 98u16, 98u16, 121u16, 68u16, 114u16, 111u16, 112u16, 0u16]
+// "hobby_drop.dll"
+const SELF: [u16; 15] = [104u16, 111u16, 98u16, 98u16, 121u16, 95u16, 100u16, 114u16, 111u16, 112u16, 46u16, 100u16, 108u16, 108u16, 0u16]
+
+/// Parks a drop on the window. The app collects it on its next turn.
+@export("hobby_drop_proc")
+pub fn proc(window: u64, message: u32, a: u64, b: i64, _id: u64, _data: u64) -> i64 {
+    provide { Win } {
+        if message == DROPFILES {
+            let _ = Win.keep(window, PROP, a)
+            0
+        } else {
+            Win.pass(window, message, a, b)
+        }
+    }
+}
+
+/// Starts accepting files on `window`. Returns 1 when it is listening.
+@export("hobby_drop_watch")
+pub fn watch(window: u64) -> i32 {
+    provide { Win } {
+        let at = Win.find(Win.module(SELF), c"hobby_drop_proc")
+        if at == 0 || Win.subclass(window, at, 1, 0) == 0i32 { 0i32 } else {
+            Win.accept(window, 1i32)
+            1i32
+        }
+    }
+}

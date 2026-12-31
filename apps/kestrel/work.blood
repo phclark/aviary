@@ -1,0 +1,134 @@
+/// Slow jobs, done away from the window so it never freezes.
+namespace kestrel
+
+struct Item { id: u64, path: str, name: str, recipe: Recipe }
+
+enum Work {
+    Open { id: u64, path: str }
+    Thumb { id: u64, path: str }
+    Proof { round: u64, item: Item, options: Options }
+    Measure { items: Vec<Item> }
+    Auto { items: Vec<Item> }
+    Save { item: Item, options: Options, folder: str, stem: str, exact: str }
+    /// Finds out which extra formats this computer can write.
+    Extras
+}
+
+enum Done {
+    Opened { id: u64, full: shell.Pixels }
+    Unreadable { id: u64 }
+    Thumb { id: u64, size: Size, small: shell.Pixels }
+    Proof { round: u64, bytes: u64, quality: u64, made: shell.Pixels, before: shell.Pixels }
+    NoProof { round: u64, why: str }
+    Measured { sizes: Vec<(u64, Size)> }
+    Auto { found: Vec<(u64, Adjust, Size)> }
+    Saved { item: Item, name: str }
+    NotSaved { name: str }
+    Extras { kinds: Vec<Kind> }
+}
+
+fn read(path: str) -> Vec<u8> needs { std.sys.Fs } fails { std.sys.IoError } {
+    std.sys.Fs.read_os(std.path.OsPath.from_bytes(std.bytes.of_str(path).view_of()))?
+}
+
+fn open_file(path: str) -> Option<shell.Pixels> needs { std.sys.Fs, desk.Wic, desk.ImageIO, std.Unsafe, std.tasks.Tasks } {
+    try { let bytes = read(path)?; .Some(decode(bytes.view_of())?) } catch { _ => .None }
+}
+
+/// Every edit applied, no longer than `limit` on either side. 0 keeps the chosen size.
+fn finished(full: shell.Pixels, r: Recipe, limit: u64) -> shell.Pixels needs { std.tasks.Tasks } {
+    let s = if r.shape.known() { r.shape } else { Shape.of(Size { w: full.w, h: full.h }) }
+    let z = s.size.within(limit)
+    let p = shaped(full, s, s.crop, z.w, z.h)
+    develop(mut p, r.edit.result())
+    move p
+}
+
+struct Kept { path: str = "", recipe: Recipe = Recipe {}, limit: u64 = 0, pixels: shell.Pixels = shell.Pixels.new(0, 0) }
+
+fn serve(inbox: std.sync.Channel<Work>, out: std.sync.Channel<Done>) needs { std.sys.Fs, desk.Wic, desk.ImageIO, std.Unsafe, std.tasks.Tasks } {
+    // The last preview's pixels, so changing only the format or quality is quick.
+    let kept = Kept {}
+    loop {
+        let work = try { inbox.recv()? } catch { _ => { return } }
+        let _ = out.try_send(work_on(move work, mut kept))
+    }
+}
+
+priv fn work_on(move work: Work, mut kept: Kept) -> Done needs { std.sys.Fs, desk.Wic, desk.ImageIO, std.Unsafe, std.tasks.Tasks } {
+    match work {
+        .Open { id, path } => match open_file(path) { .Some(full) => Done.Opened { id, full: move full }, .None => Done.Unreadable { id } }
+        .Thumb { id, path } => match open_file(path) {
+            .Some(full) => { let size = Size { w: full.w, h: full.h }; let z = size.within(420); Done.Thumb { id, size, small: scaled(full, z.w, z.h) } }
+            .None => Done.Unreadable { id }
+        }
+        .Measure { items } => {
+            let sizes: Vec<(u64, Size)> = []
+            for it in items { if open_file(it.path) is .Some(p) { sizes.push((it.id, Size { w: p.w, h: p.h })) } else { sizes.push((it.id, Size {})) } }
+            Done.Measured { sizes: move sizes }
+        }
+        .Auto { items } => {
+            let found: Vec<(u64, Adjust, Size)> = []
+            for it in items {
+                if open_file(it.path) is .Some(p) {
+                    let size = Size { w: p.w, h: p.h }
+                    let s = if it.recipe.shape.known() { it.recipe.shape } else { Shape.of(size) }
+                    let z = s.crop.size().within(400)
+                    found.push((it.id, automatic(shaped(p, s, s.crop, z.w, z.h)), size))
+                }
+            }
+            Done.Auto { found: move found }
+        }
+        .Proof { round, item, options } => {
+            if kept.path != item.path || kept.recipe != item.recipe || kept.limit != options.limit || kept.pixels.w == 0 {
+                kept.pixels = shell.Pixels.new(0, 0)
+                if open_file(item.path) is .Some(full) {
+                    kept = Kept { path: item.path.clone(), recipe: item.recipe, limit: options.limit, pixels: finished(full, item.recipe, options.limit) }
+                } else { return Done.NoProof { round, why: "This photo can't be read" } }
+            }
+            let before = shell.Pixels { w: kept.pixels.w, h: kept.pixels.h, rgba: kept.pixels.rgba.clone() }
+            let copy = shell.Pixels { w: before.w, h: before.h, rgba: before.rgba.clone() }
+            try {
+                let (bytes, quality) = encode(move copy, options)?
+                // A PDF holds the same JPEG, so its preview is that JPEG.
+                let made = if options.kind == .Pdf {
+                    let again = shell.Pixels { w: before.w, h: before.h, rgba: before.rgba.clone() }
+                    let (jpg, _) = encode(move again, Options { kind: .Jpeg, quality: options.quality, limit: options.limit, target: 0, fine: options.fine })?
+                    decode(jpg.view_of())?
+                } else { decode(bytes.view_of())? }
+                Done.Proof { round, bytes: bytes.len(), quality, made: move made, before: move before }
+            } catch {
+                SaveError.TooSmallTarget => Done.NoProof { round, why: "Even the lowest quality is larger than that. Allow more KB or make the photo smaller." }
+                SaveError.Unavailable => Done.NoProof { round, why: "This computer can't make ${options.kind.name()} at this size" }
+                _ => Done.NoProof { round, why: "${options.kind.name()} can't hold a photo this large" }
+            }
+        }
+        .Save { item, options, folder, stem, exact } => {
+            let name = item.name.clone()
+            if open_file(item.path) is .Some(full) {
+                try {
+                    let (bytes, _) = encode(finished(full, item.recipe, options.limit), options)?
+                    let path = if exact.len() > 0 { exact.clone() } else { vacant(folder, stem, options.kind.ext()) }
+                    std.sys.Fs.write_atomic(path, bytes.view_of())?
+                    Done.Saved { item: move item, name: tail(path) }
+                } catch { _ => Done.NotSaved { name: move name } }
+            } else { Done.NotSaved { name: move name } }
+        }
+        .Extras => {
+            let kinds: Vec<Kind> = []
+            for k in KINDS {
+                if !k.lent() { continue }
+                let tiny = shell.Pixels { w: 64, h: 64, rgba: Vec.filled<u8>(64 * 64 * 4, 255u8) }
+                if (try encode(move tiny, Options { kind: k })) is .Ok(_) { kinds.push(k) }
+            }
+            Done.Extras { kinds: move kinds }
+        }
+    }
+}
+
+/// A path's last part, with its ending.
+fn tail(path: str) -> str {
+    let from: u64 = 0
+    for i in 0..path.len() { let c = path.byte(i); if c == 47u8 || c == 92u8 { from = i + 1 } }
+    path[from..path.len()].clone()
+}

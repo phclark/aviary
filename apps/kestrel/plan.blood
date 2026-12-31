@@ -1,0 +1,153 @@
+/// Where everything sits. Drawing and glass both read this one plan.
+namespace kestrel
+
+const ACCENT: u32 = 0xffc052
+const GROUPS: [str; 3] = ["Light", "Color", "Detail"]
+const GROUP_ICONS: [str; 3] = ["sun", "palette", "scan"]
+const GROUP_KEYS: [(u64, u64); 3] = [(0, 7), (7, 11), (11, 15)]
+
+@derive(Copy)
+struct Plan {
+    w: f32, h: f32
+    compact: bool
+    short: bool
+    header: f32
+    media: shell.Area
+    rail: shell.Area
+    cell: f32
+    export: shell.Area
+    panel: Option<shell.Area>
+    group_h: f32, row_h: f32, chart_h: f32
+    tray: Option<shell.Area>
+    tray_small: bool
+}
+
+fn App.plan(s: App) -> Plan {
+    let z = if s.ready() { s.shape().size } else { Size { w: 1, h: 1 } }
+    // Proportions come from the picture itself, so a stretched resize shows as stretched.
+    plan(s.info.w, s.info.h, z, s.adjust, s.tray, s.board, s.group, s.zoom, s.pan_x, s.pan_y)
+}
+
+fn plan(w: f32, h: f32, pic: Size, adjust: bool, tray: Tray, board: bool, group: u64, zoom: f32, pan_x: f32, pan_y: f32) -> Plan {
+    let compact = w < 930.0 || h < 520.0
+    let header = if compact { 52.0 } else { 62.0 }
+    let tools = TOOLS.len.to_f32()
+    let cell = std.num.min(if compact { 44.0 } else { 48.0 }, (h - 84.0) / tools)
+    let rail_h = cell * tools + 12.0
+    let rail_w = if compact { 48.0 } else { 56.0 }
+    let rail = shell.Area { x: if compact { 10.0 } else { 18.0 }, y: std.num.max(header + 2.0, (h - rail_h) / 2.0).round(), w: rail_w, h: rail_h }
+    let small = h < 720.0 || w < 930.0
+    let working = tray == .Crop || tray == .Size
+    let size: Option<(f32, f32)> = match tray {
+        .None => .None
+        .Looks => if h >= 625.0 || !adjust { .Some((if small { 664.0 } else { 862.0 }, if small { 116.0 } else { 162.0 })) } else { .None }
+        .Ruler { .. } => .Some((460.0, 64.0))
+        .Crop => .Some((620.0, 96.0))
+        .Size => .Some((if board { 640.0 } else { 600.0 }, if board { 96.0 } else { 58.0 }))
+    }
+    let bar = if size is .Some(z) {
+        let tw = std.num.min(w - 132.0, z.0)
+        Option<shell.Area>.Some(shell.Area { x: ((w - tw) / 2.0).round(), y: h - z.1 - (if small { 12.0 } else { 22.0 }), w: tw, h: z.1 })
+    } else { Option<shell.Area>.None }
+    let bottom = if bar is .Some(t) { t.y - 14.0 } else { h - 16.0 }
+    let short = bottom < 605.0
+    let group_h = if short { 34.0 } else { 42.0 }
+    let row_h = if short { 35.0 } else { 42.0 }
+    let chart_h = if short || board { 0.0 } else { 68.0 }
+    // Cropping and resizing need the room, and in a low window so does any strip.
+    let panel = if adjust && !working && (h >= 625.0 || bar is .None) {
+        let pw = if w < 930.0 { 224.0 } else { 244.0 }
+        let top = std.num.min(std.num.max(header + 4.0, (h * 0.116).round()), std.num.max(header, bottom - 550.0))
+        let rows = if group < 3 { GROUP_KEYS[group].1 - GROUP_KEYS[group].0 } else { 0 }
+        let ph = std.num.min(54.0 + chart_h + group_h * 3.0 + row_h * rows.to_f32(), bottom - top)
+        Option<shell.Area>.Some(shell.Area { x: w - pw - (if w < 930.0 { 12.0 } else { 22.0 }), y: top, w: pw, h: ph })
+    } else { Option<shell.Area>.None }
+    let room = if tray == .Crop && !board {
+        let x = rail.x + rail.w + 26.0
+        shell.Area { x, y: header + 12.0, w: w - x - 30.0, h: bottom - header - 20.0 }
+    } else { shell.Area { x: 0.0, y: 0.0, w, h } }
+    let m = shell.fit(pic.w, pic.h, room)
+    if zoom > 1.0 {
+        let cx = m.x + m.w / 2.0 + pan_x
+        let cy = m.y + m.h / 2.0 + pan_y
+        m = shell.Area { x: cx - m.w * zoom / 2.0, y: cy - m.h * zoom / 2.0, w: m.w * zoom, h: m.h * zoom }
+    }
+    Plan {
+        w, h, compact, short, header, rail, cell, panel, group_h, row_h, chart_h, tray: bar, tray_small: small, media: m
+        export: shell.Area { x: w - 132.0, y: header / 2.0 - 16.0, w: 114.0, h: 32.0 }
+    }
+}
+
+/// The six thumbnails, in window points.
+fn Plan.thumb(p: Plan, i: u64) -> shell.Area {
+    let t = p.tray ?? shell.Area { x: 0.0, y: 0.0, w: 0.0, h: 0.0 }
+    let gap = if p.tray_small { 9.0 } else { 13.0 }
+    let w = (t.w - 40.0 - gap * 5.0) / 6.0
+    let y = t.y + (if p.tray_small { 36.0 } else { 49.0 }) + 5.0
+    let h = t.y + t.h - y - (if p.tray_small { 29.0 } else { 38.0 })
+    shell.Area { x: t.x + 20.0 + i.to_f32() * (w + gap), y, w, h }
+}
+
+/// The All photos board. Cells are measured from the room's top left corner, after scrolling.
+@derive(Copy)
+struct Grid { room: shell.Area, across: u64, w: f32, h: f32, step_x: f32, step_y: f32, scroll: f32, longest: f32, count: u64 }
+
+const CAPTION: f32 = 26.0
+
+fn App.grid(s: App) -> Grid {
+    let p = s.plan()
+    let x = p.rail.x + p.rail.w + 18.0
+    let right = if p.panel is .Some(a) { a.x - 16.0 } else { p.w - 18.0 }
+    let bottom = if p.tray is .Some(t) { t.y - 12.0 } else { p.h - 10.0 }
+    grid(shell.Area { x, y: p.header + 44.0, w: right - x, h: bottom - p.header - 44.0 }, s.photos.len(), s.tile.to_f32(), s.scroll)
+}
+
+fn grid(room: shell.Area, count: u64, tile: f32, scroll: f32) -> Grid {
+    let gap: f32 = 14.0
+    let across = std.num.max(1, ((room.w + gap) / (tile + gap)).to_u64())
+    let w = (room.w - gap * (across - 1).to_f32()) / across.to_f32()
+    let h = (w * 0.7).round() + CAPTION
+    let rows = (count + across - 1) / across
+    let longest = std.num.max(0.0, rows.to_f32() * (h + gap) - gap + 8.0 - room.h)
+    Grid { room, across, w, h, step_x: w + gap, step_y: h + gap, scroll, longest, count }
+}
+
+fn Grid.cell(g: Grid, i: u64) -> shell.Area {
+    shell.Area { x: (i % g.across).to_f32() * g.step_x, y: (i / g.across).to_f32() * g.step_y - g.scroll, w: g.w, h: g.h }
+}
+
+/// The first photo on screen and the one after the last.
+fn Grid.seen(g: Grid) -> (u64, u64) {
+    let first = (g.scroll / g.step_y).to_u64() * g.across
+    let last = (((g.scroll + g.room.h) / g.step_y).to_u64() + 1) * g.across
+    (std.num.min(first, g.count), std.num.min(last, g.count))
+}
+
+test "the board fills its width and shows only what fits" {
+    let g = grid(shell.Area { x: 90.0, y: 100.0, w: 900.0, h: 600.0 }, 50, 211.0, 0.0)
+    assert g.across == 4 && g.cell(3).x + g.w <= 900.5 && g.cell(3).x + g.w > 899.0
+    assert g.seen().0 == 0 && g.seen().1 == 16
+    let end = grid(g.room, 50, 211.0, g.longest)
+    assert end.cell(49).y + end.h <= 600.0 && end.seen().1 == 50
+}
+
+test "the panels never overlap at any supported size" {
+    for size in [(780.0f32, 500.0f32), (810.0, 565.0), (929.0, 640.0), (930.0, 625.0), (1376.0, 862.0), (2560.0, 1400.0)] {
+        let (w, h) = size
+        for board in [false, true] { for tray in [Tray.None, .Looks, .Ruler { key: .Warmth }, .Crop, .Size] { for adjust in [false, true] { for group in 0..4u64 {
+            let p = plan(w, h, Size { w: 1500, h: 1000 }, adjust, tray, board, group, 1.0, 0.0, 0.0)
+            assert p.rail.y >= p.header && p.rail.y + p.rail.h <= h && p.cell >= 40.0
+            if p.panel is .Some(a) {
+                assert a.x > p.rail.x + p.rail.w && a.x + a.w < w && a.y > p.header / 2.0 + 18.0
+                let rows = if group < 3 { GROUP_KEYS[group].1 - GROUP_KEYS[group].0 } else { 0 }
+                assert a.h >= 54.0 + p.chart_h + p.group_h * 3.0 + p.row_h * rows.to_f32() - 0.5
+                if p.tray is .Some(t) { assert a.y + a.h < t.y }
+            }
+            if p.tray is .Some(t) {
+                assert t.x > p.rail.x + p.rail.w && t.y + t.h < h
+                if tray == .Looks { let last = p.thumb(5); assert last.x + last.w <= t.x + t.w - 19.0 && last.h > 30.0 }
+                if tray == .Crop && !board { assert p.media.y > p.header && p.media.y + p.media.h < t.y }
+            }
+        } } } }
+    }
+}

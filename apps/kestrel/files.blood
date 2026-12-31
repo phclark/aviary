@@ -1,0 +1,137 @@
+/// Reading photo files, whatever kind they are.
+namespace kestrel
+
+const EXTENSIONS: [str; 49] = [
+    "jpg", "jpeg", "jfif", "png", "webp", "heic", "heif", "hif", "avif", "tif", "tiff", "jxl", "jp2", "j2k", "bmp", "gif", "tga", "qoi", "ppm", "pgm", "pnm", "ico", "psd"
+    "dng", "cr2", "cr3", "nef", "nrw", "arw", "sr2", "srf", "raf", "orf", "rw2", "pef", "raw", "rwl", "srw", "x3f", "3fr", "fff", "mos", "mrw", "erf", "mef", "kdc", "dcr", "iiq", "dib"
+]
+
+fn ending(path: str) -> str {
+    let from = path.len()
+    for i in 0..path.len() { let c = path.byte(i); if c == 46u8 { from = i + 1 }; if c == 47u8 || c == 92u8 { from = path.len() } }
+    std.text.lower(path[from..path.len()].clone())
+}
+
+fn supported(path: str) -> bool { let e = ending(path); for x in EXTENSIONS { if x == e { return true } }; false }
+
+test "endings decide what a folder import takes" {
+    assert supported("C:/a.b/Photo.JPG") && supported("x.cr3") && !supported("C:/a.jpg/notes") && !supported("a.txt")
+}
+
+/// The photos directly inside a folder, by name. Hidden files stay out.
+fn folder_photos(folder: str) -> Vec<str> needs { std.sys.Fs } {
+    let names: Vec<str> = []
+    for e in std.sys.Fs.list(folder) ?? [] { if supported(e.name) && e.name.byte(0) != 46u8 { names.push(e.name.clone()) } }
+    names.sort_by(|a, b| std.text.lower(a).cmp(std.text.lower(b)))
+    let slash = if folder.ends_with("/") || folder.ends_with("\\") { "" } else { "/" }
+    let out: Vec<str> = []
+    for n in names { out.push("${folder}${slash}${n}") }
+    move out
+}
+
+const CAPS: image.Caps = image.Caps { max_pixels: 120_000_000 }
+
+/// Whether the file carries its own color profile, which the system knows how to apply.
+fn profiled(b: [u8]) -> bool {
+    let end = std.num.min(b.len, 200_000)
+    let i: u64 = 0
+    while i + 11 < end {
+        // "ICC_PROFILE" in a JPEG, "iCCP" in a PNG, "ICCP" in a WebP.
+        if b[i] == 73u8 && b[i + 1] == 67u8 && b[i + 2] == 67u8 && (b[i + 3] == 95u8 && b[i + 4] == 80u8 || b[i + 3] == 80u8 && b.len > 12 && b[8] == 87u8) { return true }
+        if b[i] == 105u8 && b[i + 1] == 67u8 && b[i + 2] == 67u8 && b[i + 3] == 80u8 && i < 4096 { return true }
+        i += 1
+    }
+    false
+}
+
+/// Any photo file as upright pixels.
+pub fn decode(bytes: [u8]) -> shell.Pixels needs { desk.Wic, desk.ImageIO, std.Unsafe, std.tasks.Tasks } fails { image.Error } {
+    if profiled(bytes) { if desk.decode_photo(bytes) is .Some(r) { let (b, t) = r; return upright(shell.Pixels { w: b.w, h: b.h, rgba: move b.rgba }, t) } }
+    let ours = try image.decode(bytes, CAPS)
+    if ours is .Ok(p) {
+        if !(bytes.len > 4 && bytes[0] == bytes[1] && (bytes[0] == 73u8 || bytes[0] == 77u8)) {
+            return upright(shell.Pixels { w: p.w.to_u64(), h: p.h.to_u64(), rgba: move p.pixels }, orientation(bytes))
+        }
+        // TIFF shares its header with camera raw files, where the first picture is only a preview.
+        if desk.decode_photo(bytes) is .Some(r) { let (b, t) = r; return upright(shell.Pixels { w: b.w, h: b.h, rgba: move b.rgba }, t) }
+        return shell.Pixels { w: p.w.to_u64(), h: p.h.to_u64(), rgba: move p.pixels }
+    }
+    if layered(bytes) is .Some(p) { return move p }
+    if largest_icon(bytes) is .Some(b) { let p = image.decode(b.view_of(), CAPS)?; return shell.Pixels { w: p.w.to_u64(), h: p.h.to_u64(), rgba: move p.pixels } }
+    if desk.decode_photo(bytes) is .Some(r) { let (b, t) = r; return upright(shell.Pixels { w: b.w, h: b.h, rgba: move b.rgba }, t) }
+    fail image.Error.Unsupported
+}
+
+priv fn big(b: [u8], at: u64, n: u64) -> u64 { let v: u64 = 0; for i in 0..n { v = v * 256 + (if at + i < b.len { b[at + i].to_u64() } else { 0 }) }; v }
+
+/// The flattened picture Photoshop stores beside the layers, in 8-bit RGB or gray.
+fn layered(b: [u8]) -> Option<shell.Pixels> {
+    if b.len < 40 || big(b, 0, 4) != 0x38425053 || big(b, 4, 2) != 1 { return .None }
+    let channels = big(b, 12, 2)
+    let h = big(b, 14, 4)
+    let w = big(b, 18, 4)
+    let mode = big(b, 24, 2)
+    if big(b, 22, 2) != 8 || mode != 3 && mode != 1 || w == 0 || h == 0 || w * h > 120_000_000 { return .None }
+    let need: u64 = if mode == 3 { 3 } else { 1 }
+    if channels < need { return .None }
+    let at: u64 = 26
+    for _ in 0..3u64 { at += 4 + big(b, at, 4) }
+    let packed = big(b, at, 2)
+    if packed > 1 { return .None }
+    at += 2
+    let out = shell.Pixels.new(w, h)
+    for i in 0..(w * h) { out.rgba[i * 4 + 3] = 255u8 }
+    let lengths = at
+    if packed == 1 { at += channels * h * 2 }
+    for c in 0..need {
+        for y in 0..h {
+            let row = y * w * 4
+            if packed == 0 {
+                if at + w > b.len { return .None }
+                for x in 0..w { out.rgba[row + x * 4 + c] = b[at + x] }
+                at += w
+            } else {
+                let end = at + big(b, lengths + (c * h + y) * 2, 2)
+                if end > b.len { return .None }
+                let x: u64 = 0
+                while at < end && x < w {
+                    let n = b[at].to_u64()
+                    at += 1
+                    if n < 128 { for _ in 0..(n + 1) { if at < end && x < w { out.rgba[row + x * 4 + c] = b[at]; at += 1; x += 1 } } }
+                    else if n > 128 { for _ in 0..(257 - n) { if at < end && x < w { out.rgba[row + x * 4 + c] = b[at]; x += 1 } }; at += 1 }
+                }
+                at = end
+            }
+        }
+    }
+    if need == 1 { for i in 0..(w * h) { out.rgba[i * 4 + 1] = out.rgba[i * 4]; out.rgba[i * 4 + 2] = out.rgba[i * 4] } }
+    .Some(move out)
+}
+
+test "a flattened Photoshop file is read, plain or packed" {
+    let head: Vec<u8> = [56u8, 66u8, 80u8, 83u8, 0u8, 1u8, 0u8, 0u8, 0u8, 0u8, 0u8, 0u8, 0u8, 3u8, 0u8, 0u8, 0u8, 1u8, 0u8, 0u8, 0u8, 3u8, 0u8, 8u8, 0u8, 3u8, 0u8, 0u8, 0u8, 0u8, 0u8, 0u8, 0u8, 0u8, 0u8, 0u8, 0u8, 0u8]
+    let plain = head.clone()
+    plain.push_bytes(&[0u8, 0u8, 1u8, 2u8, 3u8, 4u8, 5u8, 6u8, 7u8, 8u8, 9u8])
+    let p = layered(plain.view_of()) ?? shell.Pixels.new(0, 0)
+    assert p.w == 3 && p.h == 1 && p.rgba == [1u8, 4u8, 7u8, 255u8, 2u8, 5u8, 8u8, 255u8, 3u8, 6u8, 9u8, 255u8]
+    let packed = head.clone()
+    packed.push_bytes(&[0u8, 1u8, 0u8, 2u8, 0u8, 4u8, 0u8, 2u8, 254u8, 9u8, 2u8, 4u8, 5u8, 6u8, 254u8, 7u8])
+    let q = layered(packed.view_of()) ?? shell.Pixels.new(0, 0)
+    assert q.w == 3 && q.rgba == [9u8, 4u8, 7u8, 255u8, 9u8, 5u8, 7u8, 255u8, 9u8, 6u8, 7u8, 255u8]
+}
+
+/// The biggest picture inside an icon file, when it is stored as a PNG.
+fn largest_icon(b: [u8]) -> Option<Vec<u8>> {
+    if b.len < 22 || b[0] != 0u8 || b[1] != 0u8 || b[2] != 1u8 || b[3] != 0u8 { return .None }
+    let best: Option<(u64, u64)> = .None
+    let most: u64 = 0
+    for i in 0..std.num.min(b[4].to_u64(), 64) {
+        let e = 6 + i * 16
+        if e + 16 > b.len { break }
+        let n = b[e + 8].to_u64() + b[e + 9].to_u64() * 256 + b[e + 10].to_u64() * 65536
+        let at = b[e + 12].to_u64() + b[e + 13].to_u64() * 256 + b[e + 14].to_u64() * 65536
+        if n > most && at + n <= b.len && big(b, at, 4) == 0x89504E47 { most = n; best = .Some((at, n)) }
+    }
+    if best is .Some(t) { let out: Vec<u8> = []; out.push_bytes(b[t.0..(t.0 + t.1)]); return .Some(move out) }
+    .None
+}

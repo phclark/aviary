@@ -1,0 +1,221 @@
+/// One description of an app's menus. It draws the bar on Windows, feeds the Mac's own menu bar and
+/// sets every keyboard shortcut, so a menu can never disagree with the key it names.
+namespace shell
+
+@derive(Copy, Eq)
+pub enum Keys {
+    None
+    /// Control on Windows, Command on a Mac. Letters are given in lower case.
+    Main { ch: u32 }
+    MainShift { ch: u32 }
+    Plain { ch: u32 }
+    Named { key: ui.KeyIn }
+}
+
+/// A row in a menu. A row with no message is a dividing line.
+pub struct Item<Msg> { label: str, keys: Keys = .None, on: bool = true, tick: Option<bool> = .None, msg: Option<Msg> = .None }
+pub struct Menu<Msg> { title: str, items: Vec<Item<Msg>> }
+
+pub fn entry<Msg>(label: str, keys: Keys, on: bool, move msg: Msg) -> Item<Msg> { Item<Msg> { label: label.clone(), keys, on, msg: .Some(move msg) } }
+/// A row that shows a check mark while `tick` is true.
+pub fn option<Msg>(label: str, keys: Keys, on: bool, tick: bool, move msg: Msg) -> Item<Msg> {
+    Item<Msg> { label: label.clone(), keys, on, tick: .Some(tick), msg: .Some(move msg) }
+}
+pub fn gap<Msg>() -> Item<Msg> { Item<Msg> { label: "" } }
+
+/// Which menu is open and which row the keyboard is on. A menu opened by a right-click carries its place.
+@derive(Copy, Eq)
+pub struct MenuAt { open: Option<u64> = .None, row: Option<u64> = .None, place: Option<(f32, f32)> = .None }
+
+@derive(Copy, Eq)
+pub enum MenuStep { Toggle { i: u64 }, Over { i: u64 }, Place { i: u64, x: f32, y: f32 }, Row { by: i64 }, Side { by: i64 }, Close }
+
+/// `rows` says, for every menu, which rows can be chosen.
+pub fn MenuAt.go(mut m: MenuAt, step: MenuStep, rows: Vec<Vec<bool>>) {
+    match step {
+        .Toggle { i } => m = if m.open == .Some(i) && m.place is .None { MenuAt {} } else { MenuAt { open: .Some(i) } }
+        .Over { i } => if m.open is .Some(o) { if o != i && m.place is .None { m = MenuAt { open: .Some(i) } } }
+        .Place { i, x, y } => m = MenuAt { open: .Some(i), place: .Some((x, y)) }
+        .Close => m = MenuAt {}
+        .Side { by } => if m.open is .Some(i) {
+            let n = rows.len().to_i64()
+            m = MenuAt { open: .Some(((i.to_i64() + by + n) % n).to_u64()), row: .Some(0) }
+            m.go(.Row { by: 0 }, rows)
+        }
+        .Row { by } => if m.open is .Some(i) {
+            let n = rows[i].len().to_i64()
+            let way = if by < 0 { -1i64 } else { 1 }
+            let at = if m.row is .Some(r) { r.to_i64() + by } else { if by < 0 { n - 1 } else { 0 } }
+            for _ in 0..n {
+                let k = ((at % n + n) % n).to_u64()
+                if rows[i][k] { m.row = .Some(k); return }
+                at += way
+            }
+        }
+    }
+}
+
+test "arrow keys skip lines and rows that are switched off, and wrap around" {
+    let rows: Vec<Vec<bool>> = [[true, false, true], [false, true]]
+    let m = MenuAt {}
+    m.go(.Over { i: 1 }, rows)
+    assert m == (MenuAt {})
+    m.go(.Toggle { i: 0 }, rows)
+    m.go(.Row { by: 1 }, rows)
+    assert m.row == .Some(0)
+    m.go(.Row { by: 1 }, rows)
+    assert m.row == .Some(2)
+    m.go(.Row { by: 1 }, rows)
+    assert m.row == .Some(0)
+    m.go(.Row { by: -1 }, rows)
+    assert m.row == .Some(2)
+    m.go(.Side { by: 1 }, rows)
+    assert m.open == .Some(1) && m.row == .Some(1)
+    m.go(.Over { i: 0 }, rows)
+    assert m.open == .Some(0) && m.row is .None
+    m.go(.Toggle { i: 0 }, rows)
+    assert m.open is .None
+}
+
+pub fn choices<Msg>(menus: Vec<Menu<Msg>>) -> Vec<Vec<bool>> {
+    let out: Vec<Vec<bool>> = []
+    for i in 0..menus.len() {
+        let row: Vec<bool> = []
+        for k in 0..menus[i].items.len() { row.push(menus[i].items[k].on && menus[i].items[k].msg is .Some(_)) }
+        out.push(move row)
+    }
+    move out
+}
+
+priv fn letter(ch: u32) -> str {
+    let up = if ch >= 97u32 && ch <= 122u32 { ch - 32u32 } else { ch }
+    let b = std.bytes.Bytes.new()
+    b.push_byte(up.to_u8())
+    b.to_str() ?? ""
+}
+
+pub fn Keys.label(k: Keys) -> str {
+    match k {
+        .None => ""
+        .Main { ch } => "Ctrl+${letter(ch)}"
+        .MainShift { ch } => "Ctrl+Shift+${letter(ch)}"
+        .Plain { ch } => letter(ch)
+        .Named { key } => match key { .Left => "Left", .Right => "Right", .Delete => "Delete", .Escape => "Esc", .Enter => "Enter", .Space => "Space", .F { n } => "F${n}", _ => "" }
+    }
+}
+
+test "shortcuts read the way Windows writes them" {
+    assert Keys.label(.Main { ch: 111u32 }) == "Ctrl+O" && Keys.label(.MainShift { ch: 122u32 }) == "Ctrl+Shift+Z" && Keys.label(.Plain { ch: 48u32 }) == "0"
+}
+
+/// Makes every row that is switched on answer to its key.
+pub fn shortcuts<Msg: std.Clone>(mut v: ui.View<Msg>, menus: Vec<Menu<Msg>>) {
+    for i in 0..menus.len() { for k in 0..menus[i].items.len() {
+        let it = menus[i].items[k]
+        if !it.on { continue }
+        if it.msg is .Some(m) {
+            match it.keys {
+                .None => ()
+                .Main { ch } => v.key(.Char { ch }, ui.Mods { cmd: true }, m.clone())
+                .MainShift { ch } => v.key(.Char { ch }, ui.Mods { cmd: true, shift: true }, m.clone())
+                .Plain { ch } => {
+                    v.key(.Char { ch }, ui.Mods {}, m.clone())
+                    // Capitals too, so Caps Lock does not switch these off.
+                    if ch >= 97u32 && ch <= 122u32 { v.key(.Char { ch: ch - 32u32 }, ui.Mods {}, m.clone()) }
+                }
+                .Named { key } => v.key(key, ui.Mods {}, m.clone())
+            }
+        }
+    } }
+}
+
+const ROW: f32 = 29.0
+const LINE: f32 = 11.0
+
+/// Where each title sits, starting at `x`.
+pub fn titles<Msg>(menus: Vec<Menu<Msg>>, x: f32, y: f32) -> Vec<Area> {
+    let out: Vec<Area> = []
+    let left = x
+    for i in 0..menus.len() {
+        let w = menus[i].title.len().to_f32() * 7.6 + 18.0
+        out.push(Area { x: left, y: y - 14.0, w, h: 28.0 })
+        left += w + 2.0
+    }
+    move out
+}
+
+/// Where the open list goes: under its title or at the pointer, and always inside the window.
+pub fn sheet<Msg>(menu: Menu<Msg>, spot: Area, m: MenuAt, w: f32, h: f32) -> Area {
+    let wide = 0.0f32
+    let high = 12.0f32
+    for k in 0..menu.items.len() {
+        let it = menu.items[k]
+        let keys = it.keys.label()
+        wide = std.num.max(wide, it.label.len().to_f32() * 7.3 + (if keys.len() > 0 { keys.len().to_f32() * 7.0 + 30.0 } else { 0.0 }))
+        high += if it.msg is .Some(_) { ROW } else { LINE }
+    }
+    let size_w = (wide + 62.0).round()
+    let (x, y) = m.place ?? (spot.x, spot.y + spot.h + 6.0)
+    Area { x: std.num.max(6.0, std.num.min(x, w - size_w - 8.0)).round(), y: std.num.max(6.0, std.num.min(y, h - high - 8.0)).round(), w: size_w, h: high }
+}
+
+/// The row of titles.
+pub fn menu_bar<Msg: std.Clone>(mut v: ui.View<Msg>, menus: Vec<Menu<Msg>>, spots: Vec<Area>, m: MenuAt, send: |MenuStep| -> Msg) {
+    for i in 0..menus.len() {
+        let a = spots[i]
+        let on = m.open == .Some(i) && m.place is .None
+        let style = v.style(ui.Style {
+            radius: 8.0, bg: .Some(if on { veil(0xffffff, 0.16) } else { ui.Color.clear() }), hover_bg: .Some(veil(0xffffff, if on { 0.16 } else { 0.10 }))
+        })
+        v.stack("menu ${i}", at(a)) { mut v =>
+            v.button_box("press", "", pt(a.w), pt(a.h), style, send(.Toggle { i }))
+            v.describe_label("${menus[i].title} menu${if on { ", open" } else { "" }}")
+            if m.open is .Some(_) {
+                v.on_input_masked(ui.InputMask.of(.Move), |move ev| {
+                    if ev.kind is .Move { if !on { return ui.Reply<Msg>.Send(send(.Over { i })) } }
+                    ui.Reply<Msg>.Pass
+                })
+            }
+        }
+        words(mut v, "menu title ${i}", a, menus[i].title, 14.0, .Semi, ink(TEXT), .Center)
+    }
+}
+
+/// The open list, over everything else. A press anywhere outside closes it.
+pub fn menu_sheet<Msg: std.Clone>(mut v: ui.View<Msg>, menu: Menu<Msg>, a: Area, m: MenuAt, glass: ui.ImageId, accent: u32, w: f32, h: f32, send: |MenuStep| -> Msg) {
+    let clear = v.style(ui.Style { bg: .Some(ui.Color.clear()) })
+    // The titles stay reachable, so the pointer can slide from one menu to the next.
+    let top = if m.place is .Some(_) { 0.0f32 } else { a.y - 6.0 }
+    v.stack("menu away", at(Area { x: 0.0, y: top, w, h })) { mut v =>
+        v.col("area", ui.Box { w: pt(w), h: pt(std.num.max(1.0, h - top)), style: clear }) { mut v =>
+            v.on_input_masked(ui.InputMask.of(.Down).with(.Wheel), |move ev| if ev.kind is .Down { ui.Reply<Msg>.Send(send(.Close)) } else { ui.Reply<Msg>.Take })
+        }
+    }
+    // Under full brightness the glass alone would make the rows hard to read.
+    picture(mut v, "menu glass", a.inset(-HALO), glass)
+    fill(mut v, "menu back", a, ui.Style { radius: 12.0, border_w: 1.0, bg: .Some(veil(0x15171c, if glass.is_none() { 0.98 } else { 0.72 })), border: .Some(veil(0xffffff, 0.16)) })
+    let y = a.y + 6.0
+    for k in 0..menu.items.len() {
+        let it = menu.items[k]
+        let row = Area { x: a.x + 6.0, y, w: a.w - 12.0, h: ROW }
+        if it.msg is .Some(msg) {
+            let at_row = m.row == .Some(k)
+            let color = if it.on { ink(TEXT) } else { ink(0x767a84) }
+            if it.on {
+                let style = v.style(ui.Style { radius: 7.0, bg: .Some(if at_row { veil(0xffffff, 0.15) } else { ui.Color.clear() }), hover_bg: .Some(veil(0xffffff, 0.15)), pressed_bg: .Some(veil(0xffffff, 0.22)) })
+                v.stack("menu row ${k}", at(row)) { mut v =>
+                    v.button_box("press", "", pt(row.w), pt(row.h), style, msg.clone())
+                    v.describe_label("${it.label}${if it.tick == .Some(true) { ", on" } else { "" }}")
+                }
+            }
+            if it.tick == .Some(true) { fill(mut v, "menu tick ${k}", Area { x: row.x + 11.0, y: y + ROW / 2.0 - 3.0, w: 6.0, h: 6.0 }, ui.Style { radius: 3.0, bg: .Some(ink(accent)) }) }
+            words(mut v, "menu label ${k}", Area { x: row.x + 26.0, y, w: row.w - 36.0, h: ROW }, it.label, 13.5, .Semi, color, .Left)
+            let keys = it.keys.label()
+            if keys.len() > 0 { words(mut v, "menu keys ${k}", Area { x: row.x + 26.0, y, w: row.w - 38.0, h: ROW }, keys, 12.5, .Medium, if it.on { ink(MUTED) } else { ink(0x5f636d) }, .Right) }
+            y += ROW
+        } else {
+            rule(mut v, "menu line ${k}", a.x + 12.0, (y + LINE / 2.0).round(), a.w - 24.0)
+            y += LINE
+        }
+    }
+}
