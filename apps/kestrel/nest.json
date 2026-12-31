@@ -3,7 +3,7 @@
   "bundle": "studio.hobby.kestrel.blood",
   "category": "public.app-category.photography",
   "documents": [
-    { "name": "Photo", "endings": ["jpg", "jpeg", "png", "webp", "heic", "tif", "tiff"], "role": "Viewer" }
+    { "name": "Photo", "endings": ["jpg", "jpeg", "png", "webp", "heic", "heif", "avif", "tif", "tiff", "jxl", "bmp", "gif", "psd", "dng", "cr2", "cr3", "nef", "arw", "raf", "orf", "rw2", "pef", "srw"], "role": "Viewer" }
   ],
   "commands": {
     "verify": [

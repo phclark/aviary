@@ -11,6 +11,7 @@ Package {
             "sel_registerName", "class_addMethod", "class_getMethodImplementation", "objc_setAssociatedObject"
             "objc_getAssociatedObject", "NSString", "stringWithUTF8String:", "UTF8String", "NSMutableArray"
             "array", "addObject:", "count", "objectAtIndex:", "NSApplication", "sharedApplication", "windows"
+            "removeObjectAtIndex:", "hobby_open_urls"
             "title", "NSBundle", "mainBundle", "resourcePath", "executablePath"
             "stringByDeletingLastPathComponent", "NSOpenPanel", "NSSavePanel", "openPanel", "savePanel"
             "UTType", "typeWithFilenameExtension:", "setAllowedContentTypes:", "setTitle:"

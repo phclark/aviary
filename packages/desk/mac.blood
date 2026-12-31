@@ -17,6 +17,7 @@ pub extern service Mac {
     @objc("addObject:") fn add(array: Cocoa, value: Cocoa)
     @objc("count") fn count(array: Cocoa) -> u64
     @objc("objectAtIndex:") fn at(array: Cocoa, i: u64) -> Cocoa
+    @objc("removeObjectAtIndex:") fn remove_at(array: Cocoa, i: u64)
     @objc_class("NSApplication") fn app_class() -> Cocoa
     @objc("sharedApplication") fn app(cls: Cocoa) -> Cocoa
     @objc("windows") fn windows(app: Cocoa) -> Cocoa
@@ -47,6 +48,7 @@ pub extern service Mac {
     fn associated(obj: u64, key: u64) -> Option<Cocoa> = "objc_getAssociatedObject"
     @c_symbol("hobby_drag_enter") fn entered() -> std.ffi.CFn<fn(u64, u64, u64) -> u64>
     @c_symbol("hobby_drag_perform") fn perform() -> std.ffi.CFn<fn(u64, u64, u64) -> bool>
+    @c_symbol("hobby_open_urls") fn opened() -> std.ffi.CFn<fn(u64, u64, u64, u64)>
     @objc("contentView") fn content(window: Cocoa) -> Option<Cocoa>
     @objc("subviews") fn children(root: Cocoa) -> Cocoa
     @objc("isKindOfClass:") fn is_kind(view: Cocoa, cls: u64) -> bool
@@ -217,6 +219,52 @@ pub fn drag_perform(view: u64, _cmd: u64, sender: u64) -> bool needs { Mac } {
 priv fn method(cls: u64, name: std.ffi.CStr, imp: u64, types: std.ffi.CStr) -> bool needs { Mac } {
     let sel = Mac.selector(name)
     Mac.install(cls, sel, imp, types) || Mac.implementation(cls, sel) == imp
+}
+
+/// Opt in before the first window opens. AppKit can deliver a Finder request
+/// during finishLaunching, before there is a window to receive a drop.
+pub fn watch_documents() -> bool needs { Mac, std.Unsafe } {
+    if !(std.os.target() is .MacOs) { return false }
+    let cls = Mac.view_class(c"UiAppDelegate")
+    cls != 0 && method(cls, c"application:openURLs:", Mac.opened().raw(), c"v@:@@")
+}
+
+/// Keep each request together until the editor can open it on its main loop.
+@c_fn("hobby_open_urls")
+pub fn open_urls(_delegate: u64, _cmd: u64, app: u64, urls: u64) needs { Mac } {
+    if !(std.os.target() is .MacOs) { return }
+    let key = Mac.selector(c"hobbyOpenRequests")
+    let queue = match Mac.associated(app, key) {
+        .Some(q) => q
+        .None => {
+            let q = Mac.array(Mac.array_class())
+            Mac.associate(app, key, q.raw, 1)
+            q
+        }
+    }
+    let paths = Mac.array(Mac.array_class())
+    let files = Cocoa { raw: urls }
+    for i in 0..Mac.count(files) {
+        let url = Mac.at(files, i)
+        if Mac.file(url) { if Mac.path(url) is .Some(path) { Mac.add(paths, path) } }
+    }
+    if Mac.count(paths) > 0 { Mac.add(queue, paths) }
+}
+
+pub fn take_documents() -> Vec<str> needs { Mac } {
+    let paths: Vec<str> = []
+    if !(std.os.target() is .MacOs) { return move paths }
+    let app = Mac.app(Mac.app_class())
+    if Mac.associated(app.raw, Mac.selector(c"hobbyOpenRequests")) is .Some(queue) {
+        if Mac.count(queue) > 0 {
+            let token = Mac.pool()
+            defer Mac.drain(token)
+            let batch = Mac.at(queue, 0)
+            for i in 0..Mac.count(batch) { paths.push(copied(Mac.at(batch, i))) }
+            Mac.remove_at(queue, 0)
+        }
+    }
+    move paths
 }
 
 /// Only extend Blood's own full-window view. Never replace existing methods

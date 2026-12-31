@@ -311,6 +311,8 @@ fn run(d: Desks, mut u: update.Updater) -> bool needs { std.Unsafe, std.tasks.Ta
     let o = launch(args.view_of())
     let folder = desk.home()
     let s = App { info: ui.WindowInfo { w: o.w, h: o.h }, group: o.group }
+    // Photos opened from Finder can arrive before the window does.
+    let documents = desk.watch_documents()
     let r = ui.app.Runner<ui.app.Main, Msg>.open()
     defer r.close()
     r.set_quit_policy(.Ask)
@@ -355,6 +357,10 @@ fn run(d: Desks, mut u: update.Updater) -> bool needs { std.Unsafe, std.tasks.Ta
         if !begun { begun = true; s.bring(o.photos); changed = true }
         let dropped = desk.take_drops(handle)
         if dropped.len() > 0 { s.bring(dropped); changed = true }
+        if documents {
+            let opened = desk.take_documents()
+            if opened.len() > 0 { s.bring(opened); changed = true }
+        }
         loop { if d.out.try_recv() is .Ok(done) { if s.hear(move done) { changed = true } } else { break } }
         while s.jobs.len() > 0 {
             let job = s.jobs[0]
