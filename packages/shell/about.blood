@@ -1,0 +1,104 @@
+/// The card that says what this app is: its version, what it runs on, updates, its page and its license.
+/// It covers the window, so Tab, shortcuts, the pointer and screen readers stay with it until it closes.
+namespace shell
+
+/// The apps' page on the web.
+pub const PAGE: str = "https://github.com/phclark/aviary"
+
+/// What a press on the card asks for. The app itself does `Look`, `Site` and `Notices`.
+@derive(Copy, Eq)
+pub enum AboutStep { Show, Close, Look, Site, Notices }
+
+/// The card's state. `version` and `system` are what the packaged app says about itself, both empty in a
+/// program built for development. `news` is one line about updates, and `look` is false while there is
+/// nothing to ask.
+@derive(Eq)
+pub struct About { open: bool = false, version: str = "", system: str = "", news: str = "", look: bool = false, want: Option<AboutStep> = .None }
+
+/// Opens, closes or notes what was asked for.
+pub fn About.go(mut s: About, step: AboutStep) {
+    match step {
+        .Show => s.open = true
+        .Close => s.open = false
+        .Look | .Site | .Notices => if s.open { s.want = .Some(step) }
+    }
+}
+
+/// What the person asked for since the last call.
+pub fn About.take(mut s: About) -> Option<AboutStep> { let w = s.want; s.want = .None; w }
+
+/// Brings the line about updates up to date. True when the card has to be drawn again.
+pub fn About.hear(mut s: About, news: str, look: bool) -> bool {
+    if s.news == news && s.look == look { return false }
+    s.news = news.clone()
+    s.look = look
+    s.open
+}
+
+/// "windows-x64" the way people say it.
+pub fn spoken_system(system: str) -> str {
+    match system {
+        "windows-x64" => "Windows, 64-bit (x64)"
+        "macos-arm64" => "macOS, Apple silicon"
+        "macos-x64" => "macOS, Intel"
+        "" => if std.os.target() is .MacOs { "macOS" } else { "Windows" }
+        _ => system.clone()
+    }
+}
+
+const ABOUT_W: f32 = 480.0
+const ABOUT_H: f32 = 340.0
+
+/// Where the card lies in a window of this size. It grows a little when the news takes more than a line.
+pub fn about_area(w: f32, h: f32) -> Area { Area { x: ((w - ABOUT_W) / 2.0).round(), y: ((h - ABOUT_H) / 2.0).round(), w: ABOUT_W, h: ABOUT_H } }
+
+/// Draws the card while it is open. `what` says in a few words what the app is for, `bird` is its picture
+/// at 44 points, `cross` an icon at 17, and `dark` the color of text on `accent`.
+pub fn about<Msg>(mut v: ui.View<Msg>, s: About, name: str, what: str, bird: ui.ImageId, cross: ui.ImageId, accent: u32, dark: u32, w: f32, h: f32, send: |AboutStep| -> Msg) {
+    if !s.open { return }
+    let side = ABOUT_W - 136.0 - (if s.look { 108.0f32 } else { 0.0 })
+    let more = (std.num.clamp((v.measure_text(s.news, type_face(13.0, .Semi)) * 1.06 / side).ceil(), 1.0, 4.0) - 1.0) * 18.0
+    let a = about_area(w, h)
+    a.y = (a.y - more / 2.0).round()
+    a.h += more
+    let shade = v.style(ui.Style { overlay: true, blocks_input: true, bg: .Some(ui.Color.from_rgb(0x000000, 0.55)) })
+    v.stack("about", ui.Box { w: .Fill, h: .Fill, style: shade }) { mut v =>
+        v.key(.Escape, ui.Mods {}, send(.Close))
+        // The shade takes every press by itself. A control of its own here would be one more stop for Tab.
+        hint_at(mut v, "about quiet", Area { x: 0.0, y: 0.0, w, h }, "")
+        v.stack("about card", at(a)) { mut v =>
+            v.describe_dialog()
+            v.describe_label("About ${name}")
+            v.describe_pane_title("About ${name}")
+            fill(mut v, "about back", Area { x: 0.0, y: 0.0, w: a.w, h: a.h }, ui.Style { radius: 18.0, border_w: 1.0, bg: .Some(ink(0x1b1d23)), border: .Some(veil(0xffffff, 0.16)) })
+            picture(mut v, "about bird", Area { x: 24.0, y: 22.0, w: 44.0, h: 44.0 }, bird)
+            words(mut v, "about name", Area { x: 82.0, y: 18.0, w: 280.0, h: 30.0 }, name, 22.0, .Bold, ink(TEXT), .Left)
+            v.describe_heading()
+            words(mut v, "about what", Area { x: 82.0, y: 46.0, w: 300.0, h: 22.0 }, what, 13.5, .Medium, ink(MUTED), .Left)
+            tool(mut v, "about close", "Close", Area { x: a.w - 42.0, y: 12.0, w: 30.0, h: 30.0 }, cross, 17.0, false, accent, send(.Close))
+            rule(mut v, "about line", 24.0, 86.0, a.w - 48.0)
+
+            fact(mut v, "version", 100.0, 320.0, "Version", if s.version == "" { "Development build" } else { s.version })
+            fact(mut v, "system", 128.0, 320.0, "Made for", spoken_system(s.system))
+            fact(mut v, "updates", 156.0, side, "Updates", s.news)
+            v.describe_live_polite()
+            let quiet = veil(0xffffff, 0.1)
+            if s.look { press(mut v, "about look", "Check now", Area { x: a.w - 120.0, y: 152.0, w: 96.0, h: 28.0 }, 12.5, quiet, TEXT, send(.Look)) }
+            rule(mut v, "about line 2", 24.0, 192.0 + more, a.w - 48.0)
+
+            words(mut v, "about free", Area { x: 24.0, y: 201.0 + more, w: a.w - 48.0, h: 24.0 }, "Free to use, change and share under the MIT License.", 13.0, .Medium, ink(TEXT), .Left)
+            words(mut v, "about care", Area { x: 24.0, y: 222.0 + more, w: a.w - 48.0, h: 24.0 }, "Provided as it is, without support.", 13.0, .Medium, ink(MUTED), .Left)
+            words(mut v, "about page", Area { x: 24.0, y: 248.0 + more, w: a.w - 48.0, h: 24.0 }, PAGE[8..PAGE.len()], 13.0, .Medium, ink(MUTED), .Left)
+            press(mut v, "about site", "Open on GitHub", Area { x: 24.0, y: a.h - 56.0, w: 210.0, h: 36.0 }, 14.0, ink(accent), dark, send(.Site))
+            press(mut v, "about notices", "Licenses and notices", Area { x: 246.0, y: a.h - 56.0, w: 210.0, h: 36.0 }, 14.0, quiet, TEXT, send(.Notices))
+        }
+    }
+}
+
+/// A name and its value, which may take more than one line.
+priv fn fact<Msg>(mut v: ui.View<Msg>, key: str, y: f32, w: f32, name: str, value: str) {
+    let soft = v.style(ui.Style { font: type_face(13.0, .Medium), color: .Some(ink(MUTED)) })
+    let strong = v.style(ui.Style { font: type_face(13.0, .Semi), color: .Some(ink(TEXT)) })
+    v.stack("about ${key} name", at(Area { x: 24.0, y, w: 84.0, h: 20.0 })) { mut v => v.text_box("text", name, .Fill, .Hug, soft) }
+    v.stack("about ${key}", at(Area { x: 112.0, y, w, h: 76.0 })) { mut v => v.col("lines", ui.Box { w: pt(w), h: .Hug }) { mut v => v.text("text", value, strong) } }
+}

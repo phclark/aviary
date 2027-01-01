@@ -45,6 +45,7 @@ $X --home $P/home --do "Try Sample;Seek 7;Split;Set Speed=150;Look Warm" --shot 
 | `Fold Trim`, `Fold Playback`, `Fold Sound` | Opens or closes that group in Clip settings |
 | `Tile 2`, `Add Selected` | On the All media board, counted from 0 |
 | `Enter`, `Escape`, `Save`, `Discard` | The key, or the answer to a question |
+| `Check Now` | Presses the button of that name in About. Set `AVIARY_UPDATE_URL=http://127.0.0.1:9/list` to see it without an answer |
 | `Tip Undo` | Shows the note beside the button with that name, as the pointer would, and keeps it open. Put it last |
 | `Wait 1000` | Lets that many milliseconds pass |
 | `Shot name.png` | A picture in the middle of the steps |

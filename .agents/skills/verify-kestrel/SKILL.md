@@ -39,6 +39,7 @@ $K apps/kestrel/proof/scene.png --do "Crop;Ratio Square;Apply" --shot .work/proo
 | `Menu File` | Opens that menu, so the picture shows it |
 | `Look Honey`, `Ratio 4:5`, `Kind PNG`, `Tile 2` | Picks that look, crop shape, export format or photo on the board, counted from 0 |
 | `Apply`, `Enter`, `Escape`, `Discard`, `Keep` | The button or key |
+| `Check Now` | Presses the button of that name in About. Set `AVIARY_UPDATE_URL=http://127.0.0.1:9/list` to see it without an answer |
 | `Tip Undo` | Shows the note beside the button with that name, as the pointer would, and keeps it open. Put it last |
 
 An unknown step prints `No step called …`. Other options: `--size 780x500` for the window, `--set Contrast=18` for a slider, `--group 1` for the second group in Adjust, `--export result.png` to write the finished photo in the format of its ending, and `--time` to print the microseconds a slider change takes. Give several photos to fill the board.
