@@ -1,0 +1,323 @@
+/// The panels in the middle of the window: devices, outputs, library, export and the others.
+namespace starling
+
+fn panel_view(mut v: ui.View<Msg>, s: App, p: Plan) {
+    let which = match s.panel { .Some(k) => k, .None => { return } }
+    let a = match s.panel_box() { .Some(a) => a, .None => { return } }
+    // The scrim. A press on it closes the panel, and transport stays clear for playing along.
+    let under = area(0.0, HEADER, p.w, p.h - HEADER)
+    shade(mut v, "scrim", under, 0x03040c, 0.737)
+    let clear = v.style(ui.Style { bg: .Some(ui.Color.clear()) })
+    v.stack("scrim press", shell.at(under)) { mut v =>
+        v.col("area", ui.Box { w: shell.pt(under.w), h: shell.pt(under.h), style: clear }) { mut _v => }
+        v.on_input_masked(ui.InputMask.of(.Down).with(.Wheel), |move ev| if ev.kind is .Down { ui.Reply<Msg>.Send(Msg.Dismiss) } else { ui.Reply<Msg>.Take })
+    }
+    let top = area(0.0, 0.0, p.w, HEADER)
+    shade(mut v, "scrim top", top, 0x090c18, 0.588)
+    shell.block(mut v, "scrim block", top)
+    if !s.quiet { controls(mut v, s) }
+    glass(mut v, "panel", a, 18.0)
+    shell.block(mut v, "panel block", a)
+    text(mut v, "panel title", a.x + 22.0, a.y + 25.0, which.title(), 17.0, TEXT, .Left)
+    button(mut v, s, "Dismiss", a.x + a.w - 49.0, a.y + 25.0, 36.0, "", "x", Look { tip: "Close" }, .Dismiss)
+    hline(mut v, "panel line", a.x + 17.0, a.y + 50.0, a.x + a.w - 17.0, LINE)
+    let f = area(a.x + 23.0, a.y + 56.0, a.w - 46.0, a.h - 72.0)
+    match which {
+        .Examples => if s.examples_area() is .Some(b) { examples(mut v, s, b) }
+        .Shortcuts => shortcuts(mut v, f)
+        .Add => add_panel(mut v, s, f)
+        .Devices => devices(mut v, s, f)
+        .Outputs => outputs(mut v, s, f)
+        .Tracks | .LiveInputs => track_list(mut v, s, f, which == .Tracks)
+        .Record => record_panel(mut v, s, f)
+        .Library => library(mut v, s, f)
+        .Learn => {
+            text(mut v, "learn", f.x, f.y + 32.0, "Waiting for a control   ·   ${s.learning}", 15.0, VIOLET, .Left)
+            text(mut v, "learn hint", f.x, f.y + 68.0, "Move a knob or press a key on an enabled controller.", 13.0, TEXT, .Left)
+            button(mut v, s, "Cancel learn", f.x + f.w - 102.0, f.y + f.h - 20.0, 102.0, "Cancel", "", Look {}, .Dismiss)
+        }
+        .Recover => recover(mut v, s, f)
+        .Chords => chords(mut v, s, f)
+        .Exported => {
+            let name = s.exported.split("/")
+            text(mut v, "exported", f.x, f.y + 24.0, name.try_pop() ?? "", 15.0, TEXT, .Left, f.w)
+            button(mut v, s, "Show in folder", f.x, f.y + f.h - 22.0, 170.0, "Show in folder", "", Look {}, .ShowFolder)
+            button(mut v, s, "Done", f.x + f.w - 95.0, f.y + f.h - 22.0, 95.0, "Done", "", Look { on: true, tip: "Done" }, .Dismiss)
+        }
+        .Export => export_panel(mut v, s, f)
+        .Mastering => mastering(mut v, s, f)
+    }
+}
+
+priv fn shortcuts(mut v: ui.View<Msg>, f: shell.Area) {
+    let cmd = if std.os.target() is .MacOs { "⌘" } else { "Ctrl+" }
+    let rows: [(str, str); 20] = [
+        ("Play or stop", "Space"), ("Record", "R"), ("Loop", "L"), ("Add track", "${cmd}T"), ("Edit clip", "Enter"), ("Split", "X"), ("Duplicate clip", "${cmd}D"), ("Computer keys", "K"), ("Library", "B"), ("Automation", "A")
+        ("Track details", "I"), ("Hide controls", "H"), ("Close current view", "Esc"), ("Undo", "${cmd}Z"), ("Redo", "${cmd}Shift+Z"), ("Save", "${cmd}S"), ("Save as", "${cmd}Shift+S"), ("Export", "${cmd}E"), ("Clip or note list", "${cmd}G"), ("Select previous / next", "← / →")
+    ]
+    for i in 0..rows.len {
+        let (x, y) = (f.x + (i / 10).to_f32() * f.w / 2.0, f.y + ((i % 10).to_f32() + 0.5) * f.h / 10.0)
+        text(mut v, "shortcut ${i}", x + 6.0, y, rows[i].0, 13.0, TEXT, .Left)
+        text(mut v, "shortcut keys ${i}", x + f.w / 2.0 - 63.0, y, rows[i].1, 13.0, VIOLET, .Mid)
+    }
+}
+
+priv fn add_panel(mut v: ui.View<Msg>, s: App, f: shell.Area) {
+    let rows: [(str, str, str); 8] = [
+        ("Synth", "Synthesizer", "Play keys and shape a sound"), ("Kit", "Drum kit", "Tap pads or draw steps"), ("Sampler", "Sampler", "Play a recording across keys"), ("Audio", "Audio input", "Guitar, voice or line")
+        ("File", "Import", "Audio file or MIDI"), ("Plugin", "Plug-in", "Installed instrument"), ("External", "External MIDI", "Send notes and listen to a return"), ("Bus", "Bus", "Group tracks and effects")
+    ]
+    let style = v.style(ui.Style { radius: 11.0, border_w: 1.0, bg: .Some(shell.ink(PLAIN)), border: .Some(shell.ink(LINE)), hover_bg: .Some(shell.ink(WELL)), hover_border: .Some(shell.ink(VIOLET)), pressed_bg: .Some(shell.ink(WELL)), pressed_border: .Some(shell.ink(VIOLET)) })
+    for i in 0..rows.len {
+        let (kind, title, detail) = rows[i]
+        let b = area(f.x + (i % 2).to_f32() * (f.w / 2.0 + 4.0), f.y + 10.0 + (i / 2).to_f32() * f.h / 4.0, f.w / 2.0 - 8.0, f.h / 4.0 - 12.0)
+        let msg = match kind { "File" => Msg.Browse, "Plugin" => Msg.Say { text: "Plug-ins are not connected yet in this version." }, _ => Msg.Add { kind: kind.clone() } }
+        v.stack("add ${kind}", shell.at(b)) { mut v => v.button_box("press", "", shell.pt(b.w), shell.pt(b.h), style, move msg); v.describe_label("Add ${title}. ${detail}") }
+        let y = b.y + b.h / 2.0
+        icon(mut v, s, "add icon ${kind}", if kind == "File" { "folder-open" } else { kind }, b.x + 23.0, y, 20.0, VIOLET)
+        text(mut v, "add title ${kind}", b.x + 46.0, y - 10.0, title, 14.0, TEXT, .Left)
+        text(mut v, "add detail ${kind}", b.x + 46.0, y + 11.0, detail, 12.0, DIM, .Left, b.w - 52.0)
+    }
+}
+
+/// How many rows a list panel holds, and which are on show. Draws the two buttons that turn the page.
+priv fn paged(mut v: ui.View<Msg>, s: App, f: shell.Area, n: u64) -> (u64, u64) {
+    let count = std.num.max(1, ((f.h - 101.0) / 47.0).to_i64()).to_u64()
+    let last = if n == 0 { 0 } else { (n - 1) / count }
+    let page = std.num.min(s.page, last)
+    if n > count {
+        button(mut v, s, "Previous page", f.x + f.w / 2.0 - 47.0, f.y + f.h - 18.0, 44.0, "", "chevron-left", Look { line: .Some(true), off: page == 0 }, .Page { by: -1 })
+        button(mut v, s, "Next page", f.x + f.w / 2.0 + 3.0, f.y + f.h - 18.0, 44.0, "", "chevron-right", Look { line: .Some(true), off: page == last }, .Page { by: 1 })
+    }
+    (page * count, std.num.min(n, (page + 1) * count))
+}
+
+priv fn track_list(mut v: ui.View<Msg>, s: App, f: shell.Area, all: bool) {
+    let (end, b) = (f.x + f.w, f.y + f.h)
+    let rows = [t.clone() for t in s.doc.song.tracks if all || t.id == s.selected || s.deck.live.contains(t.id)]
+    let (from, to) = paged(mut v, s, f, rows.len())
+    for i in from..to {
+        let t = rows[i]
+        let y = f.y + 26.0 + (i - from).to_f32() * 47.0
+        icon(mut v, s, "row icon ${t.id}", t.kind, f.x + 10.0, y, 16.0, TEXT)
+        button(mut v, s, "Choose ${t.id}", f.x + 31.0, y, 136.0, t.name, "", Look { left: true, on: t.id == s.selected, tip: "Select ${t.name}" }, .Choose { id: t.id.clone() })
+        if all { mute_solo(mut v, s, t, "list", f.x + 189.0, y, 122.0) }
+        else {
+            text(mut v, "row sound ${t.id}", f.x + 183.0, y, t.sound, 12.0, DIM, .Left, 95.0)
+            meter(mut v, s, "row meter ${t.id}", f.x + 286.0, y, 46.0, s.deck.level(t.id))
+        }
+        button(mut v, s, "Live ${t.id}", end - 270.0, y, 62.0, "Live", "", Look { on: s.deck.live.contains(t.id), off: t.kind == "Bus", tip: "Monitor ${t.name} through effects" }, .Live { id: t.id.clone() })
+        if t.kind != "Bus" && t.kind != "External" && t.kind != "Plugin" {
+            text(mut v, "hear in ${t.id}", end - 195.0, y, "Hear in", 12.0, DIM, .Left)
+            let phones = s.deck.phones.contains(t.id)
+            button(mut v, s, "Mix ${t.id}", end - 133.0, y, 56.0, "Mix", "", Look { on: !phones, tip: "${t.name} · Follow the mix" }, .Phones { id: t.id.clone(), on: false })
+            button(mut v, s, "Phones ${t.id}", end - 73.0, y, 73.0, "Phones", "", Look { on: phones, tip: "${t.name} · Headphones only" }, .Phones { id: t.id.clone(), on: true })
+        }
+    }
+    if all { return }
+    let names = ""
+    for o in s.deck.outputs {
+        if s.deck.muted.contains(o.slot) || o.slot == "Main" && s.deck.phones_only || o.slot == "Headphones" && s.deck.paused { continue }
+        names = if names == "" { o.slot.clone() } else { "${names} + ${o.slot}" }
+    }
+    text(mut v, "listening", f.x, b - 76.0, "Listening outputs   ·   ${if names != "" { names } else { "None" }}", 12.0, DIM, .Left)
+    text(mut v, "listening hint", f.x, b - 52.0, "Phones only uses track effects and skips shared sends.", 12.0, DIM, .Left)
+    button(mut v, s, "Headphones only", f.x, b - 18.0, 150.0, "Headphones only", "", Look { on: s.deck.phones_only }, .PhonesOnly)
+    button(mut v, s, "All Live off", end - 153.0, b - 18.0, 153.0, "Turn all Live off", "", Look {}, .LiveOff)
+}
+
+priv fn record_panel(mut v: ui.View<Msg>, s: App, f: shell.Area) {
+    let t = match s.at() { .Some(i) => s.doc.song.tracks[i].clone(), .None => { return } }
+    let (end, b) = (f.x + f.w, f.y + f.h)
+    let audio = t.kind == "Audio"
+    let missing = audio && !s.deck.has_input(t.source)
+    text(mut v, "record title", f.x, f.y + 23.0, "Record ${t.name}?", 17.0, TEXT, .Left, std.num.min(370.0, f.w - 180.0))
+    meter(mut v, s, "record meter", end - 173.0, f.y + 23.0, 164.0, s.deck.level(t.id))
+    if audio { button(mut v, s, "Recording input", f.x, f.y + 56.0, f.w, if missing { "Choose input" } else { t.source.clone() }, "", Look { menu: true }, .Pop { pop: .Device { slot: "Input", all: false }, x: f.x, y: f.y + 74.0 }) }
+    else { text(mut v, "record source", f.x, f.y + 56.0, if t.midi_source != "" { t.midi_source.clone() } else { "Playing keys and MIDI" }, 13.0, DIM, .Left, f.w) }
+    text(mut v, "record kind", f.x, f.y + 86.0, "${if t.kind == "Kit" { "Add hits" } else { "New take · ${if audio { "Dry input" } else { "Notes and expression" }}" }}   ·   Earlier takes kept", 13.0, VIOLET, .Left)
+    button(mut v, s, "Cancel", end - 244.0, b - 20.0, 89.0, "Cancel", "", Look {}, .Dismiss)
+    button(mut v, s, "Arm and record", end - 146.0, b - 20.0, 146.0, "Arm & record", "", Look { on: !missing, off: missing, tip: if missing { "Choose an input first" } else { "Start recording" } }, .Record)
+}
+
+/// A file's name without its folder and ending.
+fn stem(path: str) -> str {
+    let parts = path.replace("\\", "/").split("/")
+    let name = parts.try_pop() ?? ""
+    let at: Option<u64> = .None
+    for i in 0..name.len() { if name.byte(i) == 46u8 { at = .Some(i) } }
+    if at is .Some(i) { if i > 0 { return name[0..i].clone() } }
+    move name
+}
+test "a file is called by its stem" { assert stem("C:\\Songs\\Night.Relay.starling") == "Night.Relay" && stem("/a/b") == "b" && stem(".x") == ".x" }
+
+priv fn library(mut v: ui.View<Msg>, s: App, f: shell.Area) {
+    let t = match s.at() { .Some(i) => s.doc.song.tracks[i].clone(), .None => { return } }
+    let (end, b) = (f.x + f.w, f.y + f.h)
+    let sounds = presets_of(t.kind)
+    let rows: Vec<(str, str, Msg)> = [("Instruments", n.clone(), Msg.Try { name: n.clone() }) for n in sounds]
+    for k in PACKS { rows.push(("Effect packs", k.0.clone(), Msg.AddPack { name: k.0.clone() })) }
+    for p in s.presets { rows.push(("My presets", stem(p), Msg.Preset { path: p.clone() })) }
+    let (from, to) = paged(mut v, s, f, rows.len())
+    for i in from..to {
+        let (group, name, msg) = rows[i]
+        let y = f.y + 25.0 + (i - from).to_f32() * 47.0
+        let sound = group == "Instruments"
+        if i == from || rows[i - 1].0 != group { text(mut v, "group ${i}", f.x, y, group, 12.0, DIM, .Left) }
+        button(mut v, s, "sound ${i}", f.x + 125.0, y, f.w - 127.0, if sound { name.clone() } else { "${name}   ·   ${if group == "Effect packs" { "Insert" } else { "New track" }}" }, "", Look { on: sound && t.sound == name, tip: "${if sound { "Preview" } else { "Add" }} ${name}" }, msg.clone())
+    }
+    let plays = sounds.len() > 0
+    text(mut v, "library hint", f.x, b - 54.0, if plays { "Preview on ${t.name}  ·  Keep to apply" } else { "Insert a pack on ${t.name} or add a saved track." }, 12.0, DIM, .Left, f.w - 90.0)
+    if !plays { return }
+    let trying = s.trying is .Some(_)
+    compare_button(mut v, s, "Compare sound", end - 235.0, b - 18.0, 108.0, "Compare", trying)
+    button(mut v, s, "Keep sound", end - 115.0, b - 18.0, 115.0, "Keep", "", Look { on: trying, off: !trying, tip: "Keep this sound" }, .Keep)
+}
+
+priv fn recover(mut v: ui.View<Msg>, s: App, f: shell.Area) {
+    let (end, b) = (f.x + f.w, f.y + f.h)
+    if s.left.len() == 0 { text(mut v, "nothing left", f.x, f.y + 39.0, "No interrupted projects found.", 14.0, DIM, .Left) }
+    let (from, to) = paged(mut v, s, f, s.left.len())
+    for i in from..to {
+        let y = f.y + 30.0 + 47.0 * (i - from).to_f32()
+        button(mut v, s, "Recover ${i}", f.x, y, f.w - 113.0, s.left[i].label, "", Look { tip: "Recover ${s.left[i].label}" }, .Restore { path: s.left[i].path.clone() })
+        button(mut v, s, "Discard ${i}", end - 105.0, y, 105.0, "Discard…", "", Look { tip: "Discard ${s.left[i].label}" }, .Discard { path: s.left[i].path.clone() })
+    }
+    button(mut v, s, "Open saved", end - 140.0, b - 18.0, 140.0, "Open saved", "", Look {}, .Browse)
+}
+
+priv fn chords(mut v: ui.View<Msg>, s: App, f: shell.Area) {
+    let c = match s.spot() { .Some(p) => s.doc.song.tracks[p.0].clips[p.1].clone(), .None => { return } }
+    let song = s.doc.song
+    let b = f.y + f.h
+    text(mut v, "scale", f.x, f.y + 27.0, "Scale guide", 13.0, DIM, .Left)
+    button(mut v, s, "Key", f.x + 132.0, f.y + 27.0, 96.0, key_name(song.key), "", Look { menu: true }, .Pop { pop: .Scale, x: f.x + 132.0, y: f.y + 45.0 })
+    button(mut v, s, "Major or minor", f.x + 235.0, f.y + 27.0, 121.0, if song.minor { "Minor" } else { "Major" }, "", Look {}, .Minor)
+    text(mut v, "chords hint", f.x, f.y + 87.0, "Each + adds a full bar and advances to the next.", 14.0, TEXT, .Left)
+    text(mut v, "chords preview", f.x, f.y + 135.0, "Preview", 13.0, DIM, .Left)
+    text(mut v, "chords add", f.x, f.y + 173.0, "Add · bar ${((c.start + s.chord_at) / 4.0).to_i64() + 1}", 13.0, DIM, .Left)
+    let names = if song.minor { ["i", "ii°", "III", "iv", "v", "VI", "VII"] } else { ["I", "ii", "iii", "IV", "V", "vi", "vii°"] }
+    let w = (f.w - 130.0) / 7.0
+    for i in 0..7u64 {
+        let x = f.x + 130.0 + i.to_f32() * w
+        button(mut v, s, "Preview ${i}", x, f.y + 135.0, w - 6.0, names[i], "", Look { tip: "Preview ${names[i]}" }, .Degree { i, keep: false })
+        button(mut v, s, "Place ${i}", x, f.y + 173.0, w - 6.0, "+", "", Look { on: true, tip: "Add ${names[i]}" }, .Degree { i, keep: true })
+    }
+    text(mut v, "harmony hint", f.x, b - 92.0, "Add a third above the current clip on a new editable track.", 13.0, DIM, .Left, f.w)
+    button(mut v, s, "Harmonize", f.x, b - 44.0, 180.0, "Add harmony", "", Look { on: true, tip: "Add harmony" }, .Harmony)
+}
+
+priv fn export_panel(mut v: ui.View<Msg>, s: App, f: shell.Area) {
+    let song = s.doc.song
+    let (end, b) = (f.x + f.w, f.y + f.h)
+    button(mut v, s, "Whole song", f.x, f.y + 27.0, 154.0, "Whole song", "", Look { on: !s.export_loop }, .ExportLoop { on: false })
+    button(mut v, s, "Loop export", f.x + 162.0, f.y + 27.0, 151.0, "Loop", "", Look { on: s.export_loop, tip: "Loop only" }, .ExportLoop { on: true })
+    let seconds = if s.export_loop { (song.loop_out - song.loop_in) * 60.0 / song.bpm } else { song.end() * 60.0 / song.bpm + s.tail }
+    text(mut v, "export facts", f.x, f.y + 93.0, "${clock(seconds)}   ·   WAV   ·   Stereo   ·   24 bit   ·   48 kHz", 16.0, TEXT, .Left, f.w)
+    value_bar(mut v, s, "tail", "Tail · seconds", f.x, f.y + 147.0, f.w, .Tail)
+    let y = f.y + std.num.min(205.0, f.h - 95.0)
+    text(mut v, "export master", f.x, y, "Mastering   ·   ${if song.finish != 0.0 || song.finish_gain != 0.0 { "On" } else { "Off" }}", 13.0, VIOLET, .Left)
+    let states = ""
+    for t in song.tracks { if t.solo || t.mute { let one = "${t.name} ${if t.solo { "solo" } else { "muted" }}"; states = if states == "" { one } else { "${states}   ·   ${one}" } } }
+    text(mut v, "export states", f.x, y + 34.0, if states != "" { states } else { "Main mix · No click or live inputs" }, 12.0, DIM, .Left, f.w)
+    button(mut v, s, "Check peak", end - 119.0, y, 119.0, "Check peak", "", Look {}, .CheckPeak)
+    if s.export_peak is .Some(peak) { text(mut v, "export peak", end - 220.0, y, "${if peak > 1.0 { "Clips · " } else { "Peak · " }}${if peak > 0.0 { "${signed(20.0 * peak.log10(), 1)} dBFS" } else { "Silent" }}", 13.0, if peak > 1.0 { ALERT } else { TEXT }, .Mid) }
+    button(mut v, s, "Export MIDI", f.x, b - 21.0, 145.0, "Export MIDI…", "", Look {}, .WriteFile { midi: true })
+    button(mut v, s, "Write file", end - 160.0, b - 21.0, 160.0, "Export song…", "", Look { on: true, tip: "Export song" }, .WriteFile { midi: false })
+}
+
+priv fn mastering(mut v: ui.View<Msg>, s: App, f: shell.Area) {
+    let (end, b) = (f.x + f.w, f.y + f.h)
+    text(mut v, "master title", f.x, f.y + 40.0, "Main    /    Soft saturation", 16.0, TEXT, .Left)
+    button(mut v, s, "Analyze mix", end - 152.0, f.y + 40.0, 152.0, "Analyze mix", "", Look {}, .Analyze)
+    meter(mut v, s, "master meter", f.x, f.y + 98.0, f.w, s.deck.level("main"))
+    value_bar(mut v, s, "makeup", "Gain", f.x, f.y + 170.0, f.w * 0.45, .Makeup, "${if s.makeup >= 0.0 { "+" } else { "" }}${short_number(s.makeup)} dB")
+    value_bar(mut v, s, "finish", "Saturation", f.x + f.w * 0.53, f.y + 170.0, f.w * 0.47, .Finish)
+    let line = if s.study is .Some(k) { "Suggested  ${if k.gain >= 0.0 { "+" } else { "" }}${short_number(k.gain)} dB / ${short_number(k.suggested)}     ·     Peak  ${signed(20.0 * k.peak.log10(), 1)} dBFS     ·     RMS  ${signed(20.0 * k.before.log10(), 1)} dB     ·     Level matched" } else { "Analyze the song for a suggestion and a level-matched comparison." }
+    text(mut v, "master study", f.x, f.y + 232.0, line, 13.0, DIM, .Left, f.w)
+    compare_button(mut v, s, "Compare master", f.x, b - 28.0, 160.0, "Hold for original", true)
+    button(mut v, s, "Keep mastering", end - 161.0, b - 28.0, 161.0, "Keep mastering", "", Look { on: true, tip: "Keep mastering" }, .KeepMaster)
+}
+
+priv fn outputs(mut v: ui.View<Msg>, s: App, f: shell.Area) {
+    let d = s.deck
+    button(mut v, s, "Headphones only", f.x + f.w - 229.0, f.y - 31.0, 184.0, "${if d.phones_only { "✓ " } else { "" }}Headphones only", "", Look { on: d.phones_only }, .PhonesOnly)
+    vline(mut v, "outputs line", f.x + f.w / 2.0, f.y + 5.0, f.y + f.h - 48.0, LINE)
+    for i in 0..2u64 {
+        let phones = i == 1
+        let slot = if phones { "Headphones" } else { "Main" }
+        let x = f.x + i.to_f32() * (f.w / 2.0 + 15.0)
+        let w = f.w / 2.0 - 16.0
+        let y = f.y
+        let port = d.out(slot)
+        icon(mut v, s, "out icon ${slot}", if phones { "headphones" } else { "volume-2" }, x + 11.0, y + 21.0, 16.0, TEXT)
+        text(mut v, "out name ${slot}", x + 32.0, y + 21.0, if phones { "Headphones" } else { "Speakers" }, 15.0, TEXT, .Left)
+        button(mut v, s, "Assign ${slot}", x, y + 57.0, w, if port is .Some(k) { k.port.name.clone() } else { "Choose output" }, "", Look { menu: true, tip: "Choose the output for ${slot}" }, .Pop { pop: .Device { slot: slot.clone(), all: false }, x, y: y + 75.0 })
+        if phones && d.paused {
+            text(mut v, "paused", x, y + 106.0, "Listening paused", 14.0, ALERT, .Left)
+            text(mut v, "paused hint", x, y + 141.0, "Resume when the device is ready.", 12.0, DIM, .Left)
+            button(mut v, s, "Resume listening", x, y + 188.0, 184.0, "Resume listening", "", Look { on: port is .Some(_), off: port is .None, tip: "Resume listening" }, .Resume)
+            if d.phones_only { button(mut v, s, "Unmute Speakers", x, y + 237.0, 184.0, "Unmute Speakers", "", Look {}, .PhonesOnly) }
+            continue
+        }
+        value_bar(mut v, s, "level ${slot}", "Level", x, y + 110.0, w - 83.0, .Level { slot: slot.clone() })
+        let muted = d.muted.contains(slot) || !phones && d.phones_only
+        button(mut v, s, "Mute ${slot}", x + w - 74.0, y + 108.0, 73.0, if muted { "Muted" } else { "Mute" }, "", Look { on: muted, off: !phones && d.phones_only, tip: "Mute ${slot}" }, .MuteSlot { slot: slot.clone() })
+        button(mut v, s, "Click ${slot}", x, y + 155.0, 115.0, "Click", "", Look { on: if phones { d.head_click } else { d.main_click }, tip: "Click in ${slot}" }, .ClickSlot { slot: slot.clone() })
+        if phones {
+            button(mut v, s, "Main mix", x, y + 198.0, w / 2.0 - 2.0, "Main mix", "", Look { on: !d.custom }, .Custom { on: false })
+            button(mut v, s, "Custom mix", x + w / 2.0 + 2.0, y + 198.0, w / 2.0 - 2.0, "Custom mix", "", Look { on: d.custom }, .Custom { on: true })
+            if d.custom {
+                button(mut v, s, "Adjust track", x, y + 235.0, w, "Track and return levels…", "", Look {}, .Pop { pop: .Trims, x, y: y + 120.0 })
+                if s.at() is .Some(k) { value_bar(mut v, s, "cue", s.doc.song.tracks[k].name, x, y + 280.0, w, .Cue { id: s.selected.clone() }) }
+            }
+        } else {
+            text(mut v, "follows main", x, y + 201.0, "Follows Main mix", 13.0, DIM, .Left)
+            value_bar(mut v, s, "tick", "Click level · dB", x, y + 260.0, w, .Tick)
+        }
+    }
+    text(mut v, "outputs hint", f.x, f.y + f.h - 16.0, "Listening changes stay out of exports", 12.0, DIM, .Left)
+}
+
+priv fn status(w: Option<Wire>, otherwise: str) -> str { if w is .Some(k) { if k.drops > 0 { "${k.drops} dropouts   ·   ${k.port.name}" } else { k.port.name.clone() } } else { otherwise.clone() } }
+
+/// One line of Devices: what it is and the button that changes it.
+priv fn setup(mut v: ui.View<Msg>, s: App, f: shell.Area, y: f32, name: str, value: str, pop: Option<Pop>) {
+    text(mut v, "setup ${name}", f.x, y, name, 13.0, TEXT, .Left)
+    let msg = if pop is .Some(k) { Msg.Pop { pop: k.clone(), x: f.x + 160.0, y: y + 18.0 } } else { Msg.Ask { aim: .Offset } }
+    button(mut v, s, "Configure ${name}", f.x + 160.0, y, f.w - 160.0, value, "", Look { menu: pop is .Some(_), tip: "${name} · ${value}" }, move msg)
+}
+
+priv fn devices(mut v: ui.View<Msg>, s: App, f: shell.Area) {
+    let d = s.deck
+    let t: Option<Track> = if s.at() is .Some(i) { .Some(s.doc.song.tracks[i].clone()) } else { .None }
+    let external = if t is .Some(k) { k.kind == "External" } else { false }
+    let k = if external { std.num.min(1.0, (f.h - 52.0) / 333.0) } else { 1.0 }
+    text(mut v, "this computer", f.x, f.y + 11.0, "This computer", 13.0, VIOLET, .Left)
+    setup(mut v, s, f, f.y + 43.0 * k, "Main", status(d.out("Main"), "Choose output"), .Some(.Device { slot: "Main", all: false }))
+    setup(mut v, s, f, f.y + 78.0 * k, "Headphones", status(d.out("Headphones"), "Choose output"), .Some(.Device { slot: "Headphones", all: false }))
+    let names = ""
+    for n in d.midi_in { names = if names == "" { n.clone() } else { "${names}, ${n}" } }
+    setup(mut v, s, f, f.y + 113.0 * k, "MIDI inputs", if names != "" { names } else { "Enable controller" }, .Some(.MidiIn))
+    setup(mut v, s, f, f.y + 148.0 * k, "Record offset", "${short_number(d.offset)} ms…", .None)
+    hline(mut v, "devices line", f.x, f.y + 176.0 * k, f.x + f.w, LINE)
+    let b = f.y + f.h - 17.0
+    button(mut v, s, "Outputs", f.x, b, 123.0, "Outputs…", "", Look {}, .Panel { panel: .Outputs })
+    let t = match t { .Some(t) => t, .None => { return } }
+    if t.kind == "Bus" { return }
+    text(mut v, "devices track", f.x, f.y + 196.0 * k, "${t.name} · Input", 13.0, VIOLET, .Left, f.w)
+    if t.kind == "Audio" || external {
+        setup(mut v, s, f, f.y + 228.0 * k, "Audio input", status(d.source(t.source), if t.source != "" { t.source.clone() } else { "Choose input" }), .Some(.Device { slot: "Input", all: false }))
+        let n = t.audio_channel()
+        setup(mut v, s, f, f.y + 263.0 * k, "Audio channels", if n > 0 { "Input ${n} · Mono" } else { "Stereo 1–2" }, .Some(.Channels { midi: false }))
+        if external { setup(mut v, s, f, f.y + 298.0 * k, "MIDI output", if t.midi_out != "" { t.midi_out.clone() } else { "Choose hardware" }, .Some(.MidiOut)) }
+    }
+    if t.kind != "Audio" {
+        setup(mut v, s, f, f.y + (if external { 333.0 } else { 228.0 }) * k, "Playing input", if t.midi_source != "" { t.midi_source.clone() } else { "All enabled" }, .Some(.Playing))
+        if !external { setup(mut v, s, f, f.y + 263.0 * k, "MIDI channel", if t.channel > 0 { "${t.channel}" } else { "All channels" }, .Some(.Channels { midi: true })) }
+    }
+    if external {
+        button(mut v, s, "Send clock", f.x + 147.0, b, 168.0, "Send clock", "", Look { on: d.clocks.contains(t.midi_out), off: t.midi_out == "" }, .Clock)
+        button(mut v, s, "Hardware channel", f.x + 325.0, b, 136.0, "MIDI ch. ${std.num.max(1, t.channel)}", "", Look { menu: true }, .Pop { pop: .Channels { midi: true }, x: f.x + 325.0, y: b - 200.0 })
+    }
+}

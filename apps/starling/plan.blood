@@ -1,0 +1,81 @@
+/// Where everything goes, worked out from the window's size. Drawing, painting and clicks all ask here.
+namespace starling
+
+const HEADER: f32 = 48.0
+@derive(Copy, Eq) enum Tool { Song, Mix, Patch }
+/// What fills the drawer. Clip stands for whichever of the next four suits the clip.
+@derive(Copy, Eq) enum Edit { None, Clip, Notes, Steps, Audio, Takes, Instrument, Chain }
+fn Edit.of_clip(e: Edit) -> bool { e is .Clip | .Notes | .Steps | .Audio | .Takes }
+
+/// The window's own areas, the same in every view.
+@derive(Copy, Eq)
+struct Plan {
+    w: f32, h: f32
+    /// The work area's sides. `top` is under the header and `bottom` over the strip.
+    x: f32, right: f32, top: f32, bottom: f32
+    small: bool, short: bool
+    dock: shell.Area, cell: f32
+}
+
+fn plan(w: f32, h: f32, quiet: bool) -> Plan {
+    let small = w < 1030.0 || h < 620.0
+    let dock = area(10.0, HEADER + 8.0, 84.0, h - HEADER - 16.0)
+    Plan { w, h, x: if quiet { 14.0 } else { dock.x + dock.w + 12.0 }, right: w - (if small { 12.0 } else { 22.0 }), top: if quiet { 50.0 } else { HEADER }, bottom: h - 56.0, small, short: h < 680.0, dock, cell: if h < 560.0 { 53.0 } else { 60.0 } }
+}
+
+/// Where the i-th of the seven tools sits. The last two stay at the bottom.
+fn Plan.tool(p: Plan, i: u64) -> shell.Area {
+    let y = if i < 5 { p.dock.y + 5.0 + i.to_f32() * p.cell + (if i < 3 { 0.0 } else { 12.0 }) } else { p.dock.y + p.dock.h - 5.0 - (7 - i).to_f32() * p.cell }
+    area(p.dock.x + 4.0, y, p.dock.w - 8.0, p.cell)
+}
+
+test "two tools stay pinned below the other five" {
+    for h in [500.0f32, 565.0, 862.0] {
+        let p = plan(780.0, h, false)
+        assert p.tool(4).y + p.tool(4).h < p.tool(5).y && p.tool(6).y + p.tool(6).h == h - 13.0
+        assert p.tool(0).y == HEADER + 13.0 && p.tool(0).w == 76.0 && p.tool(2).y + p.tool(2).h < p.tool(3).y
+    }
+}
+
+/// The song's rows: where beats and tracks fall.
+@derive(Copy, Eq)
+struct Grid { start: f32, y: f32, end: f32, bottom: f32, top: f32, row: f32, rows: u64, scale: f64, origin: f64, first: u64 }
+
+fn Grid.x(g: Grid, beat: f64) -> f32 { g.start + ((beat - g.origin) * g.scale).to_f32() }
+fn Grid.beat(g: Grid, x: f32) -> f64 { std.num.max(0.0, g.origin + (x - g.start).to_f64() / g.scale) }
+
+/// How much of the song is on screen.
+@derive(Copy, Eq) struct Sight { zoom: f64 = 1.0, origin: f64 = 0.0, scroll: f64 = 0.0 }
+
+/// How many of the tracks' rows fit between two heights, and how tall each is.
+fn rows_in(available: f32) -> (u64, f32) {
+    let fit = std.num.max(1, (available / 38.0).to_i64())
+    let n = std.num.min(fit, std.num.max(8, (available / 50.0).ceil().to_i64()))
+    (n.to_u64(), available / n.to_f32())
+}
+
+fn grid(p: Plan, side: f32, top: f32, bottom: f32, bars: f64, look: Sight, tracks: u64) -> Grid {
+    let start = p.x + (if p.small { 211.0 } else { 242.0 })
+    let end = p.right - side
+    let span = bars * 4.0 / look.zoom
+    let origin = std.num.clamp(look.origin, 0.0, std.num.max(0.0, bars * 4.0 - span))
+    let y = top + 47.0
+    let (rows, row) = rows_in(bottom - y)
+    let first = std.num.clamp(look.scroll.to_i64(), 0, std.num.max(0, tracks.to_i64() - rows.to_i64())).to_u64()
+    Grid { start, y, end, bottom, top, row, rows, scale: (end - start).to_f64() / span, origin, first }
+}
+
+/// Bars between two numbers of the ruler, so that they never touch.
+fn Grid.step(g: Grid) -> u64 {
+    let d: u64 = 1
+    while d < 2048 && g.scale * 4.0 * d.to_f64() < 44.0 { d *= 2 }
+    d
+}
+
+test "beats and pixels turn into each other, at any zoom" {
+    let p = plan(1376.0, 862.0, false)
+    let g = grid(p, 0.0, 120.0, p.bottom, 32.0, Sight { zoom: 4.0, origin: 500.0 }, 9)
+    assert g.origin == 96.0 && g.x(96.0) == g.start && g.beat(g.end) == 128.0
+    assert g.rows == 13 || g.rows == 12
+    assert g.first == 0 && grid(p, 0.0, 120.0, 300.0, 8.0, Sight { scroll: 99.0 }, 9).first == 6
+}

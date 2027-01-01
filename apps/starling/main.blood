@@ -1,10 +1,19 @@
-/// The program. Until the window exists it opens, makes, renders and converts songs from the command line.
+/// The program: opens the window, hands slow work to helpers, and answers dialogs. With an output on the
+/// command line it makes that file and never opens a window.
 namespace starling
 
-const USAGE: str = "starling SONG.starling --export OUT.wav [--loop] | --midi OUT.mid | --save OUT.starling | --master\nstarling --example 1|2|3 ... makes an example song instead of opening a file\nstarling NOTES.mid ... makes a song from a MIDI file, and SOUND.wav one from a recording\n"
-
-/// What was asked for on the command line.
-struct Launch { file: str = "", example: u64 = 0, export: str = "", raw: str = "", midi: str = "", save: str = "", looped: bool = false, phones: bool = false, master: bool = false }
+/// What was asked for on the command line. Everything from `w` on is for checks that photograph and
+/// time the window.
+struct Launch {
+    file: str = "", more: Vec<str> = [], example: u64 = 0, export: str = "", raw: str = "", midi: str = "", save: str = "", looped: bool = false, phones: bool = false, master: bool = false
+    w: f32 = 1376.0, h: f32 = 862.0
+    /// Where presets and recovery copies are kept, so checks never touch the person's own.
+    home: str = ""
+    /// Uses devices that don't exist. Nothing is heard or recorded.
+    sim: bool = false
+    shot: str = "", steps: Vec<str> = []
+}
+fn Launch.offline(o: Launch) -> bool { o.export != "" || o.raw != "" || o.midi != "" || o.save != "" || o.master }
 
 fn launch(args: [str]) -> Launch {
     let o = Launch {}
@@ -21,7 +30,12 @@ fn launch(args: [str]) -> Launch {
             "--loop" => { o.looped = true; used = 1 }
             "--phones" => { o.phones = true; used = 1 }
             "--master" => { o.master = true; used = 1 }
-            _ => { o.file = args[i].clone(); used = 1 }
+            "--size" => { let part = next.split("x"); if part.len() == 2 { o.w = (part[0].parse_i64() ?? 1376).to_f32(); o.h = (part[1].parse_i64() ?? 862).to_f32() } }
+            "--home" => o.home = move next
+            "--shot" => o.shot = move next
+            "--do" => for part in next.split(";") { if part.trim().len() > 0 { o.steps.push(part.trim()) } }
+            "--sim" => { o.sim = true; used = 1 }
+            _ => { if o.file == "" { o.file = args[i].clone() } else { o.more.push(args[i].clone()) }; used = 1 }
         }
         i += used
     }
@@ -29,16 +43,17 @@ fn launch(args: [str]) -> Launch {
 }
 
 test "command-line options are read in any order" {
-    let o = launch(["--loop", "a b.starling", "--export", "x.wav"])
-    assert o.file == "a b.starling" && o.export == "x.wav" && o.looped
+    let o = launch(["--loop", "a b.starling", "--export", "x.wav", "--size", "780x500", "--do", "Play; Wait 20", "c.wav"])
+    assert o.file == "a b.starling" && o.more == ["c.wav"] && o.export == "x.wav" && o.looped && o.offline() && o.h == 500.0 && o.steps == ["Play", "Wait 20"]
+    assert !launch(["a.starling", "--sim"]).offline()
 }
 
 fn obey(o: Launch) needs { std.sys.Fs, std.sys.Stdio, std.sys.Random } fails { Trouble, std.sys.IoError } {
     let ids = Ids.open()
     let (song, bank) = if o.example > 0 && o.example <= EXAMPLES.len { example(o.example - 1, Ids.open()) }
-        else if o.file.ends_with(".mid") || o.file.ends_with(".midi") { (Song { tracks: read_midi(read_file(o.file)?, mut ids)? }, Bank {}) }
+        else if is_midi(o.file) { (Song { tracks: read_midi(read_file(o.file)?, mut ids)? }, Bank {}) }
         else if o.file.ends_with(".wav") { recording(o.file, mut ids)? }
-        else if o.file != "" { open_project(o.file)? } else { std.sys.Stdio.write_out(USAGE)?; return }
+        else { open_project(o.file)? }
     if o.save != "" { save_project(o.save, song, bank)? }
     if o.midi != "" { write_file(o.midi, write_midi(song))? }
     if o.master {
@@ -66,11 +81,440 @@ fn recording(path: str, mut ids: Ids) -> (Song, Bank) needs { std.sys.Fs } fails
     (move song, move bank)
 }
 
+/// The helpers' inboxes and what comes back.
+struct Desks {
+    chores: std.sync.Channel<Chore>, done: std.sync.Channel<Done>, progress: Progress
+    plays: std.sync.Channel<Play>, news: std.sync.Channel<News>
+}
+
+/// The main loop's own notes, which the window's contents never need.
+struct Desk {
+    folder: str, home: str, handle: u64 = 0, sim: bool = false
+    /// Which song's recordings the helpers have, and how many of them.
+    round: u64 = 0, sounds: u64 = 0
+    /// What the player has: the song, and what of the deck changes how it sounds.
+    sent: Song = Song {}, sent_once: bool = false
+    stale_at: u64 = 0, leaving: bool = false, busy_at: u64 = 0
+    /// Files waiting for a project that is being opened.
+    later: Vec<str> = []
+    /// For checks: how long each block took the player, at worst and altogether.
+    blocks: u64 = 0, took: u64 = 0, worst: u64 = 0
+    timing: Timing = Timing {}
+}
+
+/// For checks: draws as fast as possible and keeps how long each round of the loop took, in microseconds.
+/// `drag` moves something from there, a little further in every round.
+struct Timing { left: u64 = 0, last: u64 = 0, rounds: Vec<u64> = [], pictures: Vec<u64> = [], drag: Option<(f32, f32)> = .None }
+
+/// The time that `part` of 100 sorted ones stay under, in milliseconds.
+priv fn share(v: Vec<u64>, part: u64) -> str { if v.len() == 0 { "0" } else { fixed(v[std.num.min(v.len() - 1, v.len() * part / 100)].to_f64() / 1000.0, 1) } }
+
+fn Timing.told(mut t: Timing, name: str) -> str {
+    t.rounds.sort()
+    t.pictures.sort()
+    "${name}: ${share(t.rounds, 50)} ms in the middle, ${share(t.rounds, 95)} for 95 of 100, ${share(t.rounds, 99)} for 99, ${share(t.rounds, 100)} at worst; pictures ${share(t.pictures, 50)}, ${share(t.pictures, 95)}, ${share(t.pictures, 100)}"
+}
+
+fn files(label: str, endings: [str]) -> desk.Files { desk.Files { label: label.clone(), endings: [e.clone() for e in endings] } }
+fn all_files() -> desk.Files { let e: Vec<str> = ["starling", "mid", "midi"]; for x in SOUNDS { e.push(x.clone()) }; desk.Files { label: "Songs and recordings", endings: move e } }
+
+/// Where Starling keeps presets, packs and recovery copies. The Python version used the same folder.
+fn data_home(given: str) -> str needs { std.sys.Env } {
+    if given != "" { return if given.ends_with("/") || given.ends_with("\\") { given.clone() } else { "${given}/" } }
+    if std.os.target() is .Windows { return "${(std.sys.Env.var_non_empty("LOCALAPPDATA") ?? ".").replace("\\", "/")}/Starling/" }
+    "${std.sys.Env.var_non_empty("HOME") ?? "."}/Library/Application Support/Starling/"
+}
+
+/// Gives the helper something the person waits for.
+priv fn App.wait_for(mut s: App, mut d: Desk, k: Desks, what: str, move c: Chore) {
+    s.supply(mut d, k)
+    k.progress.part.store(0, .Relaxed)
+    k.progress.stop.store(false, .Relaxed)
+    s.stop_work = false
+    s.busy = .Some((what.clone(), 0.0))
+    s.slow = false
+    d.busy_at = s.now
+    let _ = k.chores.try_send(move c)
+}
+
+/// Sends the recordings that the helpers don't have yet.
+fn App.supply(s: App, mut d: Desk, k: Desks) {
+    if d.round != s.bank_round { let _ = k.chores.try_send(.Fresh); let _ = k.plays.try_send(.Fresh); d.round = s.bank_round; d.sounds = 0; d.sent_once = false }
+    while d.sounds < s.bank.sounds.len() {
+        let n = d.sounds
+        let _ = k.chores.try_send(.Sound { name: s.bank.names[n].clone(), sound: Sound { pcm: s.bank.sounds[n].pcm.clone(), original: s.bank.sounds[n].original.clone() } })
+        let _ = k.plays.try_send(.Sound { name: s.bank.names[n].clone(), sound: Sound { pcm: s.bank.sounds[n].pcm.clone() } })
+        d.sounds += 1
+    }
+}
+
+/// Opens or imports whatever was chosen, dropped or sent by the system.
+fn App.bring(mut s: App, mut d: Desk, k: Desks, paths: Vec<str>) {
+    if paths.len() == 0 { return }
+    if s.deck.recording { s.tell("Stop recording first"); return }
+    if s.busy is .Some(_) || s.ask is .Some(_) { s.tell("Finish what is open first"); return }
+    s.dismiss()
+    let rest = [p.clone() for p in paths if !is_song(p)]
+    for p in paths { if is_song(p) { d.later = move rest; s.leave(.Open { path: p.clone() }); return } }
+    s.wait_for(mut d, k, if rest.len() == 1 { "Importing ${tail_of(rest[0])}" } else { "Importing ${rest.len()} files" }, .Import { paths: move rest, sampler: false })
+}
+
+/// Takes in finished work.
+fn App.collect(mut s: App, mut d: Desk, k: Desks, move done: Done) {
+    let waited = !(done is .Found { .. } | .Stored { .. } | .Missed { .. })
+    if waited { s.busy = .None; s.slow = false }
+    match move done {
+        .Opened { song, bank, path, left } => {
+            let plug = song.tracks.any { t => t.plugin != "" || (t.effects.any { e => e.plugin != "" }) }
+            s.take(move song, move bank, if left { "" } else { path.clone() })
+            if left { s.recovered = path.clone(); s.never_saved = true; s.tell("Recovered copy · Save to choose a new file") }
+            else if plug { s.tell("Plug-ins are not connected yet in this version.") }
+            let rest = std.mem.take(mut d.later)
+            s.bring(mut d, k, rest)
+        }
+        .Brought { tracks, sounds, trouble, sampler } => {
+            let list = move tracks
+            let b = move sounds
+            while b.sounds.len() > 0 { if b.sounds.try_remove(0) is .Some(x) { let name = b.names.try_remove(0) ?? ""; s.bank.add(name, move x) } }
+            s.know_sounds()
+            let first = if list.len() > 0 { list[0].id.clone() } else { "" }
+            if sampler { for t in list { let t = t.clone(); t.preset("One shot"); s.place(move t) } }
+            else if list.len() > 0 {
+                let (beat, spb) = (s.deck.beat, s.doc.song.spb())
+                s.begin()
+                for t in list { let t = t.clone(); if t.kind == "Audio" { t.clips[0].start = beat; t.clips[0].length = t.clips[0].length / spb }; s.doc.song.tracks.push(move t) }
+                s.end()
+                s.select(first, .None)
+                s.reveal()
+            }
+            if trouble != "" { s.fault(trouble) }
+        }
+        .Saved { song, path, next } => {
+            s.doc.song.title = song.title.clone()
+            s.path = path.clone()
+            s.saved = move song
+            s.never_saved = false
+            if s.recovered != "" && s.recovered != path { let _ = k.chores.try_send(.Forget { path: s.recovered.clone(), quietly: true }); s.recovered = "" }
+            s.tell("Saved ${tail_of(path)}")
+            if next is .Some(n) { s.go_on(n.clone()) }
+        }
+        .Exported { path } => { s.exported = path; s.show(.Exported) }
+        .Loud { peak } => s.ask = .Some(.Sure { text: "The mix peaks at ${signed(20.0 * peak.log10(), 1)} dBFS and will clip.\nSave anyway?", yes: "Save anyway", then: .WriteLoud })
+        .Peak { v } => s.export_peak = .Some(v)
+        .Studied { study } => { s.makeup = study.gain; s.finish = study.suggested; s.study = .Some(move study); s.hear_master() }
+        .Preset { track, sounds, pack } => {
+            let t = move track
+            for e in mut t.effects { e.id = s.ids.next() }
+            if pack { if s.at() is .Some(i) {
+                s.begin()
+                if !(s.doc.song.tracks[i].effects.any { e => e.branch != "" }) { s.doc.song.tracks[i].blend = t.blend }
+                for e in t.effects { s.doc.song.tracks[i].effects.push(e.clone()) }
+                s.end()
+                s.open(.Chain)
+                s.last_effect()
+            } } else {
+                let b = move sounds
+                while b.sounds.len() > 0 { if b.sounds.try_remove(0) is .Some(x) { let name = b.names.try_remove(0) ?? ""; if s.bank.find(name) is .None { s.bank.add(name, move x) } } }
+                s.know_sounds()
+                t.id = s.ids.next()
+                s.append(move t)
+            }
+        }
+        .Stored { name } => { s.tell("Saved ${name}"); let _ = k.chores.try_send(.Look) }
+        .Found { left, presets, packs } => { s.left = move left; s.presets = move presets; s.packs = move packs }
+        .Stopped { what } => s.tell(what)
+        .Failed { why } | .Missed { why } => s.fault(why)
+    }
+}
+
+/// Does what only the main loop can: dialogs, devices, and orders for the helpers.
+fn App.work(mut s: App, mut d: Desk, k: Desks, move job: Job) needs { std.sys.Fs, desk.Win, desk.Mac, desk.WinLaunch, desk.MacLaunch, std.Unsafe } {
+    match move job {
+        .Save { choose, next } => {
+            let path = s.path.clone()
+            if path == "" || choose { path = match desk.save_file("Save project", files("Starling project", ["starling"]), "${s.doc.song.title}.starling") { .Some(p) => p.clone(), .None => { return } } }
+            if !is_song(path) { path = "${path}.starling" }
+            let song = s.doc.song.clone()
+            song.title = stem(path)
+            s.wait_for(mut d, k, "Saving ${tail_of(path)}", .Save { song: move song, path, next: move next })
+        }
+        .Browse => s.bring(mut d, k, desk.open_files("Open or import", all_files(), true))
+        .Open { path } => s.wait_for(mut d, k, "Opening ${tail_of(path)}", .Open { path: path.clone() })
+        .Recover { path } => s.wait_for(mut d, k, "Opening the recovery copy", .Recover { path })
+        .Sample => { let got = desk.open_files("Choose sample", files("Audio", SOUNDS), false); if got.len() > 0 { s.wait_for(mut d, k, "Importing ${tail_of(got[0])}", .Import { paths: got.clone(), sampler: true }) } }
+        .Export { midi } => {
+            let end = if midi { "mid" } else { "wav" }
+            let path = match desk.save_file("Export song", if midi { files("MIDI", ["mid"]) } else { files("Stereo WAV", ["wav"]) }, "${s.doc.song.title}.${end}") { .Some(p) => p.clone(), .None => { return } }
+            if ending(path) != end { path = "${path}.${end}" }
+            if midi {
+                // Small enough to write here.
+                try { write_file(path, write_midi(s.doc.song))?; s.exported = path; s.show(.Exported); s.tell("MIDI exported") } catch { Trouble { why } => s.fault(why) }
+            } else { s.wait_for(mut d, k, "Writing ${tail_of(path)}", .Export { song: s.doc.song.clone(), path, looped: s.export_loop, tail: s.tail }) }
+        }
+        .CheckPeak => s.wait_for(mut d, k, "Checking the mix", .Export { song: s.doc.song.clone(), path: "", looped: s.export_loop, tail: s.tail })
+        .WriteLoud => s.wait_for(mut d, k, "Writing the mix", .WriteLoud)
+        .Analyze => s.wait_for(mut d, k, "Analyzing the mix", .Analyze { song: s.doc.song.clone() })
+        .ShowFolder => if !desk.launch(s.exported.replace("\\", "/")[0..s.exported.len() - tail_of(s.exported).len()].clone()) { s.tell("The folder couldn't be opened") }
+        .Quit => d.leaving = true
+        .SavePreset { name } => if s.at() is .Some(i) {
+            let t = s.doc.song.tracks[i].clone()
+            t.clips = []; t.takes = []; t.mute = false; t.solo = false; t.detector = ""; t.bus = ""; t.source = ""; t.midi_out = ""; t.midi_source = ""; t.automation = []
+            s.supply(mut d, k)
+            let _ = k.chores.try_send(.Store { song: Song { tracks: [move t] }, path: "${d.home}Presets/${name}.starling", name })
+        }
+        .SavePack { name } => if s.at() is .Some(i) {
+            let t = Track { name: name.clone(), kind: "Audio", id: s.ids.next(), effects: s.doc.song.tracks[i].effects.clone(), blend: s.doc.song.tracks[i].blend }
+            let _ = k.chores.try_send(.Store { song: Song { tracks: [move t] }, path: "${d.home}Packs/${name}.starling", name })
+        }
+        .UsePreset { path } => s.wait_for(mut d, k, "Opening ${stem(path)}", .Preset { path: path.clone(), pack: false })
+        .LoadPack { path } => s.wait_for(mut d, k, "Opening ${stem(path)}", .Preset { path: path.clone(), pack: true })
+        .Discard { path } => { let _ = k.chores.try_send(.Forget { path, quietly: false }) }
+        .Look => { if d.sim { s.deck.pretend() }; let _ = k.chores.try_send(.Look) }
+        .Journal => { s.supply(mut d, k); let _ = k.chores.try_send(.Journal { song: s.doc.song.clone() }) }
+        .Play => { s.feed(mut d, k); let _ = k.plays.try_send(.Go { round: s.deck.round, at: samples(s.deck.beat, s.doc.song.spb()), count: s.deck.count }) }
+        .Halt => { s.deck.levels.clear(); let _ = k.plays.try_send(.Halt { round: s.deck.round }) }
+        .Seek => if s.deck.playing { s.deck.round += 1; let _ = k.plays.try_send(.Go { round: s.deck.round, at: samples(s.deck.beat, s.doc.song.spb()), count: 0 }) }
+    }
+}
+
+/// Gives the player the song as it should sound now, if that is news.
+priv fn App.feed(mut s: App, mut d: Desk, k: Desks) {
+    s.supply(mut d, k)
+    let song = s.sounding()
+    if d.sent_once && !s.deck.touched && song == d.sent { return }
+    let alone: Vec<str> = [id.clone() for id in s.deck.phones if s.deck.live.contains(id)]
+    let _ = k.plays.try_send(.Song { song: song.clone(), cue: Cue { custom: s.deck.custom, alone: move alone }, trial: s.deck.trial, live: s.deck.live.clone() })
+    d.sent = move song
+    d.sent_once = true
+    s.deck.touched = false
+}
+
+/// The rows of the Mac's menu bar, in the same order as their messages.
+fn native_rows(menus: Vec<shell.Menu<Msg>>) -> (Vec<desk.MenuRow>, Vec<Option<Msg>>) {
+    let rows: Vec<desk.MenuRow> = []
+    let msgs: Vec<Option<Msg>> = []
+    for i in 0..std.num.min(BAR, menus.len()) { for it in menus[i].items {
+        // AppKit already supplies Enter/Exit Full Screen with its system shortcut.
+        if it.msg is .Some(Msg.Full) { continue }
+        // Only Command keys, because plain letters in a menu would swallow typing.
+        let (key, shift) = match it.keys { .Main { ch } => (shell.small_letter(ch), false), .MainShift { ch } => (shell.small_letter(ch), true), _ => ("", false) }
+        rows.push(desk.MenuRow { menu: menus[i].title.clone(), label: it.label.clone(), key, shift, on: it.on, tick: it.tick == .Some(true) })
+        msgs.push(it.msg.clone())
+    } }
+    (move rows, move msgs)
+}
+
+test "the Mac's menus leave full screen to AppKit and keep their rows aligned with their actions" {
+    let (rows, msgs) = native_rows(App {}.menus())
+    assert rows.len() == msgs.len() && rows.len() > 60
+    for i in 0..rows.len() { assert rows[i].label != "Full Screen"; if rows[i].label == "Fit Song" { assert msgs[i] is .Some(Msg.Fit) } }
+}
+
+fn same_rows(a: Vec<desk.MenuRow>, b: Vec<desk.MenuRow>) -> bool {
+    if a.len() != b.len() { return false }
+    for i in 0..a.len() { if a[i].label != b[i].label || a[i].on != b[i].on || a[i].tick != b[i].tick || a[i].key != b[i].key { return false } }
+    true
+}
+
+fn say(s: str) needs { std.sys.Stdio } { std.sys.Stdio.write_out("${s}\n") ?? () }
+fn App.caption(s: App) -> str { "${s.doc.song.title}${if s.ready() && s.dirty() { " *" } else { "" }}  ·  Starling" }
+
+fn run(k: Desks, o: Launch, home: str) needs { std.Unsafe, std.tasks.Tasks, desk.Win, desk.Mac, desk.WinLaunch, desk.MacLaunch, ui.WindowHost, std.sys.Env, std.sys.Fs, std.sys.Stdio, std.sys.Process, std.sys.Clock, std.sys.Random } {
+    let d = Desk { folder: desk.home(), home: home.clone(), sim: o.sim }
+    let s = App { info: ui.WindowInfo { w: o.w, h: o.h }, ids: Ids.open() }
+    let documents = desk.watch_documents()
+    let r = ui.app.Runner<ui.app.Main, Msg>.open()
+    defer r.close()
+    r.set_quit_policy(.Ask)
+    r.font(16u8, "${d.folder}assets/fonts/Manrope-500.ttf", 0u8)
+    r.font(17u8, "${d.folder}assets/fonts/Manrope-600.ttf", 0u8)
+    r.font(18u8, "${d.folder}assets/fonts/Manrope-700.ttf", 0u8)
+    let id = ui.app.Main {}
+    let tries: u64 = 0
+    let begun = false
+    let sized: (f32, f32, f32) = (0.0, 0.0, 0.0)
+    let sized_at: u64 = 0
+    let (calm, step, hold): (u64, u64, u64) = (0, 0, 0)
+    let bar: Vec<desk.MenuRow> = []
+    let bar_msgs: Vec<Option<Msg>> = []
+    while r.next(mut s, |s, mut sh| {
+        sh.window_with(ui.app.Main {}, s.caption(), ui.app.WindowSpec { kind: .Standard { initial_size: ui.Size.new(o.w, o.h), min: .Some(ui.Size.new(780.0, 500.0)), close: .Ask }, capacity: 8192 })
+        sh.on_close(Msg.Quit)
+        sh.on_change(|info| Msg.Window { info })
+        sh.on_quit(Msg.Quit)
+    }, draw, |mut s, move msg, mut c| { let full = s.full; let home = s.takes_keys(msg); s.act(move msg); if s.full != full { c.fullscreen() }; if home && s.keys && s.ask is .None { c.focus(key_home()) } }) {
+        r.sample_clock()
+        s.now = r.now_ns()
+        let changed = false
+        if r.window(id) is .Some(info) { if info != s.info { s.act(.Window { info }); changed = true } } else { continue }
+        if d.handle == 0 && tries < 200 {
+            tries += 1
+            d.handle = desk.window_named("Untitled  ·  Starling")
+            if d.handle != 0 { let _ = desk.watch_drops(d.folder, d.handle) }
+        }
+        if !begun && d.handle != 0 || !begun && tries > 20 {
+            begun = true
+            s.jobs.push(.Look)
+            if o.example > 0 && o.example <= EXAMPLES.len { s.act(.Example { i: o.example - 1 }) }
+            else if o.file != "" { let all: Vec<str> = [o.file.clone()]; for f in o.more { all.push(f.clone()) }; s.bring(mut d, k, all) }
+            changed = true
+        }
+        let free = s.busy is .None && s.ask is .None && s.jobs.len() == 0 && !s.deck.recording && !s.holding()
+        if documents && !d.leaving && free { let list = desk.take_documents(); if list.len() > 0 { s.bring(mut d, k, list); changed = true } }
+        if d.handle != 0 { let dropped = desk.take_drops(d.handle); if dropped.len() > 0 { s.bring(mut d, k, dropped); changed = true } }
+        loop { if k.done.try_recv() is .Ok(x) { s.collect(mut d, k, move x); changed = true } else { break } }
+        if s.busy is .Some(b) {
+            let part = k.progress.part.load(.Relaxed).to_f64() / 1000.0
+            if part != b.1 { s.busy = .Some((b.0.clone(), part)); changed = s.slow || changed }
+            if s.stop_work { k.progress.stop.store(true, .Relaxed) }
+            // Short work never shows its card.
+            if !s.slow && s.now - d.busy_at > 300_000_000 { s.slow = true; changed = true }
+        }
+        loop { if k.news.try_recv() is .Ok(n) { d.blocks += 1; d.took += n.took; d.worst = std.num.max(d.worst, n.took); if n.round == s.deck.round { s.hear(n); changed = true } } else { break } }
+        while s.jobs.len() > 0 {
+            let job = std.mem.replace(mut s.jobs[0], Job.Look)
+            let _ = s.jobs.try_remove(0)
+            changed = true
+            s.work(mut d, k, move job)
+        }
+        let i: u64 = 0
+        while i < s.taps.len() { if s.now < s.taps[i].0 { i += 1; continue }; let t = s.taps.try_remove(i) ?? (0, "", 0); s.sound_note(t.1, t.2, false) }
+        // Live notes reach real devices in the next stage.
+        s.deck.notes.clear()
+        if s.deck.playing { s.feed(mut d, k) }
+        let size = (s.info.w, s.info.h, s.info.scale)
+        if size != sized { sized = size; sized_at = s.now }
+        let settled = s.now - sized_at > 120_000_000
+        if s.stale && d.stale_at == 0 { d.stale_at = s.now }
+        if d.stale_at != 0 && !s.deck.recording && s.now - d.stale_at > 1_000_000_000 {
+            d.stale_at = 0
+            s.stale = false
+            if s.dirty() { s.supply(mut d, k); let _ = k.chores.try_send(.Journal { song: s.doc.song.clone() }) } else { let _ = k.chores.try_send(.Settle) }
+        }
+        if std.os.target() is .MacOs && d.handle != 0 {
+            let (rows, msgs) = native_rows(s.menus())
+            if !same_rows(rows, bar) { desk.set_menus(d.handle, rows); bar = move rows }
+            bar_msgs = move msgs
+            for i in desk.take_picks(d.handle) { if i < bar_msgs.len() { if bar_msgs[i].clone() is .Some(m) { s.act(move m); changed = true } } }
+        }
+        if s.say != "" && s.now > s.say_until { s.say = ""; changed = true }
+        if d.timing.left > 0 {
+            let now = std.perf.now_ns()
+            if d.timing.last > 0 { d.timing.rounds.push((now - d.timing.last) / 1000) }
+            d.timing.last = now
+            d.timing.left -= 1
+            if d.timing.drag is .Some(p) { let k = (d.timing.left % 200).to_f32(); s.act(.Touch { t: .Move, x: p.0 + (if k > 100.0 { 200.0 - k } else { k }) * 2.0, y: p.1, alt: true, shift: false }) }
+            changed = true
+            let from = std.perf.now_ns()
+            let _ = r.with_window(id) { mut sh => let _ = s.sync(mut sh, d.folder, settled) }
+            d.timing.pictures.push((std.perf.now_ns() - from) / 1000)
+            if d.timing.left == 0 { if d.timing.drag is .Some(p) { s.act(.Touch { t: .Up, x: p.0, y: p.1, alt: true, shift: false }) }; say(d.timing.told(o.steps[step - 1])); d.timing = Timing {} }
+        }
+        let _ = r.with_window(id) { mut sh => if s.sync(mut sh, d.folder, settled) { changed = true } }
+        if changed { r.invalidate(id) }
+        r.set_idle_wait_ms(if d.timing.left > 0 { 0 } else if s.deck.playing { 4 } else if s.busy is .Some(_) || !settled { 8 } else { 40 })
+        if d.leaving && s.busy is .None { r.request_quit() }
+        // Checks wait until everything asked for has finished and been drawn.
+        if hold > 0 { if s.now < hold { continue }; hold = 0 }
+        if d.timing.left > 0 { continue }
+        let still = !changed || s.deck.playing
+        calm = if !begun || !still || !settled || s.busy is .Some(_) { 0 } else { calm + 1 }
+        if (o.shot == "" && o.steps.len() == 0) || calm < 6 || d.leaving { continue }
+        calm = 0
+        step += 1
+        if step <= o.steps.len() {
+            let name = o.steps[step - 1]
+            r.invalidate(id)
+            if name.starts_with("Wait ") { hold = s.now + (name[5..name.len()].parse_i64() ?? 0).to_u64() * 1_000_000; continue }
+            if name.starts_with("Shot ") { if s.say != "" { s.say = ""; step -= 1; continue }; let _ = r.with_window(id) { mut sh => let _ = sh.screenshot(name[5..name.len()].clone()) }; continue }
+            // Live and armed without asking for devices, as the Python version's own pictures were made.
+            if name.starts_with("Force ") { for t in s.doc.song.tracks { if name.ends_with(" ${t.name}") { if name.contains("Live") { s.deck.live.push(t.id.clone()) } else { s.deck.armed.push(t.id.clone()) } } }; continue }
+            if name == "Quiet" { s.say = ""; continue }
+            if name == "Time" { d.timing = Timing { left: 400 }; continue }
+            if name.starts_with("Drag ") {
+                let part = name.split(" ")
+                let (x, y) = ((std.num.parse_f64(part[1]) ?? 0.0).to_f32(), (std.num.parse_f64(part[2]) ?? 0.0).to_f32())
+                s.act(.Touch { t: .Down { clicks: 1u32 }, x, y, alt: true, shift: false })
+                d.timing = Timing { left: 400, drag: .Some((x, y)) }
+                continue
+            }
+            if name == "Blocks" { say("${d.blocks} blocks, ${fixed(d.took.to_f64() / 1.0e6 / std.num.max(1, d.blocks).to_f64(), 2)} ms each, ${fixed(d.worst.to_f64() / 1.0e6, 2)} ms at worst, at ${starling.bar(s.deck.beat)}"); continue }
+            let msgs = s.named_step(name)
+            if msgs.len() == 0 { say("No step called ${name}"); d.leaving = true }
+            for m in msgs { s.act(m.clone()) }
+            continue
+        }
+        if step == o.steps.len() + 1 { r.invalidate(id); continue }
+        if o.shot != "" && step == o.steps.len() + 2 { let _ = r.with_window(id) { mut sh => let _ = sh.screenshot(o.shot) } }
+        r.request_quit()
+    }
+    // Saved work needs no recovery copy. Discarded work was given up on purpose.
+    let _ = k.chores.try_send(.Settle)
+}
+
+/// A step of a check: a row of the menus by its words, or one of a few other actions.
+fn App.named_step(s: App, name: str) -> Vec<Msg> {
+    let part = name.split(" ")
+    let n = if part.len() > 1 { std.num.parse_f64(part[part.len() - 1]) ?? 0.0 } else { 0.0 }
+    let i = n.to_u64()
+    match part[0] {
+        "Track" => if part.len() == 2 && i >= 1 && i <= s.doc.song.tracks.len() { return [Msg.Pick { id: s.doc.song.tracks[i - 1].id.clone() }] }
+        "Live" => if part.len() == 2 && i >= 1 && i <= s.doc.song.tracks.len() { return [Msg.Live { id: s.doc.song.tracks[i - 1].id.clone() }] }
+        "Arm" => if part.len() == 2 && i >= 1 && i <= s.doc.song.tracks.len() { return [Msg.Arm { id: s.doc.song.tracks[i - 1].id.clone() }] }
+        "Example" => if i >= 1 && i <= EXAMPLES.len { return [Msg.Example { i: i - 1 }] }
+        "Seek" => return [Msg.Seek { beat: n }]
+        "Add" => if part.len() == 2 && own_icon(part[1]) is .Some(_) { return [Msg.Add { kind: part[1].clone() }] }
+        "Lane" => if part.len() == 2 { return [Msg.Lane { name: part[1].clone() }] }
+        "Output" => if part.len() == 3 { return [Msg.Assign { slot: part[1].clone(), id: part[2].clone() }] }
+        "Yes" => return [Msg.Answer { reply: .Yes }]
+        "No" => return [Msg.Answer { reply: .No }]
+        "Escape" => return [Msg.Escape]
+        "Close" => return [Msg.Dismiss]
+        "Click" => if part.len() == 3 { let (x, y) = ((std.num.parse_f64(part[1]) ?? 0.0).to_f32(), n.to_f32()); return [Msg.Touch { t: .Down { clicks: 1u32 }, x, y, alt: false, shift: false }, Msg.Touch { t: .Up, x, y, alt: false, shift: false }] }
+        "Menu" => if part.len() == 3 { return [Msg.Touch { t: .Menu, x: (std.num.parse_f64(part[1]) ?? 0.0).to_f32(), y: n.to_f32(), alt: false, shift: false }] }
+        "Mix" => if part.len() == 2 { return [Msg.Go { tool: .Mix }, Msg.Touch { t: .Wheel { dx: 0.0, dy: 0.0 - n.to_f32() }, x: s.info.w / 2.0, y: s.info.h / 2.0, alt: false, shift: false }] }
+        "Open" => for (label, e) in [("Notes", Edit.Notes), ("Steps", .Steps), ("Audio", .Audio), ("Takes", .Takes), ("Instrument", .Instrument), ("Chain", .Chain), ("Clip", .Clip), ("None", .None)] { if part.len() == 2 && part[1] == label { return [Msg.Open { edit: e }] } }
+        "Chord" => return [Msg.Degree { i, keep: true }]
+        "Key" => if part.len() == 2 { return [Msg.KeyDown { ch: part[1].byte(0).to_u32(), again: false }] }
+        _ => ()
+    }
+    for p in [Panel.Examples, .Shortcuts, .Add, .Devices, .Outputs, .LiveInputs, .Tracks, .Record, .Library, .Recover, .Chords, .Export, .Mastering] { if name == "Panel ${p.title()}" { return [Msg.Panel { panel: p }] } }
+    for m in s.menus() { for it in m.items { if it.label.replace("…", "") == name { if it.msg is .Some(g) { return [g.clone()] } } } }
+    if name == "Octave up" { return [Msg.Octave { by: 1 }] }
+    if name == "Octave down" { return [Msg.Octave { by: -1 }] }
+    if name == "Expand" { return [Msg.Expand] }
+    []
+}
+
+fn work_and_run(o: Launch) needs { std.Unsafe, std.tasks.Tasks, reel.Win, reel.Mac, desk.Win, desk.Mac, desk.WinLaunch, desk.MacLaunch, ui.WindowHost, std.sys.Env, std.sys.Fs, std.sys.Stdio, std.sys.Process, std.sys.Clock, std.sys.Random } {
+    let k = Desks { chores: std.sync.Channel.unbounded<Chore>(), done: std.sync.Channel.unbounded<Done>(), progress: Progress.new(), plays: std.sync.Channel.unbounded<Play>(), news: std.sync.Channel.new<News>(8) }
+    let home = data_home(o.home)
+    scope {
+        let a = fork { clerk(k.chores, k.done, k.progress, home) }
+        let b = fork { perform(k.plays, k.news) }
+        run(k, o, home)
+        k.progress.stop.store(true, .Relaxed)
+        k.chores.close()
+        k.plays.close()
+        a.join_ok()
+        b.join_ok()
+    }
+    k.chores.release()
+    k.done.release()
+    k.plays.release()
+    k.news.release()
+}
+
 pub fn main() -> u8 {
-    provide { std.sys.Host } {
-        try { obey(launch(std.os.args()))?; 0u8 } catch {
-            Trouble { why } => { std.sys.Stdio.eprintln(why); 1u8 }
-            std.sys.IoError { .. } => 1u8
+    let o = provide { std.sys.Host } { launch(std.os.args()) }
+    if o.offline() && (o.file != "" || o.example > 0) {
+        return provide { std.sys.Host } {
+            try { obey(o)?; 0u8 } catch {
+                Trouble { why } => { std.sys.Stdio.eprintln(why); 1u8 }
+                std.sys.IoError { .. } => 1u8
+            }
         }
     }
+    provide { std.sys.Host } { provide { std.tasks.PoolTasks } { provide { std.Unsafe } { provide { reel.Win, reel.Mac, desk.Win, desk.Mac, desk.WinLaunch, desk.MacLaunch, ui.WindowHost } { work_and_run(o) } } } }
+    0u8
 }

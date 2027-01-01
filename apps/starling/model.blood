@@ -95,6 +95,9 @@ priv fn stir(mut s: u64) -> u64 {
     y ^ (y >> 31)
 }
 
+/// Another maker of names, for work that takes its own.
+fn Ids.branch(mut i: Ids) -> Ids { Ids { a: stir(mut i.a), b: stir(mut i.b) } }
+
 fn Ids.next(mut i: Ids) -> str {
     let out: Vec<u8> = []
     for word in [stir(mut i.a), stir(mut i.b)] { for k in 0..16u64 { let d = (word >> (60 - k * 4)).to_u8() & 15u8; out.push(if d < 10u8 { 48u8 + d } else { 87u8 + d }) } }
@@ -353,4 +356,17 @@ fn History.step(mut h: History, undo: bool) -> bool {
     if undo { h.future.push(move now) } else { h.past.push(move now) }
     h.revision += 1
     true
+}
+
+/// Gives up the gesture and puts the song back.
+fn History.cancel(mut h: History) { if std.mem.replace(mut h.pending, Option<Song>.None) is .Some(before) { h.song = before.clone() } }
+fn History.open(h: History) -> bool { h.pending is .Some(_) }
+
+test "a gesture that is given up leaves no step behind" {
+    let h = History { song: Song { title: "a" } }
+    h.begin()
+    h.song.title = "b"
+    assert h.open()
+    h.cancel()
+    assert h.song.title == "a" && h.past.len() == 0 && !h.open() && !h.commit()
 }

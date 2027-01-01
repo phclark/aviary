@@ -1,0 +1,214 @@
+/// The drawer under the song: clip, instrument and effects.
+namespace starling
+
+fn drawer(mut v: ui.View<Msg>, s: App) {
+    let d = match s.drawer() { .Some(d) => d, .None => { return } }
+    let t = match s.at() { .Some(i) => s.doc.song.tracks[i].clone(), .None => { return } }
+    glass(mut v, "drawer", d, 14.0)
+    let (x, end) = (d.x, d.x + d.w)
+    let cy = d.y + 22.0
+    let compact = d.w <= 840.0
+    let short = s.info.h < 680.0
+    let title = if s.edit.of_clip() { "Clip" } else if s.edit == .Chain { "Effects" } else { "Instrument" }
+    text(mut v, "drawer track", x + 15.0, cy, t.name, 13.0, VIOLET, .Left, if compact { 82.0 } else { 112.0 })
+    text(mut v, "drawer title", x + (if compact { 104.0 } else { 140.0 }), cy, title, 13.0, TEXT, .Left)
+    if s.edit.of_clip() && s.edit != .Clip { if s.spot() is .Some(p) {
+        let tabs: Vec<(str, Edit)> = [if t.clips[p.1].audio != "" { ("Audio", Edit.Audio) } else { ("Notes", Edit.Notes) }]
+        if t.kind == "Kit" { tabs.push(("Steps", Edit.Steps)) }
+        if t.takes.len() > 0 { tabs.push(("Takes", Edit.Takes)) }
+        let left = x + (if compact { 143.0 } else { 186.0 })
+        for i in 0..tabs.len() { button(mut v, s, "Show ${tabs[i].0}", left + i.to_f32() * 63.0, cy, 60.0, if tabs[i].1 == .Takes { "Takes ${t.takes.len()}" } else { tabs[i].0.clone() }, "", Look { on: s.edit == tabs[i].1 }, .Open { edit: tabs[i].1 }) }
+        if s.edit == .Notes && t.kind != "Kit" { button(mut v, s, "Compose", left + tabs.len().to_f32() * 63.0, cy, 73.0, "Chords…", "", Look {}, .Panel { panel: .Chords }) }
+    } }
+    let options = end - (if short { 141.0 } else { 182.0 })
+    let wide = std.num.min(106.0, options - x - 414.0)
+    mute_solo(mut v, s, t, "drawer", options - wide - 7.0, cy, wide)
+    button(mut v, s, "Editor options", options, cy, 91.0, "Options", "", Look { menu: true }, .Pop { pop: .Editor, x: options, y: cy + 18.0 })
+    if !short { button(mut v, s, "Expand editor", end - 86.0, cy, 36.0, "", if s.expanded { "shrink" } else { "expand" }, Look { line: .Some(true), tip: if s.expanded { "Restore drawer" } else { "Expand drawer" } }, .Expand) }
+    button(mut v, s, "Close drawer", end - 45.0, cy, 34.0, "", "x", Look { line: .Some(true), tip: "Close ${title}" }, .Open { edit: .None })
+    hline(mut v, "drawer line", x + 10.0, d.y + 43.0, end - 10.0, LINE)
+    let a = inner(d)
+    match s.edit {
+        .Instrument => instrument(mut v, s, t, a)
+        .Chain => chain_view(mut v, s, t, a)
+        _ => if s.spot() is .Some(p) { clip_view(mut v, s, t, t.clips[p.1], a) } else { no_clip(mut v, t, s, a) }
+    }
+}
+
+priv fn instrument(mut v: ui.View<Msg>, s: App, t: Track, a: shell.Area) {
+    let y = a.y + 16.0
+    let names = controls_of(t.kind)
+    if names.len() == 0 { return }
+    let r = a.x + a.w
+    button(mut v, s, "Browse sounds", a.x, y, 166.0, "${t.sound}…", "", Look { tip: "Browse presets for ${t.name}" }, .Panel { panel: .Library })
+    button(mut v, s, "Keyboard performance", a.x + 178.0, y, 138.0, if s.keys { "Keys on · Esc" } else { "Play keys · K" }, "", Look { on: s.keys, tip: "Play with A W S E D F T G Y H U J K" }, .Keys)
+    button(mut v, s, "MIDI Learn", a.x + 330.0, y, 107.0, "MIDI Learn", "", Look {}, .Pop { pop: .Learn, x: a.x + 330.0, y: y + 18.0 })
+    button(mut v, s, "Save preset", r - 118.0, y, 118.0, "Save preset", "", Look {}, .Ask { aim: .Preset })
+    let pads = t.kind == "Kit"
+    let n: u64 = if pads { 2 } else { 3 }
+    let wide = (if s.beside() { a.w / 2.0 } else { a.w }) / n.to_f32()
+    for i in 0..names.len() {
+        let (x, cy) = (a.x + 6.0 + (i % n).to_f32() * wide, a.y + 63.0 + 44.0 * (i / n).to_f32())
+        if !follows(mut v, s, t, names[i], x, cy, wide - 24.0, "Instrument") { value_bar(mut v, s, "knob ${names[i]}", names[i], x, cy, wide - 24.0, .Knob { name: names[i].clone() }) }
+    }
+    let b = match s.pad() { .Some(b) => b, .None => { return } }
+    if pads {
+        let w = b.w / PADS.len.to_f32()
+        for i in 0..PADS.len { button(mut v, s, PADS[i].1, b.x + i.to_f32() * w + 2.0, b.y + b.h / 2.0, w - 4.0, PADS[i].1, "", Look { h: b.h }, .TapPad { pitch: PADS[i].0 }) }
+        return
+    }
+    if s.inner_area() is .Some(w) {
+        shell.picture(mut v, "sample", w, s.shown.inner.id)
+        for name in ["Start", "End"] { vline(mut v, "sample ${name}", w.x + w.w * ((knob(t.params, name) ?? 0.0) / 100.0).to_f32(), w.y, w.y + w.h, TEXT, 2.0) }
+    }
+    piano(mut v, s, t)
+}
+
+priv fn piano(mut v: ui.View<Msg>, s: App, t: Track) {
+    for (k, pitch, black) in s.piano() {
+        let down = s.held.any({ h => h.id == t.id && h.pitch == pitch }) || s.grab is .Key { id, pitch: p } && id == t.id && p == pitch
+        box(mut v, "key ${pitch}", k, if down { VIOLET } else if black { 0x202231 } else { 0xe2e1ea }, 4.0, if black { .Some(INK) } else { .None })
+        let i = pitch - (s.octave + 1) * 12
+        if s.keys && i < PIANO.len().to_i64() { let c = i.to_u64(); text(mut v, "key name ${pitch}", k.x + k.w / 2.0, k.y + k.h - 12.0, PIANO[c..c + 1].upper(), 12.0, if black && !down { TEXT } else { INK }, .Mid) }
+        else if i % 12 == 0 { text(mut v, "key name ${pitch}", k.x + k.w / 2.0, k.y + k.h - 12.0, "C${s.octave + i / 12}", 11.0, LINE, .Mid) }
+    }
+}
+
+priv fn chain_view(mut v: ui.View<Msg>, s: App, t: Track, a: shell.Area) {
+    let (y, r, b) = (a.y + 16.0, a.x + a.w, a.y + a.h)
+    button(mut v, s, "Add effect", a.x, y, 124.0, "+ Effect", "", Look { tip: "Add an effect" }, .Pop { pop: .Effects, x: a.x, y: y + 18.0 })
+    button(mut v, s, "Effect packs", a.x + 133.0, y, 127.0, "Packs", "", Look { menu: true }, .Pop { pop: .Packs, x: a.x + 133.0, y: y + 18.0 })
+    button(mut v, s, "Open Patch", r - 143.0, y, 143.0, "Open in Patch", "", Look {}, .Go { tool: .Patch })
+    let n = t.effects.len()
+    if n == 0 { text(mut v, "chain hint", a.x + a.w / 2.0, a.y + a.h / 2.0, "Choose an effect or a pack to shape this track.", 14.0, DIM, .Mid); return }
+    let at = std.num.min(s.step, n - 1)
+    let e = t.effects[at]
+    button(mut v, s, "Insert routing", a.x + 265.0, y, 128.0, if e.branch != "" { "Path ${e.branch}" } else { "Serial" }, "", Look { menu: true }, .Pop { pop: .Route, x: a.x + 265.0, y: y + 18.0 })
+    if t.effects.any({ f => f.branch != "" }) { button(mut v, s, "Parallel blend", a.x + 400.0, y, std.num.min(142.0, a.w - 545.0), "B ${short_number(t.blend)}%", "", Look { tip: "Blend of paths A and B" }, .Ask { aim: .Blend }) }
+    let page = std.num.max(1, (a.w / 134.0).to_u64())
+    let start = at / page * page
+    for i in start..std.num.min(n, start + page) {
+        let f = t.effects[i]
+        let w = a.w / page.to_f32()
+        button(mut v, s, "Select effect ${i + 1}", a.x + (i - start).to_f32() * w, a.y + 65.0, w - 10.0, "${if f.bypass { "○ " } else { "" }}${if f.branch != "" { "${f.branch} " } else { "" }}${f.name}", "", Look { on: i == at, h: 39.0, tip: "Select ${f.name}" }, .ToStep { i })
+    }
+    if e.plugin != "" { text(mut v, "plug-in note", a.x + 5.0, a.y + 117.0, "Plug-ins are not connected yet in this version.", 12.0, DIM, .Left, a.w * 0.44) }
+    else { value_bar(mut v, s, "amount", "Amount", a.x + 5.0, a.y + 117.0, a.w * 0.4, .Amount) }
+    value_bar(mut v, s, "wet", "Wet mix  ·  parallel", a.x + a.w * 0.48, a.y + 117.0, a.w * 0.48, .Wet)
+    let w = a.w / 5.0
+    let rows: [(str, Msg); 5] = [("Bypass", Msg.Bypass), ("Move left", Msg.MoveEffect { by: -1 }), ("Move right", Msg.MoveEffect { by: 1 }), ("Remove", Msg.RemoveEffect), ("Select…", Msg.Pop { pop: .Insert, x: a.x + w * 4.0, y: b - 130.0 })]
+    for i in 0..5u64 { button(mut v, s, rows[i].0, a.x + i.to_f32() * w, b - 19.0, w - 7.0, rows[i].0, "", Look { on: i == 0 && e.bypass }, rows[i].1.clone()) }
+}
+
+priv fn no_clip(mut v: ui.View<Msg>, t: Track, s: App, a: shell.Area) {
+    let audio = t.kind == "Audio"
+    let (x, y) = (a.x + a.w / 2.0, a.y + a.h / 2.0)
+    let some = t.clips.len() > 0
+    text(mut v, "no clip", x, y - 39.0, if some { "No clip selected" } else { "No clip yet" }, 16.0, TEXT, .Mid)
+    text(mut v, "no clip hint", x, y - 8.0, if audio { "Arm and record a take, or import an audio file." } else { "Create a clip at the playhead to start composing." }, 13.0, DIM, .Mid)
+    if some { button(mut v, s, "Open existing clip", x - 171.0, y + 34.0, 160.0, "Open existing clip", "", Look {}, .Nearby { by: 1 }) }
+    button(mut v, s, if audio { "Import audio" } else { "Create clip" }, if some { x + 11.0 } else { x - 80.0 }, y + 34.0, 160.0, if audio { "Import audio…" } else { "New clip" }, "", Look {}, if audio { .Browse } else { .NewClip })
+}
+
+priv fn clip_view(mut v: ui.View<Msg>, s: App, t: Track, c: Clip, a: shell.Area) {
+    let (r, b) = (a.x + a.w, a.y + a.h)
+    match s.edit {
+        .Takes => {
+            let n = t.takes.len()
+            if n == 0 { text(mut v, "no takes", a.x + a.w / 2.0, a.y + a.h / 2.0, "Loop record to collect takes.", 14.0, DIM, .Mid); return }
+            let y = a.y + 17.0
+            let on = s.listening is .Some(_)
+            button(mut v, s, "Take selection", a.x, y, 138.0, "Take ${std.num.min(s.step, n - 1) + 1} of ${n}", "", Look { menu: true }, .Pop { pop: .Takes, x: a.x, y: y + 18.0 })
+            button(mut v, s, "Listen", a.x + 152.0, y, 104.0, if on { "Stop" } else { "Listen" }, "", Look { on, tip: "Hear this take in the song" }, .Listen)
+            text(mut v, "takes hint", a.x + 274.0, y, "Drag to select a phrase", 12.0, DIM, .Left, a.w - 428.0)
+            let label = if s.phrase is .Some(_) { "Use phrase" } else { "Use full take" }
+            button(mut v, s, "Use take", r - 142.0, y, 140.0, label, "", Look { on: true, tip: label.clone() }, .UseTake)
+            sound_view(mut v, s)
+        }
+        .Audio => {
+            button(mut v, s, "Trim to selection", a.x, a.y + 16.0, 128.0, "Trim selection", "", Look {}, .Trim)
+            button(mut v, s, "Convert to sampler", a.x + 138.0, a.y + 16.0, 131.0, "To sampler", "", Look {}, .Sampler)
+            let bars: [(str, Dial); 3] = [("Gain", Dial.ClipGain), ("Fade in · ms", Dial.FadeIn), ("Fade out · ms", Dial.FadeOut)]
+            for i in 0..3u64 { value_bar(mut v, s, "clip ${i}", bars[i].0, a.x + 8.0 + i.to_f32() * a.w / 3.0, b - 20.0, a.w / 3.0 - 28.0, bars[i].1.clone()) }
+            sound_view(mut v, s)
+        }
+        _ => note_view(mut v, s, c, a)
+    }
+}
+
+/// A recording or a take, with the chosen phrase and the playhead over it.
+priv fn sound_view(mut v: ui.View<Msg>, s: App) {
+    let a = match s.pad() { .Some(a) => a, .None => { return } }
+    shell.picture(mut v, "recording", a, s.shown.inner.id)
+    if s.phrase is .Some(_) { let (from, to) = s.chosen(); let (x, w) = (from.to_f32() * a.w, (to - from).to_f32() * a.w); box(mut v, "phrase", area(a.x + x, a.y, w, a.h), 0xb983ff, 4.0, .Some(TEXT), 0.14) }
+    if s.shown_clip() is .Some(c) {
+        let at = ((s.deck.beat - c.start) / c.length).to_f32()
+        if at >= 0.0 && at <= 1.0 { vline(mut v, "recording head", a.x + at * a.w, a.y, a.y + a.h, TEXT, 2.0) }
+    }
+}
+
+priv fn cell(mut v: ui.View<Msg>, x: f32, y: f32, w: f32, h: f32, rgb: u32, r: f32 = 0.0, edge: Option<u32> = .None) {
+    if w <= 0.0 || h <= 0.0 { return }
+    let p = ui.PaintRect { at: ui.Rect { x, y, w, h }, fill: shell.ink(rgb), radius: r }
+    if edge is .Some(e) { p.border_w = 1.0; p.border_color = shell.ink(e) }
+    let _ = v.paint_rect(p)
+}
+
+/// The note grid of a clip, or the steps of a drum kit: one bar at a time.
+priv fn note_view(mut v: ui.View<Msg>, s: App, c: Clip, a: shell.Area) {
+    let g = match s.pad() { .Some(g) => g, .None => { return } }
+    let steps = s.edit == .Steps
+    let (r, b, y) = (a.x + a.w, a.y + a.h, a.y + 12.0)
+    let side = g.x - a.x
+    button(mut v, s, "Previous bar", g.x - 86.0, y, 28.0, "", "chevron-left", Look { off: s.step == 0 }, .Step { by: -1 })
+    text(mut v, "bar number", g.x - 43.0, y, "${(c.start / 4.0).to_i64() + s.step.to_i64() + 1}", 12.0, TEXT, .Mid)
+    let last = (s.step + 1).to_f64() * 4.0 >= c.length
+    button(mut v, s, if last { "Add bar" } else { "Next bar" }, g.x - 30.0, y, 28.0, "", if last { "plus" } else { "chevron-right" }, Look {}, .Step { by: 1 })
+    let rows = s.pitch_rows()
+    let shown = [n for n in c.notes if n.start >= 0.0 && n.start < c.length]
+    if steps { for i in 0..4u64 { text(mut v, "beat ${i}", g.x + i.to_f32() * g.w / 4.0 + 10.0, y, "${i + 1}", 11.0, DIM, .Mid) } }
+    else {
+        let (below, above) = (shown.any({ n => n.pitch < s.pitch }), shown.any({ n => n.pitch >= s.pitch + rows }))
+        button(mut v, s, "Octave down", r - 228.0, y, 110.0, if below { "Notes below" } else { "Octave −" }, "", Look { on: below, h: 25.0, off: s.pitch <= 0 }, .Octave { by: -1 })
+        button(mut v, s, "Octave up", r - 114.0, y, 110.0, if above { "Notes above" } else { "Octave +" }, "", Look { on: above, h: 25.0, off: s.pitch >= 128 - rows }, .Octave { by: 1 })
+        button(mut v, s, "Browse notes", g.x + 7.0, y, 101.0, "Notes list", "", Look { h: 25.0, off: shown.len() == 0, tip: "Choose a note with the arrow keys" }, .List { clips: false })
+        if shown.len() == 0 { text(mut v, "notes hint", g.x + 117.0, y, "Click to add a note", 12.0, DIM, .Left, g.w - 351.0) }
+        for i in 0..4u64 { text(mut v, "beat ${i}", g.x + i.to_f32() * g.w / 4.0 + 6.0, g.y - 8.0, "${i + 1}", 10.0, DIM, .Left) }
+    }
+    let h = g.h / rows.to_f32()
+    v.stack("note grid", shell.at(g)) { mut v => v.stack("cells", ui.Box { w: shell.pt(g.w), h: shell.pt(g.h) }) { mut v =>
+        for i in 0..rows {
+            let yy = h * i.to_f32()
+            if steps { for j in 0..16u64 { cell(mut v, j.to_f32() * g.w / 16.0 + 1.0, yy + 1.0, g.w / 16.0 - 4.0, h - 3.0, if j % 4 == 0 { 0x37324b } else { 0x27293b }, 4.0, .Some(0x595870)) } }
+            else {
+                if in_scale(s.row_pitch(i), s.doc.song.key, s.doc.song.minor) { cell(mut v, 0.0, yy, g.w, h, 0x1e1e30) }
+                cell(mut v, 0.0, yy.round(), g.w, 1.0, LINE)
+            }
+        }
+        if !steps { for j in 0..17u64 { cell(mut v, std.num.min(g.w - 1.0, (j.to_f32() * g.w / 16.0).round()), 0.0, 1.0, g.h, if j % 4 == 0 { 0x48495d } else { 0x272a3a }) } }
+        for k in 0..c.notes.len() {
+            let n = c.notes[k]
+            if n.start < 0.0 || n.start >= c.length { continue }
+            let row = match s.pitch_row(n.pitch) { .Some(row) => row, .None => { continue } }
+            let when = n.start - s.step.to_f64() * 4.0
+            if when >= 4.0 || when + n.length <= 0.0 { continue }
+            let from = std.num.max(0.0, when)
+            let w = std.num.max(4.0, ((std.num.min(4.0, when + n.length) - from) / 4.0).to_f32() * g.w - 2.0)
+            cell(mut v, g.w * (from / 4.0).to_f32() + 1.0, row.to_f32() * h + 1.0, w, std.num.max(3.0, h - 3.0), VIOLET, 3.0, if s.note == .Some(k) { .Some(TEXT) } else { .None })
+        }
+        let at = s.deck.beat - c.start - s.step.to_f64() * 4.0
+        if at >= 0.0 && at <= 4.0 { cell(mut v, std.num.min(g.w - 1.0, g.w * (at / 4.0).to_f32()), 0.0, 1.0, g.h, TEXT) }
+    } }
+    for i in 0..rows {
+        let pitch = s.row_pitch(i)
+        let label = if steps { PADS[i.to_u64()].1.clone() } else { pitch_name(pitch) }
+        let cy = g.y + h * (i.to_f32() + 0.5)
+        if h >= 20.0 { button(mut v, s, "Play ${label}", a.x, cy, side - 7.0, label, "", Look { h, line: .Some(false), tip: "Play ${label}" }, .TapPad { pitch }) }
+        else { text(mut v, "row ${i}", g.x - 51.0, cy, label, 11.0, DIM, .Mid) }
+    }
+    if s.chosen_note() is .Some(_) {
+        value_bar(mut v, s, "velocity", "Velocity", g.x, b - 17.0, g.w * 0.32, .Velocity)
+        value_bar(mut v, s, "length", "Length · 16ths", g.x + g.w * 0.4, b - 17.0, g.w * 0.3, .Length)
+    }
+    button(mut v, s, "Quantize", r - 117.0, b - 20.0, 112.0, "Quantize", "", Look {}, .Ask { aim: .Strength })
+}

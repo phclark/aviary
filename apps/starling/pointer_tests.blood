@@ -1,0 +1,246 @@
+/// Real pointer and key input, sent through the drawn window.
+namespace starling
+
+priv fn show(s: App, mut v: ui.View<Msg>) { draw(ui.app.Main {}, s, mut v) }
+
+priv struct Hand { scene: ui.Scene<Msg>, screen: ui.Window, time: u64 = 1_000_000_000, mods: ui.Mods = ui.Mods {} }
+
+priv fn Hand.new(s: App) -> Hand {
+    let scene = ui.Scene.open<Msg>(8192u64, s.info.w, s.info.h)
+    scene.prefer(.Instant)
+    let h = Hand { scene: move scene, screen: ui.Window.headless(.Dark) }
+    h.frame(s)
+    move h
+}
+
+priv fn Hand.frame(mut h: Hand, s: App) { h.scene.invalidate(); let _ = h.scene.step_with(s, mut h.screen, ui.OutlineText {}, show) }
+
+/// Carries one input through to the end and draws the next frame, like the running app.
+priv fn Hand.carry(mut h: Hand, mut s: App, move drv: ui.engine.InputDriver, move first: ui.engine.Pump<Msg>) {
+    let (drv, pump) = (move drv, move first)
+    loop {
+        match move pump {
+            .Done => break
+            .Draw => { show(s, mut h.scene.draft); pump = drv.after_draw(mut h.scene) }
+            .On { msg } => {
+                let out = ui.dispatch_prepare(mut h.scene)
+                let home = s.takes_keys(msg)
+                s.act(move msg)
+                if home && s.keys && s.ask is .None { out.focus(key_home()) }
+                ui.dispatch_enqueue(mut h.scene, move out)
+                pump = drv.after_on(mut h.scene)
+            }
+        }
+    }
+    h.frame(s)
+}
+
+priv fn Hand.send(mut h: Hand, mut s: App, ev: ui.Input, button: ui.Button = .Left) {
+    h.time += 20_000_000
+    s.now = h.time
+    let (drv, first) = ui.engine.InputDriver.begin_input_with_meta(mut h.scene, ev, 0, ui.engine.InputMeta { button, mods: h.mods, time_ns: h.time })
+    h.carry(mut s, move drv, move first)
+}
+priv fn Hand.lift(mut h: Hand, mut s: App, c: u8) {
+    h.time += 20_000_000
+    let (drv, first) = ui.engine.InputDriver.begin_key_up(mut h.scene, .Char { ch: c.to_u32() }, ui.Mods {}, h.time)
+    h.carry(mut s, move drv, move first)
+}
+priv fn Hand.move_to(mut h: Hand, mut s: App, x: f32, y: f32) { h.send(mut s, .Move { x, y }) }
+priv fn Hand.press(mut h: Hand, mut s: App, x: f32, y: f32, button: ui.Button = .Left) { h.move_to(mut s, x, y); h.send(mut s, .Down { x, y }, button); h.send(mut s, .Up { x, y }, button) }
+/// A press long after the last one, so that it never counts as the second of two.
+priv fn Hand.click(mut h: Hand, mut s: App, x: f32, y: f32) { h.time += 1_000_000_000; h.press(mut s, x, y) }
+priv fn Hand.hold(mut h: Hand, mut s: App, x: f32, y: f32, to_x: f32, to_y: f32) {
+    h.time += 1_000_000_000
+    h.move_to(mut s, x, y)
+    h.send(mut s, .Down { x, y })
+    for i in 1..5u64 { h.move_to(mut s, x + (to_x - x) * i.to_f32() / 4.0, y + (to_y - y) * i.to_f32() / 4.0) }
+}
+priv fn Hand.drag(mut h: Hand, mut s: App, x: f32, y: f32, to_x: f32, to_y: f32) { h.hold(mut s, x, y, to_x, to_y); h.send(mut s, .Up { x: to_x, y: to_y }) }
+priv fn Hand.key(mut h: Hand, mut s: App, c: u8) { h.send(mut s, .Key { key: .Char { ch: c.to_u32() } }) }
+/// Runs what an action would, then draws.
+priv fn Hand.do(mut h: Hand, mut s: App, move m: Msg) { s.act(move m); h.frame(s) }
+
+priv fn night(w: f32, h: f32) -> App {
+    let (song, bank) = example(0, Ids.fixed(3))
+    let s = App { info: ui.WindowInfo { w, h } }
+    s.take(move song, move bank, "")
+    s.deck.pretend()
+    move s
+}
+/// The song as it is drawn now.
+priv fn seen(s: App) -> Grid { s.grid() ?? Grid { start: 0.0, end: 0.0, top: 0.0, y: 0.0, bottom: 0.0, row: 1.0, first: 0, rows: 0, scale: 1.0, origin: 0.0 } }
+
+test "a clip is chosen by a press, moved by its middle, trimmed by its edges, and each is one undo step" {
+    let s = night(1376.0, 862.0)
+    let h = Hand.new(s)
+    let g = seen(s)
+    let y = g.middle(3)
+    h.click(mut s, g.x(4.0), y)
+    assert s.selected == s.doc.song.tracks[3].id && s.clip == .Some(0) && !s.can_step(true)
+    h.drag(mut s, g.x(4.0), y, g.x(6.0), y)
+    assert s.doc.song.tracks[3].clips[0].start == 2.0
+    h.do(mut s, .Undo)
+    assert s.doc.song.tracks[3].clips[0].start == 0.0 && !s.can_step(true)
+    let end = s.doc.song.tracks[3].clips[0].end()
+    h.drag(mut s, g.x(end) - 2.0, y, g.x(end - 3.0) - 2.0, y)
+    assert s.doc.song.tracks[3].clips[0].end() == end - 3.0
+    h.do(mut s, .Undo)
+    assert s.doc.song.tracks[3].clips[0].end() == end && !s.can_step(true)
+    // Escape in the middle of a drag puts everything back.
+    h.hold(mut s, g.x(4.0), y, g.x(9.0), y)
+    assert s.doc.song.tracks[3].clips[0].start == 5.0
+    h.send(mut s, .Key { key: .Escape })
+    h.send(mut s, .Up { x: g.x(9.0), y })
+    assert s.doc.song.tracks[3].clips[0].start == 0.0 && !s.can_step(true)
+}
+
+test "the ruler seeks, a drag on it makes the loop, and the wheel zooms where the pointer is" {
+    let s = night(1376.0, 862.0)
+    let h = Hand.new(s)
+    let g = seen(s)
+    h.click(mut s, g.x(33.0), g.top + 30.0)
+    assert (s.deck.beat - 33.0).abs() < 0.2
+    h.drag(mut s, g.x(17.0), g.top + 30.0, g.x(30.0), g.top + 30.0)
+    assert s.doc.song.looping && s.doc.song.loop_in == 16.0 && s.doc.song.loop_out == 32.0
+    h.send(mut s, .Wheel { x: g.x(60.0), y: g.middle(2), dy: 120.0 })
+    assert s.look.zoom > 1.0
+    let o = s.strip()
+    h.click(mut s, o.zoom + 50.0, o.zoom_y)
+    assert s.look.zoom == 1.0
+    h.click(mut s, o.wave.x + o.wave.w / 2.0, o.wave.y + 10.0)
+    assert (s.deck.beat / (s.bars() * 4.0) - 0.5).abs() < 0.01
+}
+
+test "points of a curve are added, moved and taken away with the pointer" {
+    let s = night(1376.0, 862.0)
+    let h = Hand.new(s)
+    h.key(mut s, 97u8)
+    assert s.lane == "Level"
+    let g = seen(s)
+    let y = g.middle(0)
+    h.click(mut s, g.x(40.0), y)
+    h.click(mut s, g.x(80.0), y)
+    let p = s.lane_points()
+    assert p.len() == 2 && p[0].at == 40.0 && p[1].at == 80.0
+    h.drag(mut s, g.x(80.0), y, g.x(96.0), y + 12.0)
+    let q = s.lane_points()
+    assert q.len() == 2 && q[1].at == 96.0 && q[1].v < p[1].v && q[0] == p[0]
+    h.do(mut s, .Undo)
+    assert s.lane_points() == p
+}
+
+test "notes are drawn, moved, stretched and removed in the note grid" {
+    let s = night(1376.0, 862.0)
+    let h = Hand.new(s)
+    h.do(mut s, .Add { kind: "Synth" })
+    h.do(mut s, .NewClip)
+    let a = s.pad() ?? area(0.0, 0.0, 0.0, 0.0)
+    let n = s.pitch_rows().to_f32()
+    h.click(mut s, a.x + a.w * 0.26, a.y + a.h * 4.5 / n)
+    let (i, k) = s.spot() ?? (0, 0)
+    assert s.doc.song.tracks[i].clips[k].notes.len() == 1
+    let was = s.doc.song.tracks[i].clips[k].notes[0].clone()
+    assert was.start == 1.0
+    h.drag(mut s, a.x + a.w * 0.26, a.y + a.h * 4.5 / n, a.x + a.w * 0.51, a.y + a.h * 2.5 / n)
+    let now = s.doc.song.tracks[i].clips[k].notes[0].clone()
+    assert now.start == 2.0 && now.pitch == was.pitch + 2
+    h.do(mut s, .Undo)
+    assert s.doc.song.tracks[i].clips[k].notes[0].start == 1.0
+}
+
+test "a fader and a slider each make one step, however far they are dragged" {
+    let s = night(1376.0, 862.0)
+    let h = Hand.new(s)
+    h.do(mut s, .Go { tool: .Mix })
+    let f = s.channels()[0].fader ?? area(0.0, 0.0, 0.0, 0.0)
+    h.drag(mut s, f.x + 19.0, f.y + 40.0, f.x + 19.0, f.y + f.h)
+    assert s.doc.song.tracks[0].gain == -60.0
+    h.do(mut s, .Undo)
+    assert s.doc.song.tracks[0].gain == -3.0 && !s.can_step(true)
+    // The same level again, by the slider under it.
+    let c = s.channels()[0].area
+    h.drag(mut s, c.x + 20.0, c.y + c.h - 20.0, c.x + 60.0, c.y + c.h - 20.0)
+    assert s.doc.song.tracks[0].gain != -3.0
+    h.do(mut s, .Undo)
+    assert s.doc.song.tracks[0].gain == -3.0 && !s.can_step(true)
+}
+
+test "a menu stays open while the pointer moves, changes with the title under it, and closes outside" {
+    let s = night(1376.0, 862.0)
+    let h = Hand.new(s)
+    let spot = shell.titles(s.menus(), s.header().menus, HEADER / 2.0)
+    h.click(mut s, spot[0].x + 10.0, HEADER / 2.0)
+    assert s.menu.open == .Some(0)
+    for i in 0..12u64 { h.move_to(mut s, spot[0].x + 20.0 + i.to_f32() * 3.0, 60.0 + i.to_f32() * 18.0) }
+    assert s.menu.open == .Some(0)
+    h.move_to(mut s, spot[3].x + 10.0, HEADER / 2.0)
+    assert s.menu.open == .Some(3)
+    h.click(mut s, 900.0, 600.0)
+    assert s.menu.open is .None && s.clip is .None
+    // The other button opens the menu of what is under it, and it stays there too.
+    let g = seen(s)
+    h.press(mut s, g.x(4.0), g.middle(3), .Right)
+    assert s.menu.open is .Some(_) && s.menu.place is .Some(_)
+    for i in 0..8u64 { h.move_to(mut s, g.x(4.0) + 12.0, g.middle(3) + 10.0 + i.to_f32() * 12.0) }
+    assert s.menu.open is .Some(_)
+    h.send(mut s, .Key { key: .Escape })
+    assert s.menu.open is .None
+}
+
+test "computer keys sound until they come up, and until the window loses the keyboard" {
+    let s = night(1376.0, 862.0)
+    let h = Hand.new(s)
+    h.do(mut s, .Assign { slot: "Main", id: "s1" })
+    h.do(mut s, .Pick { id: s.doc.song.tracks[3].id.clone() })
+    h.key(mut s, 107u8)
+    assert s.keys
+    h.key(mut s, 97u8)
+    h.key(mut s, 119u8)
+    assert s.held.len() == 2 && s.lane == "" && s.deck.notes.len() == 2
+    h.lift(mut s, 97u8)
+    assert s.held.len() == 1 && s.deck.notes.len() == 3
+    let away = s.info
+    away.focused = false
+    s.info.focused = true
+    h.do(mut s, .Window { info: away })
+    assert s.held.len() == 0 && s.deck.notes.len() == 4 && !s.deck.notes[3].2
+    // A press on the song keeps the keyboard with the notes, and Space still plays.
+    h.click(mut s, 700.0, 740.0)
+    s.selected = s.doc.song.tracks[3].id.clone()
+    h.key(mut s, 97u8)
+    assert s.keys && s.held.len() == 1
+    h.lift(mut s, 97u8)
+    assert s.held.len() == 0
+    h.send(mut s, .Key { key: .Space })
+    assert s.deck.playing
+    h.send(mut s, .Key { key: .Escape })
+    assert !s.keys
+}
+
+test "a press outside a panel closes it and touches nothing under it" {
+    let s = night(780.0, 500.0)
+    let h = Hand.new(s)
+    h.do(mut s, .Panel { panel: .Devices })
+    let a = s.panel_box() ?? area(0.0, 0.0, 0.0, 0.0)
+    h.click(mut s, a.x + 200.0, a.y + 30.0)
+    assert s.panel == .Some(.Devices)
+    h.click(mut s, 20.0, 300.0)
+    assert s.panel is .None && s.tool == .Song
+    // At this size the editor covers the song, and the song under it must not answer.
+    h.do(mut s, .Open { edit: .Instrument })
+    let was = s.selected.clone()
+    h.click(mut s, 400.0, 420.0)
+    assert s.selected == was && s.edit == .Instrument
+}
+
+test "a name is typed into a question, and everything else waits" {
+    let s = night(1376.0, 862.0)
+    let h = Hand.new(s)
+    h.do(mut s, .Ask { aim: .Tempo })
+    assert s.ask is .Some(_)
+    h.key(mut s, 120u8)
+    assert !s.can_step(true)
+    h.send(mut s, .Key { key: .Escape })
+    assert s.ask is .None && s.doc.song.bpm == 132.0
+}

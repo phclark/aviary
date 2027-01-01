@@ -1,0 +1,274 @@
+/// The app's colors, its own icons, and the controls every view is made of.
+namespace starling
+
+const VIOLET: u32 = 0xbb90ff
+const INK: u32 = 0x0d101b
+const TEXT: u32 = 0xf6f6fc
+const DIM: u32 = 0xb4b7cb
+const LINE: u32 = 0x32374a
+const ALERT: u32 = 0xff8390
+const WELL: u32 = 0x2c2445
+const SOLO: u32 = 0x7ce2d1
+const PLAIN: u32 = 0x191d2a
+const LIT: u32 = 0x36374a
+const EDGE: u32 = 0x4a5064
+const OFF: u32 = 0x717889
+
+/// Drawn on a 24 by 24 grid with a line 1.8 wide.
+const ICONS: [(str, str); 16] = [
+    ("song", "M3 4h11v4H3z M8 10h13v4H8z M3 16h14v4H3z")
+    ("mix", "M5 3v10m0 5v3M12 3v3m0 5v10M19 3v8m0 5v5 M3 13h4v5H3z M10 6h4v5h-4z M17 11h4v5h-4z")
+    ("patch", "M15 5a3 3 0 1 1-6 0a3 3 0 1 1 6 0 M8 18a3 3 0 1 1-6 0a3 3 0 1 1 6 0 M22 18a3 3 0 1 1-6 0a3 3 0 1 1 6 0 M10 8l-4 7 M14 8l4 7M8 18h8")
+    ("curve", "M5 18C11 18 8 6 15 6h2M5 18a2 2 0 1 1-4 0a2 2 0 1 1 4 0M21 6a2 2 0 1 1-4 0a2 2 0 1 1 4 0")
+    ("headphones", "M3 17v-5a9 9 0 0 1 18 0v5M3 14h4v7H5q-2 0-2-2z M21 14h-4v7h2q2 0 2-2z")
+    ("settings", "M9 4l1-2h4l1 2 3 2h2l2 4-2 2v2l1 2-2 4h-3l-2 2h-4l-2-2H5l-2-4 1-2v-2l-2-2 2-4h2z M16 12a4 4 0 1 1-8 0a4 4 0 1 1 8 0")
+    ("ear", "M5 10a7 7 0 1 1 12 5l-2 2c-1 1-1 5-5 5q-4 0-4-4M9 11a3 3 0 1 1 5 1l-2 2")
+    ("loop", "M18 3l3 3-3 3 M21 6H9a6 6 0 0 0-6 6M6 21l-3-3 3-3M3 18h12a6 6 0 0 0 6-6")
+    ("stop", "M5 5h14v14H5z")
+    ("Kit", "M3 9q9-5 18 0v9q-9 5-18 0zM3 9q9 5 18 0M6 1l6 7 7-7M8 12v7M16 12v7")
+    ("Synth", "M2 5h20v14H2zM6 5v9m4-9v9m5-9v9m4-9v9M8 14v5m9-5v5M12 5v14")
+    ("External", "M2 5h20v14H2zM6 5v9m4-9v9m5-9v9m4-9v9M8 14v5m9-5v5M12 5v14")
+    ("Plugin", "M2 5h20v14H2zM6 5v9m4-9v9m5-9v9m4-9v9M8 14v5m9-5v5M12 5v14")
+    ("Audio", "M7 6a5 5 0 1 1 10 0v6a5 5 0 1 1-10 0zM3 11a9 9 0 0 0 18 0M12 20v3")
+    ("Sampler", "M2 12h2l2-5 3 11 3-16 3 20 3-14 2 4h2")
+    ("Bus", "M5 3v10m0 5v3M12 3v3m0 5v10M19 3v8m0 5v5 M3 13h4v5H3z M10 6h4v5h-4z M17 11h4v5h-4z")
+]
+
+/// The icon as a picture file, or nothing when it is one of the family's.
+fn own_icon(name: str) -> Option<str> {
+    for i in ICONS { if i.0 == name { return .Some("<svg xmlns=\"http://www.w3.org/2000/svg\" width=\"24\" height=\"24\" viewBox=\"0 0 24 24\"><path d=\"${i.1}\" stroke=\"#ffffff\" fill=\"none\" stroke-width=\"1.8\" stroke-linecap=\"round\" stroke-linejoin=\"round\"/></svg>") } }
+    .None
+}
+
+test "every icon of our own can be drawn" {
+    for i in ICONS {
+        let p = shell.icon(std.bytes.of_str(own_icon(i.0) ?? "").view_of(), 24, VIOLET)
+        let n: u64 = 0
+        for k in 0..576u64 { if p.rgba[k * 4 + 3] > 99u8 { n += 1 } }
+        assert n > 30
+    }
+}
+
+fn area(x: f32, y: f32, w: f32, h: f32) -> shell.Area { shell.Area { x, y, w, h } }
+
+/// Where a line of text sits from its x.
+@derive(Copy, Eq) enum At { Mid, Left, Right }
+
+priv fn face(size: f32, thin: bool) -> ui.Font {
+    let px = std.num.max(13.0, size + 1.0)
+    shell.type_face(px, if thin { .Medium } else if px <= 14.0 { .Semi } else { .Bold })
+}
+
+/// Cuts text that is too long and ends it in dots.
+fn fitted(mut v: ui.View<Msg>, s: str, font: ui.Font, width: f32) -> (str, f32) {
+    let full = v.measure_text(s, font)
+    if width <= 0.0 || full <= width { return (s.clone(), full) }
+    // Where each character starts, so none is cut in half.
+    let starts: Vec<u64> = []
+    for i in 0..s.len() { if (s.byte(i) & 0xC0u8) != 0x80u8 { starts.push(i) } }
+    let (low, high) = (1u64, starts.len() - 1)
+    while low < high {
+        let m = (low + high + 1) / 2
+        if v.measure_text("${s[0..starts[m]]}…", font) <= width { low = m } else { high = m - 1 }
+    }
+    let out = "${s[0..starts[std.num.min(low, starts.len() - 1)]]}…"
+    let w = v.measure_text(out, font)
+    (move out, w)
+}
+
+/// One line of text, centered on `y`. A width cuts what does not fit.
+fn text(mut v: ui.View<Msg>, key: str, x: f32, y: f32, s: str, size: f32, rgb: u32, side: At, width: f32 = 0.0, thin: bool = false) {
+    if s.len() == 0 { return }
+    let font = face(size, thin)
+    let (line, w) = fitted(mut v, s, font, width)
+    let left = match side { .Mid => x - w / 2.0, .Left => x, .Right => x - w }.round()
+    let style = v.style(ui.Style { font, color: .Some(shell.ink(rgb)), text_align: .Some(ui.TextAlign.Left) })
+    v.stack(key, shell.at(area(left, (y - 12.0).round(), w + 4.0, 24.0))) { mut v =>
+        v.row("line", ui.Box { w: shell.pt(w + 4.0), h: shell.pt(24.0), align: .Center }) { mut v => v.text_box("text", line, .Fill, .Hug, style) }
+    }
+}
+
+/// A filled box, with an outline when `edge` is given.
+fn box(mut v: ui.View<Msg>, key: str, a: shell.Area, rgb: u32, r: f32, edge: Option<u32> = .None, alpha: f32 = 1.0) {
+    if a.w <= 0.0 || a.h <= 0.0 { return }
+    let st = ui.Style { radius: r, bg: .Some(ui.Color.from_rgb(rgb, alpha)) }
+    if edge is .Some(e) { st.border_w = 1.0; st.border = .Some(shell.ink(e)) }
+    shell.fill(mut v, key, a, st)
+}
+
+/// An outline with nothing inside.
+fn ring(mut v: ui.View<Msg>, key: str, a: shell.Area, r: f32, rgb: u32) {
+    shell.fill(mut v, key, a, ui.Style { radius: r, border_w: 1.0, bg: .Some(ui.Color.clear()), border: .Some(shell.ink(rgb)) })
+}
+
+/// A panel of smoked glass with its shadow. The background is nearly even, so there is nothing to blur.
+fn glass(mut v: ui.View<Msg>, key: str, a: shell.Area, r: f32) {
+    shell.fill(mut v, key, a, ui.Style { radius: r, gradient: .Some(ui.Gradient { from: shell.ink(0x1e2126), to: shell.ink(0x0e1116), vertical: true }), shadow_blur: 9.0, shadow_dy: 3.0, shadow_alpha: 0.3 })
+    ring(mut v, "${key} rim", a, r, 0x46484d)
+}
+
+/// Darkens what is below, as strongly as the share says to the eye.
+fn shade(mut v: ui.View<Msg>, key: str, a: shell.Area, rgb: u32, share: f32, r: f32 = 0.0) {
+    if a.w > 0.0 && a.h > 0.0 { shell.fill(mut v, key, a, ui.Style { radius: r, bg: .Some(ui.Color.from_rgb(rgb, 1.0 - (1.0 - share).to_f64().pow(2.2).to_f32())) }) }
+}
+
+fn hline(mut v: ui.View<Msg>, key: str, x: f32, y: f32, x2: f32, rgb: u32) { box(mut v, key, area(x, (y - 0.5).round(), x2 - x, 1.0), rgb, 0.0) }
+fn vline(mut v: ui.View<Msg>, key: str, x: f32, y: f32, y2: f32, rgb: u32, w: f32 = 1.0) { box(mut v, key, area(x - w / 2.0, y, w, y2 - y), rgb, 0.0) }
+
+/// Six digits for a color, so that an icon's name says how it was drawn.
+priv fn hex(rgb: u32) -> str {
+    let out: Vec<u8> = []
+    for k in 0..6u32 { let d = (rgb >> (20u32 - k * 4u32) & 15u32).to_u8(); out.push(if d < 10u8 { 48u8 + d } else { 87u8 + d }) }
+    std.text.from_utf8(out) ?? ""
+}
+fn icon_name(name: str, size: f32, rgb: u32) -> str { "${name} ${size.to_i64()} ${hex(rgb)}" }
+
+fn icon(mut v: ui.View<Msg>, s: App, key: str, name: str, x: f32, y: f32, size: f32, rgb: u32) {
+    shell.picture(mut v, key, area(x - size / 2.0, y - size / 2.0, size, size), s.shown.art.get(icon_name(name, size, rgb)))
+}
+
+/// What a button looks like besides its words.
+struct Look { on: bool = false, h: f32 = 28.0, line: Option<bool> = .None, off: bool = false, menu: bool = false, left: bool = false, lit: u32 = VIOLET, tip: str = "" }
+
+/// A button with words, an icon or both, centered on `y`. `name` tells it from the others and is what
+/// assistive tools read out when there is no hint.
+fn button(mut v: ui.View<Msg>, s: App, name: str, x: f32, y: f32, w: f32, label: str, symbol: str, k: Look, move msg: Msg) {
+    let a = area(x, y - k.h / 2.0, w, k.h)
+    let lined = k.line ?? (label.len() > 0)
+    let clear = ui.Color.clear()
+    let edge: Option<ui.Color> = if k.on { .Some(shell.ink(k.lit)) } else if lined { .Some(shell.ink(EDGE)) } else { .None }
+    let st = ui.Style { radius: 8.0, border_w: if edge is .Some(_) { 1.0 } else { 0.0 }, bg: .Some(if k.on { shell.ink(WELL) } else if lined { shell.ink(PLAIN) } else { clear }), border: edge }
+    if k.off { shell.fill(mut v, "${name} off", a, st) }
+    else {
+        if !k.on { st.hover_bg = .Some(shell.ink(LIT)) }
+        st.pressed_bg = .Some(shell.ink(if k.on { WELL } else { LIT }))
+        let style = v.style(st)
+        v.stack(name, shell.at(a)) { mut v =>
+            v.button_box("press", "", shell.pt(a.w), shell.pt(a.h), style, move msg)
+            v.describe_label("${if k.tip.len() > 0 { k.tip.clone() } else { name.clone() }}${if k.on { ", on" } else { "" }}")
+        }
+    }
+    let rgb = if k.on { k.lit } else if k.off { OFF } else { TEXT }
+    let room = w
+    if k.menu { icon(mut v, s, "${name} arrow", "chevron-down", x + w - 12.0, y, 13.0, rgb); room -= 17.0 }
+    if symbol.len() > 0 { icon(mut v, s, "${name} icon", symbol, x + (if label.len() > 0 { 17.0 } else { room / 2.0 }), y, 16.0, rgb) }
+    if label.len() > 0 {
+        let pad: f32 = if symbol.len() > 0 { 30.0 } else if k.left { 20.0 } else { 5.0 }
+        if k.left { text(mut v, "${name} label", x + 10.0, y, label, 13.0, rgb, .Left, room - pad) }
+        else { text(mut v, "${name} label", x + room / 2.0 + (if symbol.len() > 0 { 10.0 } else { 0.0 }), y, label, 13.0, rgb, .Mid, room - pad) }
+    }
+}
+
+/// A level from silence to full, in segments of five points.
+fn meter(mut v: ui.View<Msg>, s: App, key: str, x: f32, y: f32, w: f32, level: f32) {
+    if w <= 0.0 { return }
+    box(mut v, "${key} back", area(x, y - 4.0, w, 8.0), LINE, 2.0)
+    let span = share_of(level)
+    if span > 0.0 { box(mut v, "${key} level", area(x, y - 4.0, w * span, 8.0), if level >= 1.0 { ALERT } else { VIOLET }, 2.0) }
+    let clip = v.style(ui.Style { clip_children: true, bg: .Some(ui.Color.clear()) })
+    if !s.shown.comb.is_none() {
+        v.stack("${key} comb", shell.at(area(x, y - 4.0, w, 8.0))) { mut v =>
+            v.stack("cut", ui.Box { w: shell.pt(w), h: shell.pt(8.0), style: clip }) { mut v => shell.loose(mut v, "marks", area(0.0, 0.0, COMB, 8.0), s.shown.comb) }
+        }
+    }
+}
+fn share_of(level: f32) -> f32 { if level > 0.0 { std.num.min(1.0, level.to_f64().pow(0.45).to_f32()) } else { 0.0 } }
+
+/// How long the picture with the meters' gaps is. No meter is longer.
+const COMB: f32 = 640.0
+fn teeth(scale: f32) -> shell.Pixels {
+    let p = shell.Pixels.new((COMB * scale).round().to_u64(), (8.0 * scale).round().to_u64())
+    let wide = std.num.max(1, scale.round().to_u64())
+    let x: f32 = 4.0
+    while x < COMB {
+        let from = (x * scale).round().to_u64()
+        for y in 0..p.h { for k in from..std.num.min(p.w, from + wide) { let i = (y * p.w + k) * 4; p.rgba[i] = 13u8; p.rgba[i + 1] = 16u8; p.rgba[i + 2] = 27u8; p.rgba[i + 3] = 255u8 } }
+        x += 5.0
+    }
+    move p
+}
+
+/// A slider's line and knob. It takes no clicks itself.
+fn track_line(mut v: ui.View<Msg>, key: str, x: f32, y: f32, w: f32, r: shell.Range) {
+    let span = std.num.max(1, r.high - r.low).to_f32()
+    let zero = x + w * std.num.clamp((0 - r.low).to_f32() / span, 0.0, 1.0)
+    let at = x + w * std.num.clamp((r.value - r.low).to_f32() / span, 0.0, 1.0)
+    shell.fill(mut v, "${key} line", area(x, y - 1.5, w, 3.0), ui.Style { radius: 1.5, bg: .Some(shell.veil(0xffffff, 0.29)) })
+    box(mut v, "${key} part", area(std.num.min(zero, at), y - 1.5, (at - zero).abs(), 3.0), VIOLET, 1.5)
+    box(mut v, "${key} under", area(at - 6.0, y - 5.0, 12.0, 10.0), 0x000000, 5.0, .None, 0.29)
+    box(mut v, "${key} knob", area(at - 5.0, y - 5.0, 10.0, 10.0), TEXT, 5.0)
+}
+
+/// Makes an area answer for a slider whose line starts `pad` points in from both sides. A drag is one
+/// edit, a double click gives back the usual value, and arrow keys step by one.
+fn slide(mut v: ui.View<Msg>, key: str, label: str, a: shell.Area, pad: f32, r: shell.Range, d: Dial) {
+    let clear = v.style(ui.Style { bg: .Some(ui.Color.clear()) })
+    v.stack(key, shell.at(a)) { mut v =>
+        v.button_box("press", "", shell.pt(a.w), shell.pt(a.h), clear, .Turn { dial: d.clone(), slide: .Step { by: 1 } })
+        v.describe_label(label)
+        v.describe_range(r.value.to_f32(), r.low.to_f32(), r.high.to_f32(), true, true)
+        v.on_input_masked(ui.InputMask.of(.Down), |move ev| {
+            if ev.kind is .Down { clicks: n, .. } { if n == 2u32 { return ui.Reply<Msg>.Send(Msg.Turn { dial: d.clone(), slide: .Reset }) } }
+            ui.Reply<Msg>.Pass
+        })
+        v.on_drag(|ev: ui.DragEvent| -> Option<Msg> {
+            let n = r.low + (std.num.clamp((ev.x - ev.rect.x - pad) / (ev.rect.w - pad * 2.0), 0.0, 1.0) * (r.high - r.low).to_f32()).round().to_i64()
+            match ev.kind {
+                .Start => .Some(.Turn { dial: d.clone(), slide: .Begin { n } })
+                .Move => if n == r.value { .None } else { .Some(.Turn { dial: d.clone(), slide: .Move { n } }) }
+                .End => .Some(.Turn { dial: d.clone(), slide: .End })
+                .Cancel => .Some(.Turn { dial: d.clone(), slide: .End })
+            }
+        })
+        let steps: [(ui.KeyIn, i64); 6] = [(.Left, -1), (.Down, -1), (.Right, 1), (.Up, 1), (.PageDown, -10), (.PageUp, 10)]
+        for (k, by) in steps { v.on_key(k, ui.Mods {}, .Turn { dial: d.clone(), slide: .Step { by } }) }
+    }
+}
+
+/// A named slider: its name and value above the line.
+fn value_bar(mut v: ui.View<Msg>, s: App, key: str, name: str, x: f32, y: f32, w: f32, d: Dial, caption: str = "") {
+    let (r, _) = s.dial(d)
+    text(mut v, "${key} name", x, y - 10.0, name, 12.0, TEXT, .Left, w - 42.0)
+    text(mut v, "${key} value", x + w - 19.0, y - 10.0, if caption.len() > 0 { caption.clone() } else { short_number(s.dial_value(d)) }, 11.0, VIOLET, .Mid)
+    track_line(mut v, key, x, y + 8.0, w, r)
+    slide(mut v, key, name, area(x - 3.0, y - 21.0, w + 6.0, 40.0), 3.0, r, d)
+}
+
+/// A number the way people write it: no trailing zeros and at most `places` after the point.
+fn short_number(n: f64, places: u64 = 4) -> str {
+    let k: i64 = 1
+    for _ in 0..places { k *= 10 }
+    let whole = (n.abs() * k.to_f64()).round().to_i64()
+    let rest = whole % k
+    let tail = ""
+    if rest > 0 {
+        tail = "${k + rest}"
+        tail = ".${tail[1..tail.len()]}"
+        while tail.ends_with("0") { tail = tail[0..tail.len() - 1].clone() }
+    }
+    "${if n < 0.0 && whole > 0 { "-" } else { "" }}${whole / k}${tail}"
+}
+
+/// Always `places` digits after the point.
+fn fixed(n: f64, places: u64) -> str {
+    let s = short_number(n, places)
+    let at = s.find(".") ?? s.len()
+    if places > 0 && at == s.len() { s = "${s}." }
+    while s.len() < at + 1 + places && places > 0 { s = "${s}0" }
+    move s
+}
+fn signed(n: f64, places: u64) -> str { let s = fixed(n, places); if s.starts_with("-") { s } else { "+${s}" } }
+
+test "numbers are written the short way" {
+    assert short_number(-6.0) == "-6" && short_number(0.5) == "0.5" && short_number(96.25) == "96.25" && short_number(-0.00001) == "0" && short_number(3.1) == "3.1"
+    assert fixed(3.0, 1) == "3.0" && fixed(-7.25, 1) == "-7.3" && signed(2.0, 1) == "+2.0" && fixed(0.0, 0) == "0"
+}
+
+/// A place in the song as bar, beat and sixteenth.
+fn bar(beat: f64) -> str { let p = std.num.max(0.0, beat * 4.0).to_i64(); "${p / 16 + 1}.${p / 4 % 4 + 1}.${p % 4 + 1}" }
+/// Minutes and seconds.
+fn clock(seconds: f64) -> str { let n = std.num.max(0.0, seconds).to_i64(); "${n / 60}:${if n % 60 < 10 { "0" } else { "" }}${n % 60}" }
+
+test "places and times read like they do in the song" {
+    assert bar(0.0) == "1.1.1" && bar(33.5) == "9.2.3" && clock(65.9) == "1:05"
+}

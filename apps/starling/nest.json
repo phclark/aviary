@@ -7,7 +7,11 @@
       ["{exe}", "--example", "1", "--save", "{proof}/night-relay.starling", "--midi", "{proof}/night-relay.mid", "--export", "{proof}/night-relay.wav"],
       ["{exe}", "{proof}/night-relay.starling", "--loop", "--export", "{proof}/loop.wav"],
       ["{exe}", "{proof}/night-relay.mid", "--export", "{proof}/notes.wav"],
-      ["{exe}", "{app}/proof/everything.starling", "--master", "--export", "{proof}/everything.wav"]
+      ["{exe}", "{app}/proof/everything.starling", "--master", "--export", "{proof}/everything.wav"],
+      ["{exe}", "--sim", "--home", "{proof}/home", "--shot", "{proof}/start.png"],
+      ["{exe}", "--sim", "--home", "{proof}/home", "--do", "Example 1;Output Main s1;Seek 32;Play;Wait 800;Time;Shot {proof}/playing.png;Pause;Track 4;Open Notes;Shot {proof}/notes.png;Open None;Mix;Shot {proof}/mix.png;Patch;Time", "--shot", "{proof}/patch.png"],
+      ["{exe}", "--sim", "--home", "{proof}/home", "--size", "780x500", "--do", "Example 2;Shot {proof}/small.png;Track 2;Open Instrument;Shot {proof}/small-sound.png;Export Song", "--shot", "{proof}/small-export.png"],
+      ["{exe}", "{proof}/night-relay.mid", "--sim", "--home", "{proof}/home", "--size", "1024x700", "--do", "Track Details", "--shot", "{proof}/import.png"]
     ]
   }
 }

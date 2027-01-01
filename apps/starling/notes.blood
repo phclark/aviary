@@ -1,0 +1,245 @@
+/// The note editor's own edits: notes, steps, chords, quantizing, and choosing between takes.
+namespace starling
+
+const NAMES: [str; 12] = ["C", "C♯", "D", "D♯", "E", "F", "F♯", "G", "G♯", "A", "A♯", "B"]
+fn pitch_name(p: i64) -> str { "${NAMES[(p % 12).to_u64()]}${p / 12 - 1}" }
+fn key_name(k: i64) -> str { NAMES[(k % 12).to_u64()].clone() }
+
+fn in_scale(p: i64, key: i64, minor: bool) -> bool {
+    let d = (p - key + 120) % 12
+    if minor { d == 0 || d == 2 || d == 3 || d == 5 || d == 7 || d == 8 || d == 10 } else { d == 0 || d == 2 || d == 4 || d == 5 || d == 7 || d == 9 || d == 11 }
+}
+
+fn App.pitch_rows(s: App) -> i64 { if s.edit == .Steps { PADS.len.to_i64() } else if s.expanded && s.info.h >= 680.0 { 24 } else { 12 } }
+/// The pitch of a row, counted from the top.
+fn App.row_pitch(s: App, row: i64) -> i64 { if s.edit == .Steps { PADS[std.num.clamp(row, 0, PADS.len.to_i64() - 1).to_u64()].0 } else { s.pitch + s.pitch_rows() - 1 - row } }
+fn App.pitch_row(s: App, pitch: i64) -> Option<i64> {
+    if s.edit == .Steps { for i in 0..PADS.len { if PADS[i].0 == pitch { return .Some(i.to_i64()) } }; return .None }
+    let r = s.pitch + s.pitch_rows() - 1 - pitch
+    if r >= 0 && r < s.pitch_rows() { .Some(r) } else { .None }
+}
+
+fn App.octave_by(mut s: App, by: i64) {
+    s.octave = std.num.clamp(s.octave + by, 0, 7)
+    s.pitch = std.num.clamp(s.pitch + by * 12, 0, 128 - s.pitch_rows())
+}
+
+/// The previous or next bar of the clip. The plus after the last one makes the clip a bar longer.
+fn App.step_by(mut s: App, by: i64) {
+    let p = match s.spot() { .Some(p) => p, .None => { return } }
+    let to = std.num.max(0, s.step.to_i64() + by).to_u64()
+    if by > 0 && to.to_f64() * 4.0 >= s.doc.song.tracks[p.0].clips[p.1].length {
+        s.begin()
+        s.doc.song.tracks[p.0].clips[p.1].length = (to + 1).to_f64() * 4.0
+        s.end()
+    }
+    s.note = .None
+    s.step = to
+    s.phrase = .None
+}
+
+/// A pad or key touched for a moment.
+fn App.tap(mut s: App, pitch: i64) {
+    if s.deck.outputs.len() == 0 && (s.edit != .Instrument || s.panel is .Some(_)) { s.tell("Press Play to choose an output and hear notes"); return }
+    if !s.hear_through(.TapPad { pitch }) { return }
+    s.sound_note(s.selected, pitch, true)
+    s.taps.push((s.now + 300_000_000, s.selected.clone(), pitch))
+}
+
+/// What Left, Right and the list choose between: the notes of an open note editor, or the track's clips.
+/// Each is its place in the song's own order.
+fn App.events(s: App, clips: bool) -> (Vec<u64>, bool) {
+    if !clips && (s.edit == .Notes || s.edit == .Steps) { if s.spot() is .Some(p) {
+        let c = s.doc.song.tracks[p.0].clips[p.1]
+        let out = [i for i in 0..c.notes.len() if c.notes[i].start >= 0.0 && c.notes[i].start < c.length]
+        out.sort_by { (a: u64, b: u64) -> Ordering => if c.notes[a].start == c.notes[b].start { c.notes[a].pitch.cmp(c.notes[b].pitch) } else { by_number(c.notes[a].start, c.notes[b].start) } }
+        return (move out, true)
+    } }
+    let i = match s.at() { .Some(i) => i, .None => { return ([], false) } }
+    let t = s.doc.song.tracks[i]
+    let out = [k for k in 0..t.clips.len()]
+    out.sort_by { (a: u64, b: u64) -> Ordering => by_number(t.clips[a].start, t.clips[b].start) }
+    (move out, false)
+}
+
+fn App.nearby(mut s: App, by: i64) {
+    let (list, note) = s.events(false)
+    if list.len() == 0 { return }
+    let now = if note { s.note } else { s.clip }
+    let at: i64 = if by > 0 { -1 } else { list.len().to_i64() }
+    for i in 0..list.len() { if now == .Some(list[i]) { at = i.to_i64() } }
+    s.focus_on(list[std.num.clamp(at + by, 0, list.len().to_i64() - 1).to_u64()], note)
+}
+
+/// Chooses a note or clip, brings it into view and says what it is.
+fn App.focus_on(mut s: App, which: u64, note: bool) {
+    let i = match s.at() { .Some(i) => i, .None => { return } }
+    if note {
+        let p = match s.spot() { .Some(p) => p, .None => { return } }
+        let n = s.doc.song.tracks[p.0].clips[p.1].notes[which]
+        s.note = .Some(which)
+        s.step = (n.start / 4.0).to_u64()
+        if s.edit == .Steps && s.pitch_row(n.pitch) is .None { s.edit = .Notes }
+        if s.pitch_row(n.pitch) is .None { s.pitch = std.num.clamp(n.pitch - 5, 0, 128 - s.pitch_rows()) }
+        s.tell("${pitch_name(n.pitch)} · beat ${short_number(n.start + 1.0)}")
+    } else {
+        let id = s.selected.clone()
+        s.select(id, .Some(which))
+        let start = s.doc.song.tracks[i].clips[which].start
+        s.look.origin = std.num.max(0.0, start - s.bars() / s.look.zoom)
+        s.tell("${s.doc.song.tracks[i].name} · clip at beat ${short_number(start + 1.0)}")
+    }
+}
+
+fn App.list(mut s: App, clips: bool) {
+    let (list, note) = s.events(clips)
+    if list.len() == 0 { s.tell(if note { "No notes in this clip" } else { "No clips on this track" }); return }
+    let i = s.at() ?? 0
+    let rows: Vec<str> = []
+    let now = if note { s.note } else { s.clip }
+    let at: u64 = 0
+    for k in 0..list.len() {
+        if now == .Some(list[k]) { at = k }
+        if note { let n = s.doc.song.tracks[i].clips[s.clip ?? 0].notes[list[k]]; rows.push("${pitch_name(n.pitch)} · Beat ${short_number(n.start + 1.0)} · ${short_number(n.length)} beats") }
+        else { let c = s.doc.song.tracks[i].clips[list[k]]; rows.push("Beat ${short_number(c.start + 1.0)} · ${short_number(c.length)} beats") }
+    }
+    s.ask = .Some(.Choose { title: if note { "Choose a note" } else { "Choose a clip" }, rows: move rows, at, note })
+}
+
+/// The first bar without music from where Chords was opened.
+fn App.find_chord_bar(mut s: App) {
+    let p = match s.spot() { .Some(p) => p, .None => { return } }
+    let c = s.doc.song.tracks[p.0].clips[p.1]
+    let notes = c.notes.clone()
+    notes.sort_by { (a: Note, b: Note) -> Ordering => by_number(a.start, b.start) }
+    let at = s.chord_from
+    for n in notes {
+        if !(0.0 <= n.start && n.start < c.length) || n.start + n.length <= at { continue }
+        if n.start >= at + 4.0 { break }
+        at = 4.0 * (std.num.min(c.length, n.start + n.length) / 4.0).ceil()
+    }
+    s.chord_at = at
+}
+
+/// A chord on a step of the scale: heard, and written into the next empty bar when `keep`.
+fn App.degree(mut s: App, i: u64, keep: bool) {
+    let p = match s.spot() { .Some(p) => p, .None => { return } }
+    let notes = [n for n in (60 + s.doc.song.key)..96 if in_scale(n, s.doc.song.key, s.doc.song.minor)]
+    let chord: [i64; 3] = [notes[i], notes[i + 2], notes[i + 4]]
+    if s.deck.outputs.len() > 0 { for n in chord { s.tap(n) } } else if !keep { s.tap(chord[0]) }
+    if !keep { return }
+    let c = s.doc.song.tracks[p.0].clips[p.1]
+    let at = s.chord_at
+    if at + 4.0 > c.length && s.doc.song.tracks[p.0].clips.any({ o => o.id != c.id && c.end() <= o.start && o.start < c.start + at + 4.0 }) { s.tell("Move the next clip to make space for another bar"); return }
+    s.begin()
+    s.doc.song.tracks[p.0].clips[p.1].length = std.num.max(s.doc.song.tracks[p.0].clips[p.1].length, at + 4.0)
+    for n in chord { s.doc.song.tracks[p.0].clips[p.1].notes.push(Note { start: at, pitch: n, length: 4.0 }) }
+    s.end()
+    s.step = (at / 4.0).to_u64()
+    s.find_chord_bar()
+    s.pitch = std.num.min(chord[0], 128 - s.pitch_rows())
+}
+
+/// A new track with every note two steps of the scale higher.
+fn App.harmony(mut s: App) {
+    let p = match s.spot() { .Some(p) => p, .None => { return } }
+    let c = s.doc.song.tracks[p.0].clips[p.1].clone()
+    let out = Clip { start: c.start, length: c.length, id: s.ids.next() }
+    for n in c.notes {
+        if !(0.0 <= n.start && n.start < c.length) { continue }
+        let found: u64 = 0
+        for k in n.pitch + 1..128 { if in_scale(k, s.doc.song.key, s.doc.song.minor) { found += 1; if found == 2 { out.notes.push(Note { pitch: k, ..n }); break } } }
+    }
+    let t = Track { name: "Harmony", id: s.ids.next(), clips: [move out] }
+    s.begin()
+    s.doc.song.tracks.push(move t)
+    s.end()
+    s.dismiss()
+}
+
+fn App.quantize(mut s: App, strength: f64) {
+    let p = match s.spot() { .Some(p) => p, .None => { return } }
+    s.begin()
+    let length = s.doc.song.tracks[p.0].clips[p.1].length
+    for n in mut s.doc.song.tracks[p.0].clips[p.1].notes {
+        if !(0.0 <= n.start && n.start < length) { continue }
+        n.start = std.num.clamp(n.start + ((n.start * 4.0).round_ties_even() / 4.0 - n.start) * strength / 100.0, 0.0, length - 0.01)
+    }
+    s.end()
+}
+
+/// The chosen phrase from left to right, or everything.
+fn App.chosen(s: App) -> (f64, f64) { let p = s.phrase ?? (0.0, 1.0); (std.num.min(p.0, p.1), std.num.max(p.0, p.1)) }
+
+/// Keeps only the chosen part of the recording.
+fn App.trim(mut s: App) {
+    if s.phrase is .None { s.tell("Drag across the waveform first"); return }
+    let p = match s.spot() { .Some(p) => p, .None => { return } }
+    let (a, b) = s.chosen()
+    let c = s.doc.song.tracks[p.0].clips[p.1].clone()
+    if c.slice(c.start + a * c.length, c.start + b * c.length, mut s.ids) is .Some(part) {
+        let out = part.clone()
+        out.id = c.id.clone()
+        s.begin()
+        s.doc.song.tracks[p.0].clips[p.1] = move out
+        s.end()
+    }
+    s.phrase = .None
+}
+
+fn App.use_take(mut s: App) {
+    let i = match s.at() { .Some(i) => i, .None => { return } }
+    if s.step >= s.doc.song.tracks[i].takes.len() { return }
+    let c = s.doc.song.tracks[i].takes[s.step].clone()
+    let (a, b) = s.chosen()
+    s.begin()
+    s.doc.song.tracks[i].paste_take(c, c.start + a * c.length, c.start + b * c.length, mut s.ids)
+    s.end()
+    s.phrase = .None
+}
+
+/// Plays the song around the chosen phrase with this take in place, again and again.
+fn App.listen(mut s: App) {
+    if s.listening is .Some(_) { s.hush_take(); return }
+    if s.deck.recording { s.tell("Finish recording first"); return }
+    if !s.hear_through(.Listen) { return }
+    let i = match s.at() { .Some(i) => i, .None => { return } }
+    if s.step >= s.doc.song.tracks[i].takes.len() { return }
+    let c = s.doc.song.tracks[i].takes[s.step].clone()
+    let (a, b) = s.chosen()
+    if (b - a) * c.length < 0.01 { s.tell("Choose a longer phrase"); return }
+    s.listening = .Some(s.deck.beat)
+    s.deck.beat = c.start + a * c.length
+    s.deck.playing = true
+    s.deck.round += 1
+    s.jobs.push(.Play)
+}
+
+/// The song as it should sound now: with a take, or a sound being tried, in its place.
+fn App.sounding(s: App) -> Song {
+    let song = s.doc.song.clone()
+    if s.listening is .Some(_) { if song.find(s.selected) is .Some(i) { if s.step < song.tracks[i].takes.len() {
+        let c = song.tracks[i].takes[s.step].clone()
+        let (a, b) = s.chosen()
+        song.loop_in = c.start + a * c.length
+        song.loop_out = c.start + b * c.length
+        song.looping = true
+        song.tracks[i].paste_take(c, song.loop_in, song.loop_out, mut Ids.fixed(7))
+    } } }
+    if s.comparing && s.panel != .Some(.Mastering) {
+        if s.trying is .Some(t) { if song.find(t.id) is .Some(i) { song.tracks[i].params = t.params.clone() } }
+        else { song.finish = 0.0; song.finish_gain = 0.0 }
+    }
+    move song
+}
+
+/// Ends listening to a take and goes back to where the song was.
+fn App.hush_take(mut s: App) {
+    if s.listening is .Some(beat) {
+        s.listening = .None
+        s.deck.playing = false
+        s.deck.beat = beat
+        s.deck.round += 1
+        s.jobs.push(.Halt)
+    }
+}

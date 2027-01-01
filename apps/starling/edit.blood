@@ -1,0 +1,343 @@
+/// Edits to the song. Each one is a single step for Undo.
+namespace starling
+
+fn App.begin(mut s: App) { s.hush_take(); s.doc.begin() }
+
+/// Closes an edit. One that would make a loop of connections is taken back.
+fn App.end(mut s: App) {
+    let why = try { let _ = s.doc.song.order()?; "" } catch { Trouble { why } => why }
+    if why != "" { s.doc.cancel(); s.fault(why); return }
+    s.finish()
+}
+
+/// Ends a drag or an edit. Nothing happens when nothing changed.
+fn App.finish(mut s: App) { if s.doc.commit() { s.changed() } }
+
+fn App.begin_on(mut s: App, id: str) -> Option<u64> {
+    let i = s.doc.song.find(id)
+    if i is .Some(_) { s.begin() }
+    i
+}
+
+/// Changes the chosen track in one step.
+fn App.wire(mut s: App, change: |mut Track| -> ()) {
+    if s.at() is .Some(i) { s.begin(); change(mut s.doc.song.tracks[i]); s.end() }
+}
+
+/// Changes the chosen effect in one step.
+fn App.on_effect(mut s: App, change: |mut Effect| -> ()) {
+    if s.at() is .Some(i) { if s.step < s.doc.song.tracks[i].effects.len() { s.begin(); change(mut s.doc.song.tracks[i].effects[s.step]); s.end() } }
+}
+
+fn App.seek(mut s: App, beat: f64) {
+    if s.deck.recording { return }
+    s.deck.beat = std.num.max(0.0, beat)
+    if s.deck.playing { s.deck.from = .Some(s.deck.beat) }
+    s.deck.round += 1
+    s.jobs.push(.Seek)
+}
+
+fn App.set_loop(mut s: App, from: f64, to: f64) {
+    if s.deck.recording { return }
+    s.begin()
+    s.doc.song.loop_in = from
+    s.doc.song.loop_out = to
+    s.doc.song.looping = true
+    s.end()
+}
+
+fn App.split(mut s: App) {
+    let beat = s.deck.beat
+    let i = s.at() ?? 0
+    if !s.ready() || !s.doc.song.tracks[i].clips.any({ c => c.start < beat && beat < c.end() }) { s.tell("Move the playhead over a clip to split it"); return }
+    s.begin()
+    let _ = s.doc.song.tracks[i].split(beat, mut s.ids)
+    s.end()
+}
+
+fn App.new_clip(mut s: App, at: f64) {
+    let i = match s.at() { .Some(i) => i, .None => { return } }
+    let kind = s.kind()
+    if kind == "Audio" || kind == "Bus" { s.tell("Import audio or record a take here"); return }
+    let (before, after) = (0.0f64, std.f64.INFINITY)
+    for c in s.doc.song.tracks[i].clips { if c.start <= at { before = std.num.max(before, c.end()) } else { after = std.num.min(after, c.start) } }
+    if before > at { s.tell("Choose empty space for a new clip"); return }
+    let start = (at / 4.0).floor() * 4.0
+    if before > start { start = std.num.max(before, at.floor()) }
+    let length = std.num.min(after - start, if kind == "Kit" { 4.0 } else { 8.0 })
+    if length < 0.0625 { s.tell("Choose a longer gap for a new clip"); return }
+    s.begin()
+    s.doc.song.tracks[i].clips.push(Clip { start, length, id: s.ids.next() })
+    s.end()
+    s.clip = .Some(s.doc.song.tracks[i].clips.len() - 1)
+    s.implicit = false
+    s.open(.Clip)
+}
+
+fn App.duplicate(mut s: App, n: u64) {
+    let p = match s.spot() { .Some(p) => p, .None => { return } }
+    let source = s.doc.song.tracks[p.0].clips[p.1].clone()
+    let at = source.end()
+    let clips = s.doc.song.tracks[p.0].clips.clone()
+    sort_clips(mut clips)
+    // Keeps a repeated phrase together by passing over whatever is in the way.
+    for c in clips {
+        if c.start >= at + source.length * n.to_f64() - 1.0e-8 { break }
+        at = std.num.max(at, c.end())
+    }
+    s.begin()
+    for k in 0..n {
+        let c = source.clone()
+        c.id = s.ids.next()
+        c.start = at + k.to_f64() * c.length
+        c.anchor = .Some(c.start)
+        s.doc.song.tracks[p.0].clips.push(move c)
+    }
+    s.end()
+    let id = s.selected.clone()
+    let last = s.doc.song.tracks[p.0].clips.len() - 1
+    s.select(id, .Some(last))
+    let start = s.doc.song.tracks[p.0].clips[last].start
+    let span = s.bars() * 4.0 / s.look.zoom
+    if start < s.look.origin || start >= s.look.origin + span { s.look.origin = std.num.max(0.0, start - span / 4.0) }
+    if at > source.end() + 1.0e-8 { s.tell("Placed after existing clips") }
+}
+
+fn App.delete_clip(mut s: App) {
+    let p = match s.spot() { .Some(p) => p, .None => { return } }
+    s.begin()
+    let _ = s.doc.song.tracks[p.0].clips.try_remove(p.1)
+    s.end()
+    s.clip = .None
+    s.implicit = false
+    s.open(.None)
+}
+
+/// Delete takes the chosen note in an open note editor, and the chosen clip when no editor is open.
+fn App.delete(mut s: App) {
+    if s.tool != .Song || s.lane != "" { return }
+    if s.edit == .Notes || s.edit == .Steps {
+        if s.spot() is .Some(p) { if s.note is .Some(n) { if n < s.doc.song.tracks[p.0].clips[p.1].notes.len() {
+            s.begin()
+            let _ = s.doc.song.tracks[p.0].clips[p.1].notes.try_remove(n)
+            s.end()
+        } } }
+        s.note = .None
+        return
+    }
+    if s.edit == .None { s.delete_clip() }
+}
+
+/// Makes a sampler that plays the chosen recording.
+fn App.to_sampler(mut s: App) {
+    let p = match s.spot() { .Some(p) => p, .None => { return } }
+    let c = s.doc.song.tracks[p.0].clips[p.1].clone()
+    let from = match s.bank.find(c.audio) { .Some(i) => i, .None => { return } }
+    let spb = s.doc.song.spb()
+    let all = s.bank.sounds[from].frames()
+    let a = std.num.min(all, samples(c.offset, spb).to_u64())
+    let b = std.num.min(all, a + samples(c.length, spb).to_u64())
+    let pcm: Vec<f32> = []
+    for v in s.bank.sounds[from].pcm.view_of()[a * 2..b * 2] { pcm.push(v) }
+    let name = s.ids.next()
+    s.bank.add(name, Sound { pcm: move pcm })
+    s.know_sounds()
+    let t = Track { name: "Sample", kind: "Sampler", sample: name, id: s.ids.next() }
+    t.preset("One shot")
+    s.append(move t)
+    s.open(.Instrument)
+}
+
+/// Adds a track at the end, chooses it and brings it into view.
+fn App.append(mut s: App, move t: Track) {
+    let id = t.id.clone()
+    s.begin()
+    s.doc.song.tracks.push(move t)
+    s.end()
+    s.select(id, .None)
+    s.reveal()
+}
+
+/// A new track of a kind, which a menu or the Add track panel names.
+fn App.add(mut s: App, kind: str) {
+    match kind {
+        "Audio" => { s.dismiss(); s.open_pop(.Voice, s.info.w / 2.0 - 90.0, s.info.h / 2.0 - 50.0); return }
+        "File" => { s.dismiss(); s.jobs.push(.Browse); return }
+        "Sampler" => { s.dismiss(); s.jobs.push(.Sample); return }
+        "Plugin" => { s.fault("Plug-ins are not connected yet in this version."); return }
+        _ => ()
+    }
+    s.dismiss()
+    let t = Track { name: kind.clone(), kind: kind.clone(), sound: if kind == "Bus" { "Bus" } else { "External MIDI" }, id: s.ids.next() }
+    let sounds = presets_of(kind)
+    if sounds.len() > 0 { t.preset(sounds[0]) }
+    s.place(move t)
+}
+
+/// An audio track ready for a voice, a guitar or a line input.
+fn App.add_voice(mut s: App, kind: str) {
+    let t = Track { name: kind.clone(), kind: "Audio", sound: if kind == "Guitar" { "Clean amp" } else { "Clean input" }, channel: if kind == "Line" { 0 } else { 1 }, id: s.ids.next() }
+    if kind == "Guitar" { t.effects = pack("Clean amp", mut s.ids) }
+    s.place(move t)
+}
+
+fn App.place(mut s: App, move t: Track) {
+    let name = t.name.clone()
+    let kind = t.kind.clone()
+    if (s.doc.song.tracks.any { o => o.name == name }) { t.name = "${name} ${s.doc.song.tracks.len() + 1}" }
+    s.append(move t)
+    s.tool = .Song
+    s.edit = .None
+    if kind == "Audio" || kind == "External" { s.show_details(); s.show(.Devices) }
+    else if kind != "Bus" {
+        if s.deck.midi_in.len() > 0 && s.deck.live.len() == 0 { s.deck.live.push(s.selected.clone()) }
+        s.open(.Instrument)
+    }
+}
+
+fn App.remove_track(mut s: App) {
+    if s.deck.recording { s.tell("Stop recording first"); return }
+    let i = match s.at() { .Some(i) => i, .None => { return } }
+    s.begin()
+    s.doc.song.remove(i)
+    s.end()
+    s.edit = .None
+    s.lane = ""
+    s.clip = .None
+    s.parked = false
+    s.details = false
+    s.selected = if s.ready() { s.doc.song.tracks[0].id.clone() } else { "" }
+    s.tool = .Song
+}
+
+/// A separate audio track that records what an external instrument sends back.
+fn App.add_return(mut s: App) {
+    if s.deck.recording { s.tell("Stop recording first"); return }
+    let i = match s.at() { .Some(i) => i, .None => { return } }
+    let t = s.doc.song.tracks[i].clone()
+    if !s.deck.has_input(t.source) { s.show(.Devices); return }
+    s.deck.armed.retain { k => k != t.id }
+    s.append(Track { name: "${t.name} return", kind: "Audio", source: t.source.clone(), channel: t.return_channel, sound: "Audio", id: s.ids.next() })
+    let id = s.selected.clone()
+    s.arm(id)
+    s.tell("Record the return then mute the external track before export")
+}
+
+fn App.add_effect(mut s: App, name: str) {
+    let wet = if name == "Reverb" || name == "Delay" || name == "Chorus" { 25.0 } else { 100.0 }
+    let e = Effect { name: name.clone(), amount: 40.0, wet, id: s.ids.next() }
+    s.wire { mut t => t.effects.push(e.clone()) }
+    s.last_effect()
+}
+
+fn App.add_pack(mut s: App, name: str) {
+    s.dismiss()
+    let some = pack(name, mut s.ids)
+    s.wire { mut t => for e in some { t.effects.push(e.clone()) } }
+    s.last_effect()
+}
+
+/// Shows the effect at the end of the chain.
+fn App.last_effect(mut s: App) {
+    s.open(.Chain)
+    if s.at() is .Some(i) { s.step = std.num.max(1, s.doc.song.tracks[i].effects.len()) - 1 }
+}
+
+fn App.move_effect(mut s: App, by: i64) {
+    let i = s.at() ?? 0
+    let to = s.step.to_i64() + by
+    if to < 0 || to >= s.doc.song.tracks[i].effects.len().to_i64() { return }
+    let from = s.step
+    s.begin()
+    s.doc.song.tracks[i].effects.swap(from, to.to_u64())
+    s.end()
+    s.step = to.to_u64()
+}
+
+fn App.remove_effect(mut s: App) {
+    let at = s.step
+    s.wire { mut t => let _ = t.effects.try_remove(at) }
+    if s.at() is .Some(i) { s.step = std.num.min(s.step, std.num.max(1, s.doc.song.tracks[i].effects.len()) - 1) }
+}
+
+/// Plays a sound on the track without keeping it yet.
+fn App.try_sound(mut s: App, name: str) {
+    let i = match s.at() { .Some(i) => i, .None => { return } }
+    if s.trying is .None { s.trying = .Some(s.doc.song.tracks[i].clone()) }
+    s.doc.song.tracks[i].preset(name)
+    s.deck.round += 1
+    s.tap(if s.kind() == "Kit" { 36 } else { 60 })
+}
+
+/// Gives the track its own sound back.
+fn App.stop_trying(mut s: App) {
+    s.study = .None
+    s.deck.trial = .None
+    s.comparing = false
+    let old = match std.mem.replace(mut s.trying, Option<Track>.None) { .Some(t) => move t, .None => { return } }
+    if s.doc.song.find(old.id) is .Some(i) {
+        s.doc.song.tracks[i].sound = old.sound.clone()
+        s.doc.song.tracks[i].params = old.params.clone()
+        s.deck.round += 1
+    }
+}
+
+fn App.keep_sound(mut s: App) {
+    if s.trying is .Some(_) {
+        let i = s.at() ?? 0
+        let name = s.doc.song.tracks[i].sound.clone()
+        s.stop_trying()
+        s.wire { mut t => t.preset(name) }
+    }
+    s.dismiss()
+}
+
+fn App.keep_master(mut s: App) {
+    let (amount, gain) = (s.finish, s.makeup)
+    s.dismiss()
+    s.begin()
+    s.doc.song.finish = amount
+    s.doc.song.finish_gain = gain
+    s.end()
+}
+
+/// Holding Compare plays the song without its mastering, or the track with its own sound.
+fn App.compare(mut s: App, on: bool) {
+    s.hush_take()
+    s.comparing = on
+    if s.panel == .Some(.Mastering) { s.hear_master(); return }
+    s.deck.round += 1
+}
+
+/// Sends the mastering being tried to the player.
+fn App.hear_master(mut s: App) {
+    s.deck.trial = .Some(match s.study { .Some(m) => m.compare(s.finish, s.comparing, s.makeup), .None => if s.comparing { Trial { amount: 0.0, gain: 0.0, trim: 1.0 } } else { Trial { amount: s.finish, gain: s.makeup, trim: 1.0 } } })
+    s.deck.round += 1
+}
+
+fn App.clear_lane(mut s: App) {
+    let name = s.lane.clone()
+    s.wire { mut t => t.automation.retain { l => l.name != name } }
+}
+
+fn App.drop_point(mut s: App, at: u64) {
+    let name = s.lane.clone()
+    s.wire { mut t => for l in mut t.automation { if l.name == name { let _ = l.points.try_remove(at) } } }
+}
+
+/// Keeps the value under the playhead and drops the curve.
+fn App.manual(mut s: App, id: str, name: str) {
+    let i = match s.begin_on(id) { .Some(i) => i, .None => { return } }
+    let v = if lane(s.doc.song.tracks[i].automation, name) is .Some(l) { curve(l.points, s.deck.beat) } else { return }
+    s.doc.song.tracks[i].automation.retain { l => l.name != name }
+    match name { "Level" => s.doc.song.tracks[i].gain = v, "Pan" => s.doc.song.tracks[i].pan = v, "Room" => s.doc.song.tracks[i].send = v, _ => set_knob(mut s.doc.song.tracks[i].params, name, v) }
+    s.end()
+    s.tell("${name} is manual · Undo restores automation")
+}
+
+/// The value a lane stands for, and where that is between the lane's bottom and top.
+fn lane_range(name: str) -> (f64, f64) { match name { "Level" => (-60.0, 6.0), "Pan" => (-100.0, 100.0), _ => (0.0, 100.0) } }
+fn lane_share(name: str, v: f64) -> f64 { let (low, high) = lane_range(name); (v - low) / (high - low) }
+
+/// What a control is set to when nothing automates it.
+fn resting(t: Track, name: str) -> f64 { match name { "Level" => t.gain, "Pan" => t.pan, "Room" => t.send, _ => knob(t.params, name) ?? 0.0 } }

@@ -1,0 +1,104 @@
+/// The helper that reads, writes and renders, with real files in a folder of its own.
+namespace starling
+
+/// Lets a helper work through these chores and returns its answers.
+priv fn through(home: str, move chores: Vec<Chore>) -> Vec<Done> needs { std.sys.Fs, std.sys.Clock, std.sys.Random, std.Unsafe, reel.Win, reel.Mac } {
+    let inbox = std.sync.Channel.unbounded<Chore>()
+    let out = std.sync.Channel.unbounded<Done>()
+    for c in move chores { let _ = inbox.try_send(move c) }
+    inbox.close()
+    clerk(inbox, out, Progress.new(), home)
+    let got: Vec<Done> = []
+    loop { if out.try_recv() is .Ok(d) { got.push(move d) } else { break } }
+    inbox.release()
+    out.release()
+    move got
+}
+
+priv fn hum(n: u64) -> Sound { let s = Sound {}; for i in 0..n { let v = ((i % 100).to_f32() / 100.0 - 0.5); s.pcm.push(v); s.pcm.push(-v) }; move s }
+priv fn humming() -> Song { Song { title: "Hum", tracks: [Track { name: "Voice", kind: "Audio", id: "t", clips: [Clip { length: 1.0, audio: "a", id: "c" }] }] } }
+
+test "a song is saved, kept for recovery, recovered and put away" {
+    provide { std.sys.Host } { provide { std.Unsafe } { provide { reel.Win, reel.Mac } {
+        let t = std.r#test.TempDir.with_prefix("starling-clerk")?
+        defer { let _ = try std.r#test.TempDir.close(move t) }
+        let home = "${t.path().replace("\\", "/")}/"
+        let got = through(home, [.Sound { name: "a", sound: hum(4800) }, .Save { song: humming(), path: "${home}Hum.starling", next: .None }, .Open { path: "${home}Hum.starling" }, .Journal { song: humming() }, .Look])
+        assert got.len() == 3 && got[0] is .Saved { .. } && got[1] is .Opened { .. }
+        if got[1] is .Opened { song, bank, left, .. } { assert song.tracks[0].name == "Voice" && bank.sounds[0].frames() == 4800 && !left }
+        // The helper's own copy is in use, so it isn't offered yet.
+        if got[2] is .Found { left, .. } { assert left.len() == 0 }
+        let next = through(home, [.Look])
+        let path = ""
+        if next[0] is .Found { left, .. } { assert left.len() == 1 && left[0].label.contains("Hum"); path = left[0].path.clone() }
+        let back = through(home, [.Recover { path: path.clone() }, .Forget { path: path.clone(), quietly: false }])
+        assert back[0] is .Opened { left: true, .. }
+        if back[1] is .Found { left, .. } { assert left.len() == 0 }
+        // Nothing is left behind.
+        assert std.sys.Fs.list("${home}Recovery")?.len() == 0
+    } } }
+}
+
+test "files become tracks, and one that can't be read doesn't stop the others" {
+    provide { std.sys.Host } { provide { std.Unsafe } { provide { reel.Win, reel.Mac } {
+        let t = std.r#test.TempDir.with_prefix("starling-import")?
+        defer { let _ = try std.r#test.TempDir.close(move t) }
+        let home = "${t.path().replace("\\", "/")}/"
+        write_file("${home}Take 1.wav", fine_wave(hum(480).pcm))?
+        write_file("${home}Broken.wav", [1u8, 2, 3])?
+        let (song, _bank) = example(0, Ids.fixed(3))
+        write_file("${home}Night.mid", write_midi(song))?
+        let got = through(home, [.Import { paths: ["${home}Take 1.wav", "${home}Broken.wav", "${home}Night.mid"], sampler: false }])
+        if got[0] is .Brought { tracks, sounds, trouble, .. } {
+            assert tracks[0].name == "Take 1" && tracks[0].clips[0].length == 480.0 && sounds.sounds.len() == 1
+            assert tracks.len() == 8 && trouble.contains("Broken")
+        } else { assert false }
+    } } }
+}
+
+test "a mix that clips waits for a yes, and a stopped one leaves no file" {
+    provide { std.sys.Host } { provide { std.Unsafe } { provide { reel.Win, reel.Mac } {
+        let t = std.r#test.TempDir.with_prefix("starling-export")?
+        defer { let _ = try std.r#test.TempDir.close(move t) }
+        let home = "${t.path().replace("\\", "/")}/"
+        let loud = humming()
+        loud.tracks[0].gain = 12.0
+        let path = "${home}Hum.wav"
+        let got = through(home, [.Sound { name: "a", sound: hum(48000) }, .Export { song: loud.clone(), path: path.clone(), looped: false, tail: 0.0 }])
+        assert got[0] is .Loud { .. } && !std.sys.Fs.exists(path)?
+        let again = through(home, [.Sound { name: "a", sound: hum(48000) }, .Export { song: loud.clone(), path: path.clone(), looped: false, tail: 0.0 }, .WriteLoud])
+        assert again[1] is .Exported { .. } && std.sys.Fs.exists(path)?
+        let inbox = std.sync.Channel.unbounded<Chore>()
+        let out = std.sync.Channel.unbounded<Done>()
+        let p = Progress.new()
+        p.stop.store(true, .Relaxed)
+        let _ = inbox.try_send(.Export { song: humming(), path: "${home}No.wav", looped: false, tail: 0.0 })
+        inbox.close()
+        clerk(inbox, out, p, home)
+        let stopped = if out.try_recv() is .Ok(d) { d is .Stopped { .. } } else { false }
+        inbox.release()
+        out.release()
+        assert stopped && !std.sys.Fs.exists("${home}No.wav")?
+    } } }
+}
+
+priv fn spell(mut out: Vec<u8>, s: str) { for i in 0..s.len() { out.push(s.byte(i)) } }
+
+/// An AIFF file with two samples per channel.
+priv fn aiff(kind: str, packed: str, body: [u8]) -> Vec<u8> {
+    let out: Vec<u8> = []
+    spell(mut out, "FORM"); for b in [0u8, 0, 0, 0] { out.push(b) }; spell(mut out, kind)
+    spell(mut out, "COMM"); for b in [0u8, 0, 0, if packed == "" { 18u8 } else { 24 }, 0, 2, 0, 0, 0, 2, 0, 16, 0x40, 0x0e, 0xbb, 0x80, 0, 0, 0, 0, 0, 0] { out.push(b) }
+    if packed != "" { spell(mut out, packed); out.push(0u8); out.push(0u8) }
+    spell(mut out, "SSND"); for b in [0u8, 0, 0, 16, 0, 0, 0, 0, 0, 0, 0, 0] { out.push(b) }
+    for b in body { out.push(b) }
+    move out
+}
+
+test "AIFF recordings are read in both byte orders" {
+    for (kind, packed, body) in [("AIFF", "", [0x40u8, 0, 0xc0, 0, 0x20, 0, 0, 0]), ("AIFC", "sowt", [0u8, 0x40, 0, 0xc0, 0, 0x20, 0, 0])] {
+        let w = read_aiff(aiff(kind, packed, body))?
+        let s = w.stereo()?
+        assert s.len() == 4 && s[0] == 0.5 && s[1] == -0.5 && s[2] == 0.25 && s[3] == 0.0
+    }
+}

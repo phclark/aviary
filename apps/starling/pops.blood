@@ -1,0 +1,213 @@
+/// The rows of the menus that belong to something in the window: a track, a clip, a device.
+namespace starling
+
+priv fn row(label: str, move msg: Msg, on: bool = true) -> shell.Item<Msg> { shell.entry(label, .None, on, move msg) }
+priv fn pick(label: str, tick: bool, move msg: Msg, on: bool = true) -> shell.Item<Msg> { shell.option(label, .None, on, tick, move msg) }
+priv fn next(label: str, pop: Pop) -> shell.Item<Msg> { shell.entry(label, .None, true, Msg.Pop { pop: pop.clone(), x: HERE, y: HERE }) }
+priv fn panel(label: str, p: Panel) -> shell.Item<Msg> { shell.entry(label, .None, true, Msg.Panel { panel: p }) }
+
+fn App.pop_rows(s: App, pop: Pop) -> Vec<shell.Item<Msg>> {
+    let out: Vec<shell.Item<Msg>> = []
+    let song = s.doc.song
+    let i = match s.at() { .Some(i) => i, .None => { if !(pop is .Through { .. } | .Device { .. } | .MidiIn) { return out }; 0 } }
+    let t = if s.ready() { song.tracks[i].clone() } else { Track { name: "", kind: "" } }
+    let plays = controls_of(t.kind).len() > 0
+    let chosen: Option<Clip> = if s.spot() is .Some(p) { .Some(song.tracks[p.0].clips[p.1].clone()) } else { .None }
+    match pop {
+        .Track => {
+            out.push(row("Track details", Msg.Details, !s.details))
+            out.push(row("Rename track…", Msg.Ask { aim: .TrackName }))
+            out.push(shell.gap<Msg>())
+            if plays { out.push(row("Instrument", Msg.Open { edit: .Instrument })) }
+            out.push(row("Effects", Msg.Open { edit: .Chain }))
+            out.push(next("Sound and presets…", .Sound))
+            out.push(row(if s.lane != "" { "Hide automation" } else { "Show automation" }, Msg.Automate))
+            out.push(next("Output routing…", .Output))
+            if t.kind != "Bus" {
+                out.push(shell.gap<Msg>())
+                out.push(pick("Live", s.deck.live.contains(t.id), Msg.Live { id: t.id.clone() }))
+                out.push(pick("Arm for recording", s.deck.armed.contains(t.id), Msg.Arm { id: t.id.clone() }))
+                out.push(panel("Input devices…", .Devices))
+            }
+            out.push(row("Save track preset…", Msg.Ask { aim: .Preset }))
+            if t.kind != "Audio" && t.kind != "Bus" { out.push(row("New clip at playhead", Msg.NewClip)) }
+            if t.takes.len() > 0 && chosen is .Some(_) { out.push(row("Choose takes", Msg.Open { edit: .Takes })) }
+            out.push(shell.gap<Msg>())
+            out.push(row("Remove track", Msg.RemoveTrack))
+        }
+        .Clip { drawer } => if chosen is .Some(c) {
+            if !drawer { out.push(row("Edit clip", Msg.Open { edit: .Clip })); out.push(shell.gap<Msg>()) }
+            if drawer && s.edit == .Notes { out.push(row("Octave up", Msg.Octave { by: 1 })); out.push(row("Octave down", Msg.Octave { by: -1 })); out.push(shell.gap<Msg>()) }
+            out.push(row("Duplicate clip", Msg.Duplicate))
+            out.push(row("Repeat clip…", Msg.Ask { aim: .Copies }))
+            out.push(row("Clip length in beats…", Msg.Ask { aim: .Length }))
+            if c.start < s.deck.beat && s.deck.beat < c.end() { out.push(row("Split at playhead", Msg.Split)) }
+            out.push(pick("Mute clip", c.muted, Msg.MuteClip))
+            if c.audio != "" { out.push(row("Play in a new sampler", Msg.Sampler)) }
+            if t.takes.len() > 0 { out.push(row("Choose takes", Msg.Open { edit: .Takes })) }
+            out.push(shell.gap<Msg>())
+            out.push(row("Delete clip", Msg.DeleteClip))
+        }
+        .Note => {
+            if s.note is .Some(_) { out.push(row("Delete note", Msg.Delete)) }
+            out.push(row("Quantize clip…", Msg.Ask { aim: .Strength }))
+        }
+        .Editor => {
+            if s.edit == .Chain {
+                out.push(next("Add effect…", .Effects))
+                out.push(next("Effect packs…", .Packs))
+                out.push(row("Open in Patch", Msg.Go { tool: .Patch }))
+                return out
+            }
+            if s.edit == .Instrument {
+                out.push(panel("Library…", .Library))
+                out.push(row("Save preset…", Msg.Ask { aim: .Preset }))
+                out.push(next("MIDI Learn…", .Learn))
+                out.push(row("Octave up", Msg.Octave { by: 1 }))
+                out.push(row("Octave down", Msg.Octave { by: -1 }))
+                return out
+            }
+            if chosen is .Some(_) { return s.pop_rows(.Clip { drawer: true }) }
+            out.push(if t.kind == "Audio" { row("Import audio…", Msg.Browse) } else { row("New clip at playhead", Msg.NewClip) })
+        }
+        .Ruler { beat } => {
+            if !s.deck.recording { for k in 0..song.sections.len() {
+                let end = if k + 1 < song.sections.len() { song.sections[k + 1].at } else { s.bars() * 4.0 }
+                if song.sections[k].at <= beat && beat < end { out.push(row("Loop ${song.sections[k].name}", Msg.SetLoop { from: song.sections[k].at, to: end })) }
+            } }
+            s.section_rows(mut out, beat)
+        }
+        .Sections => s.section_rows(mut out, s.deck.beat)
+        .Below => out.push(panel("Add track…", .Add))
+        .Empty { beat } => {
+            if t.kind == "Audio" { out.push(row("Import audio…", Msg.Browse)) } else if t.kind != "Bus" { out.push(row("New clip here", Msg.NewClipAt { beat })) }
+            out.push(row("Move playhead here", Msg.Seek { beat }))
+            out.push(panel("Add track…", .Add))
+            out.push(row("Track details", Msg.Details, !s.details))
+        }
+        .Lane { point } => {
+            if point is .Some(k) { out.push(row("Delete point", Msg.DropPoint { i: k })); out.push(shell.gap<Msg>()) }
+            for name in s.lanes() { out.push(pick(name, name == s.lane, Msg.Lane { name: name.clone() })) }
+            out.push(shell.gap<Msg>())
+            out.push(pick("Write on touch", s.write, Msg.Write))
+            out.push(row("Hide lane", Msg.Lane { name: "" }))
+            if s.lane_points().len() > 0 { out.push(row("Clear lane", Msg.ClearLane)) }
+        }
+        .Output => {
+            out.push(pick("Main", t.bus == "", Msg.Bus { id: "" }))
+            for b in song.tracks { if b.kind == "Bus" && b.id != t.id { out.push(pick(b.name, t.bus == b.id, Msg.Bus { id: b.id.clone() })) } }
+            out.push(row("Add bus", Msg.Add { kind: "Bus" }))
+        }
+        .Sound => {
+            if plays { out.push(row("Instrument", Msg.Open { edit: .Instrument })) }
+            out.push(panel("Library…", .Library))
+            out.push(row("Effects", Msg.Open { edit: .Chain }))
+            out.push(next("Add effect…", .Effects))
+            out.push(next("Insert effect pack…", .Packs))
+            out.push(row("Save track preset…", Msg.Ask { aim: .Preset }))
+            out.push(next("MIDI Learn…", .Learn))
+            if t.kind == "External" { out.push(panel("Hardware setup", .Devices)); out.push(row("Arm an audio return", Msg.Return)) }
+            if t.kind != "Bus" { out.push(row("Edit clip", Msg.Open { edit: .Clip })) }
+        }
+        .Effects => for name in EFFECTS { out.push(row(name, Msg.AddEffect { name: name.clone() })) }
+        .Packs => {
+            for k in PACKS { out.push(row(k.0, Msg.AddPack { name: k.0.clone() })) }
+            for name in s.packs { out.push(row(name, Msg.LoadPack { path: name.clone() })) }
+            if t.effects.len() > 0 { out.push(shell.gap<Msg>()); out.push(row("Save chain as pack…", Msg.Ask { aim: .Pack })) }
+        }
+        .Route => if s.step < t.effects.len() {
+            let now = t.effects[s.step].branch
+            for (label, name) in [("Serial", ""), ("Parallel A", "A"), ("Parallel B", "B")] { out.push(pick(label, now == name, Msg.Branch { name: name.clone() })) }
+        }
+        .Insert => for k in 0..t.effects.len() { out.push(pick("${k + 1}. ${t.effects[k].name}", k == s.step, Msg.ToStep { i: k })) }
+        .Takes => for k in 0..t.takes.len() { out.push(pick("Take ${k + 1}", k == s.step, Msg.ToStep { i: k })) }
+        .Tempo => {
+            out.push(row("Tempo · ${short_number(song.bpm)} BPM…", Msg.Ask { aim: .Tempo }))
+            out.push(row("Go to bar…", Msg.Ask { aim: .Bar }))
+            out.push(pick("Click", s.deck.click, Msg.Click))
+            out.push(next("Recording options…", .Recording))
+            out.push(row("Loop range…", Msg.Ask { aim: .LoopBars }))
+        }
+        .Recording => {
+            for (n, label) in [(0u64, "No count-in"), (1, "Count one bar"), (2, "Count two bars")] { out.push(pick(label, s.deck.count_bars == n, Msg.CountIn { bars: n })) }
+            out.push(pick("Click", s.deck.click, Msg.Click))
+            out.push(shell.gap<Msg>())
+            out.push(pick("Loop range…", song.looping, Msg.Ask { aim: .LoopBars }))
+            out.push(pick("Punch bars…", s.deck.punch is .Some(_), Msg.Ask { aim: .PunchBars }))
+            if s.deck.punch is .Some(_) { out.push(row("Clear punch", Msg.ClearPunch)) }
+            out.push(shell.gap<Msg>())
+            out.push(panel("Input and MIDI…", .Devices))
+            if t.takes.len() > 0 { out.push(row("Choose takes", Msg.Open { edit: .Takes })) }
+            if s.deck.armed.len() > 0 { out.push(row("Disarm all", Msg.Disarm, !s.deck.recording)) }
+        }
+        .Learn => {
+            for name in ["Play", "Stop", "Record", "Loop", "Level"] { out.push(row(name, Msg.Learn { name: name.clone() })) }
+            for k in t.params { out.push(row(k.name, Msg.Learn { name: k.name.clone() })) }
+            out.push(row("Clear mappings", Msg.ClearLearned, song.mappings.len() > 0))
+        }
+        .Control { id, name } => {
+            out.push(row("Edit ${name} automation", Msg.EditLane { id: id.clone(), name: name.clone() }))
+            out.push(row("Switch to manual and clear curve", Msg.Manual { id: id.clone(), name: name.clone() }))
+        }
+        .Voice => for (kind, label) in [("Voice", "Voice · Clean mono"), ("Guitar", "Guitar · Clean amp"), ("Line", "Line · Clean stereo")] { out.push(row(label, Msg.Voice { kind: kind.clone() })) }
+        .Detector => {
+            for k in song.tracks { if k.id != t.id { out.push(pick("${k.name}${if k.kind == "Kit" { " / Kick" } else { "" }}", t.detector == k.id, Msg.Detector { id: k.id.clone() })) } }
+            out.push(row("Disconnect", Msg.Detector { id: "" }, t.detector != ""))
+        }
+        .Scale => for k in 0..12i64 { out.push(pick(key_name(k), song.key == k, Msg.Key { i: k })) }
+        .Trims => {
+            for k in song.tracks { out.push(row("${k.name}    ${short_number(knob(song.cue, k.id) ?? 0.0)} dB", Msg.Ask { aim: .Trim { id: k.id.clone() } })) }
+            out.push(row("Room    ${short_number(knob(song.cue, "room") ?? 0.0)} dB", Msg.Ask { aim: .Trim { id: "room" } }))
+        }
+        .Device { slot, all } => {
+            let input = slot == "Input"
+            let list = if input { s.deck.microphones.clone() } else { s.deck.speakers.clone() }
+            let simple = simple_ports(list)
+            let now = if input { s.deck.source(t.source) } else { s.deck.out(slot) }
+            for p in if all { list.clone() } else { simple.clone() } {
+                let label = if all { "${p.name} · ${p.host}" } else { "${p.name}${if p.usual { " · Default" } else { "" }}" }
+                out.push(pick(label, if now is .Some(w) { w.port.id == p.id } else { false }, Msg.Assign { slot: slot.clone(), id: p.id.clone() }))
+            }
+            if !all && simple.len() < list.len() { out.push(next("Advanced · All drivers…", .Device { slot: slot.clone(), all: true })) }
+            if list.len() == 0 { out.push(row(if input { "No audio inputs found" } else { "No audio outputs found" }, Msg.None, false)) }
+            if !input { out.push(row("Disconnect", Msg.Unassign { slot: slot.clone() }, now is .Some(_))) } else if t.source != "" { out.push(row("Disconnect input", Msg.Unassign { slot: t.source.clone() }, now is .Some(_))) }
+            out.push(row("Refresh devices", Msg.Refresh { slot: slot.clone() }))
+        }
+        .Through { all } => {
+            let simple = simple_ports(s.deck.speakers)
+            for p in if all { s.deck.speakers.clone() } else { simple.clone() } { out.push(row("Play through ${p.name}${if all { " · ${p.host}" } else if p.usual { " · Default" } else { "" }}", Msg.PlayThrough { id: p.id.clone() })) }
+            if !all && simple.len() < s.deck.speakers.len() { out.push(next("Advanced · All drivers…", .Through { all: true })) }
+            if s.deck.speakers.len() == 0 { out.push(row("No audio outputs found", Msg.None, false)) }
+            out.push(shell.gap<Msg>())
+            out.push(panel("Devices…", .Devices))
+        }
+        .MidiIn => {
+            for name in s.deck.keyboards { out.push(pick(name, s.deck.midi_in.contains(name), Msg.Midi { name: name.clone() })) }
+            if s.deck.keyboards.len() == 0 { out.push(row("No MIDI controller found", Msg.None, false)) }
+        }
+        .MidiOut => {
+            for name in s.deck.synths { out.push(pick(name, t.midi_out == name, Msg.MidiOut { name: name.clone() })) }
+            if s.deck.synths.len() == 0 { out.push(row("No MIDI output found", Msg.None, false)) }
+        }
+        .Playing => {
+            out.push(pick("All enabled", t.midi_source == "", Msg.MidiSource { name: "" }))
+            for name in s.deck.midi_in { out.push(pick(name, t.midi_source == name, Msg.MidiSource { name: name.clone() })) }
+        }
+        .Channels { midi } => {
+            let audio = !midi && (t.kind == "Audio" || t.kind == "External")
+            let most = if !audio { 16 } else if s.deck.source(t.source) is .Some(w) { w.port.channels } else { 2 }
+            let now = if audio { t.audio_channel() } else { t.channel }
+            for n in 0..most + 1 { out.push(pick(if n == 0 { if audio { "Stereo" } else { "All" } } else { "${n}" }, n == now, Msg.Channel { n, midi })) }
+        }
+    }
+    out
+}
+
+priv fn App.section_rows(s: App, mut out: Vec<shell.Item<Msg>>, beat: f64) {
+    out.push(row("Name section here…", Msg.Ask { aim: .Section { beat } }))
+    out.push(row("Loop bars…", Msg.Ask { aim: .LoopBars }))
+    out.push(row("Fit song", Msg.Fit))
+    out.push(row("Zoom in", Msg.Zoom { by: 2.0 }))
+    if s.doc.song.sections.len() > 0 { out.push(shell.gap<Msg>()) }
+    for k in s.doc.song.sections { out.push(row("Go to ${k.name}", Msg.Seek { beat: k.at })) }
+}

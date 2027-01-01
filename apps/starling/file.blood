@@ -340,6 +340,11 @@ fn pack_project(s: Song, bank: Bank) -> Vec<u8> fails { Trouble } {
     } catch { Trouble { why } => fail Trouble { why }, _ => fail Trouble { why: "The project could not be packed." } }
 }
 
+/// Only the song of a `.starling` file, without its recordings.
+fn project_song(data: [u8]) -> Song fails { Trouble } {
+    try { decode(zip.Archive.from_bytes_with(data, LIMITS)?.bytes("project.json", LIMITS)?)? } catch { Trouble { why } => fail Trouble { why }, _ => fail Trouble { why: "This isn't a Starling project, or it is damaged." } }
+}
+
 /// Opens the bytes of a `.starling` file.
 fn unpack_project(data: [u8]) -> (Song, Bank) fails { Trouble } {
     try {

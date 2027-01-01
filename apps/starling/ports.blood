@@ -1,0 +1,311 @@
+/// Playing, recording and what is connected. `Deck` is this computer's side of the app, which no
+/// project file keeps. The player reads it and the window shows it.
+namespace starling
+
+/// A device the computer offers.
+@derive(Eq) struct Port { id: str, name: str, host: str = "", channels: i64 = 2, usual: bool = false }
+/// A device in use. `slot` is Main or Headphones for an output and the source's name for an input.
+@derive(Eq) struct Wire { slot: str, port: Port, drops: i64 = 0 }
+
+struct Deck {
+    beat: f64 = 0.0, playing: bool = false, recording: bool = false
+    /// Where playing began, which Stop goes back to.
+    from: Option<f64> = .None
+    /// Goes up whenever the player has to start from something new, so old news can be told apart.
+    round: u64 = 0
+    /// Samples left of the count-in, and samples recorded since.
+    count: i64 = 0, elapsed: i64 = 0
+    punch: Option<(f64, f64)> = .None
+    click: bool = false, count_bars: u64 = 1
+    live: Vec<str> = [], armed: Vec<str> = []
+    /// Live tracks that only the headphones hear.
+    phones: Vec<str> = [], phones_only: bool = false, muted: Vec<str> = []
+    outputs: Vec<Wire> = [], inputs: Vec<Wire> = [], midi_in: Vec<str> = [], clocks: Vec<str> = []
+    /// Headphones went away while something private was playing.
+    paused: bool = false
+    /// The headphones have a mix of their own.
+    custom: bool = false
+    main_click: bool = false, head_click: bool = true
+    main_level: f64 = -6.0, head_level: f64 = -6.0, click_gain: f64 = -15.0, offset: f64 = 0.0
+    trial: Option<Trial> = .None
+    /// Notes to start and stop: track, pitch, and whether it goes down.
+    notes: Vec<(str, i64, bool)> = []
+    /// Something the player has to be told about.
+    touched: bool = false
+    /// The takes being recorded: track, beat where it starts, and length in beats.
+    takes: Vec<(str, f64, f64)> = []
+    /// How loud each track, Main, Room and every connected port is.
+    levels: Vec<(str, f32)> = []
+    /// What the computer offers.
+    speakers: Vec<Port> = [], microphones: Vec<Port> = [], keyboards: Vec<str> = [], synths: Vec<str> = []
+}
+
+/// What stays when another song is opened: the devices and how they are heard.
+fn Deck.fresh(d: Deck) -> Deck {
+    Deck {
+        round: d.round + 1, click: d.click, count_bars: d.count_bars, phones_only: d.phones_only, muted: d.muted.clone(), outputs: d.outputs.clone(), midi_in: d.midi_in.clone()
+        main_level: d.main_level, head_level: d.head_level, click_gain: d.click_gain, offset: d.offset, touched: true
+        speakers: d.speakers.clone(), microphones: d.microphones.clone(), keyboards: d.keyboards.clone(), synths: d.synths.clone()
+    }
+}
+
+fn Deck.level(d: Deck, name: str) -> f32 { for l in d.levels { if l.0 == name { return l.1 } }; 0.0 }
+fn Deck.out(d: Deck, slot: str) -> Option<Wire> { for o in d.outputs { if o.slot == slot { return .Some(o.clone()) } }; .None }
+fn Deck.source(d: Deck, name: str) -> Option<Wire> { for o in d.inputs { if o.slot == name { return .Some(o.clone()) } }; .None }
+fn Deck.has_input(d: Deck, name: str) -> bool { d.source(name) is .Some(_) }
+fn Deck.detach(mut d: Deck, slot: str) { d.outputs.retain { o => o.slot != slot }; d.inputs.retain { o => o.slot != slot }; d.touched = true }
+
+/// The names to choose from: one for each device, with its usual system first.
+fn simple_ports(all: Vec<Port>) -> Vec<Port> {
+    let out: Vec<Port> = []
+    for p in all { if !(out.any { o => o.name == p.name }) { out.push(p.clone()) } }
+    out.sort_by { (a: Port, b: Port) -> Ordering => if a.usual == b.usual { a.name.cmp(b.name) } else if a.usual { .Less } else { .Greater } }
+    move out
+}
+
+test "a device that several systems offer is listed once, and the usual one comes first" {
+    let list = simple_ports([Port { id: "1", name: "Phones" }, Port { id: "2", name: "Desk", usual: true }, Port { id: "3", name: "Phones", host: "Old" }])
+    assert list.len() == 2 && list[0].name == "Desk" && list[1].id == "1"
+}
+
+/// Says that a microphone can howl through speakers. True once the person has agreed.
+fn App.warned(mut s: App, move then: Msg) -> bool {
+    if s.sure { return true }
+    s.ask = .Some(.Sure { text: "Live input may feed back through speakers.\nUse headphones or lower your monitor level first. Continue?", yes: "Continue", then })
+    false
+}
+
+fn App.heard(s: App) -> bool { s.deck.outputs.any { o => !s.deck.muted.contains(o.slot) && !(if o.slot == "Main" { s.deck.phones_only } else { s.deck.paused }) } }
+
+/// True when something can be heard. If not, it asks where to play, and `then` goes on after that.
+fn App.hear_through(mut s: App, move then: Msg) -> bool {
+    if s.heard() { return true }
+    if s.deck.outputs.len() > 0 || s.deck.paused || s.deck.phones_only {
+        s.show(.Outputs)
+        s.tell("No active listening output · Check mute and headphones")
+        return false
+    }
+    s.resume = .Some(then)
+    s.jobs.push(.Look)
+    s.open_pop(.Through { all: false }, s.info.w / 2.0 - 160.0, HEADER + 6.0)
+    if s.deck.speakers.len() == 0 { s.tell("No audio devices found") }
+    false
+}
+
+/// Uses an output for everything, and goes on with what was waiting for it.
+fn App.play_through(mut s: App, id: str) {
+    if s.deck.recording || s.deck.outputs.len() > 0 { return }
+    let song = s.doc.song
+    if s.deck.live.any({ k => if song.find(k) is .Some(i) { song.tracks[i].kind == "Audio" || song.tracks[i].kind == "External" } else { false } }) && !s.warned(.PlayThrough { id: id.clone() }) { return }
+    for p in s.deck.speakers { if p.id == id { s.deck.outputs.push(Wire { slot: "Main", port: p.clone() }) } }
+    s.deck.touched = true
+    if !s.heard() { return }
+    if std.mem.replace(mut s.resume, Option<Msg>.None) is .Some(m) { s.act(m.clone()) }
+}
+
+fn App.play(mut s: App) {
+    if s.listening is .Some(_) { s.hush_take(); return }
+    if !s.ready() { return }
+    if s.deck.recording { s.halt(); return }
+    if s.deck.playing { s.deck.playing = false; s.deck.round += 1; s.jobs.push(.Halt); return }
+    if !s.hear_through(.Play) { return }
+    if s.doc.song.looping && s.deck.beat >= s.doc.song.loop_out { s.deck.beat = s.doc.song.loop_in }
+    s.deck.from = .Some(s.deck.beat)
+    s.deck.playing = true
+    s.deck.round += 1
+    s.jobs.push(.Play)
+}
+
+/// Stops and goes back to where playing began. A second Stop goes to the start of the loop or song.
+fn App.halt(mut s: App) {
+    if s.listening is .Some(_) { s.hush_take(); return }
+    let was = s.deck.playing
+    let missed = s.deck.recording && s.deck.punch is .Some(_) && s.deck.elapsed == 0
+    s.deck.beat = if was && s.deck.from is .Some(b) { b } else if s.doc.song.looping { s.doc.song.loop_in } else { 0.0 }
+    s.end_take(missed)
+}
+
+priv fn App.end_take(mut s: App, missed: bool) {
+    s.deck.from = .None
+    s.deck.playing = false
+    s.deck.recording = false
+    s.deck.count = 0
+    s.deck.takes.clear()
+    s.deck.round += 1
+    s.jobs.push(.Halt)
+    if missed { s.tell("Nothing recorded · Punch not reached") }
+}
+
+fn App.record(mut s: App) {
+    s.hush_take()
+    if s.deck.recording { let missed = s.deck.punch is .Some(_) && s.deck.elapsed == 0; s.end_take(missed); return }
+    let song = s.doc.song
+    let i = match s.at() { .Some(i) => i, .None => { s.tell("Select an instrument or audio track to record"); return } }
+    if s.deck.punch is .Some(p) { if !song.looping && s.deck.beat >= p.1 { s.tell("Move before the punch to record"); return } }
+    if song.tracks[i].kind == "Bus" && s.deck.armed.len() == 0 { s.tell("Select an instrument or audio track to record"); return }
+    if !s.hear_through(if s.deck.armed.len() == 0 { Msg.Panel { panel: .Record } } else { Msg.Say { text: "Output ready · Press Record to start" } }) { return }
+    if s.deck.punch is .Some(p) { if s.doc.song.looping && !(s.doc.song.loop_in <= p.0 && p.0 < p.1 && p.1 <= s.doc.song.loop_out) { s.tell("Punch is outside the loop · Adjust the bars or turn off Loop"); return } }
+    if s.deck.armed.len() == 0 {
+        if s.panel != .Some(.Record) { s.show(.Record); return }
+        if s.doc.song.tracks[i].kind == "Audio" && !s.deck.has_input(s.doc.song.tracks[i].source) { s.open_pop(.Device { slot: "Input", all: false }, s.info.w / 2.0 - 120.0, s.info.h / 3.0); return }
+        let id = s.selected.clone()
+        s.arm(id)
+        if s.deck.armed.len() == 0 { return }
+    }
+    for t in s.doc.song.tracks { if t.kind == "Audio" && s.deck.armed.contains(t.id) && !s.deck.has_input(t.source) { s.show(.Devices); return } }
+    s.dismiss()
+    if !s.deck.playing && s.doc.song.looping { s.deck.beat = s.doc.song.loop_in }
+    s.deck.count = if s.deck.playing { 0 } else { samples(s.deck.count_bars.to_f64() * 4.0, s.doc.song.spb()) }
+    s.deck.elapsed = 0
+    s.deck.takes.clear()
+    s.deck.from = .Some(s.deck.beat)
+    s.deck.recording = true
+    s.deck.playing = true
+    s.deck.round += 1
+    s.jobs.push(.Journal)
+    s.jobs.push(.Play)
+}
+
+fn App.arm(mut s: App, id: str) {
+    if s.deck.recording { s.tell("Stop recording to change armed tracks"); return }
+    let i = match s.doc.song.find(id) { .Some(i) => i, .None => { return } }
+    let t = s.doc.song.tracks[i]
+    if t.kind == "Bus" { return }
+    if !s.deck.armed.contains(id) && t.kind == "Audio" && !s.deck.has_input(t.source) { s.select(id, .None); s.show(.Devices); return }
+    flip(mut s.deck.armed, id)
+}
+
+/// Plays a track's input through its effects, or stops that.
+fn App.live(mut s: App, id: str) {
+    let i = match s.doc.song.find(id) { .Some(i) => i, .None => { return } }
+    let kind = s.doc.song.tracks[i].kind.clone()
+    if kind == "Bus" { return }
+    if s.deck.live.contains(id) { flip(mut s.deck.live, id); s.deck.touched = true; return }
+    if !s.hear_through(.Live { id: id.clone() }) { return }
+    if kind == "Audio" || kind == "External" {
+        if !s.deck.has_input(s.doc.song.tracks[i].source) { s.select(id, .None); s.show(.Devices); return }
+        if s.deck.out("Main") is .Some(_) && !s.deck.phones_only && !s.deck.phones.contains(id) && !s.warned(.Live { id: id.clone() }) { return }
+    }
+    flip(mut s.deck.live, id)
+    s.deck.touched = true
+}
+
+const PIANO: str = "awsedftgyhujk"
+/// The piano key of a letter, in either case.
+fn piano_key(ch: u32) -> Option<i64> {
+    let low = if ch >= 65u32 && ch <= 90u32 { ch + 32u32 } else { ch }
+    for i in 0..PIANO.len() { if PIANO.byte(i).to_u32() == low { return .Some(i.to_i64()) } }
+    .None
+}
+
+fn App.toggle_keys(mut s: App) {
+    if !s.ready() { return }
+    s.keys = !s.keys
+    if !s.keys { s.let_go() }
+    s.tell(if s.keys { "Play keys A W S E D F T G Y H U J K · Esc exits" } else { "Keyboard off" })
+}
+
+/// Whether the keyboard goes back to the notes after this: any press or menu may have taken it away.
+fn App.takes_keys(s: App, m: Msg) -> bool { !(m is .KeyDown { .. } | .KeyUp { .. } | .KeysOff | .Window { .. } | .Snap) && (s.keys || m is .Keys) }
+
+fn App.key_down(mut s: App, ch: u32, again: bool) {
+    let k = match piano_key(ch) { .Some(k) => k, .None => { return } }
+    if again || !s.keys || !s.ready() || s.ask is .Some(_) { return }
+    // A menu can swallow a key coming up, and a new press must still sound.
+    s.key_up(ch)
+    let pitch = 12 * (s.octave + 1) + k
+    if !s.hear_through(.TapPad { pitch }) { return }
+    let id = s.selected.clone()
+    s.sound_note(id, pitch, true)
+    s.held.push(Held { ch, id, pitch })
+}
+
+fn App.key_up(mut s: App, ch: u32) {
+    let low = piano_key(ch)
+    let i: u64 = 0
+    while i < s.held.len() {
+        if piano_key(s.held[i].ch) != low { i += 1; continue }
+        let (id, pitch) = (s.held[i].id.clone(), s.held[i].pitch)
+        let _ = s.held.try_remove(i)
+        s.sound_note(id, pitch, false)
+    }
+}
+
+/// Lets go of every key, for when the window can no longer hear them come up.
+fn App.let_go(mut s: App) {
+    let held = std.mem.take(mut s.held)
+    for h in held { s.sound_note(h.id, h.pitch, false) }
+}
+
+fn App.sound_note(mut s: App, id: str, pitch: i64, down: bool) { s.deck.notes.push((id.clone(), pitch, down)) }
+
+/// Connects a device. An input also becomes the track's source.
+fn App.assign(mut s: App, slot: str, id: str) {
+    if s.deck.recording { s.tell("Stop the take before switching devices"); return }
+    if slot == "Input" {
+        let i = match s.at() { .Some(i) => i, .None => { return } }
+        for p in s.deck.microphones { if p.id == id {
+            let name = "${p.name}  ·  ${p.host}"
+            s.deck.live.retain { k => k != s.selected }
+            s.deck.inputs.retain { w => w.slot != name }
+            s.deck.inputs.push(Wire { slot: name.clone(), port: p.clone() })
+            s.begin()
+            s.doc.song.tracks[i].source = name
+            s.end()
+            break
+        } }
+        s.deck.touched = true
+        return
+    }
+    if slot == "Main" && s.deck.live.len() > 0 && !s.warned(.Assign { slot: slot.clone(), id: id.clone() }) { return }
+    for p in s.deck.speakers { if p.id == id {
+        s.deck.outputs.retain { w => w.slot != slot }
+        s.deck.outputs.push(Wire { slot: slot.clone(), port: p.clone() })
+        if slot == "Headphones" { s.deck.paused = false }
+    } }
+    s.deck.touched = true
+}
+
+priv fn App.has_phones(mut s: App) -> bool {
+    if s.deck.out("Headphones") is .Some(_) && !s.deck.paused { return true }
+    s.tell("Connect and resume headphones first")
+    false
+}
+
+/// Sends a live track to the headphones only, or back to the main output.
+fn App.phones(mut s: App, id: str, on: bool) {
+    if s.deck.phones.contains(id) == on { return }
+    if on { if !s.has_phones() { return } }
+    else if s.deck.live.contains(id) && !s.warned(.Phones { id: id.clone(), on }) { return }
+    flip(mut s.deck.phones, id)
+    s.deck.touched = true
+}
+
+fn App.phones_only(mut s: App) {
+    if s.deck.phones_only { if s.deck.live.len() > 0 && !s.warned(.PhonesOnly) { return } } else if !s.has_phones() { return }
+    s.deck.phones_only = !s.deck.phones_only
+    s.deck.touched = true
+}
+
+fn App.mute_slot(mut s: App, slot: str) {
+    if slot == "Main" && s.deck.muted.contains(slot) && s.deck.live.len() > 0 && !s.warned(.MuteSlot { slot: slot.clone() }) { return }
+    flip(mut s.deck.muted, slot)
+    s.deck.touched = true
+}
+
+/// A key, pad or knob was moved while MIDI Learn was waiting for one.
+fn App.learned(mut s: App, port: str, channel: i64, kind: str, number: i64) {
+    if s.learning == "" { return }
+    let to = Mapping { port: port.clone(), channel, kind: kind.clone(), number, control: s.learning.clone(), target: s.selected.clone() }
+    let text = "${port} · Channel ${channel + 1} · ${kind} ${number}\nAssign to ${s.learning}?"
+    for m in s.doc.song.mappings { if m.port == port && m.channel == channel && m.kind == kind && m.number == number { text = "${text}\nReplaces ${m.control}"; break } }
+    s.dismiss()
+    s.ask = .Some(.Sure { text, yes: "Assign", then: .Map { to } })
+}
+
+fn App.map(mut s: App, to: Mapping) {
+    s.begin()
+    s.doc.song.mappings.retain { m => !(m.port == to.port && m.channel == to.channel && m.kind == to.kind && m.number == to.number) }
+    s.doc.song.mappings.push(to.clone())
+    s.end()
+}

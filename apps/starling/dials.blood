@@ -1,0 +1,98 @@
+/// Every slider: what it changes, how far it goes and where a double click puts it.
+namespace starling
+
+@derive(Eq)
+enum Dial {
+    Gain { id: str }, Pan { id: str }, Send { id: str }, Main, Room, Cue { id: str }
+    Knob { name: str }, Amount, Wet, ClipGain, FadeIn, FadeOut, Velocity, Length
+    Tail, Makeup, Finish, Level { slot: str }, Tick
+}
+
+/// The lowest, highest and usual value.
+priv fn App.reach(s: App, d: Dial) -> (f64, f64, f64) {
+    match d {
+        .Gain { .. } => (-60.0, 6.0, if s.tool == .Mix { 0.0 } else { -6.0 }), .Main => (-60.0, 6.0, 0.0), .Room => (-60.0, 6.0, 0.0)
+        .Pan { .. } => (-100.0, 100.0, 0.0), .Send { .. } => (0.0, 100.0, 0.0), .Cue { .. } => (-60.0, 12.0, 0.0)
+        .Knob { name } => (0.0, if name == "Root" { 127.0 } else { 100.0 }, s.usual_knob(name))
+        .Amount => (0.0, 100.0, 40.0), .Wet => (0.0, 100.0, 100.0), .ClipGain => (-48.0, 12.0, 0.0), .FadeIn => (0.0, 2000.0, 0.0), .FadeOut => (0.0, 2000.0, 0.0)
+        .Velocity => (1.0, 127.0, 96.0), .Length => (1.0, 64.0, 1.0), .Tail => (0.0, 15.0, 3.0), .Makeup => (-12.0, 12.0, 0.0), .Finish => (0.0, 100.0, 0.0)
+        .Level { .. } => (-60.0, 0.0, -6.0), .Tick => (-60.0, 0.0, -15.0)
+    }
+}
+
+/// What the track's sound comes with.
+priv fn App.usual_knob(s: App, name: str) -> f64 {
+    let i = match s.at() { .Some(i) => i, .None => { return 0.0 } }
+    let t = Track { name: "", kind: s.doc.song.tracks[i].kind.clone() }
+    t.preset(s.doc.song.tracks[i].sound)
+    knob(t.params, name) ?? 0.0
+}
+
+fn App.dial_value(s: App, d: Dial) -> f64 {
+    let song = s.doc.song
+    let i = s.at() ?? 0
+    let fx = s.ready() && s.step < song.tracks[i].effects.len()
+    match d {
+        .Gain { id } => if song.find(id) is .Some(k) { song.tracks[k].gain } else { 0.0 }
+        .Pan { id } => if song.find(id) is .Some(k) { song.tracks[k].pan } else { 0.0 }
+        .Send { id } => if song.find(id) is .Some(k) { song.tracks[k].send } else { 0.0 }
+        .Main => song.master, .Room => song.room, .Cue { id } => knob(song.cue, id) ?? 0.0
+        .Knob { name } => if s.ready() { knob(song.tracks[i].params, name) ?? 0.0 } else { 0.0 }
+        .Amount => if fx { song.tracks[i].effects[s.step].amount } else { 0.0 }
+        .Wet => if fx { song.tracks[i].effects[s.step].wet } else { 0.0 }
+        .ClipGain => if s.spot() is .Some(p) { song.tracks[p.0].clips[p.1].gain } else { 0.0 }
+        .FadeIn => if s.spot() is .Some(p) { song.tracks[p.0].clips[p.1].fade_in * 1000.0 } else { 0.0 }
+        .FadeOut => if s.spot() is .Some(p) { song.tracks[p.0].clips[p.1].fade_out * 1000.0 } else { 0.0 }
+        .Velocity => if s.chosen_note() is .Some(n) { n.velocity.to_f64() } else { 96.0 }
+        .Length => if s.chosen_note() is .Some(n) { (n.length * 4.0).round_ties_even() } else { 1.0 }
+        .Tail => s.tail, .Makeup => s.makeup, .Finish => s.finish, .Tick => s.deck.click_gain
+        .Level { slot } => if slot == "Main" { s.deck.main_level } else { s.deck.head_level }
+    }
+}
+
+fn App.chosen_note(s: App) -> Option<Note> {
+    if s.spot() is .Some(p) { if s.note is .Some(n) { if n < s.doc.song.tracks[p.0].clips[p.1].notes.len() { return .Some(s.doc.song.tracks[p.0].clips[p.1].notes[n]) } } }
+    .None
+}
+
+fn App.dial(s: App, d: Dial) -> (shell.Range, i64) {
+    let (low, high, usual) = s.reach(d)
+    (shell.Range { low: low.to_i64(), high: high.to_i64(), value: s.dial_value(d).round().to_i64() }, usual.round().to_i64())
+}
+
+fn App.set_dial(mut s: App, d: Dial, v: f64) {
+    let i = s.at() ?? 0
+    match d {
+        .Gain { id } => if s.doc.song.find(id) is .Some(k) { s.doc.song.tracks[k].gain = v }
+        .Pan { id } => if s.doc.song.find(id) is .Some(k) { s.doc.song.tracks[k].pan = v }
+        .Send { id } => if s.doc.song.find(id) is .Some(k) { s.doc.song.tracks[k].send = v }
+        .Main => s.doc.song.master = v
+        .Room => s.doc.song.room = v
+        .Cue { id } => set_knob(mut s.doc.song.cue, id, v)
+        .Knob { name } => if s.ready() { set_knob(mut s.doc.song.tracks[i].params, name, v) }
+        .Amount => if s.ready() && s.step < s.doc.song.tracks[i].effects.len() { s.doc.song.tracks[i].effects[s.step].amount = v }
+        .Wet => if s.ready() && s.step < s.doc.song.tracks[i].effects.len() { s.doc.song.tracks[i].effects[s.step].wet = v }
+        .ClipGain => if s.spot() is .Some(p) { s.doc.song.tracks[p.0].clips[p.1].gain = v }
+        .FadeIn => if s.spot() is .Some(p) { s.doc.song.tracks[p.0].clips[p.1].fade_in = v / 1000.0 }
+        .FadeOut => if s.spot() is .Some(p) { s.doc.song.tracks[p.0].clips[p.1].fade_out = v / 1000.0 }
+        .Velocity => if s.chosen_note() is .Some(_) { s.doc.song.tracks[i].clips[s.clip ?? 0].notes[s.note ?? 0].velocity = v.to_i64() }
+        .Length => if s.chosen_note() is .Some(_) { s.doc.song.tracks[i].clips[s.clip ?? 0].notes[s.note ?? 0].length = v * 0.25 }
+        .Tail => { s.tail = v; s.export_peak = .None }
+        .Makeup => { s.makeup = v; s.hear_master() }
+        .Finish => { s.finish = v; s.hear_master() }
+        .Level { slot } => if slot == "Main" { s.deck.main_level = v } else { s.deck.head_level = v }
+        .Tick => s.deck.click_gain = v
+    }
+    s.deck.touched = true
+}
+
+fn App.turn(mut s: App, d: Dial, slide: shell.Slide) {
+    let (low, high, usual) = s.reach(d)
+    match slide {
+        .Begin { n } => { s.begin(); s.set_dial(d, n.to_f64()) }
+        .Move { n } => s.set_dial(d, n.to_f64())
+        .End => s.finish()
+        .Step { by } => { s.begin(); s.set_dial(d, std.num.clamp(s.dial_value(d) + by.to_f64(), low, high)); s.finish() }
+        .Reset => { s.begin(); s.set_dial(d, usual); s.finish() }
+    }
+}

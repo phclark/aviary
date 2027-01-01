@@ -1,0 +1,127 @@
+/// The mixer's strips and the picture of where a track's sound goes.
+namespace starling
+
+/// How loud a peak is, in words.
+fn decibels(v: f32) -> str { if v > 0.0 { "${fixed(20.0 * v.to_f64().log10(), 1)} dB" } else { "—" } }
+
+fn mixer(mut v: ui.View<Msg>, s: App, p: Plan) {
+    let top = s.work_top()
+    let song = s.doc.song
+    text(mut v, "mix title", p.x + 2.0, top + 14.0, "Mix", 16.0, TEXT, .Left)
+    if song.tracks.len() > s.mix_count() { text(mut v, "mix more", p.x + 66.0, top + 14.0, "Scroll for more tracks", 12.0, DIM, .Left) }
+    button(mut v, s, "Mastering", p.right - 163.0, top + 13.0, 163.0, "Mastering…", "", Look { on: song.finish != 0.0 || song.finish_gain != 0.0 }, .Panel { panel: .Mastering })
+    for c in s.channels() { channel(mut v, s, c) }
+}
+
+priv fn channel(mut v: ui.View<Msg>, s: App, c: Channel) {
+    let song = s.doc.song
+    let a = c.area
+    let (x, w, y, b, m) = (a.x - 2.0, a.w + 5.0, a.y, a.y + a.h, a.x - 2.0 + (a.w + 5.0) / 2.0)
+    let main = c.id == "main"
+    let now = c.id == s.selected
+    let name = if c.track is .Some(i) { song.tracks[i].name.clone() } else if main { "Main" } else { "Room" }
+    box(mut v, "strip ${c.id}", a, if now { WELL } else { 0x151826 }, 11.0, .Some(if now { VIOLET } else { LINE }))
+    button(mut v, s, "Select ${c.id}", x + 4.0, y + 19.0, w - 10.0, name, "", Look { tip: if main { "Mastering" } else if c.track is .None { "Room reverb return" } else { "Select ${name}" } }, if main { .Panel { panel: .Mastering } } else if c.track is .None { .Ask { aim: .Room } } else { .Pick { id: c.id.clone() } })
+    if c.track is .Some(i) {
+        let t = song.tracks[i]
+        if !follows(mut v, s, t, "Pan", x + 11.0, y + 60.0, w - 22.0, "Mix") { value_bar(mut v, s, "pan ${c.id}", "Pan", x + 11.0, y + 60.0, w - 22.0, .Pan { id: c.id.clone() }) }
+        if !follows(mut v, s, t, "Room", x + 11.0, y + 99.0, w - 22.0, "Mix") { value_bar(mut v, s, "room ${c.id}", "Room", x + 11.0, y + 99.0, w - 22.0, .Send { id: c.id.clone() }) }
+        button(mut v, s, "mix mute ${c.id}", m - 27.0, y + 135.0, 25.0, "M", "", Look { on: t.mute, lit: ALERT, h: 25.0, tip: "Mute ${t.name}" }, .Mute { id: c.id.clone() })
+        button(mut v, s, "mix solo ${c.id}", m + 1.0, y + 135.0, 25.0, "S", "", Look { on: t.solo, lit: SOLO, h: 25.0, tip: "Solo ${t.name}" }, .Solo { id: c.id.clone() })
+    } else {
+        text(mut v, "kind ${c.id}", m, y + 64.0, if main { "Peak" } else { "Reverb" }, 12.0, DIM, .Mid)
+        if main { let peak = s.deck.level("main"); text(mut v, "main peak", m, y + 100.0, if peak >= 1.0 { "CLIP" } else { decibels(peak) }, 12.0, if peak >= 1.0 { ALERT } else { TEXT }, .Mid) }
+    }
+    let dial = if main { Dial.Main } else if c.track is .None { Dial.Room } else { Dial.Gain { id: c.id.clone() } }
+    let value = s.dial_value(dial)
+    let cy = b - 46.0
+    let level = s.deck.level(c.id)
+    meter(mut v, s, "mix meter ${c.id}", x + 10.0, cy - 29.0, w - 20.0, level)
+    if c.auto { if c.track is .Some(i) { let _ = follows(mut v, s, song.tracks[i], "Level", x + 10.0, b - 30.0, w - 20.0, "Mix"); if lane(song.tracks[i].automation, "Level") is .Some(l) { value = curve(l.points, s.deck.beat) } } }
+    else { value_bar(mut v, s, "level ${c.id}", "dB", x + 10.0, cy + 16.0, w - 20.0, dial) }
+    if c.fader is .Some(f) {
+        box(mut v, "fader back ${c.id}", area(m - 3.0, f.y, 6.0, f.h), INK, 3.0)
+        box(mut v, "fader knob ${c.id}", area(m - 14.0, f.y + f.h * ((6.0 - value) / 66.0).to_f32(), 28.0, 6.0), TEXT, 3.0)
+        box(mut v, "fader meter ${c.id}", area(m + 21.0, f.y, 6.0, f.h), LINE, 2.0)
+        let share = share_of(level)
+        box(mut v, "fader level ${c.id}", area(m + 21.0, f.y + f.h * (1.0 - share), 6.0, f.h * share), VIOLET, 2.0)
+        if c.auto { button(mut v, s, "Automated fader ${c.id}", f.x, f.y + f.h / 2.0, f.w, "", "", Look { h: f.h, tip: "${name} level follows automation" }, .Pop { pop: .Control { id: c.id.clone(), name: "Level" }, x: m, y: f.y + f.h / 2.0 }) }
+    }
+    if c.track is .Some(i) { if s.hushed(song.tracks[i]) { shade(mut v, "quiet ${c.id}", area(x + 3.0, y + 152.0, w - 7.0, b - y - 153.0), 0x080a16, 0.44, 8.0) } }
+}
+
+/// One step of the way a track's sound takes.
+priv struct Stop { label: str, value: str, msg: Msg, menu: bool }
+
+priv fn App.stops(s: App, t: Track) -> Vec<Stop> {
+    let song = s.doc.song
+    let key = song.find(t.detector)
+    let auto: Option<f64> = if lane(t.automation, "Room") is .Some(l) { if l.points.len() > 0 { .Some(curve(l.points, s.deck.beat)) } else { .None } } else { .None }
+    let chain = ""
+    for e in t.effects { chain = if chain == "" { e.name.clone() } else { "${chain}  ›  ${e.name}" } }
+    let outs = ""
+    for o in s.deck.outputs { outs = if outs == "" { o.slot.clone() } else { "${outs} + ${o.slot}" } }
+    let (x, y) = (s.info.w / 2.0 - 60.0, s.info.h / 2.0)
+    [
+        Stop { label: "Input", value: if t.source != "" { t.source.clone() } else { t.sound.clone() }, msg: .Panel { panel: .Devices }, menu: false }
+        Stop { label: "Effects", value: if chain != "" { chain } else { "+ Add effect" }, msg: .Open { edit: .Chain }, menu: false }
+        Stop { label: "Listen to", value: if key is .Some(k) { "${song.tracks[k].name}${if song.tracks[k].kind == "Kit" { " / Kick" } else { "" }}" } else { "Choose detector" }, msg: .Pop { pop: .Detector, x, y: y - 80.0 }, menu: true }
+        Stop { label: "Send", value: if auto is .Some(n) { "Room · Auto ${fixed(n, 0)}%" } else { "Room    ${short_number(t.send)}%" }, msg: if auto is .Some(_) { .Pop { pop: .Control { id: t.id.clone(), name: "Room" }, x, y: y + 120.0 } } else { .Ask { aim: .Send } }, menu: auto is .Some(_) }
+        Stop { label: "Track output", value: if song.find(t.bus) is .Some(b) { song.tracks[b].name.clone() } else { "Main  ·  Stereo" }, msg: .Pop { pop: .Output, x, y }, menu: true }
+        Stop { label: "Speakers / phones", value: if outs != "" { outs } else { "Choose output" }, msg: .Panel { panel: .Outputs }, menu: false }
+    ]
+}
+
+fn patch(mut v: ui.View<Msg>, s: App, p: Plan) {
+    let top = s.work_top()
+    let t = match s.at() { .Some(i) => s.doc.song.tracks[i].clone(), .None => { return } }
+    text(mut v, "patch title", p.x, top + 16.0, "Patch", 16.0, TEXT, .Left)
+    button(mut v, s, "Patch selection", p.x + 76.0, top + 16.0, 155.0, t.name, "", Look { menu: true, tip: "Select a track" }, .Panel { panel: .Tracks })
+    button(mut v, s, "Patch effects", p.right - 147.0, top + 16.0, 145.0, "Effects", "", Look {}, .Open { edit: .Chain })
+    let stops = s.stops(t)
+    let ducked = s.doc.song.find(t.detector)
+    let less = fixed(s.deck.level("duck ${t.id}").to_f64(), 1)
+    if p.small {
+        let gap = std.num.min(70.0, (p.bottom - top - 58.0) / 6.0)
+        for i in 0..stops.len() {
+            let y = top + 49.0 + gap * (i.to_f32() + 0.5)
+            if i > 0 { vline(mut v, "patch line ${i}", p.x + 19.0, y - gap, y, LINE, 2.0) }
+        }
+        for i in 0..stops.len() {
+            let k = stops[i]
+            let y = top + 49.0 + gap * (i.to_f32() + 0.5)
+            box(mut v, "patch dot ${i}", area(p.x + 14.0, y - 5.0, 10.0, 10.0), if i == 2 { VIOLET } else { TEXT }, 5.0)
+            text(mut v, "patch name ${i}", p.x + 45.0, y, k.label, 13.0, DIM, .Left)
+            button(mut v, s, "Patch ${k.label}", p.x + 191.0, y, p.right - p.x - 202.0, if k.menu { k.value.clone() } else { "${k.value}   ›" }, "", Look { menu: k.menu, on: i == 2 && ducked is .Some(_), h: gap - 6.0, tip: "${k.label}, ${k.value}" }, k.msg.clone())
+        }
+        if p.bottom - top > 540.0 { if ducked is .Some(d) { text(mut v, "patch duck", p.x + 48.0, p.bottom - 40.0, "${s.doc.song.tracks[d].name} controls compression on ${t.name}   ·   ${less} dB reduction", 13.0, VIOLET, .Left) } }
+        return
+    }
+    let span = p.right - p.x
+    let w = std.num.min(195.0, span * 0.205)
+    let gap = (span - 4.0 * w) / 3.0
+    let y = ((top + p.bottom) / 2.0).round()
+
+    for i in 0..3u64 {
+        let x = column(p, w, gap, i) + w
+        box(mut v, "cable ${i}", area(x, y - 1.0, gap, 2.0), DIM, 0.0)
+        icon(mut v, s, "cable arrow ${i}", "chevron-right", x + gap * 0.5, y, 16.0, DIM)
+    }
+    for i in 0..7u64 { vline(mut v, "side cable ${i}", column(p, w, gap, 1) + w / 2.0, y - 90.0 + i.to_f32() * 8.0, y - 87.0 + i.to_f32() * 8.0, VIOLET, 2.0) }
+    vline(mut v, "send down", column(p, w, gap, 1) + w * 0.8, y + 39.0, y + 127.0, DIM, 2.0)
+    box(mut v, "send over", area(column(p, w, gap, 1) + w * 0.8, y + 125.0, column(p, w, gap, 2) - column(p, w, gap, 1) - w * 0.8, 2.0), DIM, 0.0)
+    let nodes: [(u64, f32); 6] = [(0, 0.0), (1, 0.0), (1, -130.0), (2, 126.0), (2, 0.0), (3, 0.0)]
+    for i in 0..stops.len() {
+        let k = stops[i]
+        let b = area(column(p, w, gap, nodes[i].0), y + nodes[i].1 - 39.0, w, 78.0)
+        let on = i == 2 && ducked is .Some(_)
+        let style = v.style(ui.Style { radius: 13.0, border_w: 1.0, bg: .Some(shell.ink(if on { WELL } else { 0x1b1d2c })), border: .Some(shell.ink(if on { VIOLET } else { 0x51566b })), hover_bg: .Some(shell.ink(WELL)), hover_border: .Some(shell.ink(VIOLET)) })
+        v.stack("node ${i}", shell.at(b)) { mut v => v.button_box("press", "", shell.pt(b.w), shell.pt(b.h), style, k.msg.clone()); v.describe_label("${k.label}, ${k.value}") }
+        text(mut v, "node name ${i}", b.x + 15.0, b.y + 22.0, k.label, 13.0, if i == 2 { VIOLET } else { TEXT }, .Left)
+        text(mut v, "node value ${i}", b.x + 15.0, b.y + 50.0, k.value, 12.0, DIM, .Left, w - 28.0)
+        icon(mut v, s, "node arrow ${i}", if k.menu { "chevron-down" } else { "chevron-right" }, b.x + w - 21.0, b.y + 22.0, 15.0, DIM)
+    }
+    text(mut v, "patch help", p.x + 4.0, p.bottom - 26.0, if ducked is .Some(_) { "Gain reduction   ${less} dB    ·    Detector signal only" } else { "Choose a source under Listen to for sidechain compression." }, 13.0, DIM, .Left)
+}
+
+priv fn column(p: Plan, w: f32, gap: f32, i: u64) -> f32 { p.x + i.to_f32() * (w + gap) }

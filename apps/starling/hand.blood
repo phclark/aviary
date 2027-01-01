@@ -1,0 +1,335 @@
+/// The pointer over the song, the mixer's faders and the editors, and the sliders everywhere.
+namespace starling
+
+/// What the pointer is holding.
+enum Grab {
+    None
+    Fader { id: str }
+    Loop { x: f32 }
+    Point { top: f32, row: f32, rest: Vec<Point>, old: Option<Point>, x: f32, y: f32 }
+    Move { x: f32, start: f64, clip: u64, scale: f64 }
+    Edge { x: f32, old: Clip, clip: u64, right: bool, scale: f64 }
+    Phrase { from: f64 }
+    Note { u: f64, v: f64, start: f64, pitch: i64 }
+    Stretch { start: f64 }
+    Key { id: str, pitch: i64 }
+}
+
+fn App.holding(s: App) -> bool { !(s.grab is .None) }
+
+fn App.touch(mut s: App, t: Touch, x: f32, y: f32, alt: bool, shift: bool) {
+    match t {
+        .Move => s.drag(x, y, alt)
+        .Up => s.let_loose()
+        .Lost => { s.let_loose(); s.let_go() }
+        .Menu => { s.close_menu(); s.context(x, y) }
+        .Wheel { dx, dy } => s.roll(x, y, dx, dy, shift)
+        .Down { clicks } => {
+            if s.menu.open is .Some(_) { s.close_menu(); return }
+            s.let_loose()
+            s.press(x, y, clicks == 2u32)
+        }
+    }
+}
+fn App.close_menu(mut s: App) { s.menu = shell.MenuAt {}; s.pop = .None }
+
+fn App.press(mut s: App, x: f32, y: f32, double: bool) {
+    let p = s.plan()
+    if s.panel is .Some(_) {
+        // A press outside a panel closes it. The header stays as it is, for playing along.
+        if s.panel_box() is .Some(a) { if !a.contains(x, y) && y >= p.top { s.dismiss() } }
+        return
+    }
+    if !s.ready() || s.quiet && y < p.top || s.on_details(x, y) { return }
+    if s.tool == .Mix {
+        for c in s.channels() { if c.fader is .Some(a) { if a.contains(x, y) && !c.auto { s.doc.begin(); s.grab = .Fader { id: c.id.clone() }; s.drag(x, y, false); return } } }
+        return
+    }
+    if s.tool != .Song { return }
+    if s.overview() is .Some(a) { if a.contains(x, y) { s.seek(s.bars() * 4.0 * ((x - a.x) / a.w).to_f64()); return } }
+    if s.edit != .None { if s.pad() is .Some(a) { if a.contains(x, y) { s.press_pad(x, y, a, double); return } } }
+    let g = match s.grid() { .Some(g) => g, .None => { return } }
+    if y >= g.top && y < g.y && x >= g.start && x < g.end { s.seek(g.beat(x)); s.grab = .Loop { x }; return }
+    let n = s.doc.song.tracks.len()
+    if y < g.y || y >= g.bottom || x > g.end || x < p.x { return }
+    let i = ((y - g.y) / g.row).to_u64() + g.first
+    if i >= std.num.min(n, g.first + g.rows) { return }
+    let id = s.doc.song.tracks[i].id.clone()
+    if x < g.start { s.select(id, .None); if double { s.show_details() }; return }
+    let beat = g.beat(x)
+    if s.lane != "" {
+        if id != s.selected { s.select(id, .None); return }
+        let points = s.lane_points()
+        let hit = s.point_at(x, y)
+        let old: Option<Point> = if hit is .Some(k) { .Some(points[k]) } else { .None }
+        if hit is .Some(k) { let _ = points.try_remove(k) }
+        s.hush_take()
+        s.grab = .Point { top: g.y + (i - g.first).to_f32() * g.row, row: g.row, rest: move points, old, x, y }
+        if old is .None { s.drag(x, y, false) }
+        return
+    }
+    if s.spot() is .Some(at) { if at.0 == i && !double && !s.implicit {
+        let c = s.doc.song.tracks[i].clips[at.1].clone()
+        let left = (beat - c.start) * g.scale
+        let right = (c.end() - beat) * g.scale
+        let near = std.num.min(left, right)
+        if near >= -3.0 && near <= std.num.min(8.0, c.length * g.scale * 0.25) { s.hush_take(); s.grab = .Edge { x, old: move c, clip: at.1, right: right <= left, scale: g.scale }; return }
+    } }
+    for k in 0..s.doc.song.tracks[i].clips.len() {
+        let c = s.doc.song.tracks[i].clips[k]
+        if !(c.start <= beat && beat < c.end()) { continue }
+        let start = c.start
+        s.select(id, .Some(k))
+        if double { s.open(.Clip) } else { s.grab = .Move { x, start, clip: k, scale: g.scale } }
+        return
+    }
+    s.select(id, .None)
+    s.seek(beat)
+    if double { s.new_clip(beat) }
+}
+
+fn App.lane_points(s: App) -> Vec<Point> {
+    if s.at() is .Some(i) { if lane(s.doc.song.tracks[i].automation, s.lane) is .Some(l) { return l.points.clone() } }
+    []
+}
+
+/// The corner of the curve under the pointer.
+fn App.point_at(s: App, x: f32, y: f32) -> Option<u64> {
+    let g = match s.grid() { .Some(g) => g, .None => { return .None } }
+    let i = s.at() ?? 0
+    if s.lane == "" || i < g.first || i >= g.first + g.rows { return .None }
+    let mid = g.y + ((i - g.first).to_f32() + 0.5) * g.row
+    let best: Option<u64> = .None
+    let near: f32 = 8.0
+    let points = s.lane_points()
+    for k in 0..points.len() {
+        let (dx, dy) = (g.x(points[k].at) - x, mid + g.row * (0.42 - 0.84 * lane_share(s.lane, points[k].v)).to_f32() - y)
+        let d = (dx * dx + dy * dy).sqrt()
+        if d <= near { near = d; best = .Some(k) }
+    }
+    best
+}
+
+fn quarter(v: f64) -> f64 { (v * 4.0).round_ties_even() / 4.0 }
+
+fn App.drag(mut s: App, x: f32, y: f32, alt: bool) {
+    let grab = std.mem.replace(mut s.grab, Grab.None)
+    match grab {
+        .None => ()
+        .Fader { id } => {
+            for c in s.channels() { if c.id == id { if c.fader is .Some(a) {
+                let v = ((6.0 - 66.0 * std.num.clamp((y - a.y) / a.h, 0.0, 1.0).to_f64()) * 10.0).round() / 10.0
+                s.set_dial(if id == "main" { .Main } else if id == "room" { .Room } else { .Gain { id: id.clone() } }, v)
+            } } }
+        }
+        .Loop { x: from } => if (x - from).abs() >= 6.0 && !s.deck.recording {
+            if s.grid() is .Some(g) {
+                let (a, b) = (std.num.min(g.beat(x), g.beat(from)), std.num.max(g.beat(x), g.beat(from)))
+                let unit = if alt { 0.25 } else { 4.0 }
+                let start = (a / unit).floor() * unit
+                s.doc.begin()
+                s.doc.song.loop_in = start
+                s.doc.song.loop_out = std.num.max(start + unit, (b / unit).ceil() * unit)
+                s.doc.song.looping = true
+            }
+        }
+        .Point { top, row, rest, old, x: from, y: at_y } => if s.lane != "" && !(old is .Some(_) && x == from && y == at_y) {
+            let (low, high) = lane_range(s.lane)
+            let v = std.num.clamp(0.5 + ((top + row / 2.0 - y) / (0.84 * row)).to_f64(), 0.0, 1.0) * (high - low) + low
+            let beat = if s.grid() is .Some(g) { quarter(g.beat(x)) } else { 0.0 }
+            if old is .Some(o) { if x == from { beat = o.at }; if y == at_y { v = o.v } }
+            let points = [p for p in rest if p.at != beat]
+            points.push(Point { at: beat, v })
+            points.sort_by { (a: Point, b: Point) -> Ordering => by_number(a.at, b.at) }
+            if s.at() is .Some(i) {
+                s.doc.begin()
+                let name = s.lane.clone()
+                let found = false
+                for l in mut s.doc.song.tracks[i].automation { if l.name == name { l.points = points.clone(); found = true } }
+                if !found { s.doc.song.tracks[i].automation.push(Lane { name, points: move points }) }
+            }
+        }
+        .Move { x: from, start, clip, scale } => if (x - from).abs() >= 4.0 || s.doc.open() {
+            let by = (x - from).to_f64() / scale
+            if !alt { by = quarter(by) }
+            if s.at() is .Some(i) {
+                s.doc.begin()
+                let to = std.num.max(0.0, start + by)
+                s.doc.song.tracks[i].clips[clip].start = to
+                s.doc.song.tracks[i].clips[clip].anchor = .Some(to)
+            }
+        }
+        .Edge { x: from, old, clip, right, scale } => if (x - from).abs() >= 4.0 || s.doc.open() {
+            let by = (x - from).to_f64() / scale
+            if !alt { by = quarter(by) }
+            if s.at() is .Some(i) {
+                let frames = if s.bank.find(old.audio) is .Some(k) { s.bank.sounds[k].frames() } else { 0 }
+                let spb = s.doc.song.spb()
+                s.doc.begin()
+                s.doc.song.tracks[i].clips[clip].resize(old, right, by, spb, frames)
+            }
+        }
+        .Phrase { from } => if s.pad() is .Some(a) { s.phrase = .Some((from, std.num.clamp((x - a.x) / a.w, 0.0, 1.0).to_f64())) }
+        .Note { u, v, start, pitch } => if s.pad() is .Some(a) { if s.spot() is .Some(p) { if s.note is .Some(n) {
+            let to = std.num.clamp((x - a.x) / a.w, 0.0, 1.0).to_f64()
+            let down = ((y - a.y) / a.h).to_f64() - v
+            s.doc.begin()
+            let length = s.doc.song.tracks[p.0].clips[p.1].length
+            s.doc.song.tracks[p.0].clips[p.1].notes[n].start = std.num.clamp(start + ((to - u) * 16.0).round_ties_even() / 4.0, 0.0, length - 0.01)
+            s.doc.song.tracks[p.0].clips[p.1].notes[n].pitch = std.num.clamp(pitch - (down * s.pitch_rows().to_f64()).round_ties_even().to_i64(), 0, 127)
+        } } }
+        .Stretch { start } => if s.pad() is .Some(a) { if s.spot() is .Some(p) { if s.note is .Some(n) {
+            let to = std.num.clamp((x - a.x) / a.w, 0.0, 1.0).to_f64()
+            s.doc.begin()
+            s.doc.song.tracks[p.0].clips[p.1].notes[n].length = std.num.max(0.25, s.step.to_f64() * 4.0 + (to * 16.0).round_ties_even() / 4.0 - start)
+        } } }
+        .Key { .. } => ()
+    }
+    s.grab = grab
+}
+
+/// The pointer was let go: what it did becomes one step.
+fn App.let_loose(mut s: App) {
+    let grab = std.mem.replace(mut s.grab, Grab.None)
+    match grab {
+        .None => { return }
+        .Key { id, pitch } => s.sound_note(id, pitch, false)
+        .Phrase { .. } => { let (a, b) = s.chosen(); if b - a < 0.001 { s.phrase = .None } }
+        .Move { clip, start, .. } => if s.at() is .Some(i) { if s.doc.song.tracks[i].clips[clip].start != start { s.warn_overlap(i, clip) } }
+        .Edge { clip, old, .. } => if s.at() is .Some(i) { let c = s.doc.song.tracks[i].clips[clip]; if c.start != old.start || c.end() != old.end() { s.warn_overlap(i, clip) } }
+        _ => ()
+    }
+    s.finish()
+}
+
+/// Escape during a drag puts everything back.
+fn App.drop_grab(mut s: App) {
+    if s.grab is .Key { .. } | .Phrase { .. } { s.let_loose(); return }
+    s.grab = .None
+    s.doc.cancel()
+    s.note = .None
+}
+
+priv fn App.warn_overlap(mut s: App, i: u64, clip: u64) {
+    let a = s.doc.song.tracks[i].clips[clip]
+    for k in 0..s.doc.song.tracks[i].clips.len() {
+        let b = s.doc.song.tracks[i].clips[k]
+        if k != clip && std.num.min(a.end(), b.end()) - std.num.max(a.start, b.start) > 1.0e-8 { s.tell("Overlaps another clip · Undo to restore"); return }
+    }
+}
+
+/// The note under a place in the grid, and the pitch and beat there.
+fn App.note_at(s: App, u: f64, v: f64) -> (i64, f64, Option<u64>) {
+    let rows = s.pitch_rows()
+    let pitch = s.row_pitch(std.num.clamp((v * rows.to_f64()).to_i64(), 0, rows - 1))
+    let at = s.step.to_f64() * 4.0 + u * 4.0
+    if s.spot() is .Some(p) {
+        let c = s.doc.song.tracks[p.0].clips[p.1]
+        for i in 0..c.notes.len() { let n = c.notes[i]; if n.pitch == pitch && n.start >= 0.0 && n.start <= at && at < std.num.min(c.length, n.start + n.length) { return (pitch, at, .Some(i)) } }
+    }
+    (pitch, at, .None)
+}
+
+priv fn App.press_pad(mut s: App, x: f32, y: f32, a: shell.Area, double: bool) {
+    let (u, v) = (((x - a.x) / a.w).to_f64(), ((y - a.y) / a.h).to_f64())
+    if s.edit == .Instrument {
+        if s.key_under(x, y) is .Some(pitch) {
+            if !s.hear_through(.TapPad { pitch }) { return }
+            s.sound_note(s.selected, pitch, true)
+            s.grab = .Key { id: s.selected.clone(), pitch }
+        }
+        return
+    }
+    if s.edit == .Takes || s.edit == .Audio { s.hush_take(); s.grab = .Phrase { from: u }; s.phrase = .Some((u, u)); return }
+    let p = match s.spot() { .Some(p) => p, .None => { return } }
+    let (pitch, at, hit) = s.note_at(u, v)
+    if hit is .Some(n) {
+        if double || s.edit == .Steps {
+            s.begin()
+            let _ = s.doc.song.tracks[p.0].clips[p.1].notes.try_remove(n)
+            s.end()
+            s.note = .None
+            return
+        }
+        s.note = .Some(n)
+        s.grab = .Note { u, v, start: s.doc.song.tracks[p.0].clips[p.1].notes[n].start, pitch }
+    } else {
+        let start = (at * 4.0).floor() / 4.0
+        if start >= s.doc.song.tracks[p.0].clips[p.1].length { return }
+        s.hush_take()
+        s.doc.begin()
+        s.doc.song.tracks[p.0].clips[p.1].notes.push(Note { start, pitch })
+        s.note = .Some(s.doc.song.tracks[p.0].clips[p.1].notes.len() - 1)
+        s.grab = .Stretch { start }
+    }
+    if s.deck.outputs.len() > 0 { s.tap(pitch) }
+}
+
+/// The actions for what is under the pointer.
+fn App.context(mut s: App, x: f32, y: f32) {
+    if s.panel is .Some(_) || !s.ready() || s.holding() || s.quiet || s.on_details(x, y) { return }
+    if s.tool == .Mix {
+        for c in s.channels() { if c.area.contains(x, y) {
+            if c.id == "room" { s.ask_for(.Room) } else if c.id == "main" { s.show(.Mastering) } else { s.select(c.id, .None); s.open_pop(.Track, x, y) }
+            return
+        } }
+        return
+    }
+    if s.tool != .Song { return }
+    if s.drawer() is .Some(d) { if d.contains(x, y) {
+        if s.edit == .Notes || s.edit == .Steps { if s.pad() is .Some(a) { if a.contains(x, y) {
+            let (_, _, hit) = s.note_at(((x - a.x) / a.w).to_f64(), ((y - a.y) / a.h).to_f64())
+            s.note = hit
+            s.open_pop(.Note, x, y)
+            return
+        } } }
+        s.open_pop(.Editor, x, y)
+        return
+    } }
+    let g = match s.grid() { .Some(g) => g, .None => { return } }
+    if x < s.plan().x || x > g.end || y >= g.bottom || y < g.top { return }
+    if y < g.y { if x >= g.start { s.open_pop(.Ruler { beat: g.beat(x) }, x, y) }; return }
+    let i = ((y - g.y) / g.row).to_u64() + g.first
+    if i >= std.num.min(s.doc.song.tracks.len(), g.first + g.rows) { s.open_pop(.Below, x, y); return }
+    let id = s.doc.song.tracks[i].id.clone()
+    if x < g.start { s.select(id, .None); s.open_pop(.Track, x, y); return }
+    if s.lane != "" && id == s.selected { let point = s.point_at(x, y); s.open_pop(.Lane { point }, x, y); return }
+    let beat = g.beat(x)
+    for k in 0..s.doc.song.tracks[i].clips.len() {
+        let c = s.doc.song.tracks[i].clips[k]
+        if c.start <= beat && beat < c.end() { s.select(id, .Some(k)); s.open_pop(.Clip { drawer: false }, x, y); return }
+    }
+    s.select(id, .None)
+    s.open_pop(.Empty { beat }, x, y)
+}
+
+/// Whole steps of a wheel. Trackpads send many small parts of one.
+priv fn App.steps(mut s: App, what: u8, amount: f64) -> f64 {
+    let sum = amount + (if s.wheel_on == what { s.wheel_rest } else { 0.0 })
+    let whole = ((sum * 1.0e8).round() / 1.0e8).trunc()
+    s.wheel_on = what
+    s.wheel_rest = sum - whole
+    whole
+}
+
+/// The wheel: up is a positive `dy`.
+priv fn App.roll(mut s: App, x: f32, y: f32, dx: f32, dy: f32, shift: bool) {
+    if s.panel is .Some(_) || !s.ready() || s.menu.open is .Some(_) { return }
+    if s.on_details(x, y) { s.details_at = std.num.clamp(s.details_at - dy * 42.0, 0.0, s.details_most()); return }
+    let (across, up) = (dx.to_f64(), dy.to_f64())
+    if s.tool == .Mix {
+        let most = std.num.max(0, s.doc.song.tracks.len().to_i64() - s.mix_count().to_i64()).to_f64()
+        s.mix_at = std.num.clamp(s.mix_at - s.steps(1u8, if across != 0.0 { across } else { up }), 0.0, most)
+        return
+    }
+    if s.tool != .Song { return }
+    if across != 0.0 { s.look.origin = std.num.max(0.0, s.look.origin - across * 4.0); return }
+    if s.edit == .Notes { if s.pad() is .Some(a) { if a.contains(x, y) { s.pitch = std.num.clamp(s.pitch + s.steps(2u8, up).to_i64(), 0, 128 - s.pitch_rows()); return } } }
+    let g = match s.grid() { .Some(g) => g, .None => { return } }
+    if s.drawer() is .Some(d) { if d.contains(x, y) { return } }
+    if x < g.start { s.look.scroll = std.num.clamp(s.look.scroll - s.steps(3u8, up), 0.0, std.num.max(0, s.doc.song.tracks.len().to_i64() - g.rows.to_i64()).to_f64()) }
+    else if shift { s.look.origin = std.num.max(0.0, s.look.origin + up * 4.0) }
+    else { s.zoom(1.2f64.pow(up)) }
+    // Keeps what is stored true to what is shown, so scrolling back answers at once.
+    if s.grid() is .Some(now) { s.look.origin = now.origin }
+}

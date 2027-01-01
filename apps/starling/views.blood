@@ -1,0 +1,343 @@
+/// Moving between tracks, clips, tools and editors, and keeping the view true to the song.
+namespace starling
+
+/// Puts a name in a list, or takes it out.
+fn flip(mut list: Vec<str>, name: str) { if list.contains(name) { list.retain { k => k != name } } else { list.push(name.clone()) } }
+
+fn App.select(mut s: App, id: str, clip: Option<u64>) {
+    s.hush_take()
+    if id != s.selected {
+        s.lane = ""
+        if s.edit.of_clip() { s.edit = .Clip }
+    }
+    s.phrase = .None
+    s.selected = id.clone()
+    s.clip = .None
+    if s.at() is .Some(i) { if s.doc.song.tracks[i].clips.len() > 0 { s.clip = clip } }
+    s.implicit = false
+    s.step = 0
+    s.note = .None
+    s.settle(true)
+}
+
+/// Brings the views in line with the chosen track and clip, after switching tracks or an undo.
+fn App.settle(mut s: App, changed: bool) {
+    let i = match s.at() { .Some(i) => i, .None => { s.parked = false; s.edit = .None; s.lane = ""; s.details = false; return } }
+    let kind = s.kind()
+    if s.lane != "" && !s.lanes().contains(s.lane) { s.lane = "" }
+    if s.edit == .Instrument && controls_of(kind).len() == 0 { s.edit = .Chain }
+    if !s.edit.of_clip() { return }
+    let t = s.doc.song.tracks[i]
+    if s.spot() is .None && t.clips.len() > 0 {
+        s.implicit = true
+        s.clip = .Some(0)
+        for k in 0..t.clips.len() { if t.clips[k].start <= s.deck.beat && s.deck.beat < t.clips[k].end() { s.clip = .Some(k); break } }
+    }
+    let p = s.spot()
+    if kind == "Bus" { s.edit = .Chain; return }
+    let k = match p { .Some(p) => p.1, .None => { s.edit = .Clip; return } }
+    let c = s.doc.song.tracks[i].clips[k]
+    let takes = s.doc.song.tracks[i].takes.len() > 0
+    if s.edit == .Takes && takes { return }
+    s.edit = if c.audio != "" { .Audio } else if s.edit == .Steps && kind != "Kit" { .Notes } else if s.edit == .Notes || s.edit == .Steps { s.edit } else if kind == "Kit" { .Steps } else { .Notes }
+    if changed && s.edit == .Notes {
+        let low: i64 = 128
+        for n in s.doc.song.tracks[i].clips[k].notes { low = std.num.min(low, n.pitch) }
+        s.pitch = if low == 128 { 60 } else { std.num.clamp(low, 0, 116) }
+    }
+}
+
+/// What can be automated on the chosen track.
+fn App.lanes(s: App) -> Vec<str> {
+    let out: Vec<str> = ["Level", "Pan", "Room"]
+    if s.at() is .Some(i) { for k in s.doc.song.tracks[i].params { out.push(k.name.clone()) } }
+    move out
+}
+
+fn App.reveal(mut s: App) {
+    if s.at() is .Some(i) { s.look.scroll = std.num.max(0, i.to_i64() - s.rows().to_i64() + 1).to_f64() }
+}
+
+fn App.go(mut s: App, tool: Tool) {
+    s.hush_take()
+    if !s.ready() && tool != .Song { return }
+    s.open(.None)
+    s.tool = tool
+    s.quiet = false
+    s.lane = ""
+    s.parked = false
+    s.details = false
+}
+
+fn App.open(mut s: App, edit: Edit) {
+    s.hush_take()
+    if !s.ready() || s.at() is .None { return }
+    s.quiet = false
+    if s.implicit && !edit.of_clip() { s.implicit = false; s.clip = .None }
+    if edit != .None {
+        if s.edit == .None { s.back = .Some(s.tool) }
+        s.tool = .Song
+    } else if s.edit != .None {
+        s.tool = s.back ?? Tool.Song
+        s.back = .None
+    }
+    s.edit = edit
+    s.lane = ""
+    s.step = 0
+    s.expanded = false
+    s.note = .None
+    s.phrase = .None
+    s.pitch = 60
+    s.settle(true)
+    s.fit_details()
+}
+
+fn App.toggle_edit(mut s: App, edit: Edit) {
+    if s.edit == edit || edit == .Clip && s.edit.of_clip() { s.open(.None) }
+    else if edit == .Clip { if s.kind() != "Bus" { s.open(.Clip) } }
+    else { s.open(edit) }
+}
+
+/// Puts the details away while a drawer needs the whole work area, and brings them back after.
+fn App.fit_details(mut s: App) {
+    let full = s.focused()
+    if full && s.details { s.details = false; s.parked = true }
+    else if !full && s.parked { s.parked = false; s.details = s.ready() && s.tool == .Song }
+}
+
+fn App.show_details(mut s: App) {
+    if s.at() is .None { return }
+    s.quiet = false
+    if s.focused() { s.open(.None) }
+    s.back = .None
+    s.tool = .Song
+    s.parked = false
+    s.details = true
+    s.details_at = 0.0
+}
+
+fn App.show(mut s: App, p: Panel) {
+    s.hush_take()
+    s.stop_trying()
+    if p == .Chords {
+        let at = match s.spot() { .Some(at) => at, .None => { s.tell("Select a note clip first"); return } }
+        let c = s.doc.song.tracks[at.0].clips[at.1]
+        if c.audio != "" { s.tell("Select a note clip first"); return }
+        let here = s.deck.beat - c.start
+        s.chord_from = if here >= 0.0 && here < c.length { (here / 4.0).floor() * 4.0 } else { s.step.to_f64() * 4.0 }
+        s.find_chord_bar()
+    }
+    if p == .Library && !s.ready() { s.show(.Add); return }
+    if p == .Mastering { s.finish = s.doc.song.finish; s.makeup = s.doc.song.finish_gain }
+    if p == .Recover || p == .Library || p == .Devices || p == .Outputs { s.jobs.push(.Look) }
+    s.quiet = false
+    s.panel = .Some(p)
+    s.page = 0
+}
+
+fn App.dismiss(mut s: App) {
+    s.stop_trying()
+    s.learning = ""
+    s.panel = .None
+}
+
+fn App.escape(mut s: App) {
+    if s.ask is .Some(_) { s.answer(.Cancel) }
+    else if s.busy is .Some(_) { s.stop_work = true }
+    else if s.holding() { s.drop_grab() }
+    else if s.panel is .Some(_) { s.dismiss() }
+    else if s.full { s.full = false }
+    else if s.keys { s.toggle_keys() }
+    else if s.quiet { s.quiet = false }
+    else if s.edit != .None && s.expanded { s.expanded = false; s.fit_details() }
+    else if s.edit != .None { s.open(.None) }
+    else if s.lane != "" { s.set_lane("") }
+    else if s.details { s.details = false }
+    else if s.tool != .Song { s.go(.Song) }
+}
+
+fn App.enter(mut s: App) {
+    if s.ask is .Some(_) { s.answer(.Yes) }
+    else if s.panel is .None && s.ready() && s.kind() != "Bus" { s.open(.Clip) }
+}
+
+fn App.set_lane(mut s: App, name: str) {
+    if !s.ready() { return }
+    let lane = if name == "" || s.lanes().contains(name) { name.clone() } else { "Level" }
+    s.open(.None)
+    s.quiet = false
+    s.tool = .Song
+    s.lane = lane.clone()
+    if lane != "" { s.last_lane = lane; s.reveal() }
+}
+
+fn App.zoom(mut s: App, by: f64) {
+    s.look.zoom = std.num.clamp(s.look.zoom * by, 1.0, 128.0)
+    s.look.origin = std.num.max(0.0, s.deck.beat - s.bars() * 2.0 / s.look.zoom)
+}
+
+/// Undo or redo one step. The chosen clip stays chosen when it is still there.
+fn App.history(mut s: App, undo: bool) {
+    if !s.can_step(undo) { return }
+    if s.deck.recording { s.tell("Stop recording before using history"); return }
+    s.stop_trying()
+    s.hush_take()
+    let id = if s.spot() is .Some(p) { s.doc.song.tracks[p.0].clips[p.1].id.clone() } else { "" }
+    if !s.doc.step(undo) { return }
+    if s.at() is .None {
+        s.selected = if s.ready() { s.doc.song.tracks[0].id.clone() } else { "" }
+        s.edit = .None
+        s.details = false
+        s.lane = ""
+        if !s.ready() { s.tool = .Song }
+    }
+    s.clip = .None
+    if s.at() is .Some(i) { for k in 0..s.doc.song.tracks[i].clips.len() { if id != "" && s.doc.song.tracks[i].clips[k].id == id { s.clip = .Some(k) } } }
+    s.note = .None
+    s.phrase = .None
+    s.settle(false)
+    if s.panel == .Some(.Chords) { if s.spot() is .Some(_) { s.find_chord_bar() } else { s.panel = .None } }
+    s.changed()
+}
+
+/// Chords stays open over undo, so it only goes back to songs that still have its clip.
+fn App.can_step(s: App, undo: bool) -> bool {
+    let list = if undo { s.doc.past } else { s.doc.future }
+    if list.len() == 0 { return false }
+    if s.panel != .Some(.Chords) { return true }
+    let p = match s.spot() { .Some(p) => p, .None => { return false } }
+    let id = s.doc.song.tracks[p.0].clips[p.1].id
+    for t in list[list.len() - 1].tracks { if t.id == s.selected { for c in t.clips { if c.id == id { return true } } } }
+    false
+}
+
+/// The song is not what it was: play it as it is now, and keep a copy for a bad day.
+fn App.changed(mut s: App) {
+    s.stale = true
+    s.deck.round += 1
+    let song = s.doc.song
+    s.deck.live.retain { id => song.find(id) is .Some(_) }
+    s.deck.armed.retain { id => song.find(id) is .Some(_) }
+    s.deck.phones.retain { id => song.find(id) is .Some(_) }
+}
+
+/// Starts over with another song.
+fn App.take(mut s: App, move song: Song, move bank: Bank, path: str) {
+    s.let_go()
+    let deck = s.deck.fresh()
+    s.doc = History { song: move song }
+    s.bank = move bank
+    s.bank_round += 1
+    s.waves = []
+    s.know_sounds()
+    s.deck = move deck
+    s.saved = s.doc.song.clone()
+    s.never_saved = false
+    s.recovered = ""
+    s.path = path.clone()
+    s.selected = if s.ready() { s.doc.song.tracks[0].id.clone() } else { "" }
+    s.clip = .None
+    s.implicit = false
+    s.note = .None
+    s.phrase = .None
+    s.step = 0
+    s.tool = .Song
+    s.back = .None
+    s.edit = .None
+    s.expanded = false
+    s.panel = .None
+    s.page = 0
+    s.details = false
+    s.parked = false
+    s.look = Sight {}
+    s.mix_at = 0.0
+    s.lane = ""
+    s.last_lane = "Level"
+    s.write = false
+    s.pitch = 60
+    s.octave = 4
+    s.keys = false
+    s.quiet = false
+    s.grab = .None
+    s.trying = .None
+    s.comparing = false
+    s.study = .None
+    s.finish = 0.0
+    s.makeup = 0.0
+    s.export_peak = .None
+    s.listening = .None
+    s.resume = .None
+    s.taps.clear()
+    s.changed()
+    s.stale = false
+}
+
+/// Measures the recordings that are new, for drawing them.
+fn App.know_sounds(mut s: App) {
+    while s.waves.len() < s.bank.sounds.len() { s.waves.push(peaks_of(s.bank.sounds[s.waves.len()].pcm)) }
+}
+
+const PEAK: u64 = 256
+fn peaks_of(pcm: [f32]) -> Vec<f32> {
+    let n = pcm.len / 2
+    let out = Vec.with_capacity<f32>(n / PEAK + 1)
+    let i: u64 = 0
+    while i < n {
+        let top: f32 = 0.0
+        for v in pcm[i * 2..std.num.min(n, i + PEAK) * 2] { top = std.num.max(top, v.abs()) }
+        out.push(top)
+        i += PEAK
+    }
+    move out
+}
+
+/// The loudest sample between two places of a recording.
+fn App.loudest(s: App, sound: u64, from: i64, to: i64) -> f32 {
+    if sound >= s.waves.len() { return 0.0 }
+    let n = s.bank.sounds[sound].frames().to_i64()
+    let a = std.num.clamp(from, 0, n).to_u64()
+    let b = std.num.clamp(std.num.max(to, from + 1), 0, n).to_u64()
+    if b <= a { return 0.0 }
+    let top: f32 = 0.0
+    if b - a >= PEAK * 2 { for v in s.waves[sound].view_of()[a / PEAK..std.num.min(s.waves[sound].len(), (b + PEAK - 1) / PEAK)] { top = std.num.max(top, v) } }
+    else { for v in s.bank.sounds[sound].pcm.view_of()[a * 2..b * 2] { top = std.num.max(top, v.abs()) } }
+    top
+}
+
+/// Asks about unsaved work first, and then goes on.
+fn App.leave(mut s: App, move next: Next) {
+    if s.deck.recording { s.halt() }
+    s.stop_trying()
+    s.finish()
+    if s.dirty() { s.ask = .Some(.Save { next }) } else { s.go_on(next) }
+}
+
+fn App.go_on(mut s: App, move next: Next) {
+    match next {
+        .New => s.take(Song {}, Bank {}, "")
+        .Example { i } => { let (song, bank) = example(i, s.ids.branch()); s.take(move song, move bank, "") }
+        .Open { path } => s.jobs.push(.Open { path })
+        .Recover { path } => s.jobs.push(.Recover { path })
+        .Quit => s.jobs.push(.Quit)
+    }
+}
+
+fn App.save(mut s: App, choose: bool, move next: Option<Next>) {
+    if s.deck.recording { s.tell("Stop the take before saving"); return }
+    s.stop_trying()
+    s.finish()
+    s.jobs.push(.Save { choose, next })
+}
+
+fn App.export(mut s: App) {
+    if s.doc.song.end() <= 0.0 { s.tell("Add a clip before exporting"); return }
+    if s.deck.recording { s.tell("Stop recording before exporting"); return }
+    s.export_peak = .None
+    s.export_loop = false
+    s.tail = 3.0
+    s.show(.Export)
+}
+
+fn App.ask_discard(mut s: App, path: str) {
+    for l in s.left { if l.path == path { s.ask = .Some(.Sure { text: "Permanently discard this recovery and its unfinished takes?\n${l.label}", yes: "Discard", then: .DiscardNow { path: path.clone() } }); return } }
+}

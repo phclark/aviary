@@ -1,0 +1,298 @@
+/// What the window knows, and every change a person can make to it. The editors' own edits are in
+/// edit.blood, drags in hand.blood. Whatever needs the system or takes long waits in `jobs`.
+namespace starling
+
+@derive(Copy, Eq) enum Panel { Examples, Shortcuts, Add, Devices, Outputs, LiveInputs, Tracks, Record, Library, Learn, Recover, Chords, Exported, Export, Mastering }
+fn Panel.title(p: Panel) -> str {
+    match p {
+        .Examples => "Example songs", .Shortcuts => "Keyboard shortcuts", .Add => "Add track", .Devices => "Devices", .Outputs => "Outputs", .LiveInputs => "Live inputs", .Tracks => "Tracks"
+        .Record => "Record", .Library => "Library", .Learn => "MIDI Learn", .Recover => "Recover", .Chords => "Chords", .Exported => "Exported", .Export => "Export song", .Mastering => "Mastering"
+    }
+}
+
+/// A menu that belongs to something in the window rather than to the bar.
+@derive(Eq)
+enum Pop {
+    Track, Clip { drawer: bool }, Note, Ruler { beat: f64 }, Empty { beat: f64 }, Below, Sections, Lane { point: Option<u64> }
+    Output, Sound, Effects, Packs, Route, Insert, Recording, Learn, Control { id: str, name: str }, Tempo, Takes, Voice, Editor
+    Detector, Scale, Trims, Device { slot: str, all: bool }, MidiIn, MidiOut, Channels { midi: bool }, Playing, Through { all: bool }
+}
+
+/// What a number or a name asked for is meant for.
+@derive(Eq)
+enum Aim { Tempo, Bar, Copies, Length, Strength, Blend, Send, Room, Offset, Trim { id: str }, LoopBars, PunchBars, Section { beat: f64 }, TrackName, Preset, Pack }
+
+/// What happens once unsaved work has been saved or let go.
+@derive(Eq)
+enum Next { New, Example { i: u64 }, Open { path: str }, Recover { path: str }, Quit }
+
+/// A question over everything else, which has to be answered first.
+enum Ask {
+    Save { next: Next }
+    Tell { title: str, text: str }
+    /// Goes on with `then` after a yes.
+    Sure { text: str, yes: str, then: Msg }
+    Number { title: str, text: str, low: f64, high: f64, aim: Aim }
+    Words { title: str, hint: str, text: str, aim: Aim }
+    Choose { title: str, rows: Vec<str>, at: u64, note: bool }
+}
+@derive(Copy, Eq) enum Reply { Yes, No, Cancel }
+
+/// What the pointer does over the window where no button is in its way.
+@derive(Copy, Eq) enum Touch { Down { clicks: u32 }, Menu, Move, Up, Lost, Wheel { dx: f32, dy: f32 } }
+
+enum Msg {
+    Window { info: ui.WindowInfo }, Menu { step: shell.MenuStep }, Pop { pop: Pop, x: f32, y: f32 }, Snap, None
+    Touch { t: Touch, x: f32, y: f32, alt: bool, shift: bool }
+    Turn { dial: Dial, slide: shell.Slide }
+    Go { tool: Tool }, Edit { edit: Edit }, Open { edit: Edit }, Expand, Details, Panel { panel: Panel }, Dismiss, Escape, Enter, Page { by: i64 }, ScrollDetails { by: f32 }
+    Pick { id: str }, Choose { id: str }, Lane { name: str }, Automate, Write, ClearLane, DropPoint { i: u64 }, Manual { id: str, name: str }, EditLane { id: str, name: str }
+    Zoom { by: f64 }, Fit, Quiet, Full, Mute { id: str }, Solo { id: str }, Live { id: str }, Arm { id: str }, Disarm, LiveOff
+    Undo, Redo, Say { text: str }, Play, Stop, Record, Rewind, Loop, Click, CountIn { bars: u64 }, ClearPunch, SetLoop { from: f64, to: f64 }, Seek { beat: f64 }, Silence
+    Split, NewClip, NewClipAt { beat: f64 }, Duplicate, DeleteClip, Delete, MuteClip, Octave { by: i64 }, Step { by: i64 }, ToStep { i: u64 }, TapPad { pitch: i64 }, Nearby { by: i64 }, List { clips: bool }, Sampler
+    Trim, Listen, UseTake, Degree { i: u64, keep: bool }, Harmony, Key { i: i64 }, Minor
+    Add { kind: str }, Voice { kind: str }, RemoveTrack, Bus { id: str }, Detector { id: str }, MidiSource { name: str }, MidiOut { name: str }, Channel { n: i64, midi: bool }, Clock, Return
+    AddEffect { name: str }, AddPack { name: str }, Branch { name: str }, Bypass, MoveEffect { by: i64 }, RemoveEffect
+    Try { name: str }, Keep, Preset { path: str }, LoadPack { path: str }, StorePreset { name: str }, StorePack { name: str }, ResetTrack
+    Keys, KeyDown { ch: u32, again: bool }, KeyUp { ch: u32 }, KeysOff
+    Assign { slot: str, id: str }, Unassign { slot: str }, Refresh { slot: str }, Midi { name: str }, Phones { id: str, on: bool }, PhonesOnly, MuteSlot { slot: str }, ClickSlot { slot: str }, Custom { on: bool }, Resume, PlayThrough { id: str }, Learn { name: str }, ClearLearned, Map { to: Mapping }
+    ExportLoop { on: bool }, CheckPeak, WriteFile { midi: bool }, WriteLoud, ShowFolder, Analyze, Compare { on: bool }, KeepMaster
+    New, Example { i: u64 }, Browse, Save { choose: bool }, Export, Restore { path: str }, Discard { path: str }, DiscardNow { path: str }, StopWork, Quit
+    Ask { aim: Aim }, Answer { reply: Reply }, Typed { text: str }, Row { i: u64, clicks: u32 }, Walk { by: i64 }
+}
+
+/// Work for the main loop: everything that asks the system or takes long.
+enum Job {
+    Save { choose: bool, next: Option<Next> }, Browse, Open { path: str }, Recover { path: str }, Sample, Export { midi: bool }, CheckPeak, WriteLoud, Analyze, ShowFolder, Quit
+    SavePreset { name: str }, SavePack { name: str }, UsePreset { path: str }, LoadPack { path: str }, Discard { path: str }, Look, Journal
+    Play, Halt, Seek
+}
+
+/// A project left behind by a run that ended badly.
+@derive(Eq) struct Left { path: str, label: str }
+
+/// A computer key being held and the note it sounds.
+@derive(Eq) struct Held { ch: u32, id: str, pitch: i64 }
+
+/// Everything uploaded to the screen, and what it was made from.
+struct Shown {
+    art: shell.Art = shell.Art {}, art_scale: f32 = 0.0
+    comb: ui.ImageId = ui.ImageId.none()
+    sky: ui.ImageId = ui.ImageId.none(), sky_w: f32 = 0.0, sky_h: f32 = 0.0, sky_scale: f32 = 0.0, back: Vec<u8> = [], back_w: u64 = 0, back_h: u64 = 0
+    song: Vec<Sheet> = [], over: Sheet = Sheet {}, inner: Sheet = Sheet {}
+    songs: [ui.ImageId; 3] = [ui.ImageId.none(), ui.ImageId.none(), ui.ImageId.none()]
+}
+/// A painted picture of a changing part of the song.
+struct Sheet { id: ui.ImageId = ui.ImageId.none(), key: str = "", area: shell.Area = shell.Area { x: 0.0, y: 0.0, w: 0.0, h: 0.0 } }
+
+struct App {
+    info: ui.WindowInfo = ui.WindowInfo {}, now: u64 = 0
+    /// `bank_round` goes up with every other song, whose recordings are all new.
+    doc: History = History {}, bank: Bank = Bank {}, bank_round: u64 = 0, ids: Ids = Ids { a: 7, b: 9 }
+    /// The loudest moments of each recording, a value for every 256 samples.
+    waves: Vec<Vec<f32>> = []
+    saved: Song = Song {}, path: str = "", recovered: str = "", never_saved: bool = false
+    selected: str = "", clip: Option<u64> = .None, implicit: bool = false, note: Option<u64> = .None, step: u64 = 0
+    /// The phrase chosen in a recording, as parts of its length.
+    phrase: Option<(f64, f64)> = .None
+    tool: Tool = .Song, back: Option<Tool> = .None, edit: Edit = .None, expanded: bool = false
+    panel: Option<Panel> = .None, page: u64 = 0, details: bool = false, parked: bool = false, details_at: f32 = 0.0
+    look: Sight = Sight {}, mix_at: f64 = 0.0
+    /// The automated control on show, or nothing.
+    lane: str = "", last_lane: str = "Level", write: bool = false
+    pitch: i64 = 60, octave: i64 = 4, keys: bool = false, held: Vec<Held> = []
+    quiet: bool = false, full: bool = false
+    menu: shell.MenuAt = shell.MenuAt {}, pop: Option<Pop> = .None, ask: Option<Ask> = .None
+    say: str = "", say_until: u64 = 0
+    grab: Grab = .None, wheel_on: u8 = 0, wheel_rest: f64 = 0.0
+    deck: Deck = Deck {}
+    /// The track as it was before a sound was tried on it.
+    trying: Option<Track> = .None, comparing: bool = false, study: Option<Study> = .None, finish: f64 = 0.0, makeup: f64 = 0.0
+    export_loop: bool = false, tail: f64 = 3.0, export_peak: Option<f64> = .None, exported: str = ""
+    learning: str = "", left: Vec<Left> = [], presets: Vec<str> = [], packs: Vec<str> = []
+    /// Where playing was before a take was listened to.
+    listening: Option<f64> = .None, chord_from: f64 = 0.0, chord_at: f64 = 0.0
+    /// True while an action runs again after its question was answered with yes.
+    sure: bool = false
+    /// What goes on once an output is chosen.
+    resume: Option<Msg> = .None
+    /// A note to let go of at a time, for taps on pads and keys.
+    taps: Vec<(u64, str, i64)> = []
+    jobs: Vec<Job> = [], busy: Option<(str, f64)> = .None, slow: bool = false, stop_work: bool = false, stale: bool = false, snap: bool = false
+    shown: Shown = Shown {}
+}
+
+fn App.ready(s: App) -> bool { s.doc.song.tracks.len() > 0 }
+fn App.at(s: App) -> Option<u64> { s.doc.song.find(s.selected) }
+fn App.kind(s: App) -> str { if s.at() is .Some(i) { s.doc.song.tracks[i].kind.clone() } else { "" } }
+/// The chosen clip: its track and its place there.
+fn App.spot(s: App) -> Option<(u64, u64)> {
+    if s.at() is .Some(i) { if s.clip is .Some(c) { if c < s.doc.song.tracks[i].clips.len() { return .Some((i, c)) } } }
+    .None
+}
+fn App.beat(s: App) -> f64 { s.deck.beat }
+fn App.plan(s: App) -> Plan { plan(s.info.w, s.info.h, s.quiet) }
+/// The drawer takes the whole work area when there is no room for the song above it.
+fn App.focused(s: App) -> bool { s.edit != .None && (s.info.h < 680.0 || s.expanded) }
+fn App.dirty(s: App) -> bool { s.never_saved || s.saved != s.doc.song }
+fn App.tell(mut s: App, text: str) { s.say = text.clone(); s.say_until = s.now + 3_000_000_000 }
+fn App.fault(mut s: App, text: str) { s.ask = .Some(.Tell { title: "Starling", text: text.clone() }) }
+
+fn ends_well(v: f64) -> f64 { if v.is_finite() { v } else { 0.0 } }
+
+/// Bars to show: the whole song and a little more, in steps of four.
+fn App.bars(s: App) -> f64 {
+    let last = std.num.max(std.num.max(s.doc.song.end(), s.doc.song.loop_out), s.deck.beat + 1.0)
+    if s.deck.punch is .Some(p) { last = std.num.max(last, p.1) }
+    std.num.max(8.0, (last / 16.0).ceil() * 4.0)
+}
+
+/// What still works while a question or a panel is open.
+fn App.blocked(s: App, m: Msg) -> bool {
+    if s.ask is .Some(_) { return !(m is .Answer { .. } | .Typed { .. } | .Row { .. } | .Walk { .. } | .Window { .. } | .Escape | .Enter | .Snap | .KeyUp { .. } | .KeysOff | .Menu { .. }) }
+    if s.busy is .Some(_) { return !(m is .StopWork | .Window { .. } | .Snap | .KeyUp { .. } | .KeysOff | .Escape) }
+    false
+}
+
+fn App.act(mut s: App, move m: Msg) {
+    if s.blocked(m) { return }
+    if !(m is .Window { .. } | .Menu { .. } | .Snap | .Pop { .. } | .KeyUp { .. } | .KeysOff | .Touch { .. }) { s.menu = shell.MenuAt {}; s.pop = .None }
+    match m {
+        .None => ()
+        .Window { info } => { if s.info.focused && !info.focused { s.let_go() }; s.info = info; s.fit_details() }
+        .Menu { step } => { let menus = s.menus(); s.menu.go(step, shell.choices(menus)); if s.menu.open is .None { s.pop = .None } }
+        .Pop { pop, x, y } => s.open_pop(pop, x, y)
+        .Snap => s.snap = true
+        .Touch { t, x, y, alt, shift } => s.touch(t, x, y, alt, shift)
+        .Turn { dial, slide } => s.turn(dial, slide)
+        .Go { tool } => s.go(tool)
+        .Edit { edit } => s.toggle_edit(edit)
+        .Open { edit } => s.open(edit)
+        .Expand => if s.edit != .None { s.expanded = !s.expanded; s.fit_details() }
+        .Details => if s.details { s.details = false } else { s.show_details() }
+        .Panel { panel } => s.show(panel)
+        .Dismiss => s.dismiss()
+        .Escape => s.escape()
+        .Enter => s.enter()
+        .Page { by } => s.page = std.num.max(0, s.page.to_i64() + by).to_u64()
+        .ScrollDetails { by } => s.details_at = std.num.clamp(s.details_at + by, 0.0, s.details_most())
+        .Pick { id } => s.select(id, .None)
+        .Choose { id } => { s.dismiss(); let was = s.selected == id; s.select(id, if was { s.clip } else { .None }); s.reveal() }
+        .Lane { name } => s.set_lane(name)
+        .Automate => if s.ready() { s.set_lane(if s.lane == "" { s.last_lane.clone() } else { "" }) }
+        .Write => s.write = !s.write
+        .ClearLane => s.clear_lane()
+        .DropPoint { i } => s.drop_point(i)
+        .Manual { id, name } => s.manual(id, name)
+        .EditLane { id, name } => { s.select(id, .None); s.set_lane(name) }
+        .Zoom { by } => s.zoom(by)
+        .Fit => { s.look.zoom = 1.0; s.look.origin = 0.0 }
+        .Quiet => { s.panel = .None; s.quiet = !s.quiet }
+        .Full => s.full = !s.full
+        .Mute { id } => if s.begin_on(id) is .Some(i) { s.doc.song.tracks[i].mute = !s.doc.song.tracks[i].mute; s.end() }
+        .Solo { id } => if s.begin_on(id) is .Some(i) { s.doc.song.tracks[i].solo = !s.doc.song.tracks[i].solo; s.end() }
+        .Live { id } => s.live(id)
+        .Arm { id } => s.arm(id)
+        .Disarm => if !s.deck.recording { s.deck.armed.clear() }
+        .LiveOff => s.deck.live.clear()
+        .Undo => s.history(true)
+        .Redo => s.history(false)
+        .Say { text } => s.tell(text)
+        .Play => s.play()
+        .Stop => s.halt()
+        .Rewind => { s.halt(); s.seek(0.0) }
+        .Record => s.record()
+        .Loop => if !s.deck.recording && s.ready() { s.begin(); s.doc.song.looping = !s.doc.song.looping; s.end() }
+        .Click => s.deck.click = !s.deck.click
+        .CountIn { bars } => s.deck.count_bars = bars
+        .ClearPunch => s.deck.punch = .None
+        .SetLoop { from, to } => s.set_loop(from, to)
+        .Seek { beat } => s.seek(beat)
+        .Silence => { s.halt(); s.deck.live.clear(); s.taps.clear() }
+        .Split => s.split()
+        .NewClip => s.new_clip(s.deck.beat)
+        .NewClipAt { beat } => s.new_clip(beat)
+        .Duplicate => s.duplicate(1)
+        .DeleteClip => s.delete_clip()
+        .Delete => s.delete()
+        .MuteClip => if s.spot() is .Some(p) { s.begin(); let on = s.doc.song.tracks[p.0].clips[p.1].muted; s.doc.song.tracks[p.0].clips[p.1].muted = !on; s.end() }
+        .Octave { by } => s.octave_by(by)
+        .Step { by } => s.step_by(by)
+        .ToStep { i } => { s.hush_take(); s.note = .None; s.step = i; s.phrase = .None }
+        .TapPad { pitch } => s.tap(pitch)
+        .Nearby { by } => s.nearby(by)
+        .List { clips } => s.list(clips)
+        .Sampler => s.to_sampler()
+        .Trim => s.trim()
+        .Listen => s.listen()
+        .UseTake => s.use_take()
+        .Degree { i, keep } => s.degree(i, keep)
+        .Harmony => s.harmony()
+        .Key { i } => { s.begin(); s.doc.song.key = i; s.end() }
+        .Minor => { s.begin(); s.doc.song.minor = !s.doc.song.minor; s.end() }
+        .Add { kind } => s.add(kind)
+        .Voice { kind } => s.add_voice(kind)
+        .RemoveTrack => s.remove_track()
+        .Bus { id } => s.wire { mut t => t.bus = id.clone() }
+        .Detector { id } => s.wire { mut t => t.detector = id.clone() }
+        .MidiSource { name } => s.wire { mut t => t.midi_source = name.clone() }
+        .MidiOut { name } => s.wire { mut t => t.midi_out = name.clone() }
+        .Channel { n, midi } => s.wire { mut t => if !midi && t.kind == "External" { t.return_channel = n } else { t.channel = n } }
+        .Clock => if s.at() is .Some(i) { flip(mut s.deck.clocks, s.doc.song.tracks[i].midi_out) }
+        .Return => s.add_return()
+        .AddEffect { name } => s.add_effect(name)
+        .AddPack { name } => s.add_pack(name)
+        .Branch { name } => s.on_effect { mut e => e.branch = name.clone() }
+        .Bypass => s.on_effect { mut e => e.bypass = !e.bypass }
+        .MoveEffect { by } => s.move_effect(by)
+        .RemoveEffect => s.remove_effect()
+        .Try { name } => s.try_sound(name)
+        .Keep => s.keep_sound()
+        .Preset { path } => { s.dismiss(); s.jobs.push(.UsePreset { path }) }
+        .LoadPack { path } => { s.dismiss(); s.jobs.push(.LoadPack { path }) }
+        .StorePreset { name } => s.jobs.push(.SavePreset { name })
+        .StorePack { name } => s.jobs.push(.SavePack { name })
+        .ResetTrack => s.wire { mut t => { t.gain = -6.0; t.pan = 0.0; t.send = 0.0 } }
+        .Keys => s.toggle_keys()
+        .KeyDown { ch, again } => s.key_down(ch, again)
+        .KeyUp { ch } => s.key_up(ch)
+        .KeysOff => s.let_go()
+        .Assign { slot, id } => s.assign(slot, id)
+        .Unassign { slot } => s.deck.detach(slot)
+        .Refresh { slot } => { s.jobs.push(.Look); s.open_pop(.Device { slot, all: false }, s.info.w / 2.0 - 120.0, s.info.h / 3.0) }
+        .Midi { name } => flip(mut s.deck.midi_in, name)
+        .Phones { id, on } => s.phones(id, on)
+        .PhonesOnly => s.phones_only()
+        .MuteSlot { slot } => s.mute_slot(slot)
+        .ClickSlot { slot } => if slot == "Main" { s.deck.main_click = !s.deck.main_click } else { s.deck.head_click = !s.deck.head_click }
+        .Custom { on } => s.deck.custom = on
+        .Resume => s.deck.paused = false
+        .PlayThrough { id } => s.play_through(id)
+        .Learn { name } => { s.show(.Learn); s.learning = name }
+        .ClearLearned => { s.begin(); s.doc.song.mappings.clear(); s.end() }
+        .Map { to } => s.map(to)
+        .ExportLoop { on } => { s.export_loop = on; s.export_peak = .None }
+        .CheckPeak => s.jobs.push(.CheckPeak)
+        .WriteFile { midi } => s.jobs.push(.Export { midi })
+        .WriteLoud => s.jobs.push(.WriteLoud)
+        .ShowFolder => s.jobs.push(.ShowFolder)
+        .Analyze => if s.deck.recording { s.tell("Stop recording before analyzing the mix") } else { s.jobs.push(.Analyze) }
+        .Compare { on } => s.compare(on)
+        .KeepMaster => s.keep_master()
+        .New => s.leave(.New)
+        .Example { i } => if s.deck.recording { s.tell("Stop recording first") } else { s.leave(.Example { i }) }
+        .Browse => if s.deck.recording { s.tell("Stop recording first") } else { s.jobs.push(.Browse) }
+        .Save { choose } => s.save(choose, .None)
+        .Export => s.export()
+        .Restore { path } => s.leave(.Recover { path })
+        .Discard { path } => s.ask_discard(path)
+        .DiscardNow { path } => s.jobs.push(.Discard { path })
+        .StopWork => s.stop_work = true
+        .Quit => s.leave(.Quit)
+        .Ask { aim } => s.ask_for(aim)
+        .Answer { reply } => s.answer(reply)
+        .Typed { text } => s.typed(text)
+        .Row { i, clicks } => s.choose_row(i, clicks)
+        .Walk { by } => s.walk(by)
+    }
+}

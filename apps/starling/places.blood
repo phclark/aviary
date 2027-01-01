@@ -1,0 +1,210 @@
+/// Where the song's own things are right now. Drawing and the pointer both ask here, so what is seen
+/// is always what answers.
+namespace starling
+
+/// The header's parts. `menus` is where the first title begins.
+@derive(Copy, Eq)
+struct Head { menus: f32, wordmark: bool, library: shell.Area, named: bool, transport: shell.Area, compact: bool, export: shell.Area, full: bool, step: f32, compare: bool }
+
+fn head(w: f32, mac: bool) -> Head {
+    let compact = w < 1000.0
+    let wordmark = mac || w >= 1076.0
+    let menus: f32 = if wordmark { 118.0 } else { 42.0 }
+    // The Mac has its menus at the top of the screen.
+    let left = if mac { 119.0 } else { menus + 261.0 }
+    let named = mac || w >= 1140.0
+    let wide: f32 = if !named { 30.0 } else if w >= 1100.0 { 92.0 } else { 62.0 }
+    let tw: f32 = if compact { 322.0 } else { 476.0 }
+    let full = if mac { !compact } else { w >= 1245.0 }
+    let ew: f32 = if full { 132.0 } else { 35.0 }
+    let ex = w - 14.0 - ew
+    let step: f32 = if compact { 34.0 } else { 43.0 }
+    let compare = mac || w >= 830.0
+    let edge = ex - step * (if compare { 3.0 } else { 2.0 }) - 7.0
+    let x = std.num.max(left + wide + 8.0, std.num.min((w - tw) / 2.0, edge - tw)).round()
+    let y = HEADER / 2.0
+    Head { menus, wordmark, library: area(left, y - 14.0, wide, 28.0), named, transport: area(x, y - 17.0, tw, 34.0), compact, export: area(ex, y - 14.0, ew, 28.0), full, step, compare }
+}
+fn App.header(s: App) -> Head { head(s.info.w, std.os.target() is .MacOs) }
+
+test "nothing in the header overlaps, at any width" {
+    for mac in [false, true] { for w in [780.0f32, 810.0, 900.0, 999.0, 1000.0, 1024.0, 1060.0, 1076.0, 1139.0, 1140.0, 1245.0, 1376.0, 1920.0] {
+        let h = head(w, mac)
+        assert h.library.x + h.library.w < h.transport.x
+        assert h.transport.x + h.transport.w <= h.export.x - h.step * (if h.compare { 3.0 } else { 2.0 })
+        assert h.export.x + h.export.w < w
+    } }
+}
+
+/// The whole song in small, with the zoom buttons beside it.
+@derive(Copy, Eq) struct Strip { wave: shell.Area, zoom: f32, zoom_y: f32, next: f32 }
+
+fn App.strip(s: App) -> Strip {
+    let p = s.plan()
+    let w = p.right - p.x - s.side_width()
+    let buttons = s.tool == .Song && !s.quiet
+    if buttons { w -= 120.0 }
+    let h: f32 = if p.small { 14.0 } else if s.doc.song.end() > 0.0 { 20.0 } else { 7.0 }
+    let y = if p.small { p.top + 20.0 } else { p.top + 30.0 + h }
+    Strip { wave: area(p.x, y - h, w, h * 2.0), zoom: if buttons { p.x + w + 8.0 } else { 0.0 }, zoom_y: p.top + (if p.small { 20.0 } else { 46.0 }), next: y + h + 7.0 }
+}
+fn App.overview(s: App) -> Option<shell.Area> { if s.ready() && !s.focused() { .Some(s.strip().wave) } else { .None } }
+/// The work area's top, under the overview when that is there.
+fn App.work_top(s: App) -> f32 { if s.focused() { s.plan().top } else { s.strip().next } }
+
+/// How much room Details takes from the song.
+fn App.side_width(s: App) -> f32 { if s.details && !s.quiet && s.tool == .Song { if s.info.w < 930.0 { 238.0 } else { 264.0 } } else { 0.0 } }
+
+fn App.beside(s: App) -> bool { let p = s.plan(); let k = s.kind(); p.right - p.x >= 1080.0 && (k == "Synth" || k == "Kit" || k == "Sampler") }
+fn App.drawer_height(s: App) -> f32 {
+    if s.edit != .Instrument { return if s.edit == .Notes { 362.0 } else { 300.0 } }
+    (if s.beside() { 214.0f32 } else { 296.0 }) + (if s.kind() == "Sampler" { 30.0 } else { 0.0 })
+}
+
+/// The open editor's own area.
+fn App.drawer(s: App) -> Option<shell.Area> {
+    if s.edit == .None || !s.ready() || s.tool != .Song { return .None }
+    let p = s.plan()
+    let (y, bottom) = (p.bottom - s.drawer_height(), p.bottom)
+    if s.focused() {
+        y = p.top
+        // Instrument stays in the middle rather than stretching its keys.
+        if s.edit == .Instrument { let m = std.num.max(0.0, ((bottom - y - s.drawer_height() - 24.0) / 2.0).floor()); y += m; bottom -= m }
+    }
+    .Some(area(p.x, y, p.right - p.x, bottom - y - 6.0))
+}
+
+/// The inside of the drawer, under its title row.
+fn inner(d: shell.Area) -> shell.Area { area(d.x + 17.0, d.y + 54.0, d.w - 35.0, d.h - 67.0) }
+
+/// The height of a track's middle.
+fn Grid.middle(g: Grid, i: u64) -> f32 { g.y + ((i - g.first).to_f32() + 0.5) * g.row }
+fn App.grid(s: App) -> Option<Grid> {
+    if !s.ready() || s.tool != .Song || s.focused() { return .None }
+    let p = s.plan()
+    let bottom = if s.drawer() is .Some(d) { d.y - 8.0 } else { p.bottom }
+    .Some(grid(p, s.side_width(), s.work_top(), bottom, s.bars(), s.look, s.doc.song.tracks.len()))
+}
+fn App.rows(s: App) -> u64 { if s.grid() is .Some(g) { g.rows } else { 8 } }
+
+/// The part of the drawer that edits: the note grid, a recording or the piano keys.
+fn App.pad(s: App) -> Option<shell.Area> {
+    let d = match s.drawer() { .Some(d) => d, .None => { return .None } }
+    let a = inner(d)
+    let b = a.y + a.h
+    match s.edit {
+        .Notes | .Steps => if s.spot() is .Some(_) {
+            let left = a.x + (if s.edit == .Steps { 98.0 } else { 85.0 })
+            let y = a.y + (if s.edit == .Notes { 41.0 } else { 31.0 })
+            .Some(area(left, y, a.x + a.w - left, b - y - 43.0))
+        } else { .None }
+        .Audio => .Some(area(a.x, a.y + 44.0, a.w, a.h - 94.0))
+        .Takes => .Some(area(a.x, a.y + 50.0, a.w, a.h - 54.0))
+        .Instrument => {
+            if s.beside() { let y = a.y + 44.0; return .Some(area(a.x + a.w / 2.0, y, a.w / 2.0, std.num.min(b, y + 112.0) - y)) }
+            let y = a.y + (if s.kind() == "Sampler" { 164.0 } else { 135.0 })
+            .Some(area(a.x, y, a.w, std.num.min(b, y + 110.0) - y))
+        }
+        _ => .None
+    }
+}
+
+/// The two octaves of piano keys: where each is, its pitch, and whether it is black. White ones come first.
+fn App.piano(s: App) -> Vec<(shell.Area, i64, bool)> {
+    let out: Vec<(shell.Area, i64, bool)> = []
+    let kind = s.kind()
+    if s.edit != .Instrument || kind == "Kit" || controls_of(kind).len() == 0 { return out }
+    let a = match s.pad() { .Some(a) => a, .None => { return out } }
+    for black in [false, true] {
+        let count: f32 = 0.0
+        for i in 0..24i64 {
+            let k = i % 12
+            let sharp = k == 1 || k == 3 || k == 6 || k == 8 || k == 10
+            let x = a.x + count * a.w / 14.0
+            if !sharp { count += 1.0 }
+            if sharp != black { continue }
+            out.push((if sharp { area(x - a.w / 48.0, a.y, a.w / 24.0, a.h * 0.6) } else { area(x + 1.0, a.y, a.w / 14.0 - 2.0, a.h) }, (s.octave + 1) * 12 + i, sharp))
+        }
+    }
+    out
+}
+fn App.key_under(s: App, x: f32, y: f32) -> Option<i64> {
+    let out: Option<i64> = .None
+    for k in s.piano() { if k.0.contains(x, y) { out = .Some(k.1) } }
+    out
+}
+
+/// A strip of the mixer. `auto` means its level follows a curve.
+struct Channel { id: str, area: shell.Area, fader: Option<shell.Area>, auto: bool, track: Option<u64> }
+
+fn App.mix_count(s: App) -> u64 { let p = s.plan(); std.num.min(s.doc.song.tracks.len().to_i64(), std.num.max(1, ((p.right - p.x) / 106.0).to_i64() - 2)).to_u64() }
+fn App.mix_first(s: App) -> u64 { std.num.clamp(s.mix_at.to_i64(), 0, std.num.max(0, s.doc.song.tracks.len().to_i64() - s.mix_count().to_i64())).to_u64() }
+
+fn App.channels(s: App) -> Vec<Channel> {
+    let out: Vec<Channel> = []
+    if s.tool != .Mix || !s.ready() { return out }
+    let p = s.plan()
+    let n = s.mix_count()
+    let w = (p.right - p.x) / (n + 2).to_f32()
+    let y = s.work_top() + 40.0
+    let b = p.bottom - 10.0
+    let tall = b - 46.0 - y
+    for i in 0..n + 2 {
+        let track: Option<u64> = if i < n { .Some(s.mix_first() + i) } else { .None }
+        let x = p.x + i.to_f32() * w
+        let auto = if track is .Some(k) { lane(s.doc.song.tracks[k].automation, "Level") is .Some(l) && l.points.len() > 0 } else { false }
+        out.push(Channel {
+            id: if track is .Some(k) { s.doc.song.tracks[k].id.clone() } else if i == n { "room" } else { "main" }
+            area: area(x + 2.0, y, w - 5.0, b - y), fader: if tall > 246.0 { .Some(area(x + w / 2.0 - 19.0, y + 157.0, 38.0, tall - 200.0)) } else { .None }, auto, track
+        })
+    }
+    move out
+}
+
+/// The open panel's box.
+fn App.panel_box(s: App) -> Option<shell.Area> {
+    let p = match s.panel { .Some(p) => p, .None => { return .None } }
+    let top = s.plan().top
+    let w = std.num.min(s.info.w - 82.0, 660.0)
+    let h = std.num.min(s.info.h - top - 26.0, if p == .Record || p == .Learn { 232.0 } else { 472.0 })
+    let kind = s.kind()
+    match p {
+        .Exported => { w = 460.0; h = 196.0 }
+        .Examples => { w = std.num.min(w, 496.0); h = std.num.min(h, 340.0) }
+        .Add => h = std.num.min(h, 394.0)
+        .Devices => { w = if kind == "External" { 630.0 } else { 548.0 }; h = std.num.min(h, if kind == "" || kind == "Bus" { 303.0 } else if kind != "External" { 400.0 } else { h }) }
+        _ => ()
+    }
+    .Some(area((s.info.w - w) / 2.0, top + (s.info.h - top - h) / 2.0, w, h))
+}
+
+/// A row of the details panel.
+@derive(Copy, Eq) enum Detail { Input, Meter, Level, Pan, Room, Output, Sound, Options }
+
+fn App.detail_rows(s: App) -> Vec<(Detail, f32)> {
+    let low = s.details_bottom() < 605.0
+    let out: Vec<(Detail, f32)> = []
+    let t = match s.at() { .Some(i) => s.doc.song.tracks[i].clone(), .None => { return out } }
+    if t.kind == "Audio" || t.kind == "External" { out.push((.Input, 40.0)); out.push((.Meter, 24.0)) }
+    for (d, name) in [(Detail.Level, "Level"), (.Pan, "Pan"), (.Room, "Room")] {
+        let auto = if lane(t.automation, name) is .Some(l) { l.points.len() > 0 } else { false }
+        out.push((d, if auto { 40.0 } else if low { 35.0 } else { 42.0 }))
+    }
+    for d in [Detail.Output, .Sound, .Options] { out.push((d, 40.0)) }
+    out
+}
+
+/// The details panel: its box and how far its rows can scroll.
+fn App.details_bottom(s: App) -> f32 { (if s.drawer() is .Some(d) { d.y } else { s.plan().bottom }) - 8.0 }
+fn App.details_box(s: App) -> (shell.Area, f32) {
+    let bottom = s.details_bottom()
+    let top = std.num.min(std.num.max(64.0, (s.info.h * 0.116).round()), std.num.max(60.0, bottom - 550.0))
+    let narrow = s.info.w < 930.0
+    let w: f32 = if narrow { 224.0 } else { 244.0 }
+    let total: f32 = 8.0
+    for r in s.detail_rows() { total += r.1 }
+    let h = std.num.min(total + 46.0, bottom - top)
+    (area(s.info.w - w - (if narrow { 12.0 } else { 22.0 }), top, w, h), std.num.max(0.0, total - (h - 46.0)))
+}
+fn App.on_details(s: App, x: f32, y: f32) -> bool { if s.side_width() > 0.0 { s.details_box().0.contains(x, y) } else { false } }
+fn App.details_most(s: App) -> f32 { s.details_box().1 }

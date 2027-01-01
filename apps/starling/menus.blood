@@ -1,0 +1,164 @@
+/// Every action, by menu. The bar, the Mac's own menu and all shortcuts come from here.
+namespace starling
+
+priv fn key(c: str) -> u32 { c.byte(0).to_u32() }
+
+/// A letter that plays the piano is no shortcut while the computer keys do that.
+priv fn App.plain(s: App, ch: str) -> shell.Keys { if s.keys && piano_key(key(ch)) is .Some(_) { .None } else { .Plain { ch: key(ch) } } }
+
+/// How many menus the bar has. The one that belongs to something in the window comes after them.
+const BAR: u64 = 5
+
+fn App.menus(s: App) -> Vec<shell.Menu<Msg>> {
+    let mac = std.os.target() is .MacOs
+    let any = s.ready()
+    let i = s.at() ?? 0
+    let t = if any { s.doc.song.tracks[i].clone() } else { Track { name: "", kind: "Bus" } }
+    let clip = s.spot() is .Some(_)
+    let c = if s.spot() is .Some(p) { s.doc.song.tracks[p.0].clips[p.1].clone() } else { Clip {} }
+    let bus = t.kind == "Bus"
+    let notes = any && !bus && t.kind != "Audio"
+    // A letter that plays the piano is no shortcut while the computer keys do that.
+    let id = s.selected.clone()
+
+    let file: Vec<shell.Item<Msg>> = [
+        shell.entry("New Song", .Main { ch: key("n") }, any, Msg.New)
+        shell.entry("Open or Import…", .Main { ch: key("o") }, true, Msg.Browse)
+        shell.entry("Example Songs…", .None, true, Msg.Panel { panel: .Examples })
+        shell.gap<Msg>()
+        shell.entry("Save", .Main { ch: key("s") }, any, Msg.Save { choose: false })
+        shell.entry("Save As…", .MainShift { ch: key("s") }, any, Msg.Save { choose: true })
+        shell.entry("Recovery…", .None, true, Msg.Panel { panel: .Recover })
+        shell.gap<Msg>()
+        shell.entry("Export Song…", .Main { ch: key("e") }, s.doc.song.end() > 0.0, Msg.Export)
+        shell.entry("Export MIDI…", .None, s.doc.song.end() > 0.0, Msg.WriteFile { midi: true })
+        shell.gap<Msg>()
+        shell.entry(if mac { "Close Window" } else { "Exit" }, .Main { ch: key("w") }, true, Msg.Quit)
+    ]
+    let edit: Vec<shell.Item<Msg>> = [
+        shell.entry("Undo", .Main { ch: key("z") }, s.can_step(true), Msg.Undo)
+        shell.entry("Redo", .MainShift { ch: key("z") }, s.can_step(false), Msg.Redo)
+        shell.gap<Msg>()
+        shell.entry("New Clip", .None, notes, Msg.NewClip)
+        shell.entry("Split at Playhead", s.plain("x"), any, Msg.Split)
+        shell.entry("Duplicate Clip", .Main { ch: key("d") }, clip, Msg.Duplicate)
+        shell.entry("Repeat Clip…", .None, clip, Msg.Ask { aim: .Copies })
+        shell.entry("Clip Length…", .None, clip, Msg.Ask { aim: .Length })
+        shell.option("Mute Clip", .None, clip, c.muted, Msg.MuteClip)
+        shell.entry("Play in a New Sampler", .None, clip && c.audio != "", Msg.Sampler)
+        shell.entry("Quantize Notes…", .None, clip && c.audio == "", Msg.Ask { aim: .Strength })
+        shell.entry("Chords…", .None, clip && c.audio == "", Msg.Panel { panel: .Chords })
+        shell.entry("Delete", .Named { key: .Delete }, any, Msg.Delete)
+        shell.gap<Msg>()
+        shell.entry("Choose Clip or Note…", .Main { ch: key("g") }, any, Msg.List { clips: false })
+    ]
+    let track: Vec<shell.Item<Msg>> = [
+        shell.entry("Add Track…", .Main { ch: key("t") }, true, Msg.Panel { panel: .Add })
+        shell.entry("Sound Library…", s.plain("b"), any, Msg.Panel { panel: .Library })
+        shell.entry("Rename Track…", .None, any, Msg.Ask { aim: .TrackName })
+        shell.entry("Save Track Preset…", .None, any, Msg.Ask { aim: .Preset })
+        shell.gap<Msg>()
+        shell.option("Edit Clip", .None, any && !bus, s.edit.of_clip(), Msg.Edit { edit: .Clip })
+        shell.option("Instrument", .None, any && controls_of(t.kind).len() > 0, s.edit == .Instrument, Msg.Edit { edit: .Instrument })
+        shell.option("Effects", .None, any, s.edit == .Chain, Msg.Edit { edit: .Chain })
+        shell.option("Takes", .None, clip && t.takes.len() > 0, s.edit == .Takes, Msg.Edit { edit: .Takes })
+        shell.gap<Msg>()
+        shell.option("Mute Track", .None, any, t.mute, Msg.Mute { id: id.clone() })
+        shell.option("Solo Track", .None, any, t.solo, Msg.Solo { id: id.clone() })
+        shell.option("Live", .None, any && !bus, s.deck.live.contains(id), Msg.Live { id: id.clone() })
+        shell.option("Arm for Recording", .None, any && !bus, s.deck.armed.contains(id), Msg.Arm { id: id.clone() })
+        shell.entry("Output Routing…", .None, any, Msg.Pop { pop: .Output, x: HERE, y: HERE })
+        shell.entry("MIDI Learn…", .None, any, Msg.Pop { pop: .Learn, x: HERE, y: HERE })
+        shell.gap<Msg>()
+        shell.entry("Remove Track", .None, any, Msg.RemoveTrack)
+    ]
+    let play: Vec<shell.Item<Msg>> = [
+        shell.entry(if s.deck.playing { "Stop" } else { "Play" }, .Named { key: .Space }, any, if s.deck.playing { Msg.Stop } else { Msg.Play })
+        shell.entry("Pause", .None, s.deck.playing && !s.deck.recording, Msg.Play)
+        shell.entry("Return to Start", .None, any && !s.deck.recording, Msg.Rewind)
+        shell.option("Record", s.plain("r"), any, s.deck.recording, Msg.Record)
+        shell.gap<Msg>()
+        shell.option("Loop", s.plain("l"), any, s.doc.song.looping, Msg.Loop)
+        shell.entry("Loop Range…", .None, any, Msg.Ask { aim: .LoopBars })
+        shell.entry("Punch Bars…", .None, any, Msg.Ask { aim: .PunchBars })
+        shell.gap<Msg>()
+        shell.entry("Tempo…", .None, any, Msg.Ask { aim: .Tempo })
+        shell.entry("Go to Bar…", .None, any, Msg.Ask { aim: .Bar })
+        shell.option("Click", .None, any, s.deck.click, Msg.Click)
+        shell.entry("Recording Options…", .None, any, Msg.Pop { pop: .Recording, x: HERE, y: HERE })
+        shell.gap<Msg>()
+        shell.option("Computer Keys", s.plain("k"), any, s.keys, Msg.Keys)
+        shell.entry("Silence All", .None, true, Msg.Silence)
+    ]
+    let look: Vec<shell.Item<Msg>> = [
+        shell.option("Song", .None, true, s.tool == .Song, Msg.Go { tool: .Song })
+        shell.option("Mix", .None, any, s.tool == .Mix, Msg.Go { tool: .Mix })
+        shell.option("Patch", .None, any, s.tool == .Patch, Msg.Go { tool: .Patch })
+        shell.gap<Msg>()
+        // Instrument keeps A for the piano keys' sake.
+        shell.option("Automation", if s.edit == .Instrument { .None } else { s.plain("a") }, any, s.lane != "", Msg.Automate)
+        shell.option("Track Details", s.plain("i"), any, s.details, Msg.Details)
+        shell.entry("Devices…", .None, true, Msg.Panel { panel: .Devices })
+        shell.entry("Outputs…", .None, true, Msg.Panel { panel: .Outputs })
+        shell.entry("Live Inputs…", .None, any, Msg.Panel { panel: .LiveInputs })
+        shell.entry("Mastering…", .None, any, Msg.Panel { panel: .Mastering })
+        shell.gap<Msg>()
+        shell.entry("Fit Song", s.plain("0"), any, Msg.Fit)
+        shell.entry("Zoom In", s.plain("="), any, Msg.Zoom { by: 2.0 })
+        shell.entry("Zoom Out", s.plain("-"), any, Msg.Zoom { by: 0.5 })
+        shell.option("Hide Controls", s.plain("h"), any, s.quiet, Msg.Quiet)
+        shell.option("Full Screen", .Named { key: .F { n: 11u8 } }, true, s.full, Msg.Full)
+        shell.gap<Msg>()
+        shell.entry("Keyboard Shortcuts…", .None, true, Msg.Panel { panel: .Shortcuts })
+    ]
+    let out: Vec<shell.Menu<Msg>> = [
+        shell.Menu<Msg> { title: "File", items: move file }
+        shell.Menu<Msg> { title: "Edit", items: move edit }
+        shell.Menu<Msg> { title: "Track", items: move track }
+        shell.Menu<Msg> { title: "Play", items: move play }
+        shell.Menu<Msg> { title: "View", items: move look }
+    ]
+    if s.pop is .Some(p) { out.push(shell.Menu<Msg> { title: "", items: s.pop_rows(p) }) }
+    move out
+}
+
+/// Stands for the place of the menu that is open now, for rows that open another one.
+const HERE: f32 = -1.0
+
+/// Opens a menu that belongs to something in the window.
+fn App.open_pop(mut s: App, pop: Pop, x: f32, y: f32) {
+    let (left, top) = (x, y)
+    if x < 0.0 {
+        let spot = shell.titles(s.menus(), s.header().menus, HEADER / 2.0)
+        let (a, b) = s.menu.place ?? (match s.menu.open { .Some(i) => if i < BAR { spot[i].x } else { 40.0 }, .None => 40.0 }, HEADER + 2.0)
+        left = a
+        top = b
+    }
+    s.pop = .Some(pop.clone())
+    let rows = s.pop_rows(pop)
+    if rows.len() == 0 { s.pop = .None; s.menu = shell.MenuAt {}; return }
+    s.menu = shell.MenuAt { open: .Some(BAR), place: .Some((left, top)) }
+}
+
+test "every action has a menu row, and no name or shortcut is used twice" {
+    let (song, bank) = example(0, Ids.fixed(3))
+    let s = App {}
+    s.take(move song, move bank, "")
+    let menus = s.menus()
+    assert menus.len() == BAR && menus[0].title == "File"
+    let used: Vec<str> = []
+    let labels: Vec<str> = []
+    for i in 0..menus.len() { for k in 0..menus[i].items.len() {
+        let it = menus[i].items[k]
+        if it.msg is .None { continue }
+        assert !labels.contains(it.label)
+        labels.push(it.label.clone())
+        if it.keys is .None { continue }
+        assert !used.contains(it.keys.label())
+        used.push(it.keys.label())
+    } }
+    for k in ["Ctrl+N", "Ctrl+O", "Ctrl+S", "Ctrl+Shift+S", "Ctrl+Z", "Ctrl+Shift+Z", "Ctrl+D", "Ctrl+G", "Ctrl+T", "Space", "R", "L", "K", "B", "X", "A", "I", "H", "Delete", "F11"] { assert used.contains(k) }
+    // While the letters play notes, they do nothing else.
+    s.keys = true
+    for m in s.menus() { for it in m.items { if it.keys is .Plain { ch } { assert piano_key(ch) is .None } } }
+}

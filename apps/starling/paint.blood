@@ -1,0 +1,455 @@
+/// Pictures of the busy parts of the song, each painted as one so that a long song costs no more to
+/// show than a short one. They are painted again only when something in them changes.
+namespace starling
+
+/// An opaque picture of an area of the window. Places are in the window's points.
+struct Board { p: shell.Pixels, x: f32, y: f32, scale: f32 }
+
+priv fn parts(rgb: u32) -> [u32; 3] { [(rgb >> 16) & 255u32, (rgb >> 8) & 255u32, rgb & 255u32] }
+
+/// The window's background: dark, with a faint violet glow in the middle.
+fn sky(w: u64, h: u64) -> shell.Pixels {
+    let p = shell.Pixels.new(w, h)
+    let (fw, fh) = (w.to_f32(), h.to_f32())
+    let r = fw * 0.58
+    let e = -fh * 0.08
+    let a = e * e - r * r
+    let under = parts(INK)
+    let near: [f32; 3] = [37.0, 34.0, 66.0]
+    for y in 0..h {
+        let dy = y.to_f32() + 0.5 - fh / 2.0
+        let b = dy * e
+        for x in 0..(w + 1) / 2 {
+            let dx = x.to_f32() + 0.5 - fw / 2.0
+            let t = std.num.clamp((b - (b * b - a * (dx * dx + dy * dy)).sqrt()) / a, 0.0, 1.0)
+            let k = (1.0 - t) * 0.627
+            for (i) in [(y * w + x) * 4, (y * w + w - 1 - x) * 4] {
+                for c in 0..3u64 { p.rgba[i + c] = (under[c].to_f32() * (1.0 - k) + near[c] * k + 0.5).to_u8() }
+                p.rgba[i + 3] = 255u8
+            }
+        }
+    }
+    move p
+}
+
+/// Starts from the background behind the area.
+fn Board.over(s: App, a: shell.Area) -> Board {
+    let k = s.info.scale
+    let (left, top) = ((a.x * k).round().to_i64(), (a.y * k).round().to_i64())
+    let p = shell.Pixels.new(std.num.max(1.0, (a.w * k).round()).to_u64(), std.num.max(1.0, (a.h * k).round()).to_u64())
+    let from = parts(INK)
+    for y in 0..p.h { for x in 0..p.w {
+        let i = (y * p.w + x) * 4
+        let (sx, sy) = (left + x.to_i64(), top + y.to_i64())
+        if sx >= 0 && sy >= 0 && sx < s.shown.back_w.to_i64() && sy < s.shown.back_h.to_i64() {
+            let o = (sy.to_u64() * s.shown.back_w + sx.to_u64()) * 4
+            for c in 0..3u64 { p.rgba[i + c] = s.shown.back[o + c] }
+        } else { for c in 0..3u64 { p.rgba[i + c] = from[c].to_u8() } }
+        p.rgba[i + 3] = 255u8
+    } }
+    Board { p: move p, x: a.x, y: a.y, scale: k }
+}
+
+/// Mixes a color into one pixel, `a` from 0 to 256.
+@inline
+priv fn Board.dab(mut b: Board, i: u64, c: [u32; 3], a: u32) {
+    let rest = 256u32 - a
+    b.p.rgba[i] = ((b.p.rgba[i].to_u32() * rest + c[0] * a + 128u32) >> 8).to_u8()
+    b.p.rgba[i + 1] = ((b.p.rgba[i + 1].to_u32() * rest + c[1] * a + 128u32) >> 8).to_u8()
+    b.p.rgba[i + 2] = ((b.p.rgba[i + 2].to_u32() * rest + c[2] * a + 128u32) >> 8).to_u8()
+}
+
+/// The pixels from one place to another along an axis that has `n` of them.
+priv fn span(from: f32, to: f32, n: u64) -> (u64, u64) { let m = n.to_f32(); (std.num.clamp(from.floor(), 0.0, m).to_u64(), std.num.clamp(to.ceil(), 0.0, m).to_u64()) }
+
+/// A filled box. Its corners are round when `r` is given.
+fn Board.fill(mut b: Board, a: shell.Area, r: f32, rgb: u32, alpha: f32) {
+    let k = b.scale
+    let (x0, y0, x1, y1, r) = ((a.x - b.x) * k, (a.y - b.y) * k, (a.x + a.w - b.x) * k, (a.y + a.h - b.y) * k, std.num.min(r, std.num.min(a.w, a.h) / 2.0) * k)
+    if x1 <= x0 || y1 <= y0 { return }
+    let (left, right) = span(x0, x1, b.p.w)
+    let (top, low) = span(y0, y1, b.p.h)
+    let c = parts(rgb)
+    let full = (alpha * 256.0).round().to_u32()
+    for y in top..low {
+        let cy = y.to_f32() + 0.5
+        let down = std.num.min(1.0, std.num.min(cy - y0, y1 - cy) + 0.5)
+        let corner = r > 0.5 && (cy < y0 + r || cy > y1 - r)
+        for x in left..right {
+            let cx = x.to_f32() + 0.5
+            let i = (y * b.p.w + x) * 4
+            if !corner && down >= 1.0 && cx - x0 >= 0.5 && x1 - cx >= 0.5 { b.dab(i, c, full); continue }
+            let share = down * std.num.min(1.0, std.num.min(cx - x0, x1 - cx) + 0.5)
+            if corner && (cx < x0 + r || cx > x1 - r) {
+                let qx = std.num.max(x0 + r - cx, cx - x1 + r)
+                let qy = std.num.max(y0 + r - cy, cy - y1 + r)
+                share = std.num.clamp(r + 0.5 - (qx * qx + qy * qy).sqrt(), 0.0, 1.0)
+            }
+            if share > 0.0 { b.dab(i, c, (share * alpha * 256.0).round().to_u32()) }
+        }
+    }
+}
+
+/// The outline of a box, one point wide, drawn just inside it.
+fn Board.ring(mut b: Board, a: shell.Area, r: f32, rgb: u32) {
+    let k = b.scale
+    let (x0, y0, x1, y1, r) = ((a.x - b.x) * k, (a.y - b.y) * k, (a.x + a.w - b.x) * k, (a.y + a.h - b.y) * k, std.num.min(r, std.num.min(a.w, a.h) / 2.0) * k)
+    if x1 <= x0 || y1 <= y0 { return }
+    let (left, right) = span(x0, x1, b.p.w)
+    let (top, low) = span(y0, y1, b.p.h)
+    let c = parts(rgb)
+    let edge = std.num.max(1.0, k)
+    let skip = std.num.max(r, edge) + 1.0
+    for y in top..low {
+        let cy = y.to_f32() + 0.5
+        let middle = cy > y0 + skip && cy < y1 - skip
+        let x = left
+        while x < right {
+            let cx = x.to_f32() + 0.5
+            // Nothing is drawn between the two sides.
+            if middle && cx > x0 + edge + 1.0 && cx < x1 - edge - 1.0 { x = std.num.max(x + 1, std.num.min(right.to_f32(), x1 - edge - 1.0).to_u64()); continue }
+            let qx = std.num.max(x0 - cx, cx - x1) + r
+            let qy = std.num.max(y0 - cy, cy - y1) + r
+            let d = if qx > 0.0 && qy > 0.0 { (qx * qx + qy * qy).sqrt() - r } else { std.num.max(qx, qy) - r }
+            let share = std.num.clamp(0.5 - d, 0.0, 1.0) * std.num.clamp(d + edge + 0.5, 0.0, 1.0)
+            if share > 0.0 { b.dab((y * b.p.w + x) * 4, c, (share * 256.0).round().to_u32()) }
+            x += 1
+        }
+    }
+}
+
+/// A straight line in any direction, `w` points wide.
+fn Board.line(mut b: Board, x1: f32, y1: f32, x2: f32, y2: f32, w: f32, rgb: u32) {
+    let k = b.scale
+    let (ax, ay, bx, by, half) = ((x1 - b.x) * k, (y1 - b.y) * k, (x2 - b.x) * k, (y2 - b.y) * k, w * k / 2.0)
+    let (left, right) = span(std.num.min(ax, bx) - half - 1.0, std.num.max(ax, bx) + half + 1.0, b.p.w)
+    let (top, low) = span(std.num.min(ay, by) - half - 1.0, std.num.max(ay, by) + half + 1.0, b.p.h)
+    let c = parts(rgb)
+    let (dx, dy) = (bx - ax, by - ay)
+    let long = std.num.max(0.0001, dx * dx + dy * dy)
+    for y in top..low { for x in left..right {
+        let (px, py) = (x.to_f32() + 0.5 - ax, y.to_f32() + 0.5 - ay)
+        let t = std.num.clamp((px * dx + py * dy) / long, 0.0, 1.0)
+        let (ex, ey) = (px - dx * t, py - dy * t)
+        let share = std.num.clamp(half + 0.5 - (ex * ex + ey * ey).sqrt(), 0.0, 1.0)
+        if share > 0.0 { b.dab((y * b.p.w + x) * 4, c, (share * 256.0).round().to_u32()) }
+    } }
+}
+
+/// A recording's loudness as a shape around the middle of `a`. `peak` tells how loud a share of it is.
+fn Board.wave(mut b: Board, a: shell.Area, half: f32, rgb: u32, peak: |f32, f32| -> f32) {
+    let k = b.scale
+    let from = std.num.max(0.0, ((a.x - b.x) * k).round())
+    let to = std.num.min(b.p.w.to_f32(), ((a.x + a.w - b.x) * k).round())
+    let mid = a.y + a.h / 2.0
+    let x = from
+    while x < to {
+        let (u, v) = (((x / k + b.x) - a.x) / a.w, (((x + 1.0) / k + b.x) - a.x) / a.w)
+        let h = std.num.max(0.4, std.num.min(1.0, peak(u, v)) * half)
+        b.fill(area(x / k + b.x, mid - h, 1.0 / k, h * 2.0), 0.0, rgb, 1.0)
+        x += 1.0
+    }
+}
+
+/// How loud a clip's recording is between two shares of its length.
+fn App.clip_peak(s: App, sound: u64, c: Clip, u: f32, v: f32) -> f32 {
+    let spb = s.doc.song.spb()
+    s.loudest(sound, samples(c.offset + c.length * u.to_f64(), spb), samples(c.offset + c.length * v.to_f64(), spb))
+}
+
+@overflow(wrap)
+priv fn stamp(mut h: u64, v: u64) { h = (h ^ v) * 0x100000001b3; h = h ^ (h >> 29) }
+priv fn stamp_f(mut h: u64, v: f64) { stamp(mut h, v.to_bits()) }
+priv fn stamp_s(mut h: u64, s: str) { stamp(mut h, s.len()); for i in 0..s.len() { stamp(mut h, s.byte(i).to_u64()) } }
+
+const SEED: u64 = 0xcbf29ce484222325
+
+/// Mixes in everything a track's row shows.
+priv fn stamp_track(mut h: u64, t: Track) {
+    stamp(mut h, (if t.mute { 1u64 } else { 0 }) + (if t.solo { 2 } else { 0 }) + (if t.kind == "Kit" { 4 } else { 0 }))
+    for c in t.clips {
+        stamp_f(mut h, c.start); stamp_f(mut h, c.length); stamp_f(mut h, c.offset)
+        stamp(mut h, if c.muted { 1 } else { 0 })
+        stamp_s(mut h, c.audio)
+        for n in c.notes { stamp_f(mut h, n.start); stamp_f(mut h, n.length); stamp(mut h, (n.pitch * 256 + n.velocity).to_u64()) }
+    }
+}
+
+/// A number that changes with anything that can be seen of the song.
+priv fn App.song_stamp(s: App) -> u64 {
+    let h = SEED
+    stamp_f(mut h, s.doc.song.bpm)
+    for t in s.doc.song.tracks { stamp_track(mut h, t) }
+    h
+}
+
+/// The song is painted in bands, so that a drag repaints one row: the ruler, each row, and the rest.
+/// Their edges lie on whole pixels.
+fn App.bands(s: App, g: Grid) -> Vec<shell.Area> {
+    let a = song_area(g)
+    let k = s.info.scale
+    let out: Vec<shell.Area> = []
+    let y = (a.y * k).round() / k
+    for i in 0..g.rows + 2 {
+        let low = ((if i == g.rows + 1 { g.bottom } else { std.num.min(g.bottom, g.y + g.row * i.to_f32()) }) * k).round() / k
+        if low > y { out.push(area(a.x, y, a.w, low - y)) }
+        y = low
+    }
+    move out
+}
+
+/// The tracks whose clips and curves reach into a band.
+priv fn App.reach_of(s: App, g: Grid, a: shell.Area) -> (u64, u64) {
+    let first = ((a.y + 1.0 - g.y) / g.row).floor()
+    let n = s.doc.song.tracks.len()
+    if first < 0.0 || first >= g.rows.to_f32() { return (n, n) }
+    let i = g.first + first.to_u64()
+    (std.num.min(n, i), std.num.min(n, i + 1))
+}
+
+/// What the picture of a band was made from.
+fn App.band_key(s: App, g: Grid, a: shell.Area) -> str {
+    let song = s.doc.song
+    let h = SEED
+    stamp_f(mut h, song.bpm)
+    let (from, to) = s.reach_of(g, a)
+    for i in from..to { stamp_track(mut h, song.tracks[i]); stamp(mut h, if s.hushed(song.tracks[i]) { 1 } else { 0 }) }
+    stamp(mut h, s.waves.len())
+    if s.spot() is .Some(p) { if p.0 >= from && p.0 < to { stamp(mut h, p.1 + 1) } }
+    stamp_f(mut h, g.scale); stamp_f(mut h, g.origin); stamp(mut h, g.first)
+    for v in [g.start, g.y, g.end, g.bottom, g.top, g.row, s.info.scale, a.y, a.h] { stamp_f(mut h, v.to_f64()) }
+    if song.looping { stamp_f(mut h, song.loop_in); stamp_f(mut h, song.loop_out) }
+    if s.deck.punch is .Some(p) { stamp_f(mut h, p.0); stamp_f(mut h, p.1) }
+    if s.lane != "" { if s.at() is .Some(i) { if i + 1 >= from && i <= to {
+        // Points at the very top or bottom reach into the rows beside theirs.
+        stamp_s(mut h, s.lane)
+        for p in s.lane_points() { stamp_f(mut h, p.at); stamp_f(mut h, p.v) }
+        stamp(mut h, i); stamp_f(mut h, resting(song.tracks[i], s.lane))
+    } } }
+    "${h}"
+}
+
+fn App.hushed(s: App, t: Track) -> bool { t.mute || (!t.solo && s.soloing()) }
+fn App.soloing(s: App) -> bool { s.doc.song.tracks.any { t => t.solo } }
+
+/// The area the song's pictures cover.
+fn song_area(g: Grid) -> shell.Area { area(g.start - 3.0, g.top, g.end - g.start + 8.0, g.bottom - g.top) }
+
+fn App.band_picture(s: App, g: Grid, a: shell.Area) -> shell.Pixels {
+    let b = Board.over(s, a)
+    let song = s.doc.song
+    let height = g.bottom - g.top
+    if song.looping {
+        let (x1, x2) = (g.x(song.loop_in), g.x(song.loop_out))
+        b.fill(area(x1, g.top, x2 - x1, height), 5.0, 0xa675ff, 0.086)
+        b.fill(area(x1, g.top, x2 - x1, 22.0), 6.0, WELL, 1.0)
+        b.ring(area(x1, g.top, x2 - x1, 22.0), 6.0, VIOLET)
+    }
+    if s.deck.punch is .Some(p) {
+        let (x1, x2) = (g.x(p.0), g.x(p.1))
+        b.fill(area(x1, g.top + 23.0, x2 - x1, height - 23.0), 2.0, 0xff5575, 0.11)
+        b.fill(area(x1, g.top + 22.5, x2 - x1, 3.0), 0.0, ALERT, 1.0)
+        for x in [x1, x2] { b.fill(area(x - 0.5, g.top + 24.0, 1.0, height - 24.0), 0.0, ALERT, 1.0) }
+    }
+    let n: u64 = 0
+    while n.to_f64() < s.bars() {
+        let x = g.x(n.to_f64() * 4.0)
+        if x >= g.start - 1.0 && x < g.end { b.fill(area(x - 0.5, g.y, 1.0, g.bottom - g.y), 0.0, 0x282938, 1.0) }
+        n += g.step()
+    }
+    let (from, to) = s.reach_of(g, a)
+    for i in from..to {
+        let quiet = s.hushed(song.tracks[i])
+        for k in 0..song.tracks[i].clips.len() { s.paint_clip(mut b, g, i, k, g.middle(i), quiet) }
+    }
+    if s.lane != "" { if s.at() is .Some(i) { if i >= g.first && i + 1 >= from && i <= to { s.paint_lane(mut b, g, i, g.middle(i)) } } }
+    move b.p
+}
+
+priv fn App.paint_clip(s: App, mut b: Board, g: Grid, i: u64, k: u64, cy: f32, quiet: bool) {
+    let t = s.doc.song.tracks[i]
+    let c = t.clips[k]
+    let x = g.x(c.start)
+    let w = (c.length * g.scale).to_f32()
+    if x + w < g.start || x > g.end { return }
+    let chosen = s.selected == t.id && s.clip == .Some(k)
+    let rgb: u32 = if c.muted || quiet { 0x717487 } else { VIOLET }
+    let bold = chosen || s.look.zoom != 1.0
+    let a = if bold { area(x, cy - g.row * 0.38, w, g.row * 0.76) } else { area(x + 0.5, cy - g.row * 0.38, std.num.max(1.0, w - 1.0), g.row * 0.76) }
+    let r: f32 = if bold { 5.0 } else { 3.0 }
+    b.fill(a, r, 0xa580eb, if bold { 0.122 } else { 0.067 })
+    b.ring(a, r, if chosen { TEXT } else { LINE })
+    if chosen && w >= 16.0 { for edge in [x + 2.0, x + w - 2.0] { b.fill(area(edge - 1.5, cy - 7.0, 3.0, 14.0), 1.0, TEXT, 1.0) } }
+    if c.audio != "" {
+        if s.bank.find(c.audio) is .Some(sound) { b.wave(area(x, cy - g.row / 2.0, w, g.row), g.row * 0.41, rgb, |u, v| s.clip_peak(sound, c, u, v)) }
+        return
+    }
+    for n in c.notes {
+        let px = x + (n.start * g.scale).to_f32()
+        if px > g.end || px < x || px >= x + w { continue }
+        if t.kind == "Kit" { b.fill(area(px - 0.5, cy - 6.0, 1.0, 12.0), 0.0, rgb, 1.0); continue }
+        let level = cy + g.row * 0.27 * std.num.clamp((60 - n.pitch).to_f32() / 18.0, -1.0, 1.0)
+        // Round ends reach a little past the note, so short ones stay visible.
+        b.fill(area(px - 1.0, level - 1.0, std.num.min(x + w, px + std.num.max(1.0, (n.length * g.scale).to_f32())) - px + 2.0, 2.0), 1.0, rgb, 1.0)
+    }
+}
+
+/// How high a value of the curve on show sits in its row.
+fn App.lane_y(s: App, g: Grid, middle: f32, v: f64) -> f32 { middle + g.row * (0.42 - 0.84 * lane_share(s.lane, v)).to_f32() }
+
+priv fn App.paint_lane(s: App, mut b: Board, g: Grid, i: u64, cy: f32) {
+    b.fill(area(g.start, cy - g.row / 2.0, g.end - g.start, g.row), 0.0, 0x151326, 0.76)
+    let points = s.lane_points()
+    if points.len() == 0 { let y = s.lane_y(g, cy, resting(s.doc.song.tracks[i], s.lane)); b.fill(area(g.start, y - 1.0, g.end - g.start, 2.0), 0.0, VIOLET, 1.0); return }
+    for k in 1..points.len() { b.line(g.x(points[k - 1].at), s.lane_y(g, cy, points[k - 1].v), g.x(points[k].at), s.lane_y(g, cy, points[k].v), 2.0, TEXT) }
+    for p in points { let a = area(g.x(p.at) - 4.0, s.lane_y(g, cy, p.v) - 4.0, 8.0, 8.0); b.fill(a, 4.0, VIOLET, 1.0); b.ring(a, 4.0, TEXT) }
+}
+
+fn App.over_key(s: App, a: shell.Area) -> str {
+    let h = s.song_stamp()
+    stamp(mut h, s.waves.len())
+    stamp_f(mut h, s.bars())
+    for v in [a.x, a.y, a.w, a.h, s.info.scale] { stamp_f(mut h, v.to_f64()) }
+    "${h}"
+}
+
+/// The whole song as one shape: how much plays, and how loud, at each moment.
+fn App.over_picture(s: App, a: shell.Area) -> shell.Pixels {
+    let b = Board.over(s, a)
+    let w = a.w.to_u64()
+    let sum = Vec.filled<f32>(w + 1, 0.0)
+    let k = a.w.to_f64() / (s.bars() * 4.0)
+    for t in s.doc.song.tracks { for c in t.clips {
+        let from = (c.start * k).to_u64()
+        let to = std.num.min((c.end() * k).to_u64() + 1, sum.len())
+        if c.audio != "" {
+            if s.bank.find(c.audio) is .Some(sound) { let n = std.num.max(1, to - std.num.min(from, to)).to_f32(); for i in from..to { let u = (i - from).to_f32() / n; sum[i] += s.clip_peak(sound, c, u, u + 1.0 / n) } }
+            continue
+        }
+        for n in c.notes {
+            if n.start < 0.0 || n.start >= c.length { continue }
+            let i = ((c.start + n.start) * k).to_u64()
+            for x in i..std.num.min(to, i + std.num.max(2, (n.length * k).to_u64())) { sum[x] += n.velocity.to_f32() / 640.0 }
+        }
+    } }
+    let top: f32 = 0.25
+    for v in sum { top = std.num.max(top, v) }
+    let half = a.h / 2.0
+    b.wave(a, half - (if half < 20.0 { 1.0 } else { 3.0 }), VIOLET, |u, _v| sum[std.num.min(w, (u * a.w).to_u64())] / top)
+    move b.p
+}
+
+/// The recording in the open editor, a sampler's sound, or the notes of a take.
+fn App.inner_area(s: App) -> Option<shell.Area> {
+    if s.edit == .Audio || s.edit == .Takes { return s.pad() }
+    if s.edit != .Instrument || s.kind() != "Sampler" { return .None }
+    let d = match s.drawer() { .Some(d) => inner(d), .None => { return .None } }
+    .Some(area(d.x, d.y + 127.0, if s.beside() { d.w / 2.0 - 20.0 } else { d.w }, 30.0))
+}
+
+/// The clip the open editor shows: the chosen one, or a take.
+fn App.shown_clip(s: App) -> Option<Clip> {
+    let p = match s.spot() { .Some(p) => p, .None => { return .None } }
+    let t = s.doc.song.tracks[p.0]
+    if s.edit == .Takes { return if t.takes.len() == 0 { .None } else { .Some(t.takes[std.num.min(s.step, t.takes.len() - 1)].clone()) } }
+    .Some(t.clips[p.1].clone())
+}
+
+fn App.inner_key(s: App, a: shell.Area) -> str {
+    let h = s.song_stamp()
+    for v in [a.x, a.y, a.w, a.h, s.info.scale] { stamp_f(mut h, v.to_f64()) }
+    stamp(mut h, s.step + s.waves.len() * 100)
+    stamp_s(mut h, s.selected)
+    if s.clip is .Some(c) { stamp(mut h, c) }
+    if s.shown_clip() is .Some(c) { stamp_f(mut h, c.offset); stamp_f(mut h, c.length) }
+    "${s.edit == .Takes}${h}"
+}
+
+fn App.inner_picture(s: App, a: shell.Area) -> shell.Pixels {
+    let b = Board { p: shell.Pixels.new(std.num.max(1.0, a.w * s.info.scale).round().to_u64(), std.num.max(1.0, a.h * s.info.scale).round().to_u64()), x: a.x, y: a.y, scale: s.info.scale }
+    if s.edit == .Instrument {
+        if s.at() is .Some(i) { if s.bank.find(s.doc.song.tracks[i].sample) is .Some(k) {
+            let n = s.bank.sounds[k].frames().to_f32()
+            b.wave(a, 15.0, VIOLET, |u, v| s.loudest(k, (u * n).to_i64(), (v * n).to_i64()))
+        } }
+        b.clear()
+        return move b.p
+    }
+    let c = match s.shown_clip() { .Some(c) => c.clone(), .None => { return move b.p } }
+    if c.audio != "" {
+        if s.bank.find(c.audio) is .Some(k) { b.wave(a, a.h * 0.48, VIOLET, |u, v| s.clip_peak(k, c, u, v)) }
+    } else { for n in c.notes { b.fill(area(a.x + a.w * (n.start / c.length).to_f32(), a.y + a.h * 0.5 + (60 - n.pitch).to_f32(), a.w * (n.length / c.length).to_f32(), 4.0), 1.0, VIOLET, 1.0) } }
+    b.clear()
+    move b.p
+}
+
+/// Turns violet painted over black into violet over nothing.
+priv fn Board.clear(mut b: Board) {
+    let c = parts(VIOLET)
+    for i in 0..b.p.w * b.p.h {
+        let a = std.num.min(255u32, b.p.rgba[i * 4 + 2].to_u32())
+        for k in 0..3u64 { b.p.rgba[i * 4 + k] = c[k].to_u8() }
+        b.p.rgba[i * 4 + 3] = a.to_u8()
+    }
+}
+
+/// Loudness of each example in 48 steps of two bars, so that nothing has to be made to show them.
+const PREVIEWS: [(u32, u32, str); 3] = [
+    (0xbf9aff, 0x49316d, "e99886e87675d87996d86884fa7997d87873d99886e75895")
+    (0xffba86, 0x62373d, "faa877a32997d98879b78832ca9878a34987c98878a78766")
+    (0x75d6dd, 0x1b4759, "deecceaa9972789f99985a75fbcba9989a87888da9985222")
+]
+
+/// The picture beside an example song's name.
+fn example_picture(i: u64, w: f32, h: f32, scale: f32) -> shell.Pixels {
+    let (ink, wash, levels) = PREVIEWS[i]
+    let b = Board { p: shell.Pixels.new((w * scale).round().to_u64(), (h * scale).round().to_u64()), x: 0.0, y: 0.0, scale }
+    let (a, z) = (parts(wash), parts(0x101422))
+    let r = 7.0 * scale
+    for y in 0..b.p.h { for x in 0..b.p.w {
+        let (px, py) = (x.to_f32() + 0.5, y.to_f32() + 0.5)
+        // Along the diagonal, as far as this point is across it.
+        let (fw, fh) = (b.p.w.to_f32(), b.p.h.to_f32())
+        let t = std.num.clamp((px * fw + py * fh) / (fw * fw + fh * fh), 0.0, 1.0)
+        let k = (y * b.p.w + x) * 4
+        for c in 0..3u64 { b.p.rgba[k + c] = (a[c].to_f32() * (1.0 - t) + z[c].to_f32() * t + 0.5).to_u8() }
+        let (qx, qy) = (std.num.max(r - px, px - fw + r), std.num.max(r - py, py - fh + r))
+        b.p.rgba[k + 3] = (if qx > 0.0 && qy > 0.0 { std.num.clamp(r + 0.5 - (qx * qx + qy * qy).sqrt(), 0.0, 1.0) * 255.0 } else { 255.0 }).to_u8()
+    } }
+    let step = (w - 16.0) / levels.len().to_f32()
+    for k in 0..levels.len() {
+        let c = levels.byte(k)
+        let v = (if c >= 97u8 { c - 87u8 } else { c - 48u8 }).to_f32() / 15.0
+        let half = std.num.max(1.0, ((h - 12.0) * v * v / 2.0).round())
+        b.fill(area(8.0 + (k.to_f32() + 0.5) * step - 0.5, h / 2.0 - half, 1.0, half * 2.0), 0.0, ink, 1.0)
+    }
+    move b.p
+}
+
+test "a painted box covers exactly its pixels and a line crosses corner to corner" {
+    let s = App { info: ui.WindowInfo { w: 100.0, h: 60.0 } }
+    let b = Board.over(s, area(10.0, 10.0, 20.0, 10.0))
+    b.fill(area(12.0, 12.0, 4.0, 3.0), 0.0, 0xffffff, 1.0)
+    let n: u64 = 0
+    for i in 0..200u64 { if b.p.rgba[i * 4] == 255u8 { n += 1 } }
+    assert n == 12 && b.p.rgba[(2 * 20 + 2) * 4] == 255u8 && b.p.rgba[(2 * 20 + 1) * 4] == 13u8
+    b.line(10.0, 20.0, 30.0, 10.0, 2.0, 0xff0000)
+    assert b.p.rgba[(5 * 20 + 10) * 4] > 200u8 && b.p.rgba[1] == 16u8
+}
+
+test "a note repaints its own row, a level none, and the bands leave no gap" {
+    let (song, bank) = example(0, Ids.fixed(3))
+    let s = App { info: ui.WindowInfo { w: 1376.0, h: 862.0 } }
+    s.take(move song, move bank, "")
+    let g = match s.grid() { .Some(g) => g, .None => { assert false; return } }
+    let bands = s.bands(g)
+    let was = [s.band_key(g, a) for a in bands]
+    s.doc.song.tracks[0].gain = -20.0
+    assert [s.band_key(g, a) for a in bands] == was
+    for c in mut s.doc.song.tracks[3].clips { for n in mut c.notes { n.pitch += 1 } }
+    let now = [s.band_key(g, a) for a in bands]
+    assert [i for i in 0..bands.len() if now[i] != was[i]] == [4]
+    let y = song_area(g).y
+    for a in bands { assert (a.y - y).abs() < 0.01; y = a.y + a.h; let p = s.band_picture(g, a); assert p.w == a.w.round().to_u64() && p.h == a.h.round().to_u64() }
+    assert y == g.bottom
+}

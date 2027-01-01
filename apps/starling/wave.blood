@@ -4,7 +4,7 @@ namespace starling
 
 priv fn word16(b: [u8], i: u64) -> u64 { b[i].to_u64() | b[i + 1].to_u64() << 8 }
 priv fn word32(b: [u8], i: u64) -> u64 { word16(b, i) | word16(b, i + 2) << 16 }
-priv fn named(b: [u8], i: u64, name: str) -> bool { for k in 0..4u64 { if b[i + k] != name.byte(k) { return false } }; true }
+fn named(b: [u8], i: u64, name: str) -> bool { for k in 0..4u64 { if b[i + k] != name.byte(k) { return false } }; true }
 
 priv const DAMAGED: str = "This WAV file is damaged."
 
@@ -141,3 +141,44 @@ fn fine_wave(pcm: [f32]) -> Vec<u8> {
     }
     out.into_vec()
 }
+
+/// AIFF files, with the big end first, and the compressed-looking kinds that only swap or float the samples.
+fn read_aiff(b: [u8]) -> Wave fails { Trouble } {
+    let why = "This AIFF file is damaged."
+    if b.len < 12 || !named(b, 0, "FORM") || !(named(b, 8, "AIFF") || named(b, 8, "AIFC")) { fail Trouble { why: "This isn't an AIFF file." } }
+    let w = Wave { channels: 0 }
+    let (bits, frames): (u64, u64) = (0, 0)
+    let (small, float) = (false, false)
+    let (from, to): (u64, u64) = (0, 0)
+    let at: u64 = 12
+    while at + 8 <= b.len {
+        let size = upside(b, at + 4, 4)
+        let body = at + 8
+        if named(b, at, "COMM") && size >= 18 && body + size <= b.len {
+            w.channels = upside(b, body, 2)
+            frames = upside(b, body + 2, 4)
+            bits = upside(b, body + 6, 2)
+            // An 80-bit float: 15 bits of exponent and a whole 64-bit fraction.
+            let power = (upside(b, body + 8, 2) & 0x7fff).to_i64() - 16383 - 63
+            w.rate = (upside(b, body + 10, 8).to_f64() * 2.0f64.pow(power.to_f64())).round().to_u64()
+            if named(b, 8, "AIFC") && size >= 22 {
+                small = named(b, body + 18, "sowt")
+                float = named(b, body + 18, "fl32") || named(b, body + 18, "FL32") || named(b, body + 18, "fl64") || named(b, body + 18, "FL64")
+                if !small && !float && !named(b, body + 18, "NONE") && !named(b, body + 18, "twos") { fail Trouble { why: "Starling can't read this kind of AIFF file. Save it uncompressed." } }
+            }
+        } else if named(b, at, "SSND") && body + 8 <= b.len { from = body + 8 + upside(b, body, 4); to = std.num.min(b.len, body + size) }
+        at = body + size + size % 2
+    }
+    let step = (bits + 7) / 8
+    if w.channels == 0 || w.rate == 0 || from == 0 || from > to || step == 0 || step > 8 || (step > 4 && !float) || (float && step < 4) { fail Trouble { why } }
+    let n = std.num.min(frames, (to - from) / (step * w.channels)) * w.channels
+    w.pcm = Vec.with_capacity<f32>(n)
+    for i in 0..n {
+        let p = from + i * step
+        let v: u64 = 0
+        if small { for k in 0..step { v = v << 8 | b[p + step - 1 - k].to_u64() } } else { v = upside(b, p, step) }
+        w.pcm.push(if float { if step == 4 { std.f32.from_bits(v.to_u32()) } else { std.f64.from_bits(v).to_f32() } } else { ((v << (32 - step * 8)).to_u32().to_i32().to_f64() / 2147483648.0).to_f32() })
+    }
+    move w
+}
+priv fn upside(b: [u8], i: u64, n: u64) -> u64 { let v: u64 = 0; for k in 0..n { v = v << 8 | b[i + k].to_u64() }; v }

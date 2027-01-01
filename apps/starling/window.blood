@@ -1,0 +1,79 @@
+/// Keeps the pictures the window shows up to date: icons, the background, the song, and recordings.
+namespace starling
+
+priv fn put(mut sh: ui.Window, mut id: ui.ImageId, p: shell.Pixels) needs { ui.WindowHost } {
+    if p.w == 0 || p.h == 0 { return }
+    id = if id.is_none() { sh.upload_image(p.rgba.view_of(), p.w, p.h) } else { sh.replace_image(id, p.rgba.view_of(), p.w, p.h) }
+}
+
+/// Every icon in the window: its name, size and color.
+fn icons() -> Vec<(str, f32, u32)> {
+    let out: Vec<(str, f32, u32)> = []
+    for name in ["play", "pause", "stop", "loop", "undo-2", "redo-2", "columns-2", "arrow-up-from-line", "layout-grid", "chevron-left", "chevron-right", "plus", "x", "expand", "shrink", "rotate-ccw", "sliders-horizontal", "curve", "ear", "ellipsis", "folder-open", "music-2", "headphones", "volume-2"] {
+        for rgb in [TEXT, VIOLET, OFF] { out.push((name.clone(), 16.0, rgb)) }
+    }
+    let kinds: [str; 7] = ["Synth", "Kit", "Sampler", "Audio", "External", "Plugin", "Bus"]
+    for name in kinds { for rgb in [TEXT, VIOLET, OFF] { out.push((name.clone(), 16.0, rgb)) }; out.push((name.clone(), 20.0, VIOLET)) }
+    out.push(("folder-open", 20.0, VIOLET))
+    for (_, name) in TOOLS { for rgb in [TEXT, VIOLET, 0x7f8499] { out.push((name.clone(), 18.0, rgb)) } }
+    for rgb in [TEXT, VIOLET, OFF] { out.push(("chevron-down", 13.0, rgb)) }
+    for name in ["chevron-right", "chevron-down"] { for size in [15.0f32, 16.0] { out.push((name.clone(), size, DIM)) } }
+    out.push(("sliders-horizontal", 17.0, VIOLET))
+    out.push(("bird", 26.0, 0))
+    move out
+}
+
+/// Draws every icon for this window's pixel density.
+priv fn App.stock(mut s: App, mut sh: ui.Window, folder: str) needs { ui.WindowHost, std.sys.Fs } {
+    for id in s.shown.art.ids { sh.release_image(id) }
+    s.shown.art = shell.Art {}
+    s.shown.art_scale = s.info.scale
+    for (name, size, rgb) in icons() {
+        let px = (size * s.info.scale).round().to_u64()
+        let svg = if own_icon(name) is .Some(text) { std.bytes.of_str(text).view_of().to_vec() } else { read_file("${folder}assets/icons/${name}.svg") ?? [] }
+        let p = if name == "bird" { shell.mark(svg, px) } else { shell.icon(svg, px, rgb) }
+        s.shown.art.add(icon_name(name, size, rgb), sh.upload_image(p.rgba.view_of(), p.w, p.h))
+    }
+    put(mut sh, mut s.shown.comb, teeth(s.info.scale))
+    let sizes: (f32, f32) = (136.0, 72.0)
+    for i in 0..3u64 { put(mut sh, mut s.shown.songs[i], example_picture(i, sizes.0, sizes.1, s.info.scale)) }
+}
+
+/// Brings everything up to date and says whether anything changed. `settled` is false while the window
+/// is being resized, when the old pictures stretch rather than being made again.
+fn App.sync(mut s: App, mut sh: ui.Window, folder: str, settled: bool) -> bool needs { ui.WindowHost, std.sys.Fs } {
+    let changed = false
+    if s.shown.art_scale != s.info.scale { s.stock(mut sh, folder); changed = true }
+    if (s.shown.sky_w, s.shown.sky_h, s.shown.sky_scale) != (s.info.w, s.info.h, s.info.scale) && (settled || s.shown.sky.is_none()) {
+        let p = sky((s.info.w * s.info.scale).round().to_u64(), (s.info.h * s.info.scale).round().to_u64())
+        put(mut sh, mut s.shown.sky, p)
+        s.shown.back_w = p.w
+        s.shown.back_h = p.h
+        s.shown.back = std.mem.take(mut p.rgba)
+        s.shown.sky_w = s.info.w
+        s.shown.sky_h = s.info.h
+        s.shown.sky_scale = s.info.scale
+        for band in mut s.shown.song { band.key = "" }
+        s.shown.over.key = ""
+        changed = true
+    }
+    if !s.ready() || !settled { return changed }
+    if s.grid() is .Some(g) {
+        let bands = s.bands(g)
+        while s.shown.song.len() < bands.len() { s.shown.song.push(Sheet {}) }
+        while s.shown.song.len() > bands.len() { if s.shown.song.try_pop() is .Some(old) { sh.release_image(old.id) } }
+        for i in 0..bands.len() {
+            let key = s.band_key(g, bands[i])
+            if key != s.shown.song[i].key { put(mut sh, mut s.shown.song[i].id, s.band_picture(g, bands[i])); s.shown.song[i].key = move key; changed = true }
+        }
+    }
+    if s.overview() is .Some(a) {
+        let key = s.over_key(a)
+        if key != s.shown.over.key { put(mut sh, mut s.shown.over.id, s.over_picture(a)); s.shown.over.key = move key; changed = true }
+    }
+    if s.inner_area() is .Some(a) {
+        let key = s.inner_key(a)
+        if key != s.shown.inner.key { put(mut sh, mut s.shown.inner.id, s.inner_picture(a)); s.shown.inner.key = move key; changed = true }
+    }
+    changed
+}

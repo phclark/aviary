@@ -1,0 +1,141 @@
+/// Questions, numbers, names and lists that have to be answered before anything else.
+namespace starling
+
+priv fn number(title: str, text: str, low: f64, high: f64, aim: Aim) -> Ask { .Number { title: title.clone(), text: text.clone(), low, high, aim: aim.clone() } }
+priv fn words(title: str, hint: str, text: str, aim: Aim) -> Ask { .Words { title: title.clone(), hint: hint.clone(), text: text.clone(), aim: aim.clone() } }
+priv fn bars(a: f64, b: f64) -> str { "${(a / 4.0).to_i64() + 1}-${(b / 4.0).to_i64()}" }
+
+/// Opens the prompt for a number or a name.
+fn App.ask_for(mut s: App, aim: Aim) {
+    let i = s.at() ?? 0
+    let song = s.doc.song
+        let spot = s.spot()
+    let ask: Option<Ask> = match aim {
+        .Tempo => if s.deck.recording { .None } else { .Some(number("Beats per minute", short_number(song.bpm), 30.0, 300.0, aim)) }
+        .Bar => .Some(number("Bar", "${(s.deck.beat / 4.0).to_i64() + 1}", 1.0, 10000.0, aim))
+        .Copies => if spot is .Some(_) { .Some(number("Additional copies", "3", 1.0, 128.0, aim)) } else { .None }
+        .Length => if spot is .Some(p) {
+            let c = song.tracks[p.0].clips[p.1]
+            let most = 4096.0
+            if s.bank.find(c.audio) is .Some(k) { most = s.bank.sounds[k].frames().to_f64() / song.spb() - c.offset }
+            .Some(number("Length in beats", short_number(c.length, 5), std.num.min(0.0625, most), most, aim))
+        } else { .None }
+        .Strength => if spot is .Some(_) { .Some(number("Strength % · 1/16 grid", "50", 0.0, 100.0, aim)) } else { .None }
+        .Blend => if s.ready() { .Some(number("Parallel balance (% B)", short_number(song.tracks[i].blend), 0.0, 100.0, aim)) } else { .None }
+        .Send => if s.ready() { .Some(number("Room send %", short_number(song.tracks[i].send), 0.0, 100.0, aim)) } else { .None }
+        .Room => .Some(number("Room reverb return · dB", short_number(song.room), -60.0, 6.0, aim))
+        .Offset => .Some(number("Recording offset · ms", short_number(s.deck.offset), -250.0, 250.0, aim))
+        .Trim { id } => .Some(number("${if song.find(id) is .Some(k) { song.tracks[k].name.clone() } else { "Room" }} · Headphones dB", short_number(knob(song.cue, id) ?? 0.0), -60.0, 12.0, aim))
+        .LoopBars => .Some(words("Loop", "First and last bar, inclusive", bars(song.loop_in, song.loop_out), aim))
+        .PunchBars => { let p = s.deck.punch ?? (song.loop_in, song.loop_out); .Some(words("Punch", "First and last bar, inclusive", bars(p.0, p.1), aim)) }
+        .Section { beat } => .Some(words("Section", "Name from bar ${(beat / 4.0).to_i64() + 1}", "", aim))
+        .TrackName => if s.ready() { .Some(words("Track", "Track name", song.tracks[i].name, aim)) } else { .None }
+        .Preset => if s.ready() { .Some(words("Save preset", "Name", song.tracks[i].name, aim)) } else { .None }
+        .Pack => if s.ready() { .Some(words("Save effect pack", "Pack name", song.tracks[i].name, aim)) } else { .None }
+    }
+    if ask is .None { return }
+    s.ask = move ask
+}
+
+fn App.typed(mut s: App, text: str) {
+    let ask: Option<Ask> = match s.ask {
+        .Some(.Number { title, low, high, aim, .. }) => .Some(.Number { title: title.clone(), text: text.clone(), low, high, aim: aim.clone() })
+        .Some(.Words { title, hint, aim, .. }) => .Some(.Words { title: title.clone(), hint: hint.clone(), text: text.clone(), aim: aim.clone() })
+        _ => .None
+    }
+    if ask is .Some(_) { s.ask = move ask }
+}
+
+fn App.answer(mut s: App, reply: Reply) {
+    let ask = match std.mem.replace(mut s.ask, Option<Ask>.None) { .Some(a) => move a, .None => { return } }
+    match ask {
+        .Tell { .. } => ()
+        .Save { next } => match reply {
+            .Yes => s.save(false, .Some(next.clone()))
+            .No => s.go_on(next.clone())
+            .Cancel => ()
+        }
+        .Sure { then, .. } => if reply == .Yes { s.sure = true; s.act(then.clone()); s.sure = false } else if then is .WriteLoud { s.tell("Export canceled · No file changed") }
+        .Number { text, low, high, aim, .. } => if reply == .Yes {
+            let t = text.trim()
+            if t.len() == 0 { return }
+            let n = std.num.parse_f64(t) ?? std.f64.INFINITY
+            if n >= low && n <= high { s.use_number(aim, n); return }
+            s.tell("Enter a number in the shown range")
+        }
+        .Words { text, aim, .. } => if reply == .Yes { let t = text.trim(); if t.len() > 0 { s.use_words(aim, t) } }
+        .Choose { at, note, .. } => if reply == .Yes { let (list, _) = s.events(!note); if at < list.len() { s.focus_on(list[at], note) } }
+    }
+}
+
+priv fn App.use_number(mut s: App, aim: Aim, n: f64) {
+    match aim {
+        .Tempo => {
+            if s.deck.recording { return }
+            s.begin()
+            let why = try { s.doc.song.tempo(n.trunc())?; "" } catch { Trouble { why } => why }
+            if why != "" { s.doc.cancel(); s.fault(why) } else { s.end() }
+        }
+        .Bar => s.seek((n.trunc() - 1.0) * 4.0)
+        .Copies => s.duplicate(n.to_u64())
+        .Length => if s.spot() is .Some(p) { s.begin(); s.doc.song.tracks[p.0].clips[p.1].length = n; s.end() }
+        .Strength => s.quantize(n)
+        .Blend => s.wire { mut t => t.blend = n }
+        .Send => s.wire { mut t => t.send = n }
+        .Room => { s.begin(); s.doc.song.room = n; s.end() }
+        .Offset => s.deck.offset = n
+        .Trim { id } => { s.begin(); set_knob(mut s.doc.song.cue, id, n); s.end() }
+        _ => ()
+    }
+}
+
+/// Two whole numbers with a dash between, such as 9-16, as beats.
+fn bar_range(text: str) -> Option<(f64, f64)> {
+    let part = text.split("-")
+    if part.len() != 2 { return .None }
+    let (a, b) = (part[0].trim().parse_i64() ?? 0, part[1].trim().parse_i64() ?? 0)
+    if 1 <= a && a <= b && b <= 9999 { .Some(((a - 1).to_f64() * 4.0, b.to_f64() * 4.0)) } else { .None }
+}
+
+test "bars are given as first and last" {
+    assert bar_range("9-16") == .Some((32.0, 64.0)) && bar_range(" 1 - 1 ") == .Some((0.0, 4.0))
+    for bad in ["", "4", "0-3", "5-4", "a-b", "1-2-3"] { assert bar_range(bad) is .None }
+}
+
+/// Whether a name can be used for a file on every system.
+priv fn file_name(s: str) -> bool { for c in ["/", "\\", ":", "*", "?", "\"", "<", ">", "|"] { if s.contains(c) { return false } }; s != "." && s != ".." }
+
+priv fn App.use_words(mut s: App, aim: Aim, t: str) {
+    match aim {
+        .LoopBars => match bar_range(t) { .Some(r) => s.set_loop(r.0, r.1), .None => s.tell("Enter bars such as 9-16") }
+        .PunchBars => match bar_range(t) { .Some(r) => s.deck.punch = .Some(r), .None => s.tell("Enter bars such as 9-16") }
+        .Section { beat } => {
+            let at = (beat / 4.0).floor() * 4.0
+            s.begin()
+            s.doc.song.sections.retain { k => k.at != at }
+            s.doc.song.sections.push(Section { at, name: t.clone() })
+            s.doc.song.sections.sort_by { (a: Section, b: Section) -> Ordering => by_number(a.at, b.at) }
+            s.end()
+        }
+        .TrackName => s.wire { mut k => k.name = t.clone() }
+        .Preset => {
+            if !file_name(t) { s.tell("Choose a name without / \\ : * ? \" < > |"); return }
+            if s.presets.contains(t) { s.ask = .Some(.Sure { text: "Replace this preset?\n${t}", yes: "Replace", then: .StorePreset { name: t.clone() } }) } else { s.jobs.push(.SavePreset { name: t.clone() }) }
+        }
+        .Pack => {
+            if !file_name(t) { s.tell("Choose a name without / \\ : * ? \" < > |"); return }
+            if s.packs.contains(t) { s.ask = .Some(.Sure { text: "Replace this pack?\n${t}", yes: "Replace", then: .StorePack { name: t.clone() } }) } else { s.jobs.push(.SavePack { name: t.clone() }) }
+        }
+        _ => ()
+    }
+}
+
+/// Chooses a row of the list. A double click also takes it.
+fn App.choose_row(mut s: App, i: u64, clicks: u32) {
+    let ask: Option<Ask> = match s.ask { .Some(.Choose { title, rows, note, .. }) => if i < rows.len() { .Some(.Choose { title: title.clone(), rows: rows.clone(), at: i, note }) } else { .None }, _ => .None }
+    if ask is .None { return }
+    s.ask = move ask
+    if clicks >= 2u32 { s.answer(.Yes) }
+}
+
+fn App.walk(mut s: App, by: i64) { if s.ask is .Some(.Choose { at, rows, .. }) { let to = std.num.clamp(at.to_i64() + by, 0, rows.len().to_i64() - 1).to_u64(); s.choose_row(to, 1u32) } }
