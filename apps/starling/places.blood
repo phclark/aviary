@@ -62,6 +62,7 @@ fn App.side_width(s: App) -> f32 { if s.details && !s.quiet && s.tool == .Song {
 
 fn App.beside(s: App) -> bool { let p = s.plan(); let k = s.kind(); p.right - p.x >= 1080.0 && (k == "Synth" || k == "Kit" || k == "Sampler") }
 fn App.drawer_height(s: App) -> f32 {
+    if s.edit == .Beat { return 398.0 }
     if s.edit != .Instrument { return if s.edit == .Notes || s.edit == .Steps && s.kind() == "Instrument" { 362.0 } else { 300.0 } }
     if s.kind() == "Instrument" { return 398.0 }
     (if s.beside() { 214.0f32 } else { 296.0 }) + (if s.kind() == "Sampler" { 30.0 } else { 0.0 })
@@ -178,7 +179,7 @@ fn App.panel_box(s: App) -> Option<shell.Area> {
         .Exported | .Update => { w = 460.0; h = 196.0 }
         .Examples => { w = std.num.min(w, 496.0); h = std.num.min(h, 340.0) }
         .Library | .Effects => { w = std.num.min(s.info.w - 60.0, 860.0); h = std.num.min(s.info.h - top - 26.0, 600.0) }
-        .Add => h = std.num.min(h, 394.0)
+        .Add => h = std.num.min(h, 346.0)
         .Devices => { w = if kind == "External" { 630.0 } else { 548.0 }; h = std.num.min(h, if kind == "" || kind == "Bus" { 303.0 } else if kind != "External" { 400.0 } else { h }) }
         _ => ()
     }

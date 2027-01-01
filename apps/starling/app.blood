@@ -14,7 +14,7 @@ fn Panel.title(p: Panel) -> str {
 @derive(Eq)
 enum Pop {
     Track, Clip { drawer: bool, at: Option<f64> }, Note, Ruler { beat: f64 }, Empty { beat: f64 }, Below, Sections, Lane { point: Option<u64> }
-    Output, Sound, Card, FxPresets, FxKey, Route, Recording, Learn, Control { id: str, name: str }, Tempo, Takes, Voice, Editor
+    Output, Sound, Card, FxPresets, FxKey, Styles, Leader, Route, Recording, Learn, Control { id: str, name: str }, Tempo, Takes, Voice, Editor
     /// The choices of a control, what can be done with one, and the words of a row of the synth's matrix.
     Choice { dial: Dial }, Dial { dial: Dial }, MoveFrom { slot: u64 }, MoveTo { slot: u64, group: str }, MoveVia { slot: u64 }, MoveBy { to: u64 }
     Detector, Scale, Trims, Device { slot: str, all: bool }, MidiIn, MidiOut, Channels { midi: bool }, Playing, Through { all: bool }
@@ -57,7 +57,7 @@ enum Msg {
     AddEffect { name: str }, AddPack { name: str }, Branch { name: str }, Bypass, MoveEffect { by: i64 }, RemoveEffect
     PlugIn { goal: Goal }, TryPlugIn { goal: Goal, path: str }, ShowPlugIn { id: str }, Reconnect { id: str }, NotNow
     Tab { name: str, part: u64 }, Choice { dial: Dial, v: f64 }, MoveAdd { from: u64, to: u64 }, MoveSet { slot: u64, what: str, v: f64 }, MoveDrop { slot: u64 }, MoveRoll { by: f64 }
-    Look { step: Look_ }, Card { at: u64, step: Card_ }, RollRack { by: f64 }, Preset { path: str }, LoadPack { path: str }, StorePreset { name: str }, StorePack { name: str }, ResetTrack
+    Look { step: Look_ }, Card { at: u64, step: Card_ }, RollRack { by: f64 }, Beat { step: Beat_ }, Preset { path: str }, LoadPack { path: str }, StorePreset { name: str }, StorePack { name: str }, ResetTrack
     Keys, KeyDown { ch: u32, again: bool }, KeyUp { ch: u32 }, KeysOff
     Assign { slot: str, id: str }, UseUsual, Unassign { slot: str }, Refresh { slot: str }, Midi { name: str }, Phones { id: str, on: bool }, PhonesOnly, MuteSlot { slot: str }, ClickSlot { slot: str }, Custom { on: bool }, Resume, PlayThrough { id: str }, Learn { name: str }, ClearLearned, Map { to: Mapping }
     ExportLoop { on: bool }, CheckPeak, WriteFile { midi: bool }, WriteLoud, ShowFolder, Analyze, Compare { on: bool }, CompareKept, KeepMaster
@@ -288,6 +288,7 @@ fn App.act(mut s: App, move m: Msg) {
         .Look { step } => s.look_around(step)
         .Card { at, step } => s.on_card(at, step)
         .RollRack { by } => s.roll_rack(by)
+        .Beat { step } => s.on_beat(step)
         .Preset { path } => { s.dismiss(); s.jobs.push(.UsePreset { path }) }
         .LoadPack { path } => { s.dismiss(); s.jobs.push(.LoadPack { path }) }
         .StorePreset { name } => s.jobs.push(.SavePreset { name })

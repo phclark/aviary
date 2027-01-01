@@ -40,6 +40,12 @@ fn App.pop_rows(s: App, pop: Pop) -> Vec<shell.Item<Msg>> {
         .Clip { drawer, at } => if chosen is .Some(c) {
             if !drawer { out.push(row("Edit clip", Msg.Open { edit: .Clip })); out.push(shell.gap<Msg>()) }
             if drawer && s.edit == .Notes { out.push(row("Octave up", Msg.Octave { by: 1 })); out.push(row("Octave down", Msg.Octave { by: -1 })); out.push(shell.gap<Msg>()) }
+            if c.groove is .Some(_) {
+                out.push(next("Style…", .Styles))
+                out.push(row("Another take", Msg.Beat { step: .Take }))
+                out.push(row("Turn into notes", Msg.Beat { step: .Notes }))
+                out.push(shell.gap<Msg>())
+            }
             out.push(row("Duplicate clip", Msg.Duplicate))
             out.push(row("Repeat clip…", Msg.Ask { aim: .Copies }))
             out.push(row("Clip length in beats…", Msg.Ask { aim: .Length }))
@@ -51,6 +57,7 @@ fn App.pop_rows(s: App, pop: Pop) -> Vec<shell.Item<Msg>> {
             }
             out.push(pick("Mute clip", c.muted, Msg.MuteClip))
             if c.audio != "" { out.push(row("Play in a new sampler", Msg.Sampler)) }
+            if t.drums() && c.groove is .None && c.audio == "" { out.push(row("Let the drummer play it", Msg.Beat { step: .Hand })) }
             if t.takes.len() > 0 { out.push(row("Choose takes", Msg.Open { edit: .Takes })) }
             out.push(shell.gap<Msg>())
             out.push(row("Delete clip", Msg.DeleteClip))
@@ -89,6 +96,7 @@ fn App.pop_rows(s: App, pop: Pop) -> Vec<shell.Item<Msg>> {
         .Below => out.push(panel("Add track…", .Add))
         .Empty { beat } => {
             if t.kind == "Audio" { out.push(row("Import audio…", Msg.Browse)) } else if t.kind != "Bus" { out.push(row("New clip here", Msg.NewClipAt { beat })) }
+            if t.drums() && t.groove is .None { out.push(row("New drummer clip here", Msg.Beat { step: .New { beat } })) }
             out.push(row("Move playhead here", Msg.Seek { beat }))
             out.push(panel("Add track…", .Add))
             out.push(row("Track details", Msg.Details, !s.details))
@@ -185,6 +193,18 @@ fn App.pop_rows(s: App, pop: Pop) -> Vec<shell.Item<Msg>> {
             else if s.atlas.find(t.instrument) is .Some(b) { for c in b.controls { if c.front { out.push(row(control_title(t, c), Msg.Learn { name: c.id.clone() })) } } }
             out.push(row("Clear mappings", Msg.ClearLearned, song.mappings.len() > 0))
         }
+        .Styles => if s.groove() is .Some(g) {
+            let group = ""
+            for k in drummer.styles() {
+                if group != "" && k.group != group { out.push(shell.gap<Msg>()) }
+                group = k.group.clone()
+                out.push(pick(k.name, k.id == g.style, Msg.Beat { step: .Style { id: k.id.clone() } }))
+            }
+        }
+        .Leader => if s.groove() is .Some(g) {
+            out.push(pick("Nobody", g.follow == "", Msg.Beat { step: .Follow { id: "" } }))
+            for k in song.tracks { if k.id != t.id && k.groove is .None && (k.clips.any { c => c.notes.len() > 0 }) { out.push(pick(k.name, g.follow == k.id, Msg.Beat { step: .Follow { id: k.id.clone() } })) } }
+        }
         .Control { id, name } => {
             out.push(row("Edit ${s.lane_title(t, name)} automation", Msg.EditLane { id: id.clone(), name: name.clone() }))
             out.push(row("Switch to manual and clear curve", Msg.Manual { id: id.clone(), name: name.clone() }))
@@ -197,8 +217,9 @@ fn App.pop_rows(s: App, pop: Pop) -> Vec<shell.Item<Msg>> {
         .Dial { dial } => if s.control_of(dial) is .Some(c) {
             let name = match dial { .Ctl { id } => id.clone(), .Gear { fx, id } => gear_lane(fx, id), .Mix { fx } => gear_lane(fx, "mix"), _ => "" }
             let bent = if lane(t.automation, name) is .Some(l) { l.points.len() > 0 } else { false }
-            if c.choices.len() == 0 { out.push(row("Set ${control_title(t, c)}…", Msg.Ask { aim: .Value { dial: dial.clone() } }, !bent)) }
+            if c.choices.len() == 0 { out.push(row("Set ${if dial is .Ctl { .. } { control_title(t, c) } else { c.name.clone() }}…", Msg.Ask { aim: .Value { dial: dial.clone() } }, !bent)) }
             out.push(row("Back to ${spoken(c, c.usual)}", Msg.Turn { dial: dial.clone(), slide: .Reset }, !bent))
+            if name == "" { return out }
             out.push(shell.gap<Msg>())
             out.push(row(if bent { "Edit its curve" } else { "Automate" }, Msg.EditLane { id: t.id.clone(), name: name.clone() }))
             if bent { out.push(row("Switch to manual and clear curve", Msg.Manual { id: t.id.clone(), name: name.clone() })) }

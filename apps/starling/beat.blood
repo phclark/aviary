@@ -1,0 +1,279 @@
+/// The drummer's panel: who plays which style, a pad for how busy and how loud, what is played and by whom
+/// it is led, and everything else one page further. Each clip has its own settings.
+namespace starling
+
+@derive(Eq) enum Beat_ { Style { id: str }, Player { n: u64 }, Piece { name: str }, Take, Notes, Hand, Follow { id: str }, Tempo, More { on: bool }, New { beat: f64 } }
+
+/// Where everything on the panel is.
+struct BeatFace {
+    style: shell.Area, pad: shell.Area, hint: shell.Area
+    players: Vec<shell.Area> = [], cells: Vec<Cell> = [], pieces: Vec<shell.Area> = []
+    follow: Option<shell.Area> = .None
+    /// The middle of the row of buttons at the bottom.
+    foot: f32 = 0.0
+}
+/// The settings beside the pad, the switches first.
+const BESIDE: [str; 7] = ["cymbals", "percussion", "pattern", "toms", "fills", "fill_size", "swing"]
+
+fn beat_face(a: shell.Area, controls: [tone.Control], more: bool) -> BeatFace {
+    let foot = a.y + a.h - 15.0
+    let none = area(a.x, a.y, 0.0, 0.0)
+    if more {
+        let list: Vec<u64> = []
+        for i in 0..controls.len { if !(BESIDE.any { b => b == controls[i].id }) && controls[i].id != "follow" { list.push(i) } }
+        let f = BeatFace { style: none, pad: none, hint: none, foot, cells: spread(list, area(a.x, a.y + 4.0, a.w, a.h - 110.0), 190.0, 52.0) }
+        let y = a.y + a.h - 92.0
+        f.follow = .Some(area(a.x, y, 240.0, 30.0))
+        if place_of_control(controls, "follow") is .Some(k) { f.cells.push(Cell { area: area(a.x + 262.0, y - 8.0, std.num.min(300.0, a.w - 262.0), 44.0), control: k }) }
+        return f
+    }
+    let top = a.y - 2.0
+    let high = foot - 15.0 - 8.0 - 28.0 - 10.0 - top
+    let left = std.num.clamp(a.w * 0.27, 176.0, 250.0)
+    let side = std.num.min(high, a.w * 0.36)
+    let f = BeatFace { style: area(a.x, top, left, 30.0), pad: area(a.x + left + 20.0, top, std.num.min(side * 1.25, a.w * 0.34), high), hint: area(a.x, top + 176.0, left, 34.0), foot }
+    for i in 0..5u64 { f.players.push(area(a.x, top + 36.0 + i.to_f32() * 27.0, left, 25.0)) }
+    let x = f.pad.x + f.pad.w + 22.0
+    let list: Vec<u64> = []
+    for id in BESIDE { if place_of_control(controls, id) is .Some(k) { list.push(k) } }
+    let (room, two) = (a.x + a.w - x, a.x + a.w - x >= 420.0)
+    let cut: u64 = if two { 4 } else { 0 }
+    let n = if two { 4.0f32 } else { 7.0f32 }
+    let h = std.num.min(46.0, high / n)
+    let w = if two { (room - 22.0) / 2.0 } else { room }
+    for i in 0..list.len() {
+        let (col, row) = if two && i >= cut { (1u64, i - cut) } else { (0u64, i) }
+        f.cells.push(Cell { area: area((x + col.to_f32() * (w + 22.0)).floor(), top + row.to_f32() * h, w.floor(), h), control: list[i] })
+    }
+    let each = (a.w + 6.0) / PIECES.len.to_f32()
+    for i in 0..PIECES.len { f.pieces.push(area(a.x + i.to_f32() * each, foot - 15.0 - 8.0 - 28.0, each - 6.0, 28.0)) }
+    f
+}
+
+/// The drummer of the chosen clip.
+fn App.groove(s: App) -> Option<view Groove> from { s } {
+    if s.spot() is .Some(p) { if s.doc.song.tracks[p.0].clips[p.1].groove is .Some(g) { return .Some(g) } }
+    .None
+}
+fn App.beat_panel(s: App) -> Option<BeatFace> {
+    if s.edit != .Beat || s.groove() is .None { return .None }
+    let d = match s.drawer() { .Some(d) => inner(d), .None => { return .None } }
+    if s.atlas.find(DRUMMER) is .Some(b) { return .Some(beat_face(d, b.controls, s.whole)) }
+    .None
+}
+
+/// Cuts a short text into two lines of about the same length.
+priv fn two_lines(text: str) -> (str, str) {
+    let best: u64 = 0
+    for i in 0..text.len() { if text.byte(i) == 32u8 && (i.to_i64() * 2 - text.len().to_i64()).abs() < (best.to_i64() * 2 - text.len().to_i64()).abs() { best = i } }
+    if best == 0 || text.len() < 26 { return (text.clone(), "") }
+    (text[0..best].clone(), text[best + 1..text.len()].clone())
+}
+
+fn beat_view(mut v: ui.View<Msg>, s: App, t: Track, a: shell.Area) {
+    let (g, f) = match (s.groove(), s.beat_panel()) { (.Some(g), .Some(f)) => (g.clone(), f), _ => { return } }
+    let b = match s.atlas.find(DRUMMER) { .Some(b) => b, .None => { return } }
+    let values = g.settings().values
+    for c in f.cells { knob_cell(mut v, s, t, b, values, c.area, c.control, .Beat { id: b.controls[c.control].id.clone() }) }
+    let y = f.foot
+    button(mut v, s, "Another take", a.x, y, 126.0, "Another take", "", Look { h: 30.0, tip: "The same drummer plays it once more, a little differently" }, .Beat { step: .Take })
+    button(mut v, s, "Turn into notes", a.x + 134.0, y, 136.0, "Turn into notes", "", Look { h: 30.0, tip: "Ordinary notes that you can edit. Undo brings the drummer back" }, .Beat { step: .Notes })
+    let r = a.x + a.w
+    if t.instrument == KIT { button(mut v, s, "The kit", r - 176.0, y, 176.0, "Kit  ·  ${t.sound}", "", Look { h: 30.0, tip: "The sound of the kit and of each of its pieces" }, .Open { edit: .Instrument }) }
+    let suits = drummer.tempo_for(g.style)
+    if (suits - s.doc.song.bpm).abs() >= 1.0 && a.w >= 600.0 { button(mut v, s, "Tempo of the style", a.x + 278.0, y, 150.0, "Song to ${short_number(suits)} BPM", "", Look { h: 30.0, tip: "This style is at home at ${short_number(suits)} BPM. The song is at ${short_number(s.doc.song.bpm)}" }, .Beat { step: .Tempo }) }
+    if f.follow is .Some(r) {
+        let name = if s.doc.song.find(g.follow) is .Some(i) { s.doc.song.tracks[i].name.clone() } else { "" }
+        button(mut v, s, "Play along with", r.x, r.y + 15.0, r.w, if name == "" { "Plays along with nobody" } else { "Plays along with $name" }, "", Look { menu: true, h: 30.0, on: name != "", tip: "The kick goes with the notes of another track, such as the bass" }, .Pop { pop: .Leader, x: r.x, y: r.y + 32.0 })
+        return
+    }
+    let style = g.style.clone()
+    for k in drummer.styles() { if k.id == g.style { style = k.name.clone() } }
+    button(mut v, s, "Style", f.style.x, f.style.y + 15.0, f.style.w, style, "", Look { menu: true, h: 30.0, size: 14.0, tip: "Choose a style. It brings its usual settings and its kit" }, .Pop { pop: .Styles, x: f.style.x, y: f.style.y + 32.0 })
+    let who = drummer.players(g.style)
+    for i in 0..std.num.min(who.len(), f.players.len()) {
+        let r = f.players[i]
+        button(mut v, s, "Player ${i + 1}", r.x, r.y + r.h / 2.0, r.w, who[i].0, "", Look { h: r.h, left: true, on: i == g.player, line: .Some(i == g.player), tip: who[i].1.clone() }, .Beat { step: .Player { n: i } })
+        if i == g.player { let (one, two) = two_lines(who[i].1); text(mut v, "player hint", f.hint.x + 2.0, f.hint.y + 8.0, one, 11.5, DIM, .Left, f.hint.w); text(mut v, "player hint more", f.hint.x + 2.0, f.hint.y + 23.0, two, 11.5, DIM, .Left, f.hint.w) }
+    }
+    let p = f.pad
+    box(mut v, "feel back", p, 0x000000, 12.0, .Some(0x4a4754), 0.28)
+    hline(mut v, "feel across", p.x + 10.0, p.y + p.h / 2.0, p.x + p.w - 10.0, 0x34323c)
+    vline(mut v, "feel up", p.x + p.w / 2.0, p.y + 10.0, p.y + p.h - 10.0, 0x34323c)
+    text(mut v, "feel loud", p.x + p.w / 2.0, p.y + 13.0, "Loud", 11.5, DIM, .Mid)
+    text(mut v, "feel soft", p.x + p.w / 2.0, p.y + p.h - 13.0, "Soft", 11.5, DIM, .Mid)
+    text(mut v, "feel simple", p.x + 10.0, p.y + p.h / 2.0 - 11.0, "Simple", 11.5, DIM, .Left)
+    text(mut v, "feel busy", p.x + p.w - 10.0, p.y + p.h / 2.0 - 11.0, "Complex", 11.5, DIM, .Right)
+    let (x, yy) = (p.x + p.w * (values[0] / 100.0).to_f32(), p.y + p.h * (1.0 - values[1] / 100.0).to_f32())
+    let (x, yy) = (std.num.clamp(x, p.x + 11.0, p.x + p.w - 11.0), std.num.clamp(yy, p.y + 11.0, p.y + p.h - 11.0))
+    shell.fill(mut v, "feel glow", area(x - 18.0, yy - 18.0, 36.0, 36.0), ui.Style { corners: .Circle, bg: .Some(shell.veil(VIOLET, 0.25)) })
+    shell.fill(mut v, "feel dot", area(x - 9.0, yy - 9.0, 18.0, 18.0), ui.Style { corners: .Circle, bg: .Some(shell.ink(VIOLET)), border_w: 2.0, border: .Some(shell.ink(0xffffff)) })
+    shell.hint_at(mut v, "feel note", p, "Drag: to the right busier, up louder. A double click gives back what the style comes with", "")
+    for i in 0..f.pieces.len() {
+        let (r, (id, name)) = (f.pieces[i], PIECES[i])
+        let on = !g.off.contains(id)
+        button(mut v, s, "Piece $name", r.x, r.y + r.h / 2.0, r.w, name, "", Look { h: r.h, size: 12.0, on, tip: if on { "$name plays. Press to leave it out" } else { "$name is left out. Press to let it play" } }, .Beat { step: .Piece { name: id.clone() } })
+    }
+}
+
+/// Changes the chosen clip's drummer and plays it anew. The next new clip starts the same way.
+priv fn App.lead(mut s: App, change: |mut Groove| -> ()) {
+    let p = match s.spot() { .Some(p) => p, .None => { return } }
+    let g = match s.doc.song.tracks[p.0].clips[p.1].groove { .Some(g) => g.clone(), .None => { return } }
+    change(mut g)
+    s.doc.song.tracks[p.0].groove = .Some(g.clone())
+    s.doc.song.tracks[p.0].clips[p.1].groove = .Some(move g)
+    s.play_again(p.0, p.1)
+}
+/// The clip's notes as its drummer plays them now, while it is still being changed.
+fn App.play_again(mut s: App, i: u64, k: u64) {
+    if s.doc.song.tracks[i].clips[k].groove is .None { return }
+    let notes = s.doc.song.drummed(s.doc.song.tracks[i].clips[k])
+    s.doc.song.tracks[i].clips[k].notes = move notes
+    s.deck.touched = true
+}
+fn App.set_beat(mut s: App, id: str, v: f64) { s.lead { mut g => set_knob(mut g.knobs, id, v) } }
+
+fn App.on_beat(mut s: App, step: Beat_) {
+    match step {
+        .More { on } => { s.whole = on; return }
+        .New { beat } => { s.new_beat(beat); return }
+        .Tempo => {
+            if s.deck.recording { s.tell("Stop recording first"); return }
+            let to = if s.groove() is .Some(g) { drummer.tempo_for(g.style) } else { return }
+            s.begin()
+            let why = try { s.doc.song.tempo(to)?; "" } catch { Trouble { why } => why }
+            if why != "" { s.doc.cancel(); s.fault(why) } else { s.end() }
+            return
+        }
+        .Hand => {
+            let p = match s.spot() { .Some(p) => p, .None => { return } }
+            let t = s.doc.song.tracks[p.0]
+            if !t.drums() || t.clips[p.1].audio != "" { return }
+            let g = match t.groove { .Some(g) => g.clone(), .None => Groove {} }
+            g.seed = p.1 + 1
+            s.begin()
+            s.doc.song.tracks[p.0].clips[p.1].groove = .Some(move g)
+            s.doc.song.tracks[p.0].clips[p.1].midi.clear()
+            s.end()
+            s.open(.Clip)
+            s.tell("The drummer plays this clip · Undo brings your notes back")
+            return
+        }
+        _ => ()
+    }
+    let p = match s.spot() { .Some(p) => p, .None => { return } }
+    if s.groove() is .None { return }
+    s.begin()
+    match step {
+        .Player { n } => s.lead { mut g => g.player = n }
+        .Piece { name } => s.lead { mut g => flip(mut g.off, name) }
+        .Take => s.lead { mut g => g.seed += 1 }
+        .Follow { id } => s.lead { mut g => { g.follow = id.clone(); if id != "" && (knob(g.knobs, "follow") ?? 0.0) < 1.0 { set_knob(mut g.knobs, "follow", 70.0) } } }
+        .Notes => s.doc.song.tracks[p.0].clips[p.1].groove = .None
+        .Style { id } => {
+            s.lead { mut g => {
+                let with = knob(g.knobs, "follow")
+                g.style = id.clone()
+                g.player = 0
+                g.knobs.clear()
+                if with is .Some(v) { g.knobs.push(Knob { name: "follow", v }) }
+            } }
+            // A kit that was changed by hand stays.
+            let t = s.doc.song.tracks[p.0]
+            if t.instrument == KIT && t.sound != drummer.kit_for(id) {
+                let plain = false
+                if s.atlas.find(KIT) is .Some(b) { for q in b.presets { if q.name == t.sound { plain = values_of(b.controls, knobs_of(b.controls, q)) == values_of(b.controls, t.params) } } }
+                if plain { s.wear(p.0, sound_key(KIT, drummer.kit_for(id))) } else { s.tell("Your own kit stays") }
+            }
+        }
+        _ => ()
+    }
+    s.end()
+    if step is .Notes { s.settle(true); s.tell("Ordinary notes now · Undo brings the drummer back") }
+}
+
+/// A new clip that the drummer plays: eight bars, or as many as there is room for.
+fn App.new_beat(mut s: App, at: f64) {
+    let i = match s.at() { .Some(i) => i, .None => { return } }
+    if !s.doc.song.tracks[i].drums() { return }
+    let (before, after) = (0.0f64, std.f64.INFINITY)
+    for c in s.doc.song.tracks[i].clips { if c.start <= at + 1.0e-9 { before = std.num.max(before, c.end()) } else { after = std.num.min(after, c.start) } }
+    if before > at + 1.0e-9 { s.tell("Choose empty space for a new clip"); return }
+    let start = std.num.max(before, (at / 4.0).floor() * 4.0)
+    let length = std.num.min(after - start, 32.0)
+    if length < 0.25 { s.tell("Choose a longer gap for a new clip"); return }
+    let g = match s.doc.song.tracks[i].groove { .Some(g) => g.clone(), .None => Groove {} }
+    let seed: u64 = 0
+    for c in s.doc.song.tracks[i].clips { if c.groove is .Some(o) { seed = std.num.max(seed, o.seed) } }
+    g.seed = seed + 1
+    s.begin()
+    if s.doc.song.tracks[i].groove is .None { s.doc.song.tracks[i].groove = .Some(g.clone()) }
+    s.doc.song.tracks[i].clips.push(Clip { start, length, groove: .Some(move g), id: s.ids.next() })
+    s.end()
+    s.clip = .Some(s.doc.song.tracks[i].clips.len() - 1)
+    s.implicit = false
+    s.open(.Clip)
+}
+
+/// A track with a drummer and a first clip at the playhead's bar.
+fn App.add_drummer(mut s: App) {
+    s.dismiss()
+    let g = Groove {}
+    let name = drummer.kit_for(g.style)
+    s.atlas.learn(KIT)
+    let t = Track { name: s.free_name("Drummer"), kind: "Instrument", instrument: KIT, sound: name.clone(), id: s.ids.next() }
+    if s.atlas.find(KIT) is .Some(b) { for p in b.presets { if p.name == name { t.params = knobs_of(b.controls, p) } } }
+    let start = (s.deck.beat / 4.0).floor() * 4.0
+    t.clips.push(Clip { start, length: 32.0, groove: .Some(g.clone()), id: s.ids.next() })
+    t.groove = .Some(move g)
+    s.append(move t)
+    s.tool = .Song
+    s.edit = .None
+    if s.deck.midi_in.len() > 0 && s.deck.live.len() == 0 { s.deck.live.push(s.selected.clone()) }
+    s.clip = .Some(0)
+    s.implicit = false
+    s.open(.Clip)
+}
+
+/// A press on the pad takes its dot along.
+fn App.press_beat(mut s: App, x: f32, y: f32, double: bool) -> bool {
+    let f = match s.beat_panel() { .Some(f) => f, .None => { return false } }
+    if !f.pad.contains(x, y) { return false }
+    if double {
+        s.begin()
+        s.lead { mut g => g.knobs.retain { k => k.name != "complexity" && k.name != "loudness" } }
+        s.end()
+        return true
+    }
+    s.hush_take()
+    s.doc.begin()
+    s.grab = .Feel
+    s.drag_feel(x, y)
+    true
+}
+fn App.drag_feel(mut s: App, x: f32, y: f32) {
+    let p = match s.beat_panel() { .Some(f) => f.pad, .None => { return } }
+    let (busy, loud) = (std.num.clamp((x - p.x - 8.0) / (p.w - 16.0), 0.0, 1.0).to_f64() * 100.0, std.num.clamp((p.y + p.h - 8.0 - y) / (p.h - 16.0), 0.0, 1.0).to_f64() * 100.0)
+    let now = if s.groove() is .Some(g) { g.settings().values } else { return }
+    if now[0] == busy.round() && now[1] == loud.round() { return }
+    s.lead { mut g => { set_knob(mut g.knobs, "complexity", busy.round()); set_knob(mut g.knobs, "loudness", loud.round()) } }
+}
+
+test "the drummer's panel fits every window, and nothing on it overlaps" {
+    let list = drummer.dials()
+    for room in [area(0.0, 0.0, 665.0, 319.0), area(0.0, 0.0, 695.0, 380.0), area(0.0, 0.0, 1240.0, 325.0)] { for more in [false, true] {
+        let f = beat_face(room, list, more)
+        let all: Vec<shell.Area> = [c.area for c in f.cells]
+        for c in f.cells { assert c.area.w >= 120.0 && c.area.h >= 32.0 }
+        if f.follow is .Some(r) { all.push(r) }
+        all.push(area(0.0, f.foot - 15.0, room.w, 30.0))
+        if !more { all.push(f.style); all.push(f.pad); all.push(f.hint); for p in f.players { all.push(p) }; for p in f.pieces { all.push(p) }; assert f.pad.w >= 170.0 && f.pad.h >= 170.0 }
+        assert f.cells.len() == (if more { list.len() - BESIDE.len } else { BESIDE.len })
+        for i in 0..all.len() {
+            let x = all[i]
+            if !(x.x >= 0.0 && x.y >= -2.0 && x.x + x.w <= room.w + 0.6 && x.y + x.h <= room.h + 0.6) { assert "$more leaves: ${x.x} ${x.y} ${x.w} ${x.h}" == "" }
+            for j in 0..i { let y = all[j]; if x.x + 0.6 < y.x + y.w && y.x + 0.6 < x.x + x.w && x.y + 0.6 < y.y + y.h && y.y + 0.6 < x.y + x.h { assert "$more overlaps: ${x.x} ${x.y} ${x.w} ${x.h} and ${y.x} ${y.y} ${y.w} ${y.h}" == "" } }
+        }
+    } }
+}

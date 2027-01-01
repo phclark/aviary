@@ -101,3 +101,14 @@ test "every suggested effect and every preset names something that exists, withi
     }
     assert wrong == []
 }
+
+test "every instrument plays with the seeds that tracks give it" {
+    for a in instruments() { for seed in [seed_of("a track"), seed_of("0123456789abcdef0123456789abcdef"), 0xffff_ffff_ffff_ffffu64] {
+        let p = Player.new(a.id, seed)
+        p.on(if a.id == KIT { 38 } else { (a.low + a.high) / 2 }, 0.8, 1.0, 0)
+        let out = Vec.filled<f32>(256 * 2, 0.0)
+        let top: f32 = 0.0
+        for _ in 0..20u64 { p.run(mut out); for x in out { top = std.num.max(top, x.abs()) } }
+        if !(top > 0.0005) { assert "${a.id} $seed: $top" == "" }
+    } }
+}

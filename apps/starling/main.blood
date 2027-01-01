@@ -635,8 +635,9 @@ fn App.named_step(s: App, name: str) -> Vec<Msg> {
         "Shelf" => return [Msg.Look { step: .Shelf { name: name[6..name.len()].clone() } }]
         "Tab" => return [Msg.Tab { name: name[4..name.len()].clone(), part: 0 }]
         "All" => return [Msg.Card { at: if i >= 1 { i - 1 } else { 0 }, step: .All { on: true } }]
+        "Beat" => return [Msg.Beat { step: match part[1] { "More" => .More { on: true }, "Take" => .Take, "Notes" => .Notes, "Piece" => .Piece { name: part[2].clone() }, "Player" => .Player { n: i }, _ => .Style { id: part[1].clone() } } }]
         "Part" => return [Msg.Tab { name: s.tab.clone(), part: i }]
-        "Add" => if name == "Add Instrument" || name == "Add New kit" { return [Msg.Add { kind: name[4..name.len()].clone() }] } else if part.len() == 2 && own_icon(part[1]) is .Some(_) { return [Msg.Add { kind: part[1].clone() }] }
+        "Add" => if name == "Add Instrument" || name == "Add New kit" || name == "Add Drummer" { return [Msg.Add { kind: name[4..name.len()].clone() }] } else if part.len() == 2 && own_icon(part[1]) is .Some(_) { return [Msg.Add { kind: part[1].clone() }] }
         "Lane" => if part.len() == 2 { return [Msg.Lane { name: part[1].clone() }] }
         "Output" => if part.len() == 3 { return [Msg.Assign { slot: part[1].clone(), id: part[2].clone() }] }
         "PlugIn" => if part.len() > 1 { return [Msg.TryPlugIn { goal: .NewEffect { track: s.selected.clone() }, path: name[7..name.len()].clone() }] }

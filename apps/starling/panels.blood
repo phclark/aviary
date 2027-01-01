@@ -65,20 +65,19 @@ priv fn shortcuts(mut v: ui.View<Msg>, f: shell.Area) {
 }
 
 priv fn add_panel(mut v: ui.View<Msg>, s: App, f: shell.Area) {
-    let rows: [(str, str, str); 8] = [
-        ("Instrument", "Instrument", "Synth, guitar, bass, strings…"), ("New kit", "Drum kit", "Tap pads or draw steps"), ("Sampler", "Sampler", "Play a recording across keys"), ("Audio", "Audio input", "Guitar, voice or line")
-        ("File", "Import", "Audio file or MIDI"), ("Plugin", "Plug-in", "Installed instrument"), ("External", "External MIDI", "Send notes and listen to a return"), ("Bus", "Bus", "Group tracks and effects")
+    let rows: [(str, str, str); 9] = [
+        ("Instrument", "Instrument", "Synth, guitar, strings…"), ("Drummer", "Drummer", "Plays along in any style"), ("New kit", "Drum kit", "Tap pads or draw steps"), ("Audio", "Audio input", "Guitar, voice or line"), ("Sampler", "Sampler", "A recording across keys")
+        ("File", "Import", "Audio file or MIDI"), ("Plugin", "Plug-in", "Installed instrument"), ("External", "External MIDI", "Notes out, sound back in"), ("Bus", "Bus", "Group tracks and effects")
     ]
     let style = v.style(ui.Style { radius: 11.0, bg: .Some(shell.veil(0xffffff, 0.07)), hover_bg: .Some(shell.veil(0xffffff, 0.14)), pressed_bg: .Some(shell.veil(0xffffff, 0.2)) })
     for i in 0..rows.len {
         let (kind, title, detail) = rows[i]
-        let b = area(f.x + (i % 2).to_f32() * (f.w / 2.0 + 4.0), f.y + 10.0 + (i / 2).to_f32() * f.h / 4.0, f.w / 2.0 - 8.0, f.h / 4.0 - 12.0)
+        let b = area(f.x + (i % 3).to_f32() * (f.w + 12.0) / 3.0, f.y + 8.0 + (i / 3).to_f32() * (f.h + 4.0) / 3.0, (f.w - 24.0) / 3.0, f.h / 3.0 - 12.0)
         let msg = match kind { "File" => Msg.Browse, _ => Msg.Add { kind: kind.clone() } }
         v.stack("add ${kind}", shell.at(b)) { mut v => v.button_box("press", "", shell.pt(b.w), shell.pt(b.h), style, move msg); v.describe_label("Add ${title}. ${detail}") }
-        let y = b.y + b.h / 2.0
-        icon(mut v, s, "add icon ${kind}", match kind { "File" => "folder-open", "Instrument" => "Synth", "New kit" => "Kit", _ => kind }, b.x + 23.0, y, 20.0, VIOLET)
-        text(mut v, "add title ${kind}", b.x + 46.0, y - 10.0, title, 14.0, TEXT, .Left)
-        text(mut v, "add detail ${kind}", b.x + 46.0, y + 11.0, detail, 12.0, DIM, .Left, b.w - 52.0)
+        icon(mut v, s, "add icon ${kind}", match kind { "File" => "folder-open", "Instrument" => "Synth", "New kit" => "Kit", "Drummer" => "sticks", _ => kind }, b.x + 22.0, b.y + 24.0, 20.0, VIOLET)
+        text(mut v, "add title ${kind}", b.x + 42.0, b.y + 24.0, title, 14.0, TEXT, .Left, b.w - 48.0)
+        text(mut v, "add detail ${kind}", b.x + 13.0, b.y + b.h - 20.0, detail, 12.0, DIM, .Left, b.w - 20.0)
     }
 }
 

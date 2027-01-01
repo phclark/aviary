@@ -60,6 +60,7 @@ fn App.new_clip(mut s: App, at: f64) {
     let i = match s.at() { .Some(i) => i, .None => { return } }
     let kind = s.kind()
     if kind == "Audio" || kind == "Bus" { s.tell("Import audio or record a take here"); return }
+    if s.doc.song.tracks[i].groove is .Some(_) { s.new_beat(at); return }
     let (before, after) = (0.0f64, std.f64.INFINITY)
     for c in s.doc.song.tracks[i].clips { if c.start <= at { before = std.num.max(before, c.end()) } else { after = std.num.min(after, c.start) } }
     if before > at { s.tell("Choose empty space for a new clip"); return }
@@ -168,6 +169,7 @@ fn App.add(mut s: App, kind: str) {
         "Plugin" => { s.plug_in(.NewTrack); return }
         // The browser opens over its panel, to choose another sound right away.
         "Instrument" => { s.dismiss(); let first = "Felt Keys"; for p in synth.presets() { if p.group == "Keys" { first = p.name.clone(); break } }; s.add_sound(sound_key(SYNTH, first)); s.show(.Library); return }
+        "Drummer" => { s.add_drummer(); return }
         "New kit" => { s.dismiss(); s.add_sound(sound_key(KIT, drummer.presets()[0].name)); return }
         _ => ()
     }

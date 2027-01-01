@@ -279,3 +279,13 @@ test "levels turned while a cymbal rings make no click" {
     }
 }
 fn steep(pcm: [f32]) -> f64 { let m: f32 = 0.0; for i in 4..pcm.len { m = std.num.max(m, (pcm[i] - pcm[i - 2] * 2.0 + pcm[i - 4]).abs()) }; m.to_f64() }
+
+test "any number is a good seed" {
+    for seed in [0u64, 0xffff_ffff_ffff_ffffu64, 0xcbf2_9ce4_8422_2325u64] {
+        let p = Player.new(seed)
+        for k in [36i64, 38, 42, 51] { p.on(k, 0.8, 1.0, 0) }
+        assert rms(heard(mut p, 4800, 256)) > 0.001
+        let s = Settings.new("funk", 2)
+        assert beat(s, 8, seed).len() > 50
+    }
+}

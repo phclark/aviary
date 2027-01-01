@@ -13,7 +13,9 @@ fn drawer(mut v: ui.View<Msg>, s: App) {
     text(mut v, "drawer track", x + 15.0, cy, t.name, 13.0, VIOLET, .Left, if compact { 82.0 } else { 112.0 })
     let from = x + (if compact { 104.0 } else { 140.0 })
     if s.edit != .Instrument || t.sound == "" { text(mut v, "drawer title", from, cy, title, 13.0, TEXT, .Left) }
-    if s.edit.of_clip() && s.edit != .Clip { if s.spot() is .Some(p) {
+    if s.edit == .Beat { for (i, name) in [(0u64, "Drummer"), (1u64, "More")] {
+        button(mut v, s, "Show $name", x + (if compact { 143.0 } else { 186.0 }) + i.to_f32() * 79.0, cy, if i == 0 { 76.0 } else { 60.0 }, name, "", Look { on: s.whole == (i == 1), tip: if i == 0 { "Style, player and feel" } else { "Timing, form and who leads" } }, .Beat { step: .More { on: i == 1 } })
+    } } else if s.edit.of_clip() && s.edit != .Clip { if s.spot() is .Some(p) {
         let tabs: Vec<(str, Edit)> = [if t.clips[p.1].audio != "" { ("Audio", Edit.Audio) } else { ("Notes", Edit.Notes) }]
         if t.drums() { tabs.push(("Steps", Edit.Steps)) }
         if t.takes.len() > 0 { tabs.push(("Takes", Edit.Takes)) }
@@ -102,6 +104,7 @@ priv fn no_clip(mut v: ui.View<Msg>, t: Track, s: App, a: shell.Area) {
 priv fn clip_view(mut v: ui.View<Msg>, s: App, t: Track, c: Clip, a: shell.Area) {
     let (r, b) = (a.x + a.w, a.y + a.h)
     match s.edit {
+        .Beat => beat_view(mut v, s, t, a)
         .Takes => {
             let n = t.takes.len()
             if n == 0 { text(mut v, "no takes", a.x + a.w / 2.0, a.y + a.h / 2.0, "Loop record to collect takes.", 14.0, DIM, .Mid); return }

@@ -44,7 +44,7 @@ fn App.settle(mut s: App, changed: bool) {
     let takes = s.doc.song.tracks[i].takes.len() > 0
     let drums = s.doc.song.tracks[i].drums()
     if s.edit == .Takes && takes { return }
-    s.edit = if c.audio != "" { .Audio } else if s.edit == .Steps && !drums { .Notes } else if s.edit == .Notes || s.edit == .Steps { s.edit } else if drums { .Steps } else { .Notes }
+    s.edit = if c.audio != "" { .Audio } else if c.groove is .Some(_) { .Beat } else if s.edit == .Steps && !drums { .Notes } else if s.edit == .Notes || s.edit == .Steps { s.edit } else if drums { .Steps } else { .Notes }
     if changed && s.edit == .Notes {
         let low: i64 = 128
         for n in s.doc.song.tracks[i].clips[k].notes { low = std.num.min(low, n.pitch) }

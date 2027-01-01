@@ -25,6 +25,24 @@ priv fn Pen.number(mut p: Pen, mut o: std.bytes.Bytes, name: str, v: f64) { put_
 priv fn Pen.text(mut p: Pen, mut o: std.bytes.Bytes, name: str, v: str) { put_key(mut o, mut p.first, name); put_text(mut o, v) }
 priv fn Pen.yes(mut p: Pen, mut o: std.bytes.Bytes, name: str, v: bool) { put_key(mut o, mut p.first, name); put_bool(mut o, v) }
 
+priv fn put_groove(mut o: std.bytes.Bytes, mut p: Pen, groove: Option<Groove>) {
+    let g = match groove { .Some(g) => g, .None => { return } }
+    put_key(mut o, mut p.first, "groove")
+    let q = Pen {}
+    o.push_byte(123u8)
+    q.text(mut o, "style", g.style)
+    q.number(mut o, "player", g.player.to_f64())
+    q.number(mut o, "seed", g.seed.to_f64())
+    put_key(mut o, mut q.first, "settings")
+    put_knobs(mut o, g.knobs)
+    put_key(mut o, mut q.first, "off")
+    o.push_byte(91u8)
+    for i in 0..g.off.len() { if i > 0 { o.push_byte(44u8) }; put_text(mut o, g.off[i]) }
+    o.push_byte(93u8)
+    q.text(mut o, "follow", g.follow)
+    o.push_byte(125u8)
+}
+
 priv fn put_clip(mut o: std.bytes.Bytes, c: Clip) {
     let p = Pen {}
     o.push_byte(123u8)
@@ -68,6 +86,7 @@ priv fn put_clip(mut o: std.bytes.Bytes, c: Clip) {
     }
     o.push_byte(93u8)
     p.text(mut o, "id", c.id)
+    put_groove(mut o, mut p, c.groove)
     o.push_byte(125u8)
 }
 
@@ -124,11 +143,12 @@ priv fn put_track(mut o: std.bytes.Bytes, t: Track) {
     p.text(mut o, "plugin", t.plugin)
     p.text(mut o, "state", t.state)
     if t.instrument != "" { p.text(mut o, "instrument", t.instrument) }
+    put_groove(mut o, mut p, t.groove)
     o.push_byte(125u8)
 }
 
 /// The version its file has: 2 if it uses anything that Starling 0.1.0 would lose.
-fn Song.edition(s: Song) -> u64 { if (s.tracks.any { t => t.instrument != "" || t.kind == "Instrument" || t.effects.any { e => e.gear != "" } }) { 2 } else { 1 } }
+fn Song.edition(s: Song) -> u64 { if (s.tracks.any { t => t.instrument != "" || t.kind == "Instrument" || t.groove is .Some(_) || t.clips.any { c => c.groove is .Some(_) } || t.effects.any { e => e.gear != "" } }) { 2 } else { 1 } }
 
 /// The song as `project.json`.
 fn encode(s: Song) -> Vec<u8> {
@@ -202,6 +222,21 @@ priv fn get_note(c: std.json.Cursor) -> Note fails { std.json.Bad } {
     n
 }
 
+priv fn get_groove(c: std.json.Cursor) -> Groove fails { std.json.Bad } {
+    let o = Groove {}
+    let c = c
+    while c.next_field()? is .Some(f) { let v = f.value; match f.key_str()? {
+        "style" => o.style = v.as_str()?
+        "player" => o.player = std.num.clamp(whole(v)?, 0, 99).to_u64()
+        "seed" => o.seed = std.num.max(0, whole(v)?).to_u64()
+        "settings" => o.knobs = get_knobs(v)?
+        "off" => while v.next_elem()? is .Some(e) { o.off.push(e.as_str()?) }
+        "follow" => o.follow = v.as_str()?
+        _ => ()
+    } }
+    move o
+}
+
 priv fn get_clip(c: std.json.Cursor) -> Clip fails { std.json.Bad } {
     let o = Clip {}
     let c = c
@@ -224,6 +259,7 @@ priv fn get_clip(c: std.json.Cursor) -> Clip fails { std.json.Bad } {
             while list.next_elem()? is .Some(b) { bytes.push(std.num.clamp(whole(b)?, 0, 255).to_u8()) }
             o.midi.push(Played { at: e.index(0)?.as_f64()?, bytes: move bytes })
         }
+        "groove" => o.groove = .Some(get_groove(v)?)
         "id" => o.id = v.as_str()?
         _ => ()
     } }
@@ -280,6 +316,7 @@ priv fn get_track(c: std.json.Cursor) -> Track fails { std.json.Bad } {
         "plugin" => o.plugin = v.as_str()?
         "state" => o.state = v.as_str()?
         "instrument" => o.instrument = v.as_str()?
+        "groove" => o.groove = .Some(get_groove(v)?)
         _ => ()
     } }
     move o

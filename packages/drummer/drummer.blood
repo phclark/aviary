@@ -128,7 +128,8 @@ pub fn Player.new(seed: u64) -> Player {
         if list[i].id == "size" { places[0] = i }
         if list[i].id == "decay" { places[1] = i }
     }
-    let p = Player { seed, goal: [c.usual for c in controls()], queue: Vec.filled<Event>(EVENTS, Event {}), room_dials: places }
+    // Any number will do as a seed. Its lower half is enough, and nothing made from it can grow too large.
+    let p = Player { seed: seed & 0xffff_ffffu64, goal: [c.usual for c in controls()], queue: Vec.filled<Event>(EVENTS, Event {}), room_dials: places }
     for _ in 0..VOICES { p.voices.push(Voice {}) }
     p.plan.push(Plan.new())
     p.room.push(move room)

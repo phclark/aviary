@@ -241,3 +241,80 @@ test "an old effect keeps its sound until the person takes the new one" {
     s.act(.Undo)
     assert s.doc.song == was
 }
+
+test "a drummer is added, led from its panel and turned into notes, each as one step" {
+    for (w, hh) in [(780.0f32, 500.0f32), (1376.0, 862.0)] {
+        let s = night(w, hh)
+        let h = Hand.new(s)
+        let steps = s.doc.past.len()
+        h.do(mut s, .Add { kind: "Drummer" })
+        let i = s.at() ?? 0
+        assert s.doc.past.len() == steps + 1 && s.edit == .Beat && s.doc.song.tracks[i].name == "Drummer" && s.doc.song.tracks[i].clips[0].notes.len() > 60
+        let f = match s.beat_panel() { .Some(f) => f, .None => { assert false; return } }
+        // A player by its button.
+        let n = s.doc.song.tracks[i].clips[0].notes.clone()
+        h.click(mut s, f.players[2].x + 60.0, f.players[2].y + 12.0)
+        assert (if s.groove() is .Some(g) { g.player == 2 } else { false }) && s.doc.song.tracks[i].clips[0].notes != n && s.doc.past.len() == steps + 2
+        // The dot on the pad: busier and louder on the way, one step in the end.
+        let n = s.doc.song.tracks[i].clips[0].notes.clone()
+        h.hold(mut s, f.pad.x + f.pad.w / 2.0, f.pad.y + f.pad.h / 2.0, f.pad.x + f.pad.w - 9.0, f.pad.y + 9.0)
+        let now = s.doc.song.tracks[i].clips[0].notes.clone()
+        assert now.len() > n.len() && s.doc.past.len() == steps + 2
+        h.send(mut s, .Up { x: f.pad.x + f.pad.w - 9.0, y: f.pad.y + 9.0 })
+        assert s.doc.past.len() == steps + 3 && s.doc.song.tracks[i].clips[0].notes == now && s.dial_value(.Beat { id: "complexity" }) > 95.0 && s.dial_value(.Beat { id: "loudness" }) > 95.0
+        h.click(mut s, f.pad.x + 30.0, f.pad.y + 60.0)
+        h.press(mut s, f.pad.x + 30.0, f.pad.y + 60.0)
+        assert s.dial_value(.Beat { id: "complexity" }) == 50.0
+        // A piece that is left out, and one of the settings beside the pad.
+        h.click(mut s, f.pieces[2].x + 20.0, f.pieces[2].y + 14.0)
+        assert !s.doc.song.tracks[i].clips[0].notes.any { n => piece_of(n.pitch) == "hats" }
+        h.do(mut s, .Undo)
+        let c = f.cells[4].area
+        h.drag(mut s, c.x + 4.0, c.y + c.h * 0.7, c.x + c.w - 2.0, c.y + c.h * 0.7)
+        assert s.dial_value(.Beat { id: "fills" }) > 95.0
+        // The style brings its kit. A kit changed by hand stays.
+        h.do(mut s, .Beat { step: .Style { id: "jazz" } })
+        assert s.doc.song.tracks[i].sound == "Jazz club" && s.dial_value(.Beat { id: "fills" }) < 95.0
+        h.do(mut s, .Undo)
+        assert s.doc.song.tracks[i].sound == drummer.kit_for("rock") && s.dial_value(.Beat { id: "fills" }) > 95.0
+        // The next clip goes on with these settings as another take.
+        h.do(mut s, .NewClipAt { beat: 40.0 })
+        let (a, b) = (s.doc.song.tracks[i].clips[0].groove.clone(), s.doc.song.tracks[i].clips[1].groove.clone())
+        if a is .Some(a) && b is .Some(b) { assert b.knobs == a.knobs && b.player == a.player && b.seed == a.seed + 1 } else { assert false }
+        // Turned into notes it sounds the same, and the steps open.
+        let n = s.doc.song.tracks[i].clips[1].notes.clone()
+        h.do(mut s, .Beat { step: .Notes })
+        assert s.edit == .Steps && s.doc.song.tracks[i].clips[1].notes == n && s.doc.song.tracks[i].clips[1].groove is .None
+        h.do(mut s, .Undo)
+        assert s.groove() is .Some(_)
+    }
+}
+
+test "a drummer's clip is made longer by its edge, and its tempo and leader are offered" {
+    let s = night(1376.0, 862.0)
+    s.act(.Add { kind: "Drummer" })
+    s.act(.Open { edit: .None })
+    let h = Hand.new(s)
+    let i = s.at() ?? 0
+    s.reveal()
+    h.frame(s)
+    let g = match s.grid() { .Some(g) => g, .None => { return } }
+    let was = s.doc.song.tracks[i].clips[0].notes.clone()
+    let y = g.middle(i)
+    h.drag(mut s, g.x(32.0) - 2.0, y, g.x(64.0) - 2.0, y)
+    assert s.doc.song.tracks[i].clips[0].length == 64.0 && s.doc.song.tracks[i].clips[0].notes.len() > was.len() * 3 / 2
+    h.do(mut s, .Undo)
+    assert s.doc.song.tracks[i].clips[0].notes == was
+    s.act(.Open { edit: .Clip })
+    h.do(mut s, .Beat { step: .Tempo })
+    assert s.doc.song.bpm == drummer.tempo_for("rock")
+    let bass = s.doc.song.tracks[2].id.clone()
+    h.do(mut s, .Beat { step: .More { on: true } })
+    h.do(mut s, .Beat { step: .Follow { id: bass } })
+    assert s.whole && s.dial_value(.Beat { id: "follow" }) == 70.0
+    // Ordinary drums can be handed over, and a file keeps it all.
+    s.select(s.doc.song.tracks[0].id.clone(), .Some(0))
+    h.do(mut s, .Beat { step: .Hand })
+    assert s.edit == .Beat && s.doc.song.edition() == 2
+    try { assert decode(encode(s.doc.song).view_of())? == s.doc.song } catch { _ => assert false }
+}

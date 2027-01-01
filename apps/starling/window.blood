@@ -20,6 +20,7 @@ fn icons() -> Vec<(str, f32, u32)> {
     out.push(("Synth", 16.0, DEEP))
     for rgb in [TEXT, VIOLET, OFF] { out.push(("music-2", 18.0, rgb)) }
     out.push(("music-2", 20.0, VIOLET))
+    out.push(("sticks", 20.0, VIOLET))
     out.push(("folder-open", 20.0, VIOLET))
     for (_, name) in TOOLS { for rgb in [TEXT, VIOLET, OFF] { out.push((name.clone(), 21.0, rgb)) } }
     for rgb in [TEXT, VIOLET, OFF, ALERT] { out.push(("chevron-down", 13.0, rgb)) }

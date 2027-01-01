@@ -15,6 +15,7 @@ struct Atlas { all: Vec<Table> = [] }
 fn Atlas.find(a: Atlas, id: str) -> Option<view Table> from { a } { for t in a.all { if t.id == id { return .Some(t) } }; .None }
 fn Atlas.learn(mut a: Atlas, id: str) {
     if id == "" || a.find(id) is .Some(_) { return }
+    if id == DRUMMER { a.all.push(Table { id: id.clone(), controls: drummer.dials() }); return }
     if is_instrument(id) {
         let controls = instrument_controls(id)
         let pages = pages_of(id, controls)
@@ -134,6 +135,7 @@ test "a slider with stops lands on them, and every stop leads back to itself" {
 
 /// The instrument and effects of every track are known before anything asks for them.
 fn App.know_controls(mut s: App) {
+    s.atlas.learn(DRUMMER)
     for i in 0..s.doc.song.tracks.len() {
         let id = s.doc.song.tracks[i].instrument.clone()
         s.atlas.learn(id)
@@ -157,6 +159,12 @@ fn App.control_of(s: App, d: Dial) -> Option<tone.Control> {
     let t = match s.at() { .Some(i) => s.doc.song.tracks[i], .None => { return .None } }
     match d {
         .Ctl { id } => if s.atlas.find(t.instrument) is .Some(b) { if place_of_control(b.controls, id) is .Some(k) { return .Some(b.controls[k].clone()) } }
+        .Beat { id } => if s.groove() is .Some(g) { if s.atlas.find(DRUMMER) is .Some(b) { if place_of_control(b.controls, id) is .Some(k) {
+            // What is usual depends on the style.
+            let c = b.controls[k].clone()
+            c.usual = drummer.usual(g.style)[k]
+            return .Some(move c)
+        } } }
         .Gear { fx, id } => for e in t.effects { if e.id == fx { if s.atlas.find(e.gear) is .Some(b) { if place_of_control(b.controls, id) is .Some(k) { return .Some(b.controls[k].clone()) } } } }
         _ => ()
     }

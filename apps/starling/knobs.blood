@@ -10,9 +10,9 @@ const KIT_PADS: [(i64, str); 14] = [(36, "Kick"), (38, "Snare"), (37, "Stick"), 
 /// One control: its name, its value, and a line or a choice. `k` is its place in the table.
 fn knob_cell(mut v: ui.View<Msg>, s: App, t: Track, b: Table, values: [f64], a: shell.Area, k: u64, d: Dial) {
     let c = b.controls[k]
-    let (lane_name, scope) = if d is .Gear { fx, .. } { (gear_lane(fx, c.id), "fx $fx") } else { (c.id.clone(), "in") }
+    let (lane_name, scope) = if d is .Gear { fx, .. } { (gear_lane(fx, c.id), "fx $fx") } else if d is .Beat { .. } { ("", "beat") } else { (c.id.clone(), "in") }
     let key = "$scope ${c.id}"
-    let name = if c.group == "Matrix" { "by" } else { control_title(t, c) }
+    let name = if c.group == "Matrix" { "by" } else if d is .Ctl { .. } { control_title(t, c) } else { c.name.clone() }
     let (ny, ly) = (a.y + std.num.min(13.0, a.h * 0.34), a.y + std.num.min(31.0, a.h * 0.34 + 16.0))
     let bent = match lane(t.automation, lane_name) { .Some(l) => l.points.len() > 0, .None => false }
     let value = if bent { if lane(t.automation, lane_name) is .Some(l) { curve(l.points, s.deck.beat) } else { 0.0 } } else { values[k] }
@@ -232,6 +232,7 @@ fn App.drop_source(mut s: App, from: u64, x: f32, y: f32) {
 }
 /// The dial under a place on the open panel.
 fn App.dial_at(s: App, x: f32, y: f32) -> Option<Dial> {
+    if s.beat_panel() is .Some(f) { if s.atlas.find(DRUMMER) is .Some(b) { for c in f.cells { if c.area.contains(x, y) { return .Some(.Beat { id: b.controls[c.control].id.clone() }) } } } }
     if s.panel_table() is .Some(b) { for c in s.face().cells { if c.area.contains(x, y) { return .Some(s.dial_of(b.controls[c.control].id)) } } }
     if s.at() is .Some(i) { for c in s.rack() { let e = s.doc.song.tracks[i].effects[c.at]; if s.atlas.find(e.gear) is .Some(b) { for k in c.cells { if k.area.contains(x, y) { return .Some(.Gear { fx: e.id.clone(), id: b.controls[k.control].id.clone() }) } } } } }
     .None

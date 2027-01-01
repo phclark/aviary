@@ -316,6 +316,7 @@ priv fn App.paint_clip(s: App, mut b: Board, g: Grid, i: u64, k: u64, cy: f32, q
     for n in c.notes {
         let px = x + (n.start * g.scale).to_f32()
         if px > g.end || px < x || px >= x + w { continue }
+        if t.instrument == KIT && g.row >= 24.0 { let (high, tall): (f32, f32) = match piece_of(n.pitch) { "kick" => (0.24f32, 4.0f32), "snare" => (0.06, 4.0), "toms" => (-0.06, 4.0), "crashes" => (-0.27, 4.0), "extra" => (-0.26, 2.0), _ => (-0.17, 2.0) }; b.fill(area(px - 0.5, cy + g.row * high - tall / 2.0, 1.5, tall), 0.0, rgb, std.num.clamp(0.45 + n.velocity.to_f32() / 180.0, 0.5, 1.0)); continue }
         if t.drums() { b.fill(area(px - 0.5, cy - 6.0, 1.0, 12.0), 0.0, rgb, 1.0); continue }
         let level = cy + g.row * 0.27 * std.num.clamp((60 - n.pitch).to_f32() / 18.0, -1.0, 1.0)
         // Round ends reach a little past the note, so short ones stay visible.
