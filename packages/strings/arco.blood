@@ -103,8 +103,9 @@ fn Player.slur(mut p: Player, s: u64, key: i64, velocity: f64, level: f64) {
     a.goes = TICK.to_f64() / (48.0 * (if p.to[OVERLAP] > 1.0 { p.now[SLIDE] } else { 9.0 + 0.8 * (a.aimed - a.from).abs() }))
     a.velocity = velocity
     a.level = level
-    a.held = 0
-    a.sway *= 0.3
+    // The hand goes on swaying, only a little less while the finger moves.
+    a.held = (p.now[WAITS] * 33.0).to_u64()
+    a.sway *= 0.5
     a.heard = 0
     p.wires[s].key = key
     p.wires[s].began = p.clock
@@ -169,7 +170,9 @@ fn Player.bow_tick(mut p: Player) -> bool {
         b.tune(hertz(want + a.trim / 100.0), place, over)
         // The arm. Loud notes have a faster bow with more weight.
         let force = a.velocity + (1.0 - a.velocity) * p.wheel * p.now[SWELL] / 100.0
-        let fast = (0.14 + 0.36 * force) * (1.0 + 0.10 * loose * a.drift)
+        // A long note blooms a little after it began.
+        let bloom = 1.0 - 0.14 * (-a.age.to_f64() / 14000.0).exp()
+        let fast = (0.14 + 0.36 * force) * bloom * (1.0 + 0.10 * loose * a.drift)
         let go = std.num.min(1.0, a.age.to_f64() / a.rise)
         if !a.bowing { a.ends = std.num.max(0.0, a.ends - TICK.to_f64() / (48.0 * std.num.clamp(p.now[LETGO] * 0.4, 8.0, 250.0))) }
         let speed = a.way * fast * ramp(0.15 + 0.85 * go) * a.ends
@@ -186,7 +189,8 @@ fn Player.bow_tick(mut p: Player) -> bool {
         b.weight_step = (load - b.weight) / over.to_f64()
         // A heavy bow makes the corner of the wave sharp. L. Cremer, "The Physics of the Violin", 1984. With little
         // weight, and far from the bridge, it is round. So loud notes are brighter.
-        let bright = (if p.id == "violin" { 1700.0 } else { 700.0 }) * std.f64.exp2(3.3 * force - 1.2 * (1.0 - go) + (p.now[PRESS] - 50.0) / 50.0 + 3.6 * std.num.min(0.0, p.now[BOWED] / 50.0 - 1.0))
+        let at = p.now[BOWED] / 50.0 - 1.0
+        let bright = (if p.id == "violin" { 1400.0 } else { 600.0 }) * std.f64.exp2(3.3 * force - 1.2 * (1.0 - go) + (p.now[PRESS] - 50.0) / 40.0 + (p.now[BRIGHT] - 50.0) / 14.0 + (if at < 0.0 { 3.6 } else { 1.5 }) * at)
         b.sharp += (1.0 - (-TAU * bright / rate).exp() - b.sharp) * 0.1
         b.rough = p.now[HAIR] / 100.0 * 0.3
         b.breath = p.now[HAIR] / 100.0 * p.now[HAIR] / 100.0 * (if p.id == "violin" { 3.6 } else { 7.0 })

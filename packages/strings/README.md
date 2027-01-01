@@ -58,4 +58,4 @@ Time for 256 samples of a chord over all strings, on one core of a desktop compu
 | Violin, all four strings at once | 0.09 ms | 0.10 ms |
 | The others | 0.03 to 0.06 ms | 0.03 to 0.08 ms |
 
-`tools/strings-proof` measures this again with `speed`, and writes sound files with `render`.
+`tools/strings-proof` measures this again with `speed`, and writes sound files with `render` and `demo`.

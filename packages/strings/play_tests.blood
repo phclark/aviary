@@ -210,7 +210,7 @@ test "notes change, bend and end without a click" {
             p.set(i, c.low)
             let down = most(edges(mono(blocks(mut p, 4800, [256]))))
             // The level can be 12 dB more, a bare bowed string is a sawtooth, and other controls make a note brighter too.
-            if std.num.max(up, down) > steady * (if c.id == "level" { 6.0 } else if c.id == "body" && bowed { 9.0 } else if bowed { 4.0 } else { 3.0 }) + (if c.id == "level" { 0.001 } else { 0.0004 }) { wrong("${id}, ${c.id}: ${up} and ${down} where ${steady} is usual") }
+            if std.num.max(up, down) > steady * (if c.id == "level" { 6.0 } else if c.id == "body" && bowed { 9.0 } else if c.id == "pressure" || (c.id == "bright" && bowed) { 7.0 } else if bowed { 4.0 } else { 3.0 }) + (if c.id == "level" { 0.001 } else { 0.0004 }) { wrong("${id}, ${c.id}: ${up} and ${down} where ${steady} is usual") }
         }
     }
 }

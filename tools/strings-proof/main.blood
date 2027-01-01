@@ -4,7 +4,8 @@
 /// times in seconds. `wheel@time=value` and `bend@time=value` move the wheel and the pitch. A file that
 /// ends in .wav gets 24 bits, any other plain 32-bit floats.
 ///
-/// `speed` measures how long each instrument takes for 256 samples of a full chord.
+/// `speed` measures how long each instrument takes for 256 samples of a full chord, and `demo FOLDER` writes a
+/// phrase of each.
 namespace stringsproof
 
 struct Ask { at: u64, kind: u64, pitch: i64 = 0, v: f64 = 0.0 }
@@ -15,6 +16,11 @@ fn samples(s: str) -> u64 { (number(s) * 48000.0).round().to_u64() }
 /// Plays what `words` ask for into memory.
 fn render(id: str, seconds: f64, words: [str]) -> Vec<f32> {
     let p = strings.Player.new(id, 7)
+    let asks = heed(mut p, id, words)
+    play(mut p, move asks, seconds, 120.0)
+}
+/// Sets the controls that `words` name, and gives the notes among them.
+fn heed(mut p: strings.Player, id: str, words: [str]) -> Vec<Ask> {
     let list = strings.controls(id)
     let asks: Vec<Ask> = []
     for w in words {
@@ -32,6 +38,9 @@ fn render(id: str, seconds: f64, words: [str]) -> Vec<f32> {
             asks.push(Ask { at: samples(a[3]), kind: 0, pitch: number(a[0]).to_i64() })
         }
     }
+    move asks
+}
+fn play(mut p: strings.Player, move asks: Vec<Ask>, seconds: f64, bpm: f64) -> Vec<f32> {
     asks.sort_by { (a: Ask, b: Ask) -> std.Ordering => a.at.cmp(b.at) }
     let n = (seconds * 48000.0).to_u64()
     let pcm = Vec.filled<f32>(n * 2, 0.0)
@@ -43,7 +52,7 @@ fn render(id: str, seconds: f64, words: [str]) -> Vec<f32> {
             match a.kind { 0 => p.off(a.pitch, a.at - at), 1 => p.on(a.pitch, a.v, 1.0, a.at - at), 2 => p.wheel(a.v), _ => p.bend(a.v) }
             k += 1
         }
-        p.place(tone.Place { beat: at.to_f64() / 24000.0, bpm: 120.0, running: true })
+        p.place(tone.Place { beat: at.to_f64() / 48000.0 * bpm / 60.0, bpm, running: true })
         p.run(mut pcm.items.slice_mut(at * 2, (at + size) * 2))
         at += size
     }
@@ -104,6 +113,19 @@ fn speed(id: str) -> str {
 pub fn main() needs { std.sys.Fs, std.sys.Env, std.sys.Stdio } fails { std.sys.IoError } {
     let a = std.os.args()
     if a.len() == 1 && a[0] == "speed" { for x in strings.all() { std.sys.Stdio.write_out("${speed(x.id)}\n")? }; return }
+    if a.len() == 2 && a[0] == "demo" {
+        for f in phrases() {
+            let p = strings.Player.new(f.id, 7)
+            let _ = heed(mut p, f.id, ["preset=${f.preset}"])
+            let (asks, end) = notes_of(f)
+            let pcm = play(mut p, move asks, end + 1.2, f.bpm)
+            let peak = 0.0
+            for v in pcm { peak = std.num.max(peak, v.to_f64().abs()) }
+            std.sys.Fs.write("${a[1]}/${f.name}.wav", wave(pcm))?
+            std.sys.Stdio.write_out("${f.name}: ${end + 1.2} s, peak ${peak}\n")?
+        }
+        return
+    }
     if a.len() < 4 || a[0] != "render" { std.sys.Stdio.eprintln("render FILE INSTRUMENT SECONDS [control=value ...] [pitch:velocity:start:end ...]"); return }
     let t = std.perf.now_ns()
     let pcm = render(a[2], number(a[3]), a[4..a.len()])
