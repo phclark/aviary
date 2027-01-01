@@ -5,6 +5,9 @@ namespace desk
 @derive(Copy)
 @repr(transparent) struct Cocoa { priv raw: u64 }
 
+@derive(Copy)
+@repr(C) struct Spot { x: f64, y: f64 }
+
 @target(os: "macos")
 pub extern service Mac {
     fn pool() -> u64 = "objc_autoreleasePoolPush"
@@ -91,6 +94,23 @@ pub extern service Mac {
     @objc_class("NSNumber") fn number_class() -> Cocoa
     @objc("numberWithLongLong:") fn number(cls: Cocoa, n: i64) -> Cocoa
     @objc("longLongValue") fn value(n: Cocoa) -> i64
+    @objc("styleMask") fn style(window: Cocoa) -> u64
+    @objc("performZoom:") fn zoom(window: Cocoa, sender: u64)
+    @objc("performMiniaturize:") fn minimize(window: Cocoa, sender: u64)
+    @objc("performWindowDragWithEvent:") fn drag(window: Cocoa, event: Cocoa)
+    @objc("windowNumber") fn window_number(window: Cocoa) -> i64
+    @objc_class("NSUserDefaults") fn defaults_class() -> Cocoa
+    @objc("standardUserDefaults") fn defaults(cls: Cocoa) -> Cocoa
+    @objc("stringForKey:") fn setting(defaults: Cocoa, key: Cocoa) -> Option<Cocoa>
+    @objc("currentEvent") fn event(app: Cocoa) -> Option<Cocoa>
+    @objc("type") fn event_kind(event: Cocoa) -> u64
+    @objc("locationInWindow") fn event_place(event: Cocoa) -> Spot
+    @objc("timestamp") fn event_time(event: Cocoa) -> f64
+    @objc_class("NSEvent") fn event_class() -> Cocoa
+    @objc("pressedMouseButtons") fn pressed(cls: Cocoa) -> u64
+    @objc("mouseEventWithType:location:modifierFlags:timestamp:windowNumber:context:eventNumber:clickCount:pressure:")
+    fn mouse_event(cls: Cocoa, kind: u64, move place: Spot, mods: u64, time: f64, window: i64, context: u64, n: i64, clicks: i64, pressure: f32) -> Option<Cocoa>
+    @objc("postEvent:atStart:") fn post(app: Cocoa, event: Cocoa, first: bool)
     @c_symbol("hobby_menu_pick") fn picked() -> std.ffi.CFn<fn(u64, u64, u64)>
 }
 
@@ -420,4 +440,45 @@ fn mac_take_picks(window: u64) -> Vec<u64> needs { Mac } {
         if out.len() > 0 { Mac.clear(queue) }
     }
     move out
+}
+
+// The empty header stands in for the title bar, which the app's own drawing covers.
+
+const FULL_SCREEN: u64 = 0x4000
+
+fn mac_zoom_window(window: u64) needs { Mac } {
+    if window == 0 { return }
+    let token = Mac.pool()
+    defer Mac.drain(token)
+    let w = Cocoa { raw: window }
+    if (Mac.style(w) & FULL_SCREEN) != 0 { return }
+    let chosen = if Mac.setting(Mac.defaults(Mac.defaults_class()), cocoa_string("AppleActionOnDoubleClick")) is .Some(s) { copied(s) } else { "" }
+    match title_action(chosen) { .Zoom => Mac.zoom(w, 0), .Minimize => Mac.minimize(w, 0), .Nothing => () }
+}
+
+@derive(Copy, Eq, Show) enum TitleAction { Zoom, Minimize, Nothing }
+
+/// The setting "Double-click a window's title bar to". Newer systems also know "Fill", which zooms here.
+fn title_action(chosen: str) -> TitleAction { match chosen { "Minimize" => .Minimize, "None" => .Nothing, _ => .Zoom } }
+
+test "a double click on the header does what System Settings says, and zooms when it says nothing" {
+    assert title_action("") == .Zoom && title_action("Maximize") == .Zoom && title_action("Fill") == .Zoom
+    assert title_action("Minimize") == .Minimize && title_action("None") == .Nothing
+}
+
+fn mac_drag_window(window: u64) needs { Mac } {
+    if window == 0 { return }
+    let token = Mac.pool()
+    defer Mac.drain(token)
+    let w = Cocoa { raw: window }
+    let app = Mac.app(Mac.app_class())
+    let e = if Mac.event(app) is .Some(e) { e } else { return }
+    // 1 is the left button going down, 2 up, 5 a move and 6 a move with it held. It may be up again by now.
+    let kind = Mac.event_kind(e)
+    if kind != 1 && kind != 2 && kind != 5 && kind != 6 { return }
+    let held = (kind == 1 || kind == 6) && (Mac.pressed(Mac.event_class()) & 1) != 0
+    if held && (Mac.style(w) & FULL_SCREEN) == 0 { Mac.drag(w, e) }
+    // The system keeps the release of such a drag to itself, and without one the app would think that the
+    // button is still down.
+    if Mac.mouse_event(Mac.event_class(), 2, Mac.event_place(e), 0, Mac.event_time(e), Mac.window_number(w), 0, 0, 1, 0.0f32) is .Some(up) { Mac.post(app, up, false) }
 }

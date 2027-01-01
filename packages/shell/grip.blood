@@ -1,0 +1,92 @@
+/// The empty part of a header on a Mac, where people move the window and double-click to zoom it. The app
+/// draws right up to the top edge, so the presses come here instead of to a title bar. Other systems
+/// have a title bar of their own, and there it is not drawn.
+namespace shell
+
+@derive(Copy, Eq)
+pub enum GripStep { Down { clicks: u32, x: f32, y: f32 }, Move { x: f32, y: f32 }, Up, Cancel }
+
+/// What the system should do with the window now: `desk.zoom_window` or `desk.drag_window`.
+@derive(Copy, Eq)
+pub enum GripAsk { Zoom, Drag }
+
+/// `first` is where the last single click was. The system also counts two clicks when the first one only
+/// closed a menu that lay over the header, and that is no double click on the header.
+@derive(Copy, Eq)
+pub struct Grip { mac: bool = on_mac(), down: Option<(f32, f32)> = .None, first: Option<(f32, f32)> = .None, twice: bool = false, want: Option<GripAsk> = .None }
+
+priv fn on_mac() -> bool { std.os.target() is .MacOs }
+
+/// How far a press moves before it is a drag, and how far apart two clicks may be.
+const SLACK: f32 = 3.0
+const NEAR: f32 = 8.0
+
+/// Follows one press. A second click counts when it comes up, as it does in a title bar.
+pub fn Grip.go(mut g: Grip, step: GripStep) {
+    match step {
+        .Down { clicks, x, y } => {
+            g.down = .Some((x, y))
+            g.twice = clicks == 2u32 && g.first is .Some(f) && (x - f.0).abs() <= NEAR && (y - f.1).abs() <= NEAR
+            g.first = if clicks == 1u32 { .Some((x, y)) } else { .None }
+        }
+        .Move { x, y } => if g.down is .Some(from) { if (x - from.0).abs() > SLACK || (y - from.1).abs() > SLACK { g.down = .None; g.want = .Some(.Drag) } }
+        .Up => { if g.down is .Some(_) && g.twice { g.want = .Some(.Zoom) }; g.down = .None }
+        .Cancel => g.down = .None
+    }
+}
+
+/// What a press asked for since the last call.
+pub fn Grip.take(mut g: Grip) -> Option<GripAsk> { let w = g.want; g.want = .None; w }
+
+/// The layer that takes the presses, as wide as the window. Draw it before everything else in the header,
+/// so that buttons lie over it. `taken` are places that are no empty header although they take no press
+/// themselves, such as a button that is switched off.
+pub fn grip<Msg>(mut v: ui.View<Msg>, g: Grip, w: f32, h: f32, taken: [Area], send: |GripStep| -> Msg) {
+    if !g.mac { return }
+    let clear = v.style(ui.Style { bg: .Some(ui.Color.clear()) })
+    let held = g.down is .Some(_)
+    v.stack("grip", at(Area { x: 0.0, y: 0.0, w, h })) { mut v =>
+        v.col("area", ui.Box { w: pt(w), h: pt(h), style: clear }) { mut _v => }
+        v.on_input_masked(ui.InputMask.of(.Down).with(.Move).with(.Up).with(.Cancel), |move ev| match ev.kind {
+            .Down { button, clicks } => {
+                if button != .Left { return ui.Reply<Msg>.Take }
+                for a in taken { if a.contains(ev.x, ev.y) { return ui.Reply<Msg>.Take } }
+                ui.Reply<Msg>.Send(send(.Down { clicks, x: ev.x, y: ev.y }))
+            }
+            .Move => if held { ui.Reply<Msg>.Send(send(.Move { x: ev.x, y: ev.y })) } else { ui.Reply<Msg>.Pass }
+            .Up { button } => if held && button == .Left { ui.Reply<Msg>.Send(send(.Up)) } else { ui.Reply<Msg>.Pass }
+            .Cancel => if held { ui.Reply<Msg>.Send(send(.Cancel)) } else { ui.Reply<Msg>.Pass }
+            _ => ui.Reply<Msg>.Pass
+        })
+        v.decorative()
+    }
+}
+
+test "the second click zooms when it comes up, and a press that moves drags instead" {
+    let g = Grip {}
+    g.go(.Down { clicks: 1u32, x: 200.0, y: 20.0 })
+    g.go(.Up)
+    assert g.take() is .None
+    g.go(.Down { clicks: 2u32, x: 201.0, y: 20.0 })
+    g.go(.Move { x: 203.0, y: 21.0 })
+    assert g.take() is .None
+    g.go(.Up)
+    assert g.take() == .Some(.Zoom) && g.take() is .None
+    // One drag for each press, and letting go after it does nothing more.
+    g.go(.Down { clicks: 2u32, x: 200.0, y: 20.0 })
+    g.go(.Move { x: 200.0, y: 24.0 })
+    assert g.take() == .Some(.Drag)
+    g.go(.Move { x: 200.0, y: 60.0 })
+    g.go(.Up)
+    assert g.take() is .None
+    // The first click went to something else.
+    g.go(.Down { clicks: 2u32, x: 200.0, y: 20.0 })
+    g.go(.Up)
+    assert g.take() is .None
+    g.go(.Down { clicks: 1u32, x: 200.0, y: 20.0 })
+    g.go(.Up)
+    g.go(.Down { clicks: 2u32, x: 200.0, y: 20.0 })
+    g.go(.Cancel)
+    g.go(.Up)
+    assert g.take() is .None
+}

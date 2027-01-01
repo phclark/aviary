@@ -38,7 +38,7 @@ fn draw(_id: ui.app.Main, s: App, mut v: ui.View<Msg>) {
                 if p.panel is .Some(a) { adjust(mut v, s, p, a) }
                 if s.zoom > 1.0 && !s.board && s.tray != .Crop { shell.press(mut v, "zoom", "${zoom_percent(s)}%  Fit", shell.Area { x: p.rail.x, y: p.h - 44.0, w: 96.0, h: 30.0 }, 13.0, shell.veil(0x15171c, 0.8), shell.TEXT, .ZoomFit, "Fit to Window") }
             }
-        } else if !(std.os.target() is .MacOs) { bar(mut v, s, p, menus) }
+        } else { grip(mut v, s, p); if !(std.os.target() is .MacOs) { bar(mut v, s, p, menus) } }
         if s.sending.open { sheet(mut v, s) }
         notes(mut v, s, p)
         if s.asking is .Some(a) { question(mut v, s, p, a) }
@@ -221,6 +221,14 @@ test "the header keeps the title, menus, photo browser and tools apart" {
     }
 }
 
+/// The empty header, which moves and zooms the window on a Mac. The place between the arrows is part of
+/// the photo browser.
+priv fn grip(mut v: ui.View<Msg>, s: App, p: Plan) {
+    let (_, nav) = header_positions(p)
+    let taken: Vec<shell.Area> = if s.photos.len() > 1 && !s.board { [shell.Area { x: nav, y: 0.0, w: 148.0, h: p.header }] } else { [] }
+    shell.grip(mut v, s.grip, p.w, p.header, taken, |step| Msg.Grip { step })
+}
+
 /// The bird, the name and the menus. A Mac shows menus in its own bar instead.
 priv fn bar(mut v: ui.View<Msg>, s: App, p: Plan, menus: Vec<shell.Menu<Msg>>) {
     let y = p.header / 2.0
@@ -238,6 +246,7 @@ priv fn header(mut v: ui.View<Msg>, s: App, p: Plan, menus: Vec<shell.Menu<Msg>>
             gradient: .Some(ui.Gradient { from: shell.veil(0x050912, 0.79), to: shell.veil(0x050912, 0.0), vertical: true })
         })
     }
+    grip(mut v, s, p)
     bar(mut v, s, p, menus)
     let (_, nav) = header_positions(p)
     let n = s.photos.len()

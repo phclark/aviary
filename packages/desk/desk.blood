@@ -69,6 +69,13 @@ pub fn encode_photo(ext: str, move p: Bitmap, quality: u64) -> Option<Vec<u8>> n
     .None
 }
 
+/// What a double click on a Mac's title bar does: zoom, minimize or nothing, as the person chose in System
+/// Settings. Nothing in full screen. Other systems do this in their own title bar.
+pub fn zoom_window(window: u64) needs { Mac } { if std.os.target() is .MacOs { mac_zoom_window(window) } }
+
+/// Lets the Mac move the window with the pointer until the button comes up. Call it while a press moves.
+pub fn drag_window(window: u64) needs { Mac } { if std.os.target() is .MacOs { mac_drag_window(window) } }
+
 /// One row for the Mac's own menu bar. A row with an empty label is a dividing line. The menu "App" is the
 /// one with the app's own name, where people look for About.
 pub struct MenuRow { menu: str, label: str, key: str = "", shift: bool = false, on: bool = true, tick: bool = false }

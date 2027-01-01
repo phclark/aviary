@@ -407,6 +407,7 @@ fn run(d: Desks, mut u: update.Updater, mut bad: bool) -> (bool, Vec<str>) needs
             }
         }
         s.hand_out(d)
+        if s.grip.take() is .Some(ask) { match ask { .Zoom => desk.zoom_window(handle), .Drag => desk.drag_window(handle) } }
         if std.os.target() is .MacOs && handle != 0 {
             let (rows, msgs) = native_rows(s.menus())
             if !same_rows(rows, bar) { desk.set_menus(handle, rows); bar = move rows }

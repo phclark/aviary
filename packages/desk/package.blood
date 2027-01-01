@@ -32,6 +32,10 @@ Package {
             "CGBitmapContextGetData", "CGBitmapContextCreateImage", "CGContextDrawImage"
             "CGImageDestinationCreateWithData", "CGImageDestinationAddImage", "CGImageDestinationFinalize"
             "ShellExecuteW", "NSWorkspace", "sharedWorkspace", "fileURLWithPath:", "openURL:", "URLWithString:"
+            "styleMask", "performZoom:", "performMiniaturize:", "performWindowDragWithEvent:", "windowNumber"
+            "NSUserDefaults", "standardUserDefaults", "stringForKey:", "currentEvent", "type", "locationInWindow"
+            "timestamp", "NSEvent", "pressedMouseButtons", "postEvent:atStart:"
+            "mouseEventWithType:location:modifierFlags:timestamp:windowNumber:context:eventNumber:clickCount:pressure:"
             "@indirect"
         ]
         macos: Link { frameworks: ["AppKit", "Foundation", "UniformTypeIdentifiers", "ImageIO", "CoreGraphics", "CoreFoundation"] }

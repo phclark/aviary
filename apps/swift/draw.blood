@@ -134,6 +134,9 @@ priv fn header(mut v: ui.View<Msg>, s: App, p: Plan, menus: Vec<shell.Menu<Msg>>
         shell.fill(mut v, "fade", shell.Area { x: 0.0, y: 0.0, w: p.w, h: 108.0 }, ui.Style { gradient: .Some(ui.Gradient { from: shell.veil(0x050912, 0.79), to: shell.veil(0x050912, 0.0), vertical: true }) })
     }
     let (bird, nav) = header_spots(s, p, menus)
+    // These stay buttons while they are switched off, and then they take no press themselves.
+    let taken: Vec<shell.Area> = if s.ready() && !s.board { [shell.Area { x: nav + 36.0, y: y - 18.0, w: 34.0, h: 36.0 }, shell.Area { x: p.w - 220.0, y: y - 18.0, w: 76.0, h: 36.0 }] } else { [] }
+    shell.grip(mut v, s.grip, p.w, p.header, taken, |step| Msg.Grip { step })
     shell.picture(mut v, "header bird", shell.Area { x: bird, y: y - 14.5, w: 29.0, h: 29.0 }, s.shown.art.get("bird"))
     shell.words(mut v, "header name", shell.Area { x: bird + 35.0, y: y - 15.0, w: 60.0, h: 30.0 }, "Swift", 19.0, .Semi, shell.ink(shell.TEXT), .Left)
     if !(std.os.target() is .MacOs) { shell.menu_bar(mut v, menus, shell.titles(menus, menu_left(p), y), s.menu, |step| Msg.Menu { step }) }

@@ -7,7 +7,7 @@ The parts live in `packages/shell`: glass, text, buttons, sliders, menus and ico
 ## The window
 
 - Show the work in its true proportions and keep the middle free. Fill unused space with a dim, blurred copy of the same picture. What the window shows around the work never reaches an exported file.
-- Upper left: the bird, the name, the library and the menu. Upper right: compare, undo, redo and an outlined export button that names what it exports, such as **Export photo**. They sit on a short dark fade.
+- Upper left: the bird, the name, the library and the menu. Upper right: compare, undo, redo and an outlined export button that names what it exports, such as **Export photo**. They sit on a short dark fade. On a Mac the empty part of this header is the title bar: a double click does what System Settings says, and a drag moves the window.
 - Left: a narrow rail with one line icon for each tool. Each has a hint and can be reached with the keyboard. The chosen tool sits on a patch of the accent color. A tool that acts at once, such as Split, does not open a panel too.
 - Right: one panel with details. Opening it does not move the work. What can scroll, such as a song, scrolls past its end by the panel's width while it is open, so that everything can be brought out from beneath it. Its top holds an icon, a title, a reset for this panel and a close button. Put the most used controls first. In a long panel, one group is open at a time.
 - Bottom: a tray for things that need width, such as a timeline or a row of looks. It takes its space before the panel does. The quick slider hides when the panel already has that control.

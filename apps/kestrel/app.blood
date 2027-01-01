@@ -67,6 +67,8 @@ pub enum Msg {
     Window { info: ui.WindowInfo }
     Menu { step: shell.MenuStep }
     About { step: shell.AboutStep }
+    /// The empty part of the header on a Mac.
+    Grip { step: shell.GripStep }
     Use { tool: Tool }
     Rule { key: Key }
     Turn { key: Key, slide: shell.Slide }
@@ -146,7 +148,7 @@ struct Sending {
 
 pub struct App {
     info: ui.WindowInfo = ui.WindowInfo { w: 1376.0, h: 862.0 }
-    now: u64 = 0, tips: shell.Tips = shell.Tips {}, about: shell.About = shell.About {}
+    now: u64 = 0, tips: shell.Tips = shell.Tips {}, about: shell.About = shell.About {}, grip: shell.Grip = shell.Grip {}
     photos: Vec<Photo> = [], at: u64 = 0, next_id: u64 = 1
     undo: Vec<Vec<Change>> = [], redo: Vec<Vec<Change>> = []
     /// The photo being opened, and the one whose pixels are in `full`.
@@ -629,7 +631,7 @@ priv fn resized_whole(was: Shape, angle: u64) -> Size {
 fn blocked(s: App, msg: Msg) -> bool {
     if msg is .Window { .. } { return false }
     if msg is .Menu { .. } { return false }
-    if msg is .Snap { return false }
+    if msg is .Snap | .Grip { .. } { return false }
     if s.about.open { return !(msg is .About { .. } | .Escape | .Quit) }
     if s.asking is .Some(_) { return match msg { .Answer { .. } | .Escape | .Enter => false, _ => true } }
     if s.sending.open {
@@ -662,6 +664,7 @@ fn App.act(mut s: App, move msg: Msg) {
         .Window { info } => { s.info = info; s.hold_pan(); if s.board { s.scroll = std.num.clamp(s.scroll, 0.0, s.grid().longest) } }
         .Restart => { s.newer = ""; s.restart = true; s.act(.Quit) }
         .Later => s.newer = ""
+        .Grip { step } => { s.tap = 0; s.grip.go(step) }
         .About { step } => { s.tap = 0; s.about.go(step) }
         .Menu { step } => { s.tap = 0; s.menu.go(step, shell.choices(s.menus())) }
         .Use { tool } => {

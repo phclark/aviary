@@ -48,6 +48,8 @@ pub enum Msg {
     Window { info: ui.WindowInfo }
     Menu { step: shell.MenuStep }
     About { step: shell.AboutStep }
+    /// The empty part of the header on a Mac.
+    Grip { step: shell.GripStep }
     Open, OpenFolder, AddAudio, OpenProject, New, Sample, Resume
     /// A newer Swift is unpacked and waiting: restart into it now, or let it wait for the next start.
     Restart, NotNow
@@ -140,7 +142,7 @@ const UNDO: u64 = 80
 const SETTLE: u64 = 350_000_000
 
 struct App {
-    info: ui.WindowInfo = ui.WindowInfo {}, now: u64 = 0, tips: shell.Tips = shell.Tips {}, about: shell.About = shell.About {}
+    info: ui.WindowInfo = ui.WindowInfo {}, now: u64 = 0, tips: shell.Tips = shell.Tips {}, about: shell.About = shell.About {}, grip: shell.Grip = shell.Grip {}
     p: Project = Project {}, starts: Vec<f64> = [0.0], length: f64 = 0.0
     /// The project's file, or nothing yet. `kept` is the project as it was last saved.
     path: str = "", name: str = "", kept: Project = Project {}
@@ -521,7 +523,7 @@ priv fn App.strip(mut s: App, g: Grab, x: f32, y: f32) {
 
 /// What still answers while a question or the Export window is open, or nothing is loaded.
 priv fn App.blocked(s: App, m: Msg) -> bool {
-    if m is .Window { .. } | .Menu { .. } | .Snap | .Full | .NotNow { return false }
+    if m is .Window { .. } | .Grip { .. } | .Menu { .. } | .Snap | .Full | .NotNow { return false }
     if s.about.open { return !(m is .About { .. } | .Escape | .Quit) }
     if s.asking is .Some(_) { return !(m is .Answer { .. } | .Escape | .Enter) }
     if s.sending.open { return !(m is .Escape | .Enter | .Send | .Tall { .. } | .Quality { .. } | .StopMaking | .Quit) }
@@ -556,6 +558,7 @@ fn App.act(mut s: App, move msg: Msg) {
     if s.playing && !(msg is .Window { .. } | .Play | .Mute | .Full | .Snap | .StopMaking | .Menu { .. }) { s.pause(); if msg is .Stage { .. } { return } }
     match msg {
         .Window { info } => s.info = info
+        .Grip { step } => s.grip.go(step)
         .About { step } => s.about.go(step)
         .Menu { step } => { s.pause(); s.menu.go(step, shell.choices(s.menus())) }
         .Open => s.jobs.push(.Open)
