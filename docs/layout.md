@@ -13,6 +13,7 @@
 | `packages/guests` | VST3 plug-ins, each in a process of its own |
 | `packages/tone` | How instruments and effects describe their controls, and the [contract](../packages/tone/README.md) they keep |
 | `packages/effects` | Starling's [effects](../packages/effects/README.md), their presets and chains |
+| `packages/drummer` | A modeled drum kit for Starling, and a drummer who plays it by a few settings |
 | `packages/update` | Finds, checks and installs new releases |
 | `assets` | Fonts and icons every app ships |
 | `tools/nest` | The task runner: checks, tests, builds and packages. Start it with `./nest` |

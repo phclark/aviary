@@ -1,0 +1,31 @@
+/// Ready-made kits. Controls that a kit doesn't name have their usual value.
+namespace drummer
+
+priv fn k(name: str, group: str, move values: Vec<(str, f64)>) -> tone.Preset { tone.Preset { name: name.clone(), group: group.clone(), values: move values } }
+
+/// Kits: 0 acoustic, 1 brushes, 2 deep machine, 3 club machine, 4 synth drums.
+/// Characters: 0 natural, 1 tight, 2 warm, 3 punchy, 4 dusty, 5 big.
+pub fn presets() -> Vec<tone.Preset> {
+    [
+        k("Studio", "Acoustic", [])
+        k("Dry and close", "Acoustic", [("character", 1.0), ("room", 8.0), ("room_size", 15.0), ("kick_decay", -20.0), ("snare_tune", 1.0), ("hats_level", -1.5)])
+        k("Arena", "Acoustic", [("character", 5.0), ("room", 48.0), ("room_size", 85.0), ("kick_tone", 15.0), ("snare_tune", -1.0), ("snare_decay", 25.0), ("width", 100.0)])
+        k("Garage", "Acoustic", [("character", 3.0), ("room", 38.0), ("room_size", 30.0), ("snare_tune", 2.0), ("snare_tone", 15.0), ("crash_level", 2.0), ("ride_level", 1.5)])
+        k("Velvet soul", "Acoustic", [("character", 2.0), ("room", 18.0), ("kick_decay", -30.0), ("snare_tune", -2.0), ("snare_decay", -20.0), ("hats_tone", -20.0), ("tambourine_level", 2.0)])
+        k("Snappy funk", "Acoustic", [("character", 1.0), ("room", 14.0), ("kick_tune", 1.5), ("snare_tune", 4.0), ("snare_tone", 20.0), ("hats_decay", -25.0), ("hats_level", 1.0)])
+        k("Heavy", "Acoustic", [("character", 3.0), ("room", 26.0), ("room_size", 55.0), ("kick_tune", -1.5), ("kick_tone", 40.0), ("kick_decay", -25.0), ("snare_tone", 10.0), ("low_tom_tune", -3.0), ("middle_tom_tune", -2.5), ("high_tom_tune", -2.0), ("crash2_level", 2.0)])
+        k("Jazz club", "Acoustic", [("room", 30.0), ("room_size", 35.0), ("kick_tune", 6.0), ("kick_decay", 20.0), ("kick_tone", -20.0), ("kick_level", -4.0), ("snare_tune", 3.0), ("low_tom_tune", 4.0), ("middle_tom_tune", 4.0), ("high_tom_tune", 4.0), ("ride_level", 4.0), ("ride_tone", -10.0)])
+        k("Brushes at night", "Brushed", [("kit", 1.0), ("character", 2.0), ("room", 30.0), ("room_size", 30.0), ("kick_tune", 5.0), ("kick_level", -5.0), ("ride_level", 2.0)])
+        k("Country brushes", "Brushed", [("kit", 1.0), ("room", 16.0), ("room_size", 25.0), ("kick_decay", -25.0), ("snare_tone", 12.0), ("snare_level", 1.0)])
+        k("Island", "Acoustic", [("character", 2.0), ("room", 22.0), ("room_size", 30.0), ("kick_tune", -2.0), ("kick_level", 2.0), ("snare_tune", 5.0), ("snare_decay", -15.0), ("hats_level", 1.5), ("high_tom_tune", 3.0)])
+        k("Old record", "Acoustic", [("character", 4.0), ("room", 20.0), ("room_size", 20.0), ("width", 25.0), ("snare_tune", -1.0), ("differ", 30.0)])
+        k("Dusty tape", "Hybrid", [("character", 4.0), ("room", 8.0), ("kick_tune", -2.0), ("kick_decay", 20.0), ("snare_tune", -3.0), ("clap_level", -2.0), ("hats_decay", -20.0), ("width", 40.0)])
+        k("Long boom", "Electronic", [("kit", 2.0), ("room", 6.0), ("kick_decay", 45.0), ("differ", 10.0)])
+        k("Short boom", "Electronic", [("kit", 2.0), ("character", 3.0), ("room", 4.0), ("kick_decay", -45.0), ("kick_tune", 2.0), ("snare_tune", 1.0), ("differ", 10.0)])
+        k("Warehouse", "Electronic", [("kit", 3.0), ("character", 3.0), ("room", 14.0), ("room_size", 70.0), ("kick_level", 1.5), ("ride_level", 1.0), ("differ", 8.0)])
+        k("House party", "Electronic", [("kit", 3.0), ("room", 10.0), ("kick_decay", -10.0), ("clap_level", 2.0), ("hats_tone", 10.0), ("differ", 8.0)])
+        k("Break", "Hybrid", [("character", 3.0), ("room", 24.0), ("room_size", 20.0), ("kick_tune", 3.0), ("snare_tune", 5.0), ("snare_tone", 20.0), ("hats_tone", 15.0), ("ride_level", 2.0), ("width", 50.0)])
+        k("Neon", "Electronic", [("kit", 4.0), ("room", 32.0), ("room_size", 60.0), ("snare_decay", 20.0), ("differ", 8.0)])
+        k("Little arcade", "Electronic", [("kit", 4.0), ("character", 1.0), ("room", 0.0), ("kick_tune", 5.0), ("snare_tune", 7.0), ("hats_tune", 3.0), ("low_tom_tune", 7.0), ("middle_tom_tune", 7.0), ("high_tom_tune", 7.0), ("differ", 0.0), ("width", 30.0)])
+    ]
+}
