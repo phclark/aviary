@@ -1,0 +1,399 @@
+/// The drum kit: what it has, its controls, and the player that sounds it. `beat.blood` is the other half,
+/// the drummer who writes the notes.
+namespace drummer
+
+pub fn all() -> Vec<tone.About> { [tone.About { id: "kit", name: "Drum kit", group: "Drums", hint: "Acoustic, brushed and electronic drums, each piece with its own controls", low: 31, high: 82 }] }
+
+@derive(Copy, Eq) enum Kit { Acoustic, Brushes, Deep, Club, Synth }
+const KITS: [Kit; 5] = [.Acoustic, .Brushes, .Deep, .Club, .Synth]
+const KIT_NAMES: [str; 5] = ["Acoustic", "Brushes", "Deep machine", "Club machine", "Synth drums"]
+
+/// How a character changes all pieces. `long` and `bend` multiply, `tune` is in semitones, `tilt` makes it
+/// brighter or darker, `drive` rounds the lows, `top` is where the highs end and `air` is how much room it takes.
+@derive(Copy) struct Character { long: f64 = 1.0, tune: f64 = 0.0, tilt: f64 = 0.0, bend: f64 = 1.0, snap: f64 = 1.0, drive: f64 = 0.0, top: f64 = 21000.0, air: f64 = 1.0 }
+const CHARACTERS: [Character; 6] = [
+    Character {}
+    Character { long: 0.55, tune: 1.0, tilt: 0.08, snap: 1.25, air: 0.6 }
+    Character { long: 1.05, tune: -1.0, tilt: -0.2, snap: 0.75, drive: 0.35, top: 13000.0 }
+    Character { long: 0.8, tilt: 0.06, bend: 1.35, snap: 1.5, drive: 0.6, air: 0.8 }
+    Character { long: 0.7, tune: -1.5, tilt: -0.1, snap: 1.1, drive: 0.9, top: 6500.0, air: 0.5 }
+    Character { long: 1.6, tune: -2.0, tilt: 0.0, bend: 1.15, drive: 0.15, air: 1.7 }
+]
+const CHARACTER_NAMES: [str; 6] = ["Natural", "Tight", "Warm", "Punchy", "Dusty", "Big"]
+
+/// What the panel calls each piece, its place from the audience, and how much the room hears of it.
+const NAMES: [(str, str, f64, f64); 14] = [
+    ("kick", "Kick", 0.0, 0.45), ("snare", "Snare", -4.0, 1.0), ("low_tom", "Low tom", -45.0, 0.9), ("middle_tom", "Middle tom", 8.0, 0.9), ("high_tom", "High tom", 32.0, 0.9)
+    ("hats", "Hi-hat", 38.0, 0.5), ("ride", "Ride", -40.0, 0.45), ("crash", "Crash", 30.0, 0.5), ("crash2", "Second crash", -58.0, 0.5)
+    ("clap", "Clap", 6.0, 1.0), ("shaker", "Shaker", -30.0, 0.5), ("tambourine", "Tambourine", 46.0, 0.6), ("cowbell", "Cowbell", 20.0, 0.7), ("conga", "Conga", -24.0, 0.8)
+]
+/// The controls of the whole kit. Those of each piece follow: tune, decay, tone, level and pan.
+const WHOLE: u64 = 9
+
+fn dial(id: str, name: str, group: str, low: f64, high: f64, usual: f64, unit: str, front: bool, hint: str) -> tone.Control {
+    tone.Control { id: id.clone(), name: name.clone(), group: group.clone(), low, high, usual, unit: unit.clone(), front, hint: hint.clone() }
+}
+fn pick(id: str, name: str, group: str, usual: f64, names: [str], front: bool, hint: str) -> tone.Control {
+    tone.Control { id: id.clone(), name: name.clone(), group: group.clone(), high: (names.len - 1).to_f64(), usual, choices: [n.clone() for n in names], front, hint: hint.clone() }
+}
+
+pub fn controls() -> Vec<tone.Control> {
+    let out: Vec<tone.Control> = [
+        pick("kit", "Kit", "Kit", 0.0, KIT_NAMES, true, "The drums themselves, and what they are played with.")
+        pick("character", "Character", "Kit", 0.0, CHARACTER_NAMES, true, "One choice that changes how all pieces sound.")
+        dial("room", "Room", "Room", 0.0, 100.0, 22.0, "%", true, "How much of the room around the kit is heard.")
+        dial("room_size", "Room size", "Room", 0.0, 100.0, 40.0, "%", true, "From a small booth to a hall.")
+        dial("width", "Width", "Kit", 0.0, 100.0, 80.0, "%", false, "How far the pieces stand apart.")
+        pick("seen", "Heard from", "Kit", 0.0, ["The audience", "The drummer"], false, "The drummer has the hi-hat on the left.")
+        dial("differ", "Hits differ", "Kit", 0.0, 100.0, 50.0, "%", false, "How much one hit differs from the next, as with real hands.")
+        dial("touch", "Touch", "Kit", 0.0, 100.0, 50.0, "%", false, "How much softer a soft key sounds than a hard one.")
+        dial("output", "Output", "Kit", -24.0, 12.0, 0.0, "dB", false, "The level of the whole kit.")
+    ]
+    for n in NAMES {
+        let (id, name, pan, _) = n
+        out.push(dial("${id}_tune", "Tune", name, -12.0, 12.0, 0.0, "st", false, "Higher or lower. Heard from the next hit."))
+        out.push(dial("${id}_decay", "Decay", name, -100.0, 100.0, 0.0, "%", false, "Shorter or longer. Heard from the next hit."))
+        out.push(dial("${id}_tone", "Tone", name, -100.0, 100.0, 0.0, "%", false, "Darker or brighter. Heard from the next hit."))
+        out.push(dial("${id}_level", "Level", name, -40.0, 12.0, 0.0, "dB", id == "kick" || id == "snare" || id == "hats", "How loud this piece is. Silent at the lowest."))
+        out.push(dial("${id}_pan", "Pan", name, -100.0, 100.0, pan, "%", false, "To the left or the right."))
+    }
+    move out
+}
+
+/// The piece that a key plays, by the numbers of General MIDI.
+fn piece_of(key: i64) -> Option<Piece> {
+    match key {
+        35 | 36 => .Some(.Kick)
+        31 | 37 | 38 | 40 => .Some(.Snare)
+        41 | 43 => .Some(.LowTom)
+        45 | 47 => .Some(.MiddleTom)
+        48 | 50 => .Some(.HighTom)
+        42 | 44 | 46 => .Some(.Hats)
+        51 | 53 | 59 => .Some(.Ride)
+        49 | 55 => .Some(.Crash)
+        52 | 57 => .Some(.Crash2)
+        39 => .Some(.Clap)
+        70 | 82 => .Some(.Shaker)
+        54 => .Some(.Tambourine)
+        56 => .Some(.Cowbell)
+        62 | 63 | 64 => .Some(.Conga)
+        _ => .None
+    }
+}
+/// Every key that sounds, with a name for the piano roll.
+pub fn keys() -> Vec<(i64, str)> {
+    [
+        (31, "Sticks"), (35, "Kick, soft"), (36, "Kick"), (37, "Side stick"), (38, "Snare"), (39, "Clap"), (40, "Rim shot or swirl"), (41, "Low tom"), (42, "Hi-hat closed"), (43, "Low tom, edge"), (44, "Hi-hat pedal")
+        (45, "Middle tom"), (46, "Hi-hat open"), (47, "Middle tom, edge"), (48, "High tom"), (49, "Crash"), (50, "High tom, edge"), (51, "Ride"), (52, "China"), (53, "Ride bell"), (54, "Tambourine"), (55, "Splash")
+        (56, "Cowbell"), (57, "Second crash"), (59, "Ride, edge"), (62, "Conga, muted"), (63, "High conga"), (64, "Low conga"), (70, "Shaker, short"), (82, "Shaker, long")
+    ]
+}
+
+const VOICES: u64 = 24
+const EVENTS: u64 = 128
+@derive(Copy) struct Event { key: i64 = 0, v: f64 = 0.0, level: f64 = 0.0, at: u64 = 0, on: bool = true }
+
+pub struct Player {
+    priv seed: u64
+    priv goal: Vec<f64> = []
+    priv voices: Vec<Voice> = [], priv plan: Vec<Plan> = []
+    priv queue: Vec<Event> = [], priv waiting: u64 = 0
+    /// Hits since the start, and samples until the next step.
+    priv hits: u64 = 0, priv wait: u64 = 0
+    priv tuned: f64 = 1.0, priv open: f64 = 0.0
+    /// Left and right of each piece, the room, the whole, width, drive: where it is, and how far it moves in a sample.
+    priv now: [f64; 34] = [0.0f64; 34], priv to: [f64; 34] = [0.0f64; 34], priv by: [f64; 34] = [0.0f64; 34], priv moving: bool = false
+    /// What the step works out from them: how dull the end of the highs is, and how much of the drive's level is taken back.
+    priv dark: f64 = 0.0, priv tamed: f64 = 1.0
+    /// Two filters in a row that end the highs, and one that keeps them from being driven.
+    priv low: [f64; 12] = [0.0f64; 12]
+    priv top: f64 = 21000.0
+    priv room: Vec<effects.Unit> = [], priv quiet: u64 = 0, priv asleep: bool = true
+    priv room_dials: [u64; 2] = [0u64; 2]
+}
+const ROOM: u64 = 28
+const OUT: u64 = 29
+const WIDE: u64 = 30
+const DRIVE: u64 = 31
+const END: u64 = 32
+
+pub fn Player.new(seed: u64) -> Player {
+    let room = effects.Unit.new("room")
+    let list = effects.controls("room")
+    let named: [(str, f64)] = [("damping", 45.0), ("predelay", 6.0), ("low_cut", 120.0), ("width", 100.0)]
+    let values = effects.values_of("room", named)
+    let places = [0u64; 2]
+    for i in 0..list.len() {
+        room.set(i, values[i])
+        if list[i].id == "size" { places[0] = i }
+        if list[i].id == "decay" { places[1] = i }
+    }
+    let p = Player { seed, goal: [c.usual for c in controls()], queue: Vec.filled<Event>(EVENTS, Event {}), room_dials: places }
+    for _ in 0..VOICES { p.voices.push(Voice {}) }
+    p.plan.push(Plan.new())
+    p.room.push(move room)
+    p.size_room()
+    p.aim()
+    p.land()
+    move p
+}
+
+priv fn Player.size_room(mut p: Player) {
+    let x = p.goal[3] / 100.0
+    p.room[0].set(p.room_dials[0], 10.0 + 90.0 * x)
+    p.room[0].set(p.room_dials[1], 0.22 + 1.5 * x * x)
+}
+
+/// Works out where the levels should be.
+priv fn Player.aim(mut p: Player) {
+    let c = CHARACTERS[p.goal[1].to_u64()]
+    let wide = p.goal[4] / 100.0
+    let side = if p.goal[5] > 0.5 { -wide } else { wide }
+    for i in 0..PIECES {
+        let (level, pan) = (p.goal[WHOLE + i * 5 + 3], p.goal[WHOLE + i * 5 + 4] / 100.0 * side)
+        let g = if level <= -40.0 { 0.0 } else { (level * 0.11512925464970229).exp() }
+        // A piece at the side keeps its loudness.
+        let up = 1.0 + 0.41 * pan.abs()
+        p.to[i * 2] = g * up * std.num.min(1.0, 1.0 - pan)
+        p.to[i * 2 + 1] = g * up * std.num.min(1.0, 1.0 + pan)
+    }
+    let r = p.goal[2] / 100.0
+    p.to[ROOM] = r * r * 3.2 * c.air
+    p.to[OUT] = (p.goal[8] * 0.11512925464970229).exp()
+    p.to[WIDE] = wide
+    p.to[DRIVE] = c.drive
+    p.to[END] = c.top
+    p.moving = true
+}
+priv fn Player.land(mut p: Player) {
+    p.now = p.to
+    p.by = [0.0f64; 34]
+    p.moving = false
+    p.derive()
+}
+priv fn Player.derive(mut p: Player) {
+    p.dark = if p.now[END] < 20900.0 { (-std.f64.TAU * p.now[END] / HZ).exp() } else { 0.0 }
+    p.tamed = if p.now[DRIVE] > 0.0 { std.f64.pow(1.0 + 1.6 * p.now[DRIVE], -0.65) } else { 1.0 }
+}
+
+pub fn Player.set(mut p: Player, i: u64, v: f64) {
+    if i >= p.goal.len() { return }
+    let to = kept(i, v)
+    if p.goal[i] == to { return }
+    p.goal[i] = to
+    if i == 3 { p.size_room() }
+    p.aim()
+    if p.still() { p.land() }
+}
+/// The same as `tone.Control.keep`, without making the whole list.
+priv fn kept(i: u64, v: f64) -> f64 {
+    let (low, high, whole): (f64, f64, bool) = if i < WHOLE {
+        match i { 0 => (0.0, 4.0, true), 1 => (0.0, 5.0, true), 5 => (0.0, 1.0, true), 8 => (-24.0, 12.0, false), _ => (0.0, 100.0, false) }
+    } else { match (i - WHOLE) % 5 { 0 => (-12.0, 12.0, false), 3 => (-40.0, 12.0, false), _ => (-100.0, 100.0, false) } }
+    let x = if v >= low { std.num.min(v, high) } else { low }
+    if whole { x.round() } else { x }
+}
+
+pub fn Player.on(mut p: Player, pitch: i64, velocity: f64, level: f64, at: u64) { p.ask(Event { key: pitch, v: velocity, level, at, on: true }) }
+pub fn Player.off(mut p: Player, pitch: i64, at: u64) {
+    // Only the swirl of the brushes ends with its key. Everything else rings as long as it likes.
+    if pitch == 40 { p.ask(Event { key: pitch, at, on: false }) }
+}
+/// Keeps the events in order. The newest gives way when there are far too many.
+priv fn Player.ask(mut p: Player, e: Event) {
+    if p.waiting >= EVENTS { return }
+    let i = p.waiting
+    while i > 0 && p.queue[i - 1].at > e.at { p.queue[i] = p.queue[i - 1]; i -= 1 }
+    p.queue[i] = e
+    p.waiting += 1
+}
+/// Tunes the next hits.
+pub fn Player.bend(mut p: Player, semitones: f64) { p.tuned = std.f64.pow(2.0, std.num.clamp(semitones, -24.0, 24.0) / 12.0) }
+/// Opens the hi-hat: a closed hat with the wheel up is half open.
+pub fn Player.wheel(mut p: Player, v: f64) { p.open = std.num.clamp(v, 0.0, 1.0) }
+/// Nothing here follows the song's tempo.
+pub fn Player.place(mut p: Player, at: tone.Place) { let _ = at; let _ = p.wait }
+
+pub fn Player.still(p: Player) -> bool {
+    if p.waiting > 0 || !p.asleep { return false }
+    for v in p.voices { if v.on { return false } }
+    true
+}
+
+pub fn Player.hush(mut p: Player) {
+    for v in mut p.voices { v.on = false }
+    p.waiting = 0
+    p.hits = 0
+    p.wait = 0
+    p.tuned = 1.0
+    p.open = 0.0
+    p.low = [0.0f64; 12]
+    p.room[0].hush()
+    p.quiet = 0
+    p.asleep = true
+    p.land()
+}
+
+/// Starts one hit. False for a key that plays nothing.
+priv fn Player.hit(mut p: Player, e: Event) -> bool {
+    let piece = match piece_of(e.key) { .Some(x) => x, .None => return false }
+    if !(e.v > 0.0) || !(e.level > 0.0) { return false }
+    let which: u64 = 0
+    while ORDER[which] != piece { which += 1 }
+    let kit = KITS[p.goal[0].to_u64()]
+    let brush = kit == .Brushes
+    let drum = piece == .Kick || piece == .Snare || piece == .LowTom || piece == .MiddleTom || piece == .HighTom
+    // One pair of hats: what sounds now is pressed shut or struck again.
+    let ringing: u64 = 0
+    let (oldest, count): (u64, u64) = (0, 0)
+    let free = VOICES
+    for i in 0..VOICES {
+        if !p.voices[i].on { if free == VOICES { free = i }; continue }
+        count += 1
+        if p.voices[i].born < p.voices[oldest].born || !p.voices[oldest].on { oldest = i }
+        if p.voices[i].piece != which { continue }
+        ringing += 1
+        if piece == .Hats { p.voices[i].choke(if e.key == 46 { 70.0 } else { 28.0 }) }
+        else if drum && p.voices[i].key != 40 { p.voices[i].choke(120.0) }
+        else if drum { p.voices[i].choke(200.0) }
+    }
+    // A cymbal that is struck again keeps ringing, but not with more than three hits at once.
+    if !drum && ringing >= 3 {
+        let last = VOICES
+        for i in 0..VOICES { if p.voices[i].on && p.voices[i].piece == which && p.voices[i].keep >= 1.0 && (last == VOICES || p.voices[i].born < p.voices[last].born) { last = i } }
+        if last < VOICES { p.voices[last].choke(350.0) }
+    }
+    if count > VOICES - 6 { p.voices[oldest].choke(12.0) }
+    if free == VOICES { free = oldest }
+
+    p.hits += 1
+    let c = CHARACTERS[p.goal[1].to_u64()]
+    let base = WHOLE + which * 5
+    let differ = p.goal[6] / 100.0
+    let v = std.num.clamp(e.v, 0.02, 1.0)
+    p.plan[0].clear()
+    p.plan[0].dice = p.seed * 1000003 + p.hits * 512
+    p.plan[0].differ = differ
+    let (a, b, d) = (p.plan[0].any(), p.plan[0].any(), p.plan[0].any())
+    let semis = p.goal[base] + c.tune + a * 0.09 * differ
+    p.plan[0].tune = std.f64.pow(2.0, semis / 12.0) * p.tuned
+    p.plan[0].long = std.f64.pow(4.0, p.goal[base + 1] / 100.0) * c.long * (1.0 + 0.06 * differ * b)
+    // Soft hits also lose their top, so the level itself falls a little less than a real one does.
+    p.plan[0].loud = std.f64.pow(v, 1.35 * p.goal[7] / 50.0) * std.num.min(e.level, 4.0) * (1.0 + 0.07 * differ * d) * loudness(p.goal[0].to_u64(), e.key)
+    let ask = Ask { piece, key: e.key, v, open: if e.key == 46 { 1.0 } else if e.key == 44 { 0.0 } else { p.open }, brush }
+    p.plan[0].tilt = p.goal[base + 2] / 100.0 * 0.7 + c.tilt + 0.05 * differ * (if p.hits % 2 == 0 { 1.0 } else { -1.0 })
+    p.plan[0].snap = c.snap
+    match kit { .Acoustic | .Brushes => p.plan[0].acoustic(ask), .Deep => p.plan[0].deep(ask), .Club => p.plan[0].club(ask), .Synth => p.plan[0].synth(ask) }
+    p.plan[0].bend = p.plan[0].bend * c.bend
+    p.plan[0].finish()
+    p.voices[free].piece = which
+    p.voices[free].key = e.key
+    p.voices[free].born = p.hits
+    p.voices[free].start(p.plan[0], p.seed * 31 + p.hits)
+    p.voices[free].step()
+    true
+}
+
+/// Once in 16 samples: levels move on, and what has faded rests.
+priv fn Player.step(mut p: Player) {
+    if p.moving {
+        for i in 0..34u64 { p.now[i] = p.now[i] + p.by[i] * STEP.to_f64() }
+        let moving = false
+        for i in 0..34u64 {
+            let d = p.to[i] - p.now[i]
+            if d.abs() <= 1.0e-5 * (1.0 + p.to[i].abs()) { p.now[i] = p.to[i]; p.by[i] = 0.0 } else { p.by[i] = d * 0.105 / STEP.to_f64(); moving = true }
+        }
+        p.moving = moving
+        p.derive()
+    }
+    for v in mut p.voices { if v.on { v.step() } }
+    for i in 0..12u64 { if p.low[i].abs() < 1.0e-14 { p.low[i] = 0.0 } }
+    if p.asleep { return }
+    // The room rests once nothing has gone in for as long as it rings.
+    if p.quiet > p.room[0].tail() { p.asleep = true; p.room[0].hush(); p.low = [0.0f64; 12] }
+}
+
+pub fn Player.run(mut p: Player, mut out: [f32]) {
+    let n = out.len / 2
+    let (at, done): (u64, u64) = (0, 0)
+    let none: [f32; 0] = []
+    while at < n {
+        if p.wait == 0 { p.step(); p.wait = STEP }
+        while done < p.waiting && p.queue[done].at <= at {
+            let e = p.queue[done]
+            done += 1
+            if e.on { if p.hit(e) { p.asleep = false; p.quiet = 0 } } else { for v in mut p.voices { if v.on && v.key == 40 && v.hiss.on && v.n == 0 { v.choke(220.0) } } }
+        }
+        let m = std.num.min(p.wait, n - at)
+        if done < p.waiting { m = std.num.min(m, p.queue[done].at - at) }
+        if !p.asleep { p.mix(mut out[at * 2..(at + m) * 2], m, none) }
+        at += m
+        p.wait -= m
+    }
+    // What was asked for later than this block comes in the next one.
+    let left = p.waiting - done
+    for i in 0..left { p.queue[i] = p.queue[done + i]; p.queue[i].at = p.queue[i].at - n }
+    p.waiting = left
+}
+
+/// At most 16 samples of everything that sounds.
+priv fn Player.mix(mut p: Player, mut out: [f32], m: u64, none: [f32]) {
+    let zero = eight(0.0)
+    let (dl, dr, sl, sr) = ([zero; 16], [zero; 16], [zero; 16], [zero; 16])
+    // How far into the step this is. Counting from its start keeps the sound the same in blocks of any size.
+    let gone = (STEP - p.wait).to_f64()
+    let busy = false
+    for i in 0..VOICES {
+        if !p.voices[i].on { continue }
+        busy = true
+        let (l, r) = ([zero; 16], [zero; 16])
+        p.voices[i].run(mut l, mut r, m)
+        let k = p.voices[i].piece
+        let (gl, gr, bl, br) = (p.now[k * 2], p.now[k * 2 + 1], p.by[k * 2], p.by[k * 2 + 1])
+        let (own, other, send) = (eight(0.5 + p.now[WIDE] * 0.5), eight(0.5 - p.now[WIDE] * 0.5), eight(NAMES[k].3))
+        let (g, keep) = (p.voices[i].g, p.voices[i].keep)
+        for j in 0..m {
+            let a = (l[j] * own + r[j] * other) * std.simd.f32x8.splat((gl + bl * (gone + j.to_f64())).to_f32() * g)
+            let b = (r[j] * own + l[j] * other) * std.simd.f32x8.splat((gr + br * (gone + j.to_f64())).to_f32() * g)
+            dl[j] = dl[j] + a
+            dr[j] = dr[j] + b
+            sl[j] = sl[j] + a * send
+            sr[j] = sr[j] + b * send
+            g = g * keep
+        }
+        p.voices[i].g = g
+    }
+    if busy { p.quiet = 0 } else { p.quiet += m }
+    let room = [0.0f32; 32]
+    for j in 0..m { room[j * 2] = sum_of(sl[j]); room[j * 2 + 1] = sum_of(sr[j]) }
+    p.room[0].run(mut room[0..m * 2], none)
+
+    // One pole twice for the end of the highs, and the lows below 2.5 kHz through a soft curve. Driving
+    // only the lows keeps the overtones it makes in the range of hearing.
+    let (dark, driven) = (p.now[END] < 20900.0, p.now[DRIVE] > 0.0 || p.to[DRIVE] > 0.0)
+    let g = p.dark
+    let h = 0.7209f64
+    for j in 0..m {
+        let x = [sum_of(dl[j]).to_f64(), sum_of(dr[j]).to_f64()]
+        let t = gone + j.to_f64()
+        let (wet, drive) = (p.now[ROOM] + p.by[ROOM] * t, p.now[DRIVE] + p.by[DRIVE] * t)
+        let much = p.now[OUT] + p.by[OUT] * t
+        for c in 0..2u64 {
+            let y = x[c] + room[j * 2 + c].to_f64() * wet
+            if dark {
+                p.low[c] = y + (p.low[c] - y) * g
+                p.low[2 + c] = p.low[c] + (p.low[2 + c] - p.low[c]) * g
+                y = p.low[2 + c]
+            }
+            if driven {
+                p.low[4 + c] = y + (p.low[4 + c] - y) * h
+                p.low[6 + c] = p.low[4 + c] + (p.low[6 + c] - p.low[4 + c]) * h
+                let deep = p.low[6 + c]
+                let z = deep * (1.0 + 1.6 * drive)
+                let bent = z / (1.0 + z * z * 0.55).sqrt()
+                y = y + (bent * p.tamed - deep) * std.num.min(drive * 3.0, 1.0)
+            }
+            out[j * 2 + c] = out[j * 2 + c] + (y * much).to_f32()
+        }
+    }
+}

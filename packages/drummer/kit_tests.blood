@@ -1,0 +1,281 @@
+/// The kit, measured.
+namespace drummer
+
+fn rms(pcm: [f32]) -> f64 { let s = 0.0f64; for x in pcm { s += x.to_f64() * x.to_f64() }; (s / std.num.max(pcm.len, 1).to_f64()).sqrt() }
+fn peak(pcm: [f32]) -> f64 { let m: f32 = 0.0; for x in pcm { m = std.num.max(m, x.abs()) }; m.to_f64() }
+fn db(x: f64) -> f64 { 20.0 * std.f64.log10(x + 1.0e-12) }
+fn near(what: str, got: f64, want: f64, by: f64) { if !((got - want).abs() <= by) { let _ = dbg("${what}: ${got}, not ${want}"); assert false } }
+fn place(id: str) -> u64 { let l = controls(); for i in 0..l.len() { if l[i].id == id { return i } }; let _ = dbg("${id}"); assert false; 0 }
+/// A kit with some controls turned. Dry and always the same, unless they say otherwise.
+fn a_kit(named: [(str, f64)]) -> Player {
+    let p = Player.new(3)
+    p.set(place("room"), 0.0)
+    p.set(place("differ"), 0.0)
+    for n in named { p.set(place(n.0), n.1) }
+    move p
+}
+fn heard(mut p: Player, n: u64, size: u64) -> Vec<f32> {
+    let out = Vec.filled<f32>(n * 2, 0.0)
+    let at: u64 = 0
+    while at < n { let m = std.num.min(size, n - at); p.run(mut out.items.slice_mut(at * 2, (at + m) * 2)); at += m }
+    move out
+}
+fn hit(named: [(str, f64)], key: i64, v: f64, n: u64) -> Vec<f32> { let p = a_kit(named); p.on(key, v, 1.0, 0); heard(mut p, n, 256) }
+fn part(pcm: [f32], from: u64, n: u64) -> [f32] { pcm[from * 2..(from + n) * 2] }
+/// How loud one pitch is, both sides together.
+fn at_hz(pcm: [f32], hz: f64) -> f64 {
+    let (c, s) = ((hz * std.f64.TAU / HZ).cos(), (hz * std.f64.TAU / HZ).sin())
+    let (a, b, x, y) = (1.0f64, 0.0f64, 0.0f64, 0.0f64)
+    for i in 0..pcm.len / 2 { let v = (pcm[i * 2] + pcm[i * 2 + 1]).to_f64(); x += v * a; y += v * b; let t = a * c - b * s; b = a * s + b * c; a = t }
+    (x * x + y * y).sqrt() / (pcm.len / 2).to_f64()
+}
+/// The share of the energy that changes fast: higher for brighter sounds.
+fn bright(pcm: [f32]) -> f64 { let (d, s) = (0.0f64, 1.0e-20f64); for i in 2..pcm.len { let x = (pcm[i] - pcm[i - 2]).to_f64(); d += x * x; s += pcm[i].to_f64() * pcm[i].to_f64() }; (d / s).sqrt() }
+
+test "the kit's controls are described well, and presets name what is there" {
+    let list = controls()
+    let seen: Vec<str> = []
+    let front: u64 = 0
+    for i in 0..list.len() {
+        let c = list[i].clone()
+        if seen.contains(c.id) || c.hint == "" || !c.hint.ends_with(".") || c.keep(c.usual) != c.usual { let _ = dbg("${c.id}"); assert false }
+        seen.push(c.id.clone())
+        if c.front { front += 1 }
+        for v in [-1.0e9f64, -33.3, -0.4, 0.6, 3.7, 20.0, 1.0e9, 0.0 / 0.0] { if kept(i, v) != c.keep(v) { let _ = dbg("${c.id} ${v}"); assert false } }
+    }
+    assert front >= 4 && front <= 8 && list.len() == WHOLE + PIECES * 5
+    let names: Vec<str> = []
+    for s in presets() {
+        assert !names.contains(s.name)
+        names.push(s.name.clone())
+        for v in s.values { let c = list[place(v.0)].clone(); if c.keep(v.1) != v.1 { let _ = dbg("${s.name} ${v.0}"); assert false } }
+    }
+    assert names.len() >= 12
+}
+
+test "every key sounds in every kit, starts at once and is balanced" {
+    for kit in 0..5u64 {
+        for k in keys() {
+            let p = a_kit([("kit", kit.to_f64())])
+            p.on(k.0, 1.0, 1.0, 100)
+            let pcm = heard(mut p, 6000, 256)
+            let first: u64 = 0
+            while first < 6000 && pcm[first * 2].abs() + pcm[first * 2 + 1].abs() < 1.0e-5 { first += 1 }
+            if first < 100 || first > 112 { let _ = dbg("kit ${kit} ${k.1} starts at ${first}"); assert false }
+            let top = db(peak(pcm))
+            if top > -2.0 || top < -36.0 { let _ = dbg("kit ${kit} ${k.1}: ${top} dB"); assert false }
+        }
+        let p = a_kit([("kit", kit.to_f64())])
+        p.on(12, 1.0, 1.0, 0)
+        p.on(36, 0.0, 1.0, 0)
+        assert peak(heard(mut p, 600, 256)) == 0.0 && p.still()
+    }
+}
+
+test "closed, pedal and open hi-hats stop each other" {
+    for kit in 0..5u64 {
+        let named = [("kit", kit.to_f64()), ("hats_decay", 30.0)]
+        let free = hit(named, 46, 0.9, 16000)
+        for key in [42i64, 44] {
+            let p = a_kit(named)
+            p.on(46, 0.9, 1.0, 0)
+            let _ = heard(mut p, 4096, 256)
+            p.on(key, 0.9, 1.0, 0)
+            let _ = heard(mut p, 9000, 256)
+            let left = db(rms(heard(mut p, 2000, 256)))
+            let would = db(rms(part(free, 13096, 2000)))
+            if left > would - 12.0 { let _ = dbg("kit ${kit}, ${key}: ${left} dB instead of ${would}"); assert false }
+        }
+        // The wheel lifts the foot, so a closed hat rings longer.
+        let q = a_kit(named)
+        q.wheel(0.7)
+        q.on(42, 0.9, 1.0, 0)
+        assert rms(part(heard(mut q, 12000, 256), 6000, 6000)) > rms(part(hit(named, 42, 0.9, 12000), 6000, 6000)) * 2.0
+    }
+}
+
+test "a harder hit is louder and brighter, and the level of a clip changes nothing but loudness" {
+    for key in [36i64, 38, 41, 48, 42, 49, 51, 63] {
+        let (soft, hard) = (hit([], key, 0.3, 9000), hit([], key, 1.0, 9000))
+        let more = db(rms(hard)) - db(rms(soft))
+        if more < 9.0 || more > 22.0 { let _ = dbg("${key}: ${more} dB"); assert false }
+        let b = bright(hard) / bright(soft)
+        if b < 1.05 { let _ = dbg("${key}: ${b} times as bright"); assert false }
+        let p = a_kit([])
+        p.on(key, 1.0, 0.25, 0)
+        let less = heard(mut p, 9000, 256)
+        // Partials leave below -115 dB, which comes sooner for a quiet clip.
+        for i in 0..less.len() { if (less[i] * 4.0 - hard[i]).abs() > 8.0e-5 { let _ = dbg("${key} at ${i}: ${less[i] * 4.0} ${hard[i]}"); assert false } }
+    }
+    let flat = db(rms(hit([("touch", 0.0)], 38, 0.3, 9000))) - db(rms(hit([("touch", 0.0)], 38, 1.0, 9000)))
+    assert flat.abs() < 4.0
+}
+
+test "tune, decay, tone, level and pan do what they say for each piece" {
+    let keys_of = [36i64, 38, 41, 45, 48, 42, 51, 49, 57, 39, 70, 54, 56, 63]
+    for i in 0..PIECES {
+        let (id, _, pan, _) = NAMES[i]
+        let plain = hit([("${id}_pan", 0.0), ("width", 100.0)], keys_of[i], 0.8, 24000)
+        let up = hit([("${id}_pan", 0.0), ("width", 100.0), ("${id}_tone", 80.0)], keys_of[i], 0.8, 24000)
+        if bright(up) < bright(plain) * 1.03 { let _ = dbg("${id} tone: ${bright(plain)} to ${bright(up)}"); assert false }
+        let long = hit([("${id}_pan", 0.0), ("width", 100.0), ("${id}_decay", 60.0)], keys_of[i], 0.8, 24000)
+        // The time in the middle of the energy.
+        let (a, b) = (middle(plain), middle(long))
+        if b < a * 1.25 { let _ = dbg("${id} decay: ${a} to ${b}"); assert false }
+        let less = hit([("${id}_pan", 0.0), ("width", 100.0), ("${id}_level", -12.0)], keys_of[i], 0.8, 24000)
+        near("${id} level", db(rms(less)) - db(rms(plain)), -12.0, 0.01)
+        assert peak(hit([("${id}_level", -40.0)], keys_of[i], 0.8, 2000)) == 0.0
+        let side = hit([("${id}_pan", -100.0), ("width", 100.0)], keys_of[i], 0.8, 4000)
+        let (l, r) = (0.0f64, 0.0f64)
+        for j in 0..4000u64 { l += side[j * 2].abs().to_f64(); r += side[j * 2 + 1].abs().to_f64() }
+        assert l > 0.0 && r < l * 1.0e-6
+        assert pan >= -100.0
+    }
+    // The kick rings at 51 Hz and the low conga at 168, and both follow their tuning.
+    for (key, id, hz) in [(36i64, "kick", 51.0f64), (64, "conga", 168.0)] {
+        for st in [-5.0f64, 0.0, 7.0] {
+            let pcm = hit([("${id}_tune", st)], key, 0.8, 16000)
+            let want = hz * std.f64.pow(2.0, st / 12.0)
+            let (best, top) = (0.0f64, 0.0f64)
+            for c in -30..31i64 { let f = want * (1.0 + c.to_f64() * 0.005); let much = at_hz(part(pcm, 4000, 12000), f); if much > top { top = much; best = f } }
+            near("${id} at ${st}", best / want, 1.0, 0.02)
+        }
+    }
+}
+fn middle(pcm: [f32]) -> f64 {
+    let (sum, all) = (0.0f64, 0.0f64)
+    for i in 0..pcm.len { let e = pcm[i].to_f64() * pcm[i].to_f64(); sum += e * (i / 2).to_f64(); all += e }
+    sum / all
+}
+
+/// Two bars for a machine, with every kind of call in it.
+fn busy(mut p: Player, n: u64, sizes: [u64]) -> Vec<f32> {
+    let out = Vec.filled<f32>(n * 2, 0.0)
+    let (at, k): (u64, u64) = (0, 0)
+    let list = keys()
+    while at < n {
+        // The same things happen at the same samples, whatever the size of the blocks.
+        let m = std.num.min(std.num.min(sizes[k % sizes.len], n - at), 1024 - at % 1024)
+        if at % 1024 == 0 {
+            let s = at / 1024
+            if s == 9 { p.set(place("snare_level"), -6.0); p.set(place("character"), 3.0); p.wheel(0.5) }
+            if s == 12 { p.set(place("character"), 4.0); p.set(place("output"), -3.0) }
+            if s == 15 { p.set(place("room_size"), 80.0); p.bend(2.0) }
+        }
+        for s in 0..n / 1700 { let t = s * 1700; if t >= at && t < at + m { p.on(list[(s * 7) % list.len()].0, 0.3 + 0.1 * (s % 7).to_f64(), 1.0, t - at); if s % 3 == 0 { p.on(42, 0.5, 1.0, t - at) } } }
+        p.place(tone.Place { beat: 1.0 })
+        p.run(mut out.items.slice_mut(at * 2, (at + m) * 2))
+        at += m
+        k += 1
+    }
+    move out
+}
+
+fn taken(wire: std.sync.Channel<Player>) -> Vec<f32> { let r = wire.recv() ?? { return [] }; busy(mut r, 30000, [256]) }
+
+test "the kit sounds the same in blocks of any size, after hush and on other threads" {
+    for kit in [0.0f64, 1.0, 3.0] {
+        let named = [("kit", kit), ("room", 40.0), ("differ", 80.0)]
+        let p = a_kit(named)
+        let whole = busy(mut p, 30000, [256])
+        let q = a_kit(named)
+        let parts = busy(mut q, 30000, [1u64, 255, 16, 77, 100, 3, 256])
+        for i in 0..whole.len() { if whole[i] != parts[i] { let _ = dbg("kit ${kit} at ${i / 2}: ${whole[i]} ${parts[i]}"); assert false } }
+        // Hushed in the middle of everything, then asked for the same again from a new one with these controls.
+        q.set(place("snare_level"), 0.0)
+        q.set(place("character"), 0.0)
+        q.set(place("output"), 0.0)
+        q.set(place("room_size"), 40.0)
+        q.on(49, 1.0, 1.0, 3)
+        q.hush()
+        assert q.still()
+        let again = busy(mut q, 30000, [256])
+        for i in 0..whole.len() { if whole[i] != again[i] { let _ = dbg("kit ${kit} after hush at ${i / 2}"); assert false } }
+        provide { std.tasks.PoolTasks } {
+            let wire = std.sync.Channel.unbounded<Player>()
+            let got: Vec<Vec<f32>> = []
+            scope {
+                let m1 = fork { wire.try_send(a_kit(named)).is_ok() }
+                let m2 = fork { wire.try_send(a_kit(named)).is_ok() }
+                let one = fork { taken(wire) }
+                let two = fork { taken(wire) }
+                let _ = (std.tasks.Task.join_ok(move m1), std.tasks.Task.join_ok(move m2))
+                got.push(std.tasks.Task.join_ok(move one))
+                got.push(std.tasks.Task.join_ok(move two))
+            }
+            std.sync.Channel.release(move wire)
+            for g in got { assert g.len() == whole.len(); for i in 0..whole.len() { if whole[i] != g[i] { let _ = dbg("kit ${kit} on a thread at ${i / 2}"); assert false } } }
+        }
+    }
+}
+
+test "the same hit twice is never quite the same, unless asked" {
+    let p = a_kit([("differ", 60.0), ("snare_decay", -40.0)])
+    let all: Vec<Vec<f32>> = []
+    for _ in 0..4u64 { p.on(38, 0.8, 1.0, 0); all.push(heard(mut p, 24000, 256)) }
+    for i in 1..4u64 {
+        near("level of hit ${i}", db(rms(all[i])) - db(rms(all[0])), 0.0, 2.5)
+        let d = 0.0f64
+        for j in 0..all[0].len() { let x = (all[i][j] - all[0][j]).to_f64(); d += x * x }
+        assert (d / all[0].len().to_f64()).sqrt() > rms(all[0]) * 0.1
+    }
+}
+
+test "playing and turning ask for no memory, and everything ends in silence" {
+    let places = [place("kit"), place("room"), place("kick_tune"), place("character")]
+    let p = a_kit([("room", 50.0)])
+    let pcm = Vec.filled<f32>(512, 0.0)
+    let (allocs, copies) = (std.perf.heap_allocs(), std.perf.buffer_copies())
+    for b in 0..120u64 {
+        for k in 0..6u64 { p.on(31 + ((b * 5 + k * 11) % 52).to_i64(), 0.9, 1.0, k * 40) }
+        p.off(40, 3)
+        p.set(places[b % 4], (b % 5).to_f64())
+        p.run(mut pcm)
+    }
+    p.bend(1.0)
+    p.wheel(0.3)
+    p.place(tone.Place {})
+    assert !p.still()
+    assert std.perf.heap_allocs() == allocs && std.perf.buffer_copies() == copies
+    for kit in 0..5u64 {
+        let q = a_kit([("kit", kit.to_f64()), ("room", 50.0)])
+        for k in keys() { q.on(k.0, 1.0, 1.0, 0); q.off(k.0, 200) }
+        let blocks: u64 = 0
+        while !q.still() && blocks < 6000 { q.run(mut pcm); blocks += 1 }
+        if blocks >= 6000 { let _ = dbg("kit ${kit} never ends"); assert false }
+        for i in 0..512u64 { pcm[i] = 0.0 }
+        q.run(mut pcm)
+        assert peak(pcm) == 0.0
+    }
+}
+
+test "no setting of the kit runs away" {
+    let list = controls()
+    for seed in 0..10u64 {
+        let p = Player.new(seed)
+        for i in 0..list.len() { let t = effects.chance(seed * 331 + i) * 0.5 + 0.5; p.set(i, if list[i].choices.len() > 0 { list[i].at(t) } else if t < 0.5 { list[i].low } else { list[i].high }) }
+        let pcm = Vec.filled<f32>(512, 0.0)
+        for b in 0..60u64 {
+            for k in 0..4u64 { p.on(31 + ((b * 5 + k * 17) % 52).to_i64(), 1.0, 1.0, k * 64) }
+            for i in 0..512u64 { pcm[i] = 0.0 }
+            p.run(mut pcm)
+            for x in pcm { if !(x.abs() < 300.0) { let _ = dbg("seed ${seed}: ${x}"); assert false } }
+        }
+    }
+}
+
+test "levels turned while a cymbal rings make no click" {
+    for id in ["crash_level", "crash_pan", "width", "output", "room"] {
+        let p = a_kit([("crash_tone", -100.0)])
+        p.on(49, 0.8, 1.0, 0)
+        let _ = heard(mut p, 8192, 256)
+        let before = heard(mut p, 1024, 256)
+        let c = controls()[place(id)].clone()
+        p.set(place(id), if c.usual > 20.0 { c.low } else { c.high })
+        let after = heard(mut p, 4096, 256)
+        let (a, b) = (steep(before), steep(after))
+        // At its loudest the new level itself is four times as steep.
+        if b > a * 4.6 + 0.002 { let _ = dbg("${id}: ${a} to ${b}"); assert false }
+    }
+}
+fn steep(pcm: [f32]) -> f64 { let m: f32 = 0.0; for i in 4..pcm.len { m = std.num.max(m, (pcm[i] - pcm[i - 2] * 2.0 + pcm[i - 4]).abs()) }; m.to_f64() }

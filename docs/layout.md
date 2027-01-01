@@ -15,6 +15,7 @@
 | `packages/strings` | Guitars, basses, mandolin, banjo and violin as [physical models](../packages/strings/README.md), for Starling |
 | `packages/synth` | Starling's [synthesizer](../packages/synth/README.md): oscillators, filters, modulation, arpeggiator and its sounds |
 | `packages/effects` | Starling's [effects](../packages/effects/README.md), their presets and chains |
+| `packages/drummer` | A modeled drum kit for Starling, and a drummer who plays it by a few settings |
 | `packages/update` | Finds, checks and installs new releases |
 | `assets` | Fonts and icons every app ships |
 | `tools/nest` | The task runner: checks, tests, builds and packages. Start it with `./nest` |

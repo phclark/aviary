@@ -3,9 +3,10 @@
 namespace starling
 
 /// An instrument of any package. One of the lists holds it, and the others are empty.
-struct Player { id: str = "", priv synth: Vec<synth.Player> = [], priv strings: Vec<strings.Player> = [], priv tiny: Vec<Tiny> = [] }
+struct Player { id: str = "", priv synth: Vec<synth.Player> = [], priv strings: Vec<strings.Player> = [], priv kit: Vec<drummer.Player> = [], priv tiny: Vec<Tiny> = [] }
 
 const SYNTH: str = "synth"
+const KIT: str = "kit"
 priv const STRINGS: str = "strings/"
 /// Its name inside the package for strings, or nothing.
 priv fn string_id(id: str) -> str { if id.starts_with(STRINGS) { id.replace(STRINGS, "") } else { "" } }
@@ -14,12 +15,13 @@ priv fn string_id(id: str) -> str { if id.starts_with(STRINGS) { id.replace(STRI
 fn instruments() -> Vec<tone.About> {
     let out = synth.all()
     for a in strings.all() { out.push(tone.About { id: "$STRINGS${a.id}", ..a.clone() }) }
+    for a in drummer.all() { out.push(a.clone()) }
     move out
 }
-fn is_instrument(id: str) -> bool { id == SYNTH || id == "tiny" || string_id(id) != "" && (strings.all().any { a => a.id == string_id(id) }) }
+fn is_instrument(id: str) -> bool { id == SYNTH || id == KIT || id == "tiny" || string_id(id) != "" && (strings.all().any { a => a.id == string_id(id) }) }
 fn instrument_name(id: str) -> str { for a in instruments() { if a.id == id { return a.name.clone() } }; "Instrument" }
-fn instrument_controls(id: str) -> Vec<tone.Control> { if id == SYNTH { synth.controls() } else if id == "tiny" { tiny_controls() } else if is_instrument(id) { strings.controls(string_id(id)) } else { [] } }
-fn instrument_presets(id: str) -> Vec<tone.Preset> { if id == SYNTH { synth.presets() } else if id == "tiny" { tiny_presets() } else if is_instrument(id) { strings.presets(string_id(id)) } else { [] } }
+fn instrument_controls(id: str) -> Vec<tone.Control> { if id == SYNTH { synth.controls() } else if id == KIT { drummer.controls() } else if id == "tiny" { tiny_controls() } else if is_instrument(id) { strings.controls(string_id(id)) } else { [] } }
+fn instrument_presets(id: str) -> Vec<tone.Preset> { if id == SYNTH { synth.presets() } else if id == KIT { drummer.presets() } else if id == "tiny" { tiny_presets() } else if is_instrument(id) { strings.presets(string_id(id)) } else { [] } }
 /// Effects that suit a sound, or none. Steps with an effect that this Starling doesn't have are left out.
 fn suited(id: str, preset: str) -> Vec<tone.Step> {
     let steps = if id == SYNTH { synth.chain(preset) } else if string_id(id) != "" { strings.suggests(string_id(id), preset) } else { [] }
@@ -29,19 +31,19 @@ fn suited(id: str, preset: str) -> Vec<tone.Step> {
 /// Sets all its memory aside, which may take a while: 10 to 18 ms for the synth. Chance comes from `seed`.
 fn Player.new(id: str, seed: u64) -> Player {
     let p = Player { id: id.clone() }
-    if id == SYNTH { p.synth.push(synth.Player.new(seed)) } else if id == "tiny" { p.tiny.push(Tiny.new()) } else if is_instrument(id) { p.strings.push(strings.Player.new(string_id(id), seed)) }
+    if id == SYNTH { p.synth.push(synth.Player.new(seed)) } else if id == KIT { p.kit.push(drummer.Player.new(seed)) } else if id == "tiny" { p.tiny.push(Tiny.new()) } else if is_instrument(id) { p.strings.push(strings.Player.new(string_id(id), seed)) }
     move p
 }
-fn Player.set(mut p: Player, i: u64, v: f64) { if p.synth.len() > 0 { p.synth[0].set(i, v) } else if p.strings.len() > 0 { p.strings[0].set(i, v) } else if p.tiny.len() > 0 { p.tiny[0].set(i, v) } }
-fn Player.on(mut p: Player, pitch: i64, velocity: f64, level: f64, at: u64) { if p.synth.len() > 0 { p.synth[0].on(pitch, velocity, level, at) } else if p.strings.len() > 0 { p.strings[0].on(pitch, velocity, level, at) } else if p.tiny.len() > 0 { p.tiny[0].on(pitch, velocity, level, at) } }
-fn Player.off(mut p: Player, pitch: i64, at: u64) { if p.synth.len() > 0 { p.synth[0].off(pitch, at) } else if p.strings.len() > 0 { p.strings[0].off(pitch, at) } else if p.tiny.len() > 0 { p.tiny[0].off(pitch, at) } }
-fn Player.bend(mut p: Player, semitones: f64) { if p.synth.len() > 0 { p.synth[0].bend(semitones) } else if p.strings.len() > 0 { p.strings[0].bend(semitones) } else if p.tiny.len() > 0 { p.tiny[0].bend(semitones) } }
-fn Player.wheel(mut p: Player, v: f64) { if p.synth.len() > 0 { p.synth[0].wheel(v) } else if p.strings.len() > 0 { p.strings[0].wheel(v) } }
-fn Player.place(mut p: Player, at: tone.Place) { if p.synth.len() > 0 { p.synth[0].place(at) } else if p.strings.len() > 0 { p.strings[0].place(at) } }
+fn Player.set(mut p: Player, i: u64, v: f64) { if p.synth.len() > 0 { p.synth[0].set(i, v) } else if p.strings.len() > 0 { p.strings[0].set(i, v) } else if p.kit.len() > 0 { p.kit[0].set(i, v) } else if p.tiny.len() > 0 { p.tiny[0].set(i, v) } }
+fn Player.on(mut p: Player, pitch: i64, velocity: f64, level: f64, at: u64) { if p.synth.len() > 0 { p.synth[0].on(pitch, velocity, level, at) } else if p.strings.len() > 0 { p.strings[0].on(pitch, velocity, level, at) } else if p.kit.len() > 0 { p.kit[0].on(pitch, velocity, level, at) } else if p.tiny.len() > 0 { p.tiny[0].on(pitch, velocity, level, at) } }
+fn Player.off(mut p: Player, pitch: i64, at: u64) { if p.synth.len() > 0 { p.synth[0].off(pitch, at) } else if p.strings.len() > 0 { p.strings[0].off(pitch, at) } else if p.kit.len() > 0 { p.kit[0].off(pitch, at) } else if p.tiny.len() > 0 { p.tiny[0].off(pitch, at) } }
+fn Player.bend(mut p: Player, semitones: f64) { if p.synth.len() > 0 { p.synth[0].bend(semitones) } else if p.strings.len() > 0 { p.strings[0].bend(semitones) } else if p.kit.len() > 0 { p.kit[0].bend(semitones) } else if p.tiny.len() > 0 { p.tiny[0].bend(semitones) } }
+fn Player.wheel(mut p: Player, v: f64) { if p.synth.len() > 0 { p.synth[0].wheel(v) } else if p.strings.len() > 0 { p.strings[0].wheel(v) } else if p.kit.len() > 0 { p.kit[0].wheel(v) } }
+fn Player.place(mut p: Player, at: tone.Place) { if p.synth.len() > 0 { p.synth[0].place(at) } else if p.strings.len() > 0 { p.strings[0].place(at) } else if p.kit.len() > 0 { p.kit[0].place(at) } }
 /// Adds its next samples to `out`, at most CHUNK of each side.
-fn Player.run(mut p: Player, mut out: [f32]) { if p.synth.len() > 0 { p.synth[0].run(mut out) } else if p.strings.len() > 0 { p.strings[0].run(mut out) } else if p.tiny.len() > 0 { p.tiny[0].run(mut out) } }
-fn Player.still(p: Player) -> bool { if p.synth.len() > 0 { p.synth[0].still() } else if p.strings.len() > 0 { p.strings[0].still() } else if p.tiny.len() > 0 { p.tiny[0].still() } else { true } }
-fn Player.hush(mut p: Player) { if p.synth.len() > 0 { p.synth[0].hush() } else if p.strings.len() > 0 { p.strings[0].hush() } else if p.tiny.len() > 0 { p.tiny[0].hush() } }
+fn Player.run(mut p: Player, mut out: [f32]) { if p.synth.len() > 0 { p.synth[0].run(mut out) } else if p.strings.len() > 0 { p.strings[0].run(mut out) } else if p.kit.len() > 0 { p.kit[0].run(mut out) } else if p.tiny.len() > 0 { p.tiny[0].run(mut out) } }
+fn Player.still(p: Player) -> bool { if p.synth.len() > 0 { p.synth[0].still() } else if p.strings.len() > 0 { p.strings[0].still() } else if p.kit.len() > 0 { p.kit[0].still() } else if p.tiny.len() > 0 { p.tiny[0].still() } else { true } }
+fn Player.hush(mut p: Player) { if p.synth.len() > 0 { p.synth[0].hush() } else if p.strings.len() > 0 { p.strings[0].hush() } else if p.kit.len() > 0 { p.kit[0].hush() } else if p.tiny.len() > 0 { p.tiny[0].hush() } }
 
 /// An effect of any package.
 struct Gear { id: str = "", priv unit: Vec<effects.Unit> = [], priv tiny: Vec<TinyGear> = [] }

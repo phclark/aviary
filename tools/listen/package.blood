@@ -1,3 +1,3 @@
 /// Writes what Starling's effects and drummer sound like into files, and measures how long they take.
 /// Plays nothing and opens no device.
-Package { name: "listen", version: "0.1.0", entry: "listen.main", deps: [Dep { name: "tone" }, Dep { name: "effects" }] }
+Package { name: "listen", version: "0.1.0", entry: "listen.main", deps: [Dep { name: "tone" }, Dep { name: "effects" }, Dep { name: "drummer" }] }
