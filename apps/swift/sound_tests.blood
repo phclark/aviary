@@ -44,11 +44,11 @@ test "sounds under the ceiling pass untouched and louder ones are held to it" {
 
 test "parts start on time, end with the movie, and skip what makes no sound" {
     let p = Project {
-        clips: [Clip { audio: false }, Clip { rate: 2.0, fade: 0.5 }, Clip { kind: "photo" }, Clip { volume: 0.0 }]
-        tracks: [Clip { kind: "audio", offset: 16.0, length: 60.0, end: 60.0, fade: 3.0 }, Clip { kind: "audio", offset: 99.0 }]
+        clips: [Clip { audio: false }, Clip { rate: 2.0, fade_in: 0.5 }, Clip { kind: "photo" }, Clip { volume: 0.0 }]
+        tracks: [Clip { kind: "audio", offset: 16.0, length: 60.0, end: 60.0, fade_in: 3.0, fade_out: 1.0 }, Clip { kind: "audio", offset: 16.0, fade_in: 0.25, fade_out: 9.0 }, Clip { kind: "audio", offset: 99.0 }]
     }
     let v = parts_of(p)
-    assert v.len() == 2
+    assert v.len() == 3 && v[0].fade_in == 0.5 && v[0].fade_out == 0.0
     assert v[0].from == 240000 && v[0].to == 360000 && v[0].rate == 2.0
-    assert v[1].from == 768000 && v[1].to == 840000 && v[1].fade == 0.75
+    assert v[1].from == 768000 && v[1].to == 840000 && v[1].fade_in == 0.75 && v[1].fade_out == 0.75 && v[2].fade_in == 0.25 && v[2].fade_out == 0.75
 }

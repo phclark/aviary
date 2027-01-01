@@ -1,4 +1,4 @@
-/// Turns decoded pictures into movie frames: turning, framing, looks, titles and fades. The preview
+/// Turns decoded pictures into movie frames: turning, framing, looks, texts and fades. The preview
 /// and the exported movie both come from here, so they always match.
 namespace swift
 
@@ -266,8 +266,8 @@ priv fn Lean.read(n: Lean, flat: [f32], left: u64, y: u64, mut rgb: [f32]) {
 const SQUEEZE: f32 = 0.875
 const LIFT: f32 = 8.0
 
-/// The finished frame at `t` seconds into the clip.
-fn compose(s: Still, c: Clip, z: Size, t: f64, fine: bool, title: Layer, mut lab: Lab) -> shell.Pixels needs { std.tasks.Tasks } {
+/// The finished frame at `t` seconds into the clip, without the texts that lie over it.
+fn compose(s: Still, c: Clip, z: Size, t: f64, fine: bool, mut lab: Lab) -> shell.Pixels needs { std.tasks.Tasks } {
     let out = shell.Pixels.new(z.w, z.h)
     if s.empty() || z.w == 0 || z.h == 0 { for i in 0..(z.w * z.h) { out.rgba[i * 4 + 3] = 255u8 }; return move out }
     let photo = s.photo.w > 0
@@ -362,7 +362,6 @@ fn compose(s: Still, c: Clip, z: Size, t: f64, fine: bool, title: Layer, mut lab
     let (tint, tr, tg, tb) = match c.look {
         "Warm" => (0.14f32, 255.0f32, 165.0f32, 0.0f32), "Cool" => (0.10f32, 0.0f32, 0.0f32, 255.0f32), "Soft" => (0.13f32, 255.0f32, 255.0f32, 255.0f32), _ => (0.0f32, 0.0f32, 0.0f32, 0.0f32)
     }
-    let words = title.w > 0
     let rows = share(z.h)
     std.tasks.par_for_chunks_mut(mut out.rgba.items.slice_mut(0, z.w * z.h * 4), rows * z.w * 4) { chunk, mut to =>
         let m = lens.rows()
@@ -389,15 +388,7 @@ fn compose(s: Still, c: Clip, z: Size, t: f64, fine: bool, title: Layer, mut lab
                     rgb[o + 2] = bb
                 } }
             }
-            if words && y >= title.y && y < title.y + title.h {
-                for x in 0..std.num.min(title.w, z.w - title.x) {
-                    let i = ((y - title.y) * title.w + x) * 4
-                    let a = title.rgba[i + 3].to_f32() / 255.0
-                    if a == 0.0 { continue }
-                    let o = (title.x + x) * 3
-                    for k in 0..3u64 { rgb[o + k] = std.num.clamp(rgb[o + k], 0.0, 255.0) * (1.0 - a) + title.rgba[i + k].to_f32() * a }
-                }
-            }
+
             for x in 0..z.w {
                 let o = (r * z.w + x) * 4
                 to[o] = std.num.clamp(rgb[x * 3] * level + 0.5, 0.0, 255.0).to_u8()
@@ -453,5 +444,5 @@ fn thumbnail(s: Still, w: u64, h: u64) -> shell.Pixels needs { std.tasks.Tasks }
     let k = std.num.min(1.0, std.num.min(w.to_f64() / z.w.to_f64(), h.to_f64() / z.h.to_f64()))
     let to = Size { w: std.num.max(1, (z.w.to_f64() * k).round().to_u64()), h: std.num.max(1, (z.h.to_f64() * k).round().to_u64()) }
     let lab = Lab {}
-    compose(s, Clip {}, to, 0.0, false, Layer {}, mut lab)
+    compose(s, Clip {}, to, 0.0, false, mut lab)
 }

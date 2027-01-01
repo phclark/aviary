@@ -1,0 +1,200 @@
+/// The sidebar: everything about what is selected, in tabs.
+namespace swift
+
+/// Where the field for the words of a text is among everything drawn, for putting the keyboard in it.
+fn field_id() -> ui.Id {
+    let id = ui.Id.root()
+    for k in ["window", "side room", "rows", "row 0", "edge", "body", "words", "text"] { id = id.child(k) }
+    id
+}
+
+fn sidebar(mut v: ui.View<Msg>, s: App) {
+    let a = match s.panel() { .Some(a) => a, .None => { return } }
+    glass(mut v, "side glass", s, 2, a, 18.0)
+    let head = shell.Area { x: a.x + 8.0, y: a.y + 8.0, w: a.w - 16.0, h: 32.0 }
+    if s.lane == .Clip {
+        let all: Vec<shell.Tab<Msg>> = []
+        for (side, label, row) in TABS { all.push(shell.Tab<Msg> { label: label.clone(), row: row.clone(), on: s.tab == side, msg: Msg.Show { side, flip: false } }) }
+        shell.tabs(mut v, "tabs", all, head, ACCENT)
+    } else {
+        let title = if s.lane == .Track { "Sound" } else if s.listing { "Fonts" } else { "Text" }
+        shell.words(mut v, "side title", shell.Area { x: a.x + 16.0, y: head.y, w: 100.0, h: head.h }, title, 16.0, .Semi, shell.ink(shell.TEXT), .Left)
+        if s.listing { shell.press(mut v, "side done", "Done", shell.Area { x: head.x + head.w - 62.0, y: head.y + 1.0, w: 62.0, h: 30.0 }, 13.0, shell.veil(0xffffff, 0.1), shell.TEXT, .Fonts) }
+        else { pressed(mut v, s, "side delete", "Delete", shell.Area { x: head.x + head.w - 84.0, y: head.y + 1.0, w: 84.0, h: 30.0 }, "trash-2", .Delete) }
+    }
+    let room = shell.Area { x: a.x, y: a.y + HEAD, w: a.w, h: a.h - HEAD - 2.0 }
+    let clip = v.style(ui.Style { clip_children: true, bg: .Some(ui.Color.clear()) })
+    let most = s.panel_most()
+    v.stack("side room", shell.at(room)) { mut v =>
+        v.stack("rows", ui.Box { w: shell.pt(room.w), h: shell.pt(room.h), style: clip }) { mut v =>
+            let y = 0.0 - std.num.min(s.scroll, most)
+            let rows = s.rows()
+            for i in 0..rows.len() {
+                let h = rows[i].tall(s)
+                if y + h > 0.0 && y < room.h { shell.spill(mut v, "row ${i}", shell.Area { x: 16.0, y, w: a.w - 32.0, h }) { mut v => row(mut v, s, rows[i], a.w - 32.0, h, i == 0) } }
+                y += h
+            }
+        }
+        if most > 0.0 { v.on_input_masked(ui.InputMask.of(.Wheel), |move ev| if ev.kind is .Wheel { dy, .. } { ui.Reply<Msg>.Send(Msg.Scroll { by: dy }) } else { ui.Reply<Msg>.Pass }) }
+    }
+    if most > 0.0 {
+        let share = room.h / (room.h + most)
+        shell.fill(mut v, "side bar", shell.Area { x: a.x + a.w - 6.0, y: room.y + (room.h - room.h * share) * std.num.min(s.scroll, most) / most, w: 3.0, h: room.h * share - 4.0 }, ui.Style { radius: 1.5, bg: .Some(shell.veil(0xffffff, 0.3)) })
+    }
+}
+
+priv fn row(mut v: ui.View<Msg>, s: App, r: Row, w: f32, h: f32, top: bool) {
+    match r {
+        .Film => {
+            let c = s.live() ?? Clip {}
+            let high = h - 31.0
+            shell.picture(mut v, "film", shell.Area { x: 0.0, y: 0.0, w, h: high }, s.shown.trim)
+            // Halfway between the handles as they were before this drag, so it stays put while one moves.
+            let was = s.selected() ?? c
+            let mid = std.num.clamp((w.to_f64() * (was.begin + was.end) / 2.0 / was.length).to_f32(), 12.0, w - 12.0)
+            let area = shell.Area { x: 0.0, y: 0.0, w, h: high }
+            grip(mut v, s, "in", "Trim in", area, 0.0, mid, .Begin)
+            grip(mut v, s, "out", "Trim out", area, mid, w - mid, .End)
+            let y = high + 6.0
+            shell.words(mut v, "in name", shell.Area { x: 0.0, y, w: 20.0, h: 18.0 }, "In", 12.0, .Medium, shell.ink(shell.MUTED), .Left)
+            shell.words(mut v, "in time", shell.Area { x: 18.0, y, w: 70.0, h: 18.0 }, clock(c.begin), 12.0, .Medium, shell.ink(ACCENT), .Left)
+            shell.words(mut v, "out name", shell.Area { x: w - 100.0, y, w: 34.0, h: 18.0 }, "Out", 12.0, .Medium, shell.ink(shell.MUTED), .Right)
+            shell.words(mut v, "out time", shell.Area { x: w - 64.0, y, w: 64.0, h: 18.0 }, clock(c.end), 12.0, .Medium, shell.ink(ACCENT), .Right)
+        }
+        .Slide { dial, name, ends } => {
+            let n = match s.setting(dial) { .Some(n) => move n, .None => { return } }
+            shell.words(mut v, "name", shell.Area { x: 0.0, y: 0.0, w: w - 60.0, h: 22.0 }, name, 13.0, .Semi, shell.ink(shell.TEXT), .Left)
+            shell.words(mut v, "value", shell.Area { x: w - 80.0, y: 0.0, w: 80.0, h: 22.0 }, n.text, 13.0, .Semi, shell.ink(ACCENT), .Right)
+            shell.slider(mut v, "slide", name, shell.Area { x: 0.0, y: 20.0, w, h: 22.0 }, 10.0, shell.Range { low: n.low, high: n.high, value: n.value }, ACCENT, |slide| Msg.Turn { dial, slide })
+            if ends is .Some(e) {
+                for i in 0..23u64 { shell.fill(mut v, "mark ${i}", shell.Area { x: ((w - 1.0) * i.to_f32() / 22.0).round(), y: 38.0, w: 1.0, h: if i == 0 || i == 22 { 6.0 } else { 4.0 } }, ui.Style { bg: .Some(shell.veil(0xffffff, 0.35)) }) }
+                shell.words(mut v, "low", shell.Area { x: 0.0, y: 44.0, w: 60.0, h: 18.0 }, e.0, 11.0, .Medium, shell.ink(shell.TEXT), .Left)
+                shell.words(mut v, "high", shell.Area { x: w - 60.0, y: 44.0, w: 60.0, h: 18.0 }, e.1, 11.0, .Medium, shell.ink(shell.TEXT), .Right)
+            }
+        }
+        .Press { name, msg, art } => {
+            let area = shell.Area { x: 0.0, y: 4.0, w, h: 30.0 }
+            if art == "" { shell.press(mut v, "press", name, area, 13.0, shell.veil(0xffffff, 0.07), shell.TEXT, msg.clone()) } else { pressed(mut v, s, "press", name, area, art, msg.clone()) }
+        }
+        .Marks { all } => {
+            let size = std.num.min(32.0, (w - 2.0 * (all.len() - 1).to_f32()) / all.len().to_f32())
+            let step = if all.len() > 4 { (w - size) / (all.len() - 1).to_f32() } else { size + 8.0 }
+            for i in 0..all.len() {
+                let m = all[i]
+                let area = shell.Area { x: step * i.to_f32(), y: 4.0 + (32.0 - size) / 2.0, w: size, h: size }
+                shell.tool(mut v, "mark ${i}", "${m.name}${if m.on { ", on" } else { "" }}", area, s.shown.art.get(if m.on { "${m.art} lit" } else { m.art }), 18.0, m.on, ACCENT, m.msg.clone(), m.row)
+            }
+        }
+        .Font => {
+            let name = if s.live_text() is .Some(t) { t.font.clone() } else { "" }
+            let look = v.style(ui.Style { radius: 8.0, border_w: 1.0, bg: .Some(shell.veil(0xffffff, 0.08)), hover_bg: .Some(shell.veil(0xffffff, 0.14)), border: .Some(shell.veil(0xffffff, 0.18)) })
+            v.stack("font", shell.at(shell.Area { x: 0.0, y: 4.0, w, h: 30.0 })) { mut v =>
+                v.button_box("press", "", shell.pt(w), shell.pt(30.0), look, .Fonts)
+                v.describe_label("Font, ${name}")
+            }
+            shell.words(mut v, "font name", shell.Area { x: 10.0, y: 4.0, w: w - 40.0, h: 30.0 }, shell.short(name, 24), 13.0, .Semi, shell.ink(shell.TEXT), .Left)
+            shell.picture(mut v, "font arrow", shell.Area { x: w - 22.0, y: 12.0, w: 14.0, h: 14.0 }, s.shown.art.get("chevron-down small"))
+        }
+        .Choice { name, on } => {
+            let look = v.style(ui.Style { radius: 8.0, bg: .Some(if on { shell.veil(ACCENT, 0.18) } else { ui.Color.clear() }), hover_bg: .Some(shell.veil(0xffffff, 0.12)) })
+            v.stack("choice", ui.Box { w: .Fill, h: .Fill }) { mut v =>
+                v.button_box("press", "", shell.pt(w), shell.pt(h - 2.0), look, .Font { name: name.clone() })
+                v.describe_label("${name}${if on { ", chosen" } else { "" }}")
+            }
+            shell.words(mut v, "choice name", shell.Area { x: 10.0, y: 0.0, w: w - 20.0, h: h - 2.0 }, shell.short(name, 28), 13.0, .Semi, shell.ink(if on { ACCENT } else { shell.TEXT }), .Left)
+        }
+        .Chips { all } => {
+            let each = (w - 6.0 * (all.len() - 1).to_f32()) / all.len().to_f32()
+            for i in 0..all.len() { shell.chip(mut v, "chip ${i}", all[i].0, shell.Area { x: (each + 6.0) * i.to_f32(), y: 3.0, w: each, h: 30.0 }, all[i].1, ACCENT, all[i].2.clone()) }
+        }
+        .Section { i, open, changed } => {
+            if !top { shell.rule(mut v, "line", 0.0, 0.0, w) }
+            let name = darkroom.GROUPS[i]
+            shell.picture(mut v, "icon", shell.Area { x: 0.0, y: 12.0, w: 17.0, h: 17.0 }, s.shown.art.get("${darkroom.GROUP_ICONS[i]} small"))
+            shell.words(mut v, "name", shell.Area { x: 27.0, y: 0.0, w: w - 50.0, h }, name, 14.0, .Semi, shell.ink(shell.TEXT), .Left)
+            shell.picture(mut v, "arrow", shell.Area { x: w - 14.0, y: 14.0, w: 14.0, h: 14.0 }, s.shown.art.get(if open { "chevron-down small" } else { "chevron-right small" }))
+            let clear = v.style(ui.Style { bg: .Some(ui.Color.clear()), radius: 8.0 })
+            v.button_box("press", "", shell.pt(w), shell.pt(h), clear, .Section { i })
+            v.describe_label("${name}, ${if open { "open" } else { "closed" }}")
+            if changed { tool(mut v, s, "reset", "Reset ${std.text.lower(name)}", w - 34.0, 21.0, 26.0, "rotate-ccw", false, true, .ResetSection { i }) }
+        }
+        .Samples => {
+            let (across, each, high) = s.sample_cell(w)
+            let on = if s.live() is .Some(c) { if c.look == "Natural" { c.retouch.look.clone() } else { "" } } else { "" }
+            for i in 0..darkroom.LOOKS.len {
+                let look = darkroom.LOOKS[i]
+                let a = shell.Area { x: (i % across).to_f32() * (each + 10.0), y: 10.0 + (i / across).to_f32() * (high + 29.0), w: each, h: high }
+                if i < s.shown.looks.len() { shell.picture(mut v, "look ${i}", a, s.shown.looks[i]) }
+                let hit = shell.Area { x: a.x - 2.0, y: a.y - 2.0, w: a.w + 4.0, h: a.h + 4.0 }
+                let lit = look.name() == on
+                let edge = v.style(ui.Style {
+                    radius: 5.0, border_w: if lit { 2.0 } else { 1.0 }, bg: .Some(ui.Color.clear())
+                    border: .Some(if lit { shell.ink(ACCENT) } else { ui.Color.clear() }), hover_border: .Some(if lit { shell.ink(ACCENT) } else { shell.ink(shell.TEXT) })
+                })
+                v.stack("pick ${i}", shell.at(hit)) { mut v =>
+                    v.button_box("press", "", shell.pt(hit.w), shell.pt(hit.h), edge, .Pick { look })
+                    v.describe_label("${look.name()} style${if lit { ", on" } else { "" }}")
+                }
+                shell.words(mut v, "look name ${i}", shell.Area { x: a.x, y: a.y + a.h + 3.0, w: a.w, h: 19.0 }, look.name(), 12.0, .Semi, shell.ink(if lit { ACCENT } else { shell.TEXT }), .Center)
+            }
+        }
+        .Words => {
+            let look = v.style(ui.Style {
+                radius: 8.0, border_w: 1.0, font: shell.type_face(13.5, .Semi), color: .Some(shell.ink(shell.TEXT)), pad: ui.Insets { left: 9.0, right: 6.0 }
+                bg: .Some(shell.veil(0xffffff, 0.08)), border: .Some(shell.veil(0xffffff, 0.18)), pressed_border: .Some(shell.veil(0xffffff, 0.6))
+            })
+            v.stack("words", shell.at(shell.Area { x: 0.0, y: 6.0, w, h: 32.0 })) { mut v => v.text_field("text", "Words of the text", s.field, ui.FieldSpec { w: shell.pt(w), h: shell.pt(32.0), style: look }, |move change| Msg.Typed { what: Typing { change: move change } }) }
+        }
+        .Note { text } => shell.words(mut v, "note", shell.Area { x: 0.0, y: 0.0, w, h: 16.0 }, text, 11.5, .Medium, shell.ink(shell.MUTED), .Left)
+        .Name { text } => shell.words(mut v, "name", shell.Area { x: 0.0, y: 2.0, w, h: 22.0 }, text, 13.0, .Semi, shell.ink(shell.TEXT), .Left)
+        .Colors => {
+            let c = if s.live_text() is .Some(t) { t.color.clone() } else { "" }
+            let each = (w - 24.0) / (COLORS.len - 1).to_f32()
+            for i in 0..COLORS.len {
+                let k = hex(COLORS[i])
+                let rgb = k[0].to_u32() * 65536u32 + k[1].to_u32() * 256u32 + k[2].to_u32()
+                let on = c == COLORS[i]
+                let look = v.style(ui.Style { corners: .Circle, border_w: if on { 2.0 } else { 1.0 }, bg: .Some(shell.ink(rgb)), border: .Some(if on { shell.ink(ACCENT) } else { shell.veil(0xffffff, 0.35) }) })
+                v.stack("color ${i}", shell.at(shell.Area { x: each * i.to_f32(), y: 3.0, w: 24.0, h: 24.0 })) { mut v =>
+                    v.button_box("press", "", shell.pt(24.0), shell.pt(24.0), look, .Paint { color: COLORS[i].clone() })
+                    v.describe_label("${["White", "Black", "Yellow", "Orange", "Red", "Purple", "Cyan", "Green"][i]}${if on { ", chosen" } else { "" }}")
+                }
+            }
+        }
+    }
+}
+
+/// A button with its picture before its name.
+fn pressed(mut v: ui.View<Msg>, s: App, key: str, label: str, a: shell.Area, art: str, move msg: Msg) {
+    let style = v.style(ui.Style { radius: 10.0, bg: .Some(shell.veil(0xffffff, 0.07)), hover_bg: .Some(shell.veil(0xffffff, 0.14)), pressed_bg: .Some(shell.veil(0xffffff, 0.2)) })
+    v.stack(key, shell.at(a)) { mut v =>
+        v.button_box("press", "", shell.pt(a.w), shell.pt(a.h), style, move msg)
+        v.describe_label(label)
+        shell.hint(mut v, "", label)
+    }
+    let wide = label.len().to_f32() * 7.0
+    let x = a.x + (a.w - wide - 22.0) / 2.0
+    shell.picture(mut v, "${key} icon", shell.Area { x: x.round(), y: a.y + a.h / 2.0 - 8.0, w: 16.0, h: 16.0 }, s.shown.art.get("${art} mid"))
+    shell.words(mut v, "${key} label", shell.Area { x: x + 22.0, y: a.y, w: wide + 14.0, h: a.h }, label, 13.0, .Semi, shell.ink(shell.TEXT), .Left)
+}
+
+/// Half of the trim strip. It answers for one handle, and measures along the whole strip.
+priv fn grip(mut v: ui.View<Msg>, s: App, key: str, label: str, a: shell.Area, x: f32, w: f32, d: Dial) {
+    let n = match s.setting(d) { .Some(n) => move n, .None => { return } }
+    let clear = v.style(ui.Style { bg: .Some(ui.Color.clear()) })
+    v.stack("grip ${key}", shell.at(shell.Area { x, y: 0.0, w, h: a.h })) { mut v =>
+        v.button_box("press", "", shell.pt(w), shell.pt(a.h), clear, .Turn { dial: d, slide: .Step { by: 1 } })
+        v.describe_label(label)
+        v.describe_range(n.value.to_f32(), n.low.to_f32(), n.high.to_f32(), true, true)
+        v.on_input_masked(ui.InputMask.of(.Down), |move ev| {
+            if ev.kind is .Down { clicks: k, .. } { if k == 2u32 { return ui.Reply<Msg>.Send(Msg.Turn { dial: d, slide: .Reset }) } }
+            ui.Reply<Msg>.Pass
+        })
+        v.on_drag(|ev: ui.DragEvent| -> Option<Msg> {
+            let k = (std.num.clamp((ev.x - ev.rect.x + x) / a.w, 0.0, 1.0) * n.high.to_f32()).round().to_i64()
+            match ev.kind { .Start => .Some(.Turn { dial: d, slide: .Begin { n: k } }), .Move => .Some(.Turn { dial: d, slide: .Move { n: k } }), .End => .Some(.Turn { dial: d, slide: .End }), .Cancel => .Some(.Turn { dial: d, slide: .End }) }
+        })
+        v.on_key(.Left, ui.Mods {}, .Turn { dial: d, slide: .Step { by: -1 } })
+        v.on_key(.Right, ui.Mods {}, .Turn { dial: d, slide: .Step { by: 1 } })
+    }
+}

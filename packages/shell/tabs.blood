@@ -1,0 +1,46 @@
+/// The row of names at the top of a sidebar that has more than it can show at once.
+namespace shell
+
+/// One tab. `row` is the menu row that opens it, for the shortcut in its note.
+pub struct Tab<Msg> { label: str, row: str, on: bool, msg: Msg }
+
+/// Tabs share the width by the length of their names, so that the longest still fits in a narrow sidebar.
+fn tab_areas(labels: Vec<str>, a: Area) -> Vec<Area> {
+    let out: Vec<Area> = []
+    let letters: f32 = 0.0
+    for l in labels { letters += l.len().to_f32() * 6.6 }
+    let spare = std.num.max(0.0, a.w - letters) / std.num.max(1, labels.len()).to_f32()
+    let x = a.x
+    for l in labels { let w = l.len().to_f32() * 6.6 + spare; out.push(Area { x, y: a.y, w, h: a.h }); x += w }
+    move out
+}
+
+pub fn tabs<Msg: std.Clone>(mut v: ui.View<Msg>, key: str, all: Vec<Tab<Msg>>, a: Area, accent: u32) {
+    let labels: Vec<str> = []
+    for t in all { labels.push(t.label.clone()) }
+    let places = tab_areas(labels, a)
+    fill(mut v, "${key} back", a, ui.Style { radius: 10.0, bg: .Some(veil(0xffffff, 0.06)) })
+    for i in 0..all.len() {
+        let t = all[i]
+        let p = places[i].inset(2.0)
+        let style = v.style(ui.Style {
+            radius: 8.0, border_w: 1.0
+            bg: .Some(if t.on { veil(accent, 0.18) } else { ui.Color.clear() }), hover_bg: .Some(if t.on { veil(accent, 0.25) } else { veil(0xffffff, 0.12) })
+            pressed_bg: .Some(veil(0xffffff, 0.2)), border: .Some(if t.on { veil(accent, 0.45) } else { ui.Color.clear() })
+        })
+        v.stack("${key} ${t.label}", at(p)) { mut v =>
+            v.button_box("press", "", pt(p.w), pt(p.h), style, t.msg.clone())
+            v.describe_label("${t.label}${if t.on { ", on" } else { "" }}")
+            hint(mut v, "", t.row)
+        }
+        words(mut v, "${key} ${t.label} label", p, t.label, 12.0, .Semi, ink(if t.on { accent } else { TEXT }), .Center)
+    }
+}
+
+test "tabs fill the row without touching, and each has room for its name" {
+    let a = Area { x: 10.0, y: 0.0, w: 200.0, h: 32.0 }
+    let all = tab_areas(["Clip", "Picture", "Adjust", "Styles"], a)
+    assert all[0].x == 10.0 && (all[3].x + all[3].w - 210.0).abs() < 0.01
+    for i in 1..4u64 { assert (all[i].x - all[i - 1].x - all[i - 1].w).abs() < 0.01 }
+    assert all[1].w > 53.0 && all[0].w > 33.0
+}

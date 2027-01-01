@@ -10,8 +10,8 @@
   "commands": {
     "verify": [
       ["{exe}", "--home", "{proof}/home", "--do", "Try Sample;Seek 7", "--shot", "{proof}/open.png"],
-      ["{exe}", "--home", "{proof}/home", "--size", "780x500", "--do", "Try Sample;Clip Settings", "--shot", "{proof}/small.png"],
-      ["{exe}", "--home", "{proof}/home", "--do", "Try Sample;Seek 7;Split;Set Speed=150;Look Honey;Look Strength=60;Adjust Contrast=18;Title Quiet Places;Portrait Movie;Looks", "--shot", "{proof}/edit.png"],
+      ["{exe}", "--home", "{proof}/home", "--size", "780x500", "--do", "Try Sample;Seek 1;Add Text;Words Quiet Places", "--shot", "{proof}/small.png"],
+      ["{exe}", "--home", "{proof}/home", "--do", "Try Sample;Seek 7;Split;Set Speed=150;Style Honey;Style Strength=60;Adjust Contrast=18;Styles;Add Text;Words Quiet Places;Set Text size=12;Portrait Movie", "--shot", "{proof}/edit.png"],
       ["{exe}", "--home", "{proof}/home", "--do", "Try Sample;Seek 7;Crop;Straighten=3;Ratio Square", "--shot", "{proof}/crop.png"],
       ["{exe}", "--home", "{proof}/home", "--do", "Try Sample;Export Video…", "--shot", "{proof}/export.png"],
       ["{exe}", "--home", "{proof}/home", "--short", "720", "--do", "Try Sample", "--export", "{proof}/movie.mp4"]

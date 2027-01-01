@@ -3,7 +3,7 @@
 A photo editor for Windows 10 and later and Apple Silicon Macs. It is written in Blood and uses only Blood, its first-party packages and what the system provides. The download is about 2.5 MB.
 
 - Open JPEG, PNG, WebP, HEIC, TIFF, camera raw and more. Drop photos or a folder on the window, or use **File**.
-- Adjust light, color and detail, or start from a look: Honey, Pine, Coast, Dusk or Silver.
+- Adjust light, color and detail, or start from a style: Honey, Pine, Coast, Dusk or Silver.
 - Crop, turn, flip and resize. Scroll to zoom, drag to move, double-click to jump between fit and close up.
 - Press G to see every open photo at once, and edit or export several together.
 - Export as JPEG, PNG, WebP, HEIC, TIFF, BMP, GIF, PDF, TGA, ICO or QOI. The Export window shows the real result and its size first.

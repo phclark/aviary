@@ -1,129 +1,153 @@
-/// What the panel on the right holds, from top to bottom. Drawing and scrolling both read this list.
+/// What the sidebar holds, from top to bottom. Drawing and scrolling both read this list.
 namespace swift
+
+/// A small button that only has a picture. `row` is the menu row that does the same.
+@derive(Eq)
+struct Small { art: str, name: str, msg: Msg, on: bool = false, row: str = "" }
 
 @derive(Eq)
 enum Row {
-    /// A heading that opens and closes what follows it.
-    Head { group: Group, name: str, art: str, open: bool }
     /// The whole file with handles on the part in use.
     Film
     Slide { dial: Dial, name: str, ends: Option<(str, str)> }
-    Press { name: str, msg: Msg, lit: bool }
+    Press { name: str, msg: Msg, art: str }
     /// Names, whether each is chosen and what it does.
     Chips { all: Vec<(str, bool, Msg)> }
+    Marks { all: Vec<Small> }
     /// A heading for one group of adjustments.
     Section { i: u64, open: bool, changed: bool }
-    /// The six looks as pictures.
+    /// The six styles as pictures.
     Samples
     Words
+    /// The name of the text's font, which opens the list.
+    Font
+    /// One font in the list.
+    Choice { name: str, on: bool }
     Colors
     Name { text: str }
+    /// A small line of explanation.
+    Note { text: str }
 }
 
-const HEAD: f32 = 47.0
+const HEAD: f32 = 50.0
 
-fn App.panel_title(s: App) -> (str, str) {
-    match s.side { .Clip => ("Clip settings", "film"), .Text => ("Text", "type"), .Adjust => ("Adjust", "sliders-horizontal"), .Looks => ("Looks", "copy"), .Resize => ("Resize", "scaling"), .None => ("", "") }
-}
+const TABS: [(Side, str, str); 4] = [(.Clip, "Clip", "Clip Settings"), (.Picture, "Picture", "Resize"), (.Adjust, "Adjust", "Adjust"), (.Styles, "Styles", "Styles")]
 
-/// What the panel's reset does, if it has one.
-fn App.panel_reset(s: App) -> Option<(str, Msg)> {
-    match s.side { .Clip => .Some(("Reset clip", Msg.ResetClip)), .Adjust => .Some(("Reset adjustments", Msg.ResetEdit)), .Resize => .Some(("Reset size and place", Msg.ResetPlace)), _ => .None }
-}
-
-/// Looks side by side. Short windows have room for three.
+/// Samples side by side. Short windows have room for three.
 fn App.sample_cell(s: App, w: f32) -> (u64, f32, f32) {
     let across: u64 = if s.narrow() { 3 } else { 2 }
     let each = ((w - 10.0 * (across - 1).to_f32()) / across.to_f32()).floor()
     (across, each, (each * 0.62).round())
 }
 
-/// Whether a group of clip settings shows its contents.
-priv fn App.unfolded(s: App, k: u64, c: Clip) -> bool {
-    if !s.narrow() { return !s.folded[k] }
-    (s.only ?? (if s.track { 2u64 } else if c.photo() { 1 } else { 0 })) == k
-}
+priv fn slide(dial: Dial, name: str) -> Row { Row.Slide { dial, name: name.clone(), ends: .None } }
+priv fn note(text: str) -> Row { Row.Note { text: text.clone() } }
 
 fn App.rows(s: App) -> Vec<Row> {
     let out: Vec<Row> = []
+    if s.side() == .Text { s.text_rows_of(mut out); return move out }
     let c = match s.live() { .Some(c) => c.clone(), .None => { return move out } }
-    match s.side {
-        .None => ()
+    match s.side() {
+        .None | .Text => ()
         .Clip => {
-            if !c.photo() {
-                let open = s.unfolded(0, c)
-                out.push(.Head { group: .Trim, name: "Trim", art: "scissors small", open })
-                if open { out.push(.Film) }
-            }
-            let open = s.unfolded(1, c)
-            out.push(.Head { group: .Playback, name: "Playback", art: "timer small", open })
-            if open {
-                if s.track { out.push(.Slide { dial: .Start, name: "Start in movie", ends: .None }) }
-                out.push(if c.photo() { Row.Slide { dial: .Duration, name: "Duration", ends: .None } } else { .Slide { dial: .Speed, name: "Speed", ends: .Some(("0.5×", "2×")) } })
-            }
-            open = s.unfolded(2, c)
-            out.push(.Head { group: .Sound, name: "Sound", art: "volume-2 small", open })
-            if open {
-                if c.audio { out.push(.Slide { dial: .Volume, name: "Volume", ends: .None }) }
-                out.push(.Slide { dial: .Fade, name: "Fade in / out", ends: .None })
-                if !c.audio { out.push(.Press { name: "Add audio…", msg: .AddAudio, lit: false }) }
-            }
+            let track = s.lane == .Track
+            if !c.photo() { out.push(.Film) }
+            if track { out.push(slide(.Start, "Starts at")) }
+            out.push(if c.photo() { slide(.Duration, "On screen for") } else { Row.Slide { dial: .Speed, name: "Speed", ends: .Some(("0.5×", "2×")) } })
+            if c.audio { out.push(slide(.Volume, "Volume")) }
+            out.push(slide(.FadeIn, "Fade in"))
+            out.push(slide(.FadeOut, "Fade out"))
+            let from = if track { "silence" } else if c.audio { "black and silence" } else { "black" }
+            out.push(note("In: comes up from ${from}."))
+            out.push(note("Out: goes back to ${from}."))
+            out.push(.Press { name: "Reset clip", msg: .ResetClip, art: "" })
         }
-        .Text => {
-            out.push(.Words)
-            out.push(.Slide { dial: .Letters, name: "Text size", ends: .None })
-            out.push(.Slide { dial: .Height, name: "Position", ends: .None })
-            out.push(.Name { text: "Text color" })
-            out.push(.Colors)
-            out.push(.Slide { dial: .Hue, name: "Hue", ends: .None })
-            out.push(.Slide { dial: .Depth, name: "Strength", ends: .None })
-            out.push(.Slide { dial: .Light, name: "Brightness", ends: .None })
-            out.push(.Press { name: "Remove text", msg: .ClearText, lit: false })
-        }
-        .Resize => {
-            out.push(.Name { text: "Picture in the frame" })
+        .Picture => {
+            out.push(.Press { name: "Crop…", msg: .Crop, art: "crop" })
+            out.push(.Marks { all: [
+                Small { art: "rotate-ccw", name: "Rotate left", msg: Msg.Rotate { by: 3 } }, Small { art: "rotate-cw", name: "Rotate right", msg: Msg.Rotate { by: 1 } }
+                Small { art: "flip-vertical-2", name: "Flip across", msg: Msg.Flip { down: false } }, Small { art: "flip-horizontal-2", name: "Flip upside down", msg: Msg.Flip { down: true } }
+            ] })
+            out.push(.Name { text: "Size and place" })
             out.push(.Chips { all: [("Fit", !c.fill, Msg.Cover { on: false }), ("Fill", c.fill, Msg.Cover { on: true })] })
-            out.push(.Slide { dial: .Scale, name: "Scale", ends: .None })
-            out.push(.Slide { dial: .Across, name: "Horizontal", ends: .None })
-            out.push(.Slide { dial: .Down, name: "Vertical", ends: .None })
-            out.push(.Name { text: "Movie shape" })
+            out.push(slide(.Scale, "Size"))
+            out.push(slide(.Across, "Horizontal"))
+            out.push(slide(.Down, "Vertical"))
+            out.push(.Press { name: "Reset size and place", msg: .ResetPlace, art: "" })
+            out.push(.Name { text: "Shape of the whole movie" })
             let all: Vec<(str, bool, Msg)> = []
             for n in SHAPES { all.push((n.clone(), s.p.shape == n, Msg.Shape { name: n.clone() })) }
             out.push(.Chips { all: move all })
-            out.push(.Press { name: "Movie size and quality…", msg: .Export, lit: false })
         }
-        .Adjust => for i in 0..3u64 {
-            let (from, to) = darkroom.GROUP_KEYS[i]
-            let values = c.retouch.edit().values
-            let changed = false
-            for k in from..to { if values.get(darkroom.KEYS[k]) != 0 { changed = true } }
-            out.push(.Section { i, open: s.section == i, changed })
-            if s.section == i { for k in from..to { out.push(.Slide { dial: .Tune { key: darkroom.KEYS[k] }, name: darkroom.KEYS[k].name(), ends: .None }) } }
+        .Adjust => {
+            out.push(.Chips { all: [("Auto", false, Msg.Auto), ("Reset", false, Msg.ResetEdit)] })
+            for i in 0..3u64 {
+                let (from, to) = darkroom.GROUP_KEYS[i]
+                let values = c.retouch.edit().values
+                let changed = false
+                for k in from..to { if values.get(darkroom.KEYS[k]) != 0 { changed = true } }
+                out.push(.Section { i, open: s.section == i, changed })
+                if s.section == i { for k in from..to { out.push(slide(.Tune { key: darkroom.KEYS[k] }, darkroom.KEYS[k].name())) } }
+            }
         }
-        .Looks => {
+        .Styles => {
             if c.look != "Natural" { out.push(.Name { text: "From an older Swift: ${c.look}" }) }
             out.push(.Samples)
-            if c.retouch.look != "Original" { out.push(.Slide { dial: .Grade, name: "Look strength", ends: .None }) }
+            if c.retouch.look != "Original" { out.push(slide(.Grade, "Style strength")) }
         }
     }
     move out
+}
+
+priv fn App.text_rows_of(s: App, mut out: Vec<Row>) {
+    let t = s.live_text() ?? { return }
+    if s.listing {
+        for f in s.fonts { out.push(.Choice { name: f.name.clone(), on: f.name == t.font }) }
+        return
+    }
+    out.push(.Words)
+    out.push(.Font)
+    if s.font_missing() is .Some(_) { out.push(note("This font isn't on this computer.")); out.push(note("The text shows in ${OWN_FONT} for now.")) }
+    out.push(.Marks { all: [
+        Small { art: "bold", name: "Bold", msg: Msg.Style { mark: .Bold }, on: t.bold, row: "Bold" }, Small { art: "italic", name: "Italic", msg: Msg.Style { mark: .Italic }, on: t.italic, row: "Italic" }
+        Small { art: "underline", name: "Underline", msg: Msg.Style { mark: .Underline }, on: t.underline, row: "Underline" }, Small { art: "strikethrough", name: "Strikethrough", msg: Msg.Style { mark: .Strike }, on: t.strike, row: "Strikethrough" }
+        Small { art: "align-left", name: "Align left", msg: Msg.Align { to: "left" }, on: t.align == "left" }, Small { art: "align-center", name: "Align center", msg: Msg.Align { to: "center" }, on: t.align == "center" }, Small { art: "align-right", name: "Align right", msg: Msg.Align { to: "right" }, on: t.align == "right" }
+    ] })
+    out.push(slide(.Letters, "Size"))
+    out.push(.Colors)
+    out.push(slide(.FadeIn, "Fade in"))
+    out.push(slide(.FadeOut, "Fade out"))
+    out.push(note("Seconds to appear and to vanish."))
+    out.push(slide(.Start, "Starts at"))
+    out.push(slide(.Duration, "On screen for"))
+    out.push(.Name { text: "Any color" })
+    out.push(slide(.Hue, "Hue"))
+    out.push(slide(.Depth, "Strength"))
+    out.push(slide(.Light, "Brightness"))
+}
+
+const CHOICE: f32 = 30.0
+/// How far the list of fonts scrolls so that the one in use is in sight.
+fn App.font_row(s: App) -> f32 {
+    let t = s.live_text() ?? { return 0.0 }
+    let i = family_of(s.fonts, t.font) ?? { return 0.0 }
+    std.num.clamp(i.to_f32() * CHOICE - 60.0, 0.0, s.panel_most())
 }
 
 fn Row.tall(r: Row, s: App) -> f32 {
     let tight = s.narrow()
     match r {
         .Samples => { let (across, _, h) = s.sample_cell(s.plan().side.w - 32.0); (h + 29.0) * (6 / across).to_f32() + 6.0 }
-        .Head { .. } | .Section { .. } => 41.0, .Film => if tight { 63.0 } else { 81.0 }, .Slide { ends, .. } => if ends is .Some(_) { 70.0 } else { 44.0 }, .Press { .. } | .Chips { .. } => 38.0, .Words => 46.0, .Colors => 34.0, .Name { .. } => 26.0
+        .Section { .. } => 41.0, .Film => if tight { 63.0 } else { 81.0 }, .Slide { ends, .. } => if ends is .Some(_) { 66.0 } else { 44.0 }, .Press { .. } | .Chips { .. } | .Font => 38.0
+        .Marks { .. } => 40.0, .Words => 44.0, .Colors => 36.0, .Name { .. } => 27.0, .Note { .. } => 17.0, .Choice { .. } => CHOICE
     }
 }
 
-/// Everything below the panel's title.
-fn App.panel_tall(s: App) -> f32 { let n: f32 = 12.0; for r in s.rows() { n += r.tall(s) }; n }
+/// Everything below the sidebar's head.
+fn App.panel_tall(s: App) -> f32 { let n: f32 = 14.0; for r in s.rows() { n += r.tall(s) }; n }
 
-/// The open panel, only as tall as it needs to be.
-fn App.panel(s: App) -> Option<shell.Area> {
-    if s.side == .None || !s.still() || s.quiet || s.comparing || s.crop.on { return .None }
-    let room = s.plan().side
-    .Some(shell.Area { x: room.x, y: room.y, w: room.w, h: std.num.min(room.h, s.panel_tall() + HEAD) })
-}
+/// Whether the sidebar takes room away from the picture.
+fn App.beside(s: App) -> bool { s.open && s.any() && !s.quiet && !s.crop.on && !s.board }
+/// The sidebar, when it is there. It keeps its height, so that nothing jumps from one tab to the next.
+fn App.panel(s: App) -> Option<shell.Area> { if s.beside() { .Some(s.plan().side) } else { .None } }
 fn App.panel_most(s: App) -> f32 { std.num.max(0.0, s.panel_tall() + HEAD - s.plan().side.h) }

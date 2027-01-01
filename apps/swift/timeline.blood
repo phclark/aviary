@@ -1,0 +1,251 @@
+/// Everything a pointer does on the timeline: selecting, moving, shortening, lengthening and scrolling.
+namespace swift
+
+/// How near to an edge a press takes hold of it, in points.
+const EDGE: f32 = 9.0
+/// How far outside of the last clip, a sound or a text its edge still answers.
+const OUTSIDE: f32 = 6.0
+
+fn App.zoom_to(mut s: App, n: f64) {
+    s.view.zoom = std.num.clamp(n, 1.0, 64.0)
+    s.view.left = std.num.max(0.0, s.t - s.span() / s.view.zoom * 0.5)
+}
+
+/// What the timeline shows without magnifying: the movie, any text that comes after it, and some room at the
+/// end to pull things longer.
+fn App.span(s: App) -> f64 {
+    let end = s.length
+    for t in s.p.texts { end = std.num.max(end, t.end()) }
+    if end <= 0.0 { 10.0 } else { end + std.num.max(0.5, end * 0.06) }
+}
+fn App.reach(s: App) -> Reach { reach(s.view, s.foot(), s.span(), s.pull.more) }
+
+/// The first sound track on show, and the lowest row of texts.
+fn App.first(s: App, f: Foot) -> u64 { std.num.min(s.view.first, s.p.tracks.len() - std.num.min(s.p.tracks.len(), f.seen)) }
+fn App.lowest(s: App, f: Foot, rows: u64) -> u64 { std.num.min(s.view.up, rows - std.num.min(rows, f.rows)) }
+/// The top of a text's row, or nothing while that row is scrolled away.
+fn App.text_top(s: App, f: Foot, rows: Vec<u64>, i: u64) -> Option<f32> {
+    let low = s.lowest(f, rows_in(rows))
+    if rows[i] < low || rows[i] >= low + f.rows { return .None }
+    .Some(f.texts + (f.rows - 1 - (rows[i] - low)).to_f32() * f.line)
+}
+
+/// Scrolls the selected sound or text into its row.
+fn App.reveal(mut s: App) {
+    let f = s.foot()
+    if s.lane == .Track && s.index < s.p.tracks.len() {
+        let first = s.first(f)
+        if s.index < first { s.view.first = s.index } else if s.index >= first + f.seen { s.view.first = s.index + 1 - f.seen }
+    }
+    if s.lane == .Text && s.index < s.p.texts.len() {
+        let rows = text_rows(s.p.texts)
+        let (low, at) = (s.lowest(f, rows_in(rows)), rows[s.index])
+        if at < low { s.view.up = at } else if at >= low + f.rows { s.view.up = at + 1 - f.rows }
+    }
+}
+
+/// An item on the timeline, and where it starts and ends on screen.
+@derive(Copy)
+struct Spotted { lane: Lane, i: u64, a: f32, b: f32 }
+
+/// Everything in the row at a height, from back to front.
+priv fn App.in_row(s: App, y: f32) -> Vec<Spotted> {
+    let f = s.foot()
+    let r = s.reach()
+    let out: Vec<Spotted> = []
+    if y >= f.lane && y < f.lane + f.tall { for i in 0..s.p.clips.len() { out.push(Spotted { lane: .Clip, i, a: r.x(s.starts[i]), b: r.x(s.starts[i + 1]) }) } }
+    let first = s.first(f)
+    for i in first..std.num.min(s.p.tracks.len(), first + f.seen) {
+        let top = f.low + (i - first).to_f32() * f.each
+        let c = s.p.tracks[i]
+        if y >= top && y < top + f.each - 3.0 { out.push(Spotted { lane: .Track, i, a: r.x(c.offset), b: r.x(c.offset + c.seconds()) }) }
+    }
+    let rows = text_rows(s.p.texts)
+    for i in 0..s.p.texts.len() {
+        if s.text_top(f, rows, i) is .Some(top) { if y >= top && y < top + f.line { out.push(Spotted { lane: .Text, i, a: r.x(s.p.texts[i].start), b: r.x(s.p.texts[i].end()) }) } }
+    }
+    move out
+}
+
+/// What a press at a point would take hold of: an item in the middle, or one of its edges.
+fn App.under(s: App, x: f32, y: f32) -> Option<(Lane, u64, Hold)> {
+    let f = s.foot()
+    if x < f.pad - OUTSIDE || x > f.end + OUTSIDE { return .None }
+    let all = s.in_row(y)
+    for k in all {
+        if x < k.a || x >= std.num.max(k.b, k.a + 2.0) { continue }
+        // Short ones keep a middle to take hold of.
+        let edge = std.num.min(EDGE, (k.b - k.a) / 3.0)
+        return .Some((k.lane, k.i, if x - k.a < edge { Hold.TrimStart } else if k.b - x <= edge { .TrimEnd } else { .Move }))
+    }
+    for k in all {
+        if x < k.a && k.a - x < OUTSIDE { return .Some((k.lane, k.i, Hold.TrimStart)) }
+        if x >= k.b && x - k.b < OUTSIDE { return .Some((k.lane, k.i, Hold.TrimEnd)) }
+    }
+    .None
+}
+
+/// How far the drag has gone, in seconds. It is measured in time, so it stays right while the timeline scrolls.
+fn App.pulled(s: App) -> f64 { if s.pull.moved { s.reach().at(s.pull.to) - s.pull.at } else { 0.0 } }
+
+/// The place a dragged clip would land on, when it would move at all.
+fn App.landing(s: App) -> Option<u64> {
+    if s.pull.hold != .Move || !s.pull.moved || s.lane != .Clip { return .None }
+    let to = at_time(s.starts, s.reach().seconds(s.pull.to, s.length))
+    if to == s.index { .None } else { .Some(to) }
+}
+
+/// The project as it would be if the drag ended now. Clips that change places are left where they are.
+fn App.staged(s: App) -> Option<Project> {
+    let h = s.pull.hold
+    if !s.pull.moved || !s.any() || !(h == .TrimStart || h == .TrimEnd || h == .Move && s.lane != .Clip) { return .None }
+    let p = s.p.clone()
+    p.pull(s.lane, s.index, h, s.pulled())
+    .Some(move p)
+}
+
+/// Shortens, lengthens or moves one item by some seconds.
+fn Project.pull(mut p: Project, lane: Lane, i: u64, h: Hold, by: f64) {
+    if lane == .Text {
+        let t = p.texts[i].clone()
+        match h {
+            .TrimStart => { let step = std.num.clamp(by, 0.0 - t.start, t.length - SHORTEST); t.start += step; t.length -= step }
+            .TrimEnd => t.length += by
+            _ => t.start += by
+        }
+        t.dark = false
+        let _ = p.edit_text(i, .Update { item: move t })
+        return
+    }
+    let _ = match h {
+        .TrimStart => p.edit(lane == .Track, i, .TrimStart { by })
+        .TrimEnd => p.edit(lane == .Track, i, .TrimEnd { by })
+        _ => if lane == .Track { let c = p.tracks[i].clone(); c.offset += by; p.edit(true, i, .Update { item: move c }) } else { Option<u64>.None }
+    }
+}
+
+/// Where each clip lies while an edge is being dragged. The end of a clip stays where it is while its start
+/// moves, and the gap closes when the drag ends.
+fn App.laid(s: App, p: Project) -> Vec<(f64, f64)> {
+    let starts = p.starts()
+    let out: Vec<(f64, f64)> = []
+    let shift: f64 = if s.pull.moved && s.pull.hold == .TrimStart && s.lane == .Clip { s.length - starts[starts.len() - 1] } else { 0.0 }
+    for i in 0..p.clips.len() { let d = if i >= s.index { shift } else { 0.0 }; out.push((starts[i] + d, starts[i + 1] + d)) }
+    move out
+}
+
+/// What the note beside the pointer says during a drag.
+fn App.pull_note(s: App) -> str {
+    if s.staged() is .Some(p) {
+        if s.pull.hold == .Move { return "from ${plain(hundredth(if s.lane == .Text { p.texts[s.index].start } else { p.tracks[s.index].offset }))} s" }
+        if s.lane == .Text { return "${plain(hundredth(p.texts[s.index].length))} s" }
+        let c = if s.lane == .Track { p.tracks[s.index].clone() } else { p.clips[s.index].clone() }
+        return "${plain(hundredth(c.seconds()))} s${if !c.photo() && c.begin <= 0.0 && c.end >= c.length { ", all of it" } else { "" }}"
+    }
+    ""
+}
+
+/// The edge that is being dragged, as the picture shows it: the clip as it would be, and the moment in it.
+fn App.trimming(s: App) -> Option<(Clip, f64, f64)> {
+    if s.lane != .Clip || !(s.pull.hold == .TrimStart || s.pull.hold == .TrimEnd) { return .None }
+    if s.staged() is .Some(p) {
+        let c = p.clips[s.index].clone()
+        let t = if s.pull.hold == .TrimStart { 0.0 } else { std.num.max(0.0, c.seconds() - 1.0 / FPS) }
+        return .Some((c, t, s.starts[s.index] + t))
+    }
+    .None
+}
+
+fn App.strip(mut s: App, g: Grab, x: f32, y: f32) {
+    let f = s.foot()
+    let r = s.reach()
+    match g {
+        .Down { .. } | .Menu => {
+            s.pause()
+            s.finish()
+            let at = r.at(x)
+            let hit = s.under(x, y)
+            match hit {
+                .Some(h) => {
+                    s.choose(h.0, h.1)
+                    s.seek(r.seconds(x, s.length), false)
+                    s.pull = Pull { hold: h.2, from: x, to: x, at }
+                }
+                .None => { s.pull = Pull { hold: .Seek, from: x, to: x, at }; if y >= f.texts && s.lane != .Clip { s.fall_back() }; s.seek(r.seconds(x, s.length), true) }
+            }
+            if g == .Menu {
+                s.pull = Pull {}
+                if hit is .Some(_) { s.menu.go(.Place { i: 1, x, y }, shell.choices(s.menus())) }
+            } else if g is .Down { clicks: 2u32 } && s.lane == .Text && hit is .Some(_) { s.pull = Pull {}; s.type_over() }
+        }
+        .Move => {
+            if s.pull.hold == .None { return }
+            s.pull.to = x
+            if (x - s.pull.from).abs() >= 3.0 { s.pull.moved = true }
+            if s.pull.hold == .Seek { s.seek(r.seconds(x, s.length), true) }
+        }
+        .Up => {
+            let (h, by, to) = (s.pull.hold, s.pulled(), s.landing())
+            let moved = s.pull.moved
+            s.pull = Pull {}
+            s.view.left = s.reach().left
+            if h == .None || h == .Seek || !moved { return }
+            if s.lane == .Clip && h == .Move { if to is .Some(k) { s.edit(.Move { to: k }) }; return }
+            s.drop(h, by)
+        }
+        .Wheel { dx, dy, shift } => {
+            let by = if shift { dy } else { dx }
+            if by != 0.0 { s.view.left = std.num.clamp(r.left + by.to_f64() * r.span * 0.12, 0.0, std.num.max(0.0, s.span() - r.span)) }
+            if shift || dy == 0.0 { return }
+            let step: i64 = if dy > 0.0 { 1 } else { -1 }
+            let rows = rows_in(text_rows(s.p.texts))
+            if y >= f.low && s.p.tracks.len() > f.seen { s.view.first = std.num.clamp(s.first(f).to_i64() + step, 0, (s.p.tracks.len() - f.seen).to_i64()).to_u64() }
+            else if y >= f.texts && y < f.lane && rows > f.rows { s.view.up = std.num.clamp(s.lowest(f, rows).to_i64() - step, 0, (rows - f.rows).to_i64()).to_u64() }
+            else { s.zoom_to(s.view.zoom * (1.3f64).pow(0.0 - dy.to_f64())) }
+        }
+    }
+}
+
+/// Makes one edit of a drag that has ended.
+priv fn App.drop(mut s: App, h: Hold, by: f64) {
+    let p = s.p.clone()
+    p.pull(s.lane, s.index, h, by)
+    if p == s.p { return }
+    let before = std.mem.replace(mut s.p, move p)
+    s.record(move before)
+    s.settle()
+    s.reveal()
+    if s.lane == .Text {
+        // The playhead goes along, so that the text is still in the picture.
+        let t = s.p.texts[s.index].clone()
+        if s.t < t.start || s.t >= t.end() { s.t = std.num.clamp(if h == .TrimEnd { t.end() - 1.0 / FPS } else { t.start }, 0.0, s.length) }
+    } else { s.t = std.num.min(s.start(), s.length) }
+    s.follow = true
+}
+
+/// Scrolls the timeline while something is dragged past its end. True when it did.
+fn App.creep(mut s: App) -> bool {
+    let p = s.pull
+    let f = s.foot()
+    let over = if p.to > f.end - 3.0 { p.to - f.end + 3.0 } else if p.to < f.pad + 3.0 { p.to - f.pad - 3.0 } else { 0.0 }
+    if p.hold == .None || !p.moved || over == 0.0 { s.crept = s.now; return false }
+    let passed = std.num.min(s.now - s.crept, 50_000_000).to_f64() / 1.0e9
+    s.crept = s.now
+    let r = s.reach()
+    let step = std.num.clamp(over.to_f64() / 30.0, -1.0, 1.0) * r.span * 0.9 * passed
+    let end = s.span()
+    if step > 0.0 {
+        // Past the end only as long as the item still follows.
+        let longer = p.hold == .TrimEnd || p.hold == .Move && s.lane != .Clip
+        if longer { if s.staged() is .Some(q) { if s.last_end(q) >= r.at(p.to) - 0.2 { s.pull.more = std.num.max(p.more, r.left + step + r.span - end) } } }
+        if r.left + r.span >= end + s.pull.more - 0.0001 { return false }
+    } else if r.left <= 0.0 { return false }
+    s.view.left = std.num.clamp(r.left + step, 0.0, std.num.max(0.0, end + s.pull.more - r.span))
+    if p.hold == .Seek { s.seek(s.reach().seconds(p.to, s.length), true) }
+    true
+}
+/// When the dragged item ends. A moved one counts with the place it is held at, so this only asks about trims.
+priv fn App.last_end(s: App, p: Project) -> f64 {
+    if s.pull.hold == .Move { return LONGEST }
+    match s.lane { .Text => p.texts[s.index].end(), .Track => p.tracks[s.index].offset + p.tracks[s.index].seconds(), .Clip => p.starts()[s.index] + p.clips[s.index].seconds() }
+}

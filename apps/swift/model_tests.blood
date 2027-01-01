@@ -77,6 +77,31 @@ test "a project with new edits can't be opened by version 2.0, and one without s
     assert odd.clips[0].zoom == 1.0 && odd.clips[0].retouch.edit() == (darkroom.Edit { values: (darkroom.Adjust {}).with(.Contrast, 100) }) && odd.clips[0].retouch.w == 1.0
 }
 
+test "one fade from an earlier version becomes two that look and sound the same" {
+    let old = r##"{"clips":[{"path":"a.mp4","length":8,"end":8,"fade":0.5},{"path":"b.jpg","kind":"photo","audio":false,"length":1,"end":1,"fade":0.5}],"tracks":[{"path":"c.mp3","kind":"audio","length":9,"end":9,"fade":2}]}"##
+    for text in [old.clone(), "{\"clips\":\"This project needs a newer Swift\",\"version\":3,\"movie\":${old}}"] {
+        let p = read_movie(text) ?? Project {}
+        assert p.clips.len() == 2 && p.clips[0].fade == 0.0 && p.clips[0].fade_in == 0.5 && p.clips[0].fade_out == 0.5 && p.tracks[0].fade_out == 2.0
+        for k in 0..33u64 {
+            let t = k.to_f64() / 4.0
+            assert p.clips[0].level(t) == std.num.clamp(std.num.min(t, 8.0 - t) / 0.5, 0.0, 1.0)
+        }
+        let heard = parts_of(p)
+        assert heard[1].fade_in == 2.0 && heard[1].fade_out == 2.0
+        // As long as both ends are alike, the file still has the one value that earlier versions read.
+        assert p.era() == 0 && (std.json.decode<Project>(p.written())?).clips[0].fade == 0.5 && read_movie(p.written()) == .Some(p.clone())
+        p.clips[0].fade_out = 1.5
+        assert p.era() == 4 && p.written().contains("\"version\":4") && read_movie(p.written()) == .Some(p.clone())
+    }
+    assert read_movie("{\"clips\":\"This project needs a newer Swift\",\"version\":5,\"movie\":${old}}") is .None
+}
+
+test "a cut inside a fading clip can't be seen or heard" {
+    let p = Project { clips: [Clip { fade_in: 1.0, fade_out: 2.0 }] }
+    assert p.edit(false, 0, .Split { at: 2.5 }) == .Some(1)
+    assert p.clips[0].level(2.5) == 1.0 && p.clips[1].level(0.0) == 1.0 && p.clips[0].fade_in == 1.0 && p.clips[1].fade_out > 1.0
+}
+
 test "projects from earlier versions open, and odd values are brought into range" {
     let text = r##"{"clips":[{"path":"C:\\a.mp4","kind":"video","audio":false,"length":8.0,"begin":0,"end":8,"rate":9,"volume":1,"rotation":6,"mirror":false,"fill":true,"zoom":1,"x":0.5,"y":0.5,"fade":0.5,"title":"Hi","size":7,"position":75,"color":"#ffffff","look":"Warm","offset":0}],"tracks":[],"shape":"Portrait"}"##
     let p = std.json.decode<Project>(text)?

@@ -3,8 +3,6 @@ namespace kestrel
 
 priv fn key(c: str) -> u32 { c.byte(0).to_u32() }
 
-priv fn App.ruled(s: App, k: darkroom.Key) -> bool { s.tray == (Tray.Ruler { key: k }) }
-
 fn App.menus(s: App) -> Vec<shell.Menu<Msg>> {
     let mac = std.os.target() is .MacOs
     let some = s.targets().len() > 0
@@ -49,12 +47,10 @@ fn App.menus(s: App) -> Vec<shell.Menu<Msg>> {
         shell.gap<Msg>()
         shell.entry("Auto", .None, some, Msg.Use { tool: .Auto })
         shell.option("Adjust", shell.Keys.Plain { ch: key("i") }, some || s.adjust, s.adjust, Msg.Use { tool: .Adjust })
-        shell.option("Looks", .None, some, s.tray == .Looks, Msg.Use { tool: .Looks })
-        shell.option("Brightness", .None, some, s.ruled(.Brightness), Msg.Rule { key: .Brightness })
-        shell.option("Contrast", .None, some, s.ruled(.Contrast), Msg.Rule { key: .Contrast })
-        shell.option("Color", .None, some, s.ruled(.Saturation), Msg.Rule { key: .Saturation })
-        shell.option("Warmth", .None, some, s.ruled(.Warmth), Msg.Rule { key: .Warmth })
+        shell.option("Styles", .None, some, s.tray == .Looks, Msg.Use { tool: .Looks })
     ]
+    photo.push(shell.gap<Msg>())
+    for i in 0..3u64 { photo.push(shell.option(darkroom.GROUPS[i], .None, some, s.adjust && s.group == i, Msg.Section { i })) }
     let look: Vec<shell.Item<Msg>> = [
         shell.option("All Photos", shell.Keys.Plain { ch: key("g") }, any, s.board, Msg.Board)
         shell.entry("Previous Photo", if s.board { .None } else { shell.Keys.Named { key: .Left } }, one && many, Msg.Step { by: -1 })
@@ -62,8 +58,8 @@ fn App.menus(s: App) -> Vec<shell.Menu<Msg>> {
         shell.gap<Msg>()
         shell.entry("Fit to Window", shell.Keys.Plain { ch: key("0") }, one, Msg.ZoomFit)
         shell.entry("Actual Size", shell.Keys.Plain { ch: key("1") }, one, Msg.ZoomActual)
-        shell.entry("Zoom In", shell.Keys.Plain { ch: key("=") }, one, Msg.Zoom { by: 1.25 })
-        shell.entry("Zoom Out", shell.Keys.Plain { ch: key("-") }, one, Msg.Zoom { by: 0.8 })
+        shell.entry("Zoom In", shell.Keys.Plain { ch: key("=") }, one || s.board, Msg.Zoom { by: 1.25 })
+        shell.entry("Zoom Out", shell.Keys.Plain { ch: key("-") }, one || s.board, Msg.Zoom { by: 0.8 })
         shell.gap<Msg>()
         shell.option("Compare with Original", .None, one, s.comparing, Msg.CompareFlip)
         shell.option("Hide Controls", shell.Keys.Plain { ch: key("h") }, one, s.quiet, Msg.Hide)
@@ -100,5 +96,5 @@ test "every action has a menu row, and no shortcut is used twice" {
         assert !used.contains(name)
         used.push(name)
     } }
-    for need in ["Open Photos…", "Open Folder…", "Export…", "Crop", "Resize", "Auto", "Looks", "Warmth", "All Photos", "Hide Controls", "About Kestrel"] { assert labels.contains(need) }
+    for need in ["Open Photos…", "Open Folder…", "Export…", "Crop", "Resize", "Auto", "Styles", "Light", "Color", "Detail", "All Photos", "Hide Controls", "About Kestrel"] { assert labels.contains(need) }
 }

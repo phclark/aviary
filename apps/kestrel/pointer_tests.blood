@@ -137,7 +137,7 @@ test "every icon button has a note with the shortcut of its menu row" {
     let h = Hand.new(s)
     let all = shell.hints(h.scene)
     let menus = s.menus()
-    for want in [("Undo", shell.Keys.Main { ch: key("z") }), ("Crop", shell.Keys.Plain { ch: key("c") }), ("Adjust", shell.Keys.Plain { ch: key("i") }), ("All photos", shell.Keys.Plain { ch: key("g") }), ("Looks", shell.Keys.None), ("Hold to compare", shell.Keys.None)] {
+    for want in [("Undo", shell.Keys.Main { ch: key("z") }), ("Crop", shell.Keys.Plain { ch: key("c") }), ("Adjust", shell.Keys.Plain { ch: key("i") }), ("All photos", shell.Keys.Plain { ch: key("g") }), ("Styles", shell.Keys.None), ("Hold to compare", shell.Keys.None)] {
         let found = false
         for n in all { if n.0 == want.0 { found = true; assert (shell.keys_of(menus, n.1) ?? "") == want.1.label() } }
         assert found
@@ -199,8 +199,8 @@ test "a double click on the empty header zooms the window on a Mac, a drag moves
         // The place between the arrows belongs to them.
         if !empty {
             let (_, nav) = header_positions(p)
-            h.click(mut s, nav + 66.0, y)
-            h.press(mut s, nav + 66.0, y, .Left, false)
+            h.click(mut s, nav + 54.0, y)
+            h.press(mut s, nav + 54.0, y, .Left, false)
             assert s.grip.take() is .None && s.photo == 1
         }
         // Nothing that names itself is empty header, whether it is switched on or off.
@@ -250,4 +250,25 @@ test "with the controls hidden, the top edge still moves the window on a Mac and
     assert !s.quiet && s.grip.take() is .None
     h.press(mut s, 700.0, 10.0, .Left, false)
     assert s.grip.take() == .Some(shell.GripAsk.Zoom)
+}
+
+test "on the board, the small and the large picture beside the slider change the thumbnails" {
+    let s = sample()
+    s.act(.Board)
+    let h = Hand.new(s)
+    let was = s.tile
+    for (name, more) in [("Larger thumbnails", true), ("Smaller thumbnails", false)] {
+        let from = s.tile
+        for n in shell.hints(h.scene) { if n.0 == name { h.click(mut s, n.2.x + n.2.w / 2.0, n.2.y + n.2.h / 2.0) } }
+        assert if more { s.tile > from } else { s.tile < from }
+    }
+    assert s.tile == was
+}
+
+test "the Photo menu's Light, Color and Detail open Adjust at that group and close it again" {
+    let s = sample()
+    s.adjust = false
+    for i in 0..3u64 { s.act(.Section { i }); assert s.adjust && s.group == i }
+    s.act(.Section { i: 2 })
+    assert !s.adjust
 }

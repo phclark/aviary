@@ -1,26 +1,32 @@
-/// Titles, drawn straight from the outlines in the font file.
+/// Texts, drawn straight from the outlines in the font file.
 namespace swift
 
-/// A title ready to lay over a frame. Empty when `w` is 0.
+/// A text ready to lay over a frame. Empty when `w` is 0.
 pub struct Layer { x: u64 = 0, y: u64 = 0, w: u64 = 0, h: u64 = 0, rgba: Vec<u8> = [] }
 
 /// The parts of a TrueType file that drawing needs.
-pub struct Typeface { data: Vec<u8> = [], glyf: u64 = 0, loca: u64 = 0, wide_loca: bool = false, cmap: u64 = 0, hmtx: u64 = 0, metrics: u64 = 0, count: u64 = 0, em: f32 = 1000.0, up: f32 = 0.0, down: f32 = 0.0 }
+pub struct Typeface {
+    data: Vec<u8> = [], glyf: u64 = 0, loca: u64 = 0, wide_loca: bool = false, cmap: u64 = 0, hmtx: u64 = 0, metrics: u64 = 0, count: u64 = 0, em: f32 = 1000.0, up: f32 = 0.0, down: f32 = 0.0
+    /// The tops of the lines under and through the letters, above the line they stand on, and how thick both are.
+    under: f32 = 0.0, middle: f32 = 0.0, line: f32 = 0.0
+}
 
-priv fn u16_at(b: [u8], i: u64) -> u64 { if i + 2 > b.len { 0 } else { b[i].to_u64() * 256 + b[i + 1].to_u64() } }
+fn u16_at(b: [u8], i: u64) -> u64 { if i + 2 > b.len { 0 } else { b[i].to_u64() * 256 + b[i + 1].to_u64() } }
 priv fn i16_at(b: [u8], i: u64) -> i64 { let v = u16_at(b, i).to_i64(); if v > 32767 { v - 65536 } else { v } }
-priv fn u32_at(b: [u8], i: u64) -> u64 { u16_at(b, i) * 65536 + u16_at(b, i + 2) }
+fn u32_at(b: [u8], i: u64) -> u64 { u16_at(b, i) * 65536 + u16_at(b, i + 2) }
 
-/// Nothing when the file isn't a font this can read.
-fn Typeface.open(move data: Vec<u8>) -> Option<Typeface> {
+/// Nothing when the file isn't a font this can read. `index` chooses one of several in a file.
+fn Typeface.open(move data: Vec<u8>, index: u64 = 0) -> Option<Typeface> {
     let f = Typeface { data: move data }
     let b = f.data.view_of()
     let head: u64 = 0
     let hhea: u64 = 0
     let maxp: u64 = 0
     let cmap: u64 = 0
-    for i in 0..u16_at(b, 4) {
-        let e = 12 + i * 16
+    let (post, more) = (0u64, 0u64)
+    let from = if u32_at(b, 0) == 0x74746366 { u32_at(b, 12 + index * 4) } else { 0 }
+    for i in 0..u16_at(b, from + 4) {
+        let e = from + 12 + i * 16
         let at = u32_at(b, e + 8)
         match u32_at(b, e) {
             0x68656164 => head = at
@@ -30,6 +36,8 @@ fn Typeface.open(move data: Vec<u8>) -> Option<Typeface> {
             0x686D7478 => f.hmtx = at
             0x6C6F6361 => f.loca = at
             0x676C7966 => f.glyf = at
+            0x706F7374 => post = at
+            0x4F532F32 => more = at
             _ => ()
         }
     }
@@ -40,6 +48,11 @@ fn Typeface.open(move data: Vec<u8>) -> Option<Typeface> {
     f.down = i16_at(b, hhea + 6).to_f32()
     f.metrics = std.num.max(1, u16_at(b, hhea + 34))
     f.count = u16_at(b, maxp + 4)
+    f.line = if post > 0 { i16_at(b, post + 10).to_f32() } else { 0.0 }
+    if f.line <= 0.0 { f.line = f.em * 0.06 }
+    f.under = if post > 0 { i16_at(b, post + 8).to_f32() } else { f.em * -0.1 }
+    f.middle = if more > 0 { i16_at(b, more + 28).to_f32() } else { 0.0 }
+    if f.middle <= 0.0 { f.middle = f.up * 0.3 }
     // Prefer the table that covers every character.
     let best: u64 = 0
     for i in 0..u16_at(b, cmap + 2) {
@@ -256,60 +269,88 @@ fn hex(color: str) -> [u8; 3] {
     out
 }
 
-fn Typeface.measure(f: Typeface, text: str) -> f32 { let w: f32 = 0.0; for c in text.chars() { w += f.advance(f.glyph(c.to_u64())) }; w }
+/// How wide a line is in font units, when every letter takes `more` than its own room.
+fn Typeface.measure(f: Typeface, text: str, more: f32 = 0.0) -> f32 { let w: f32 = 0.0; for c in text.chars() { w += f.advance(f.glyph(c.to_u64())) + more }; w }
 
 /// Lines no wider than `room` font units. A single long word may stick out.
-fn Typeface.wrap(f: Typeface, text: str, room: f32) -> Vec<str> {
+fn Typeface.wrap(f: Typeface, text: str, room: f32, more: f32 = 0.0) -> Vec<str> {
     let out: Vec<str> = []
     for paragraph in text.replace("\r", "").split("\n") {
         let line = ""
         for word in paragraph.split(" ") {
             let trial = "${line} ${word}".trim().clone()
-            if line.len() > 0 && f.measure(trial) > room { out.push(move line); line = word.clone() } else { line = move trial }
+            if line.len() > 0 && f.measure(trial, more) > room { out.push(move line); line = word.clone() } else { line = move trial }
         }
         out.push(move line)
     }
     move out
 }
 
-/// The title for a movie frame of size `z`: centered lines with a soft offset shadow.
-fn Typeface.title(f: Typeface, c: Clip, z: Size) -> Layer {
-    if c.title.trim().len() == 0 || f.count == 0 { return Layer {} }
+/// How much a plain font grows to pass for a bold one, in shares of its size.
+const SWELL: f32 = 0.034
+/// How far letters lean when a font has no slanted form.
+const LEAN: f32 = 0.2
+
+/// The sides of a bar. They fill like an outline.
+priv fn Edges.bar(mut e: Edges, x0: f32, y0: f32, x1: f32, y1: f32) { e.list.push((x0, y0, x0, y1)); e.list.push((x1, y1, x1, y0)) }
+
+priv struct Bounds { left: f32 = 1.0e9, top: f32 = 1.0e9, right: f32 = -1.0e9, bottom: f32 = -1.0e9 }
+priv fn Bounds.take(mut b: Bounds, e: Edges) {
+    for (ax, ay, bx, by) in e.list {
+        b.left = std.num.min(b.left, std.num.min(ax, bx))
+        b.right = std.num.max(b.right, std.num.max(ax, bx))
+        b.top = std.num.min(b.top, std.num.min(ay, by))
+        b.bottom = std.num.max(b.bottom, std.num.max(ay, by))
+    }
+}
+
+/// A text for a movie frame of size `z`, with a soft offset shadow. Its letters stay inside the frame as
+/// long as they fit.
+fn Typeface.text(f: Typeface, t: Text, pen: Pen, z: Size) -> Layer {
+    if t.words.trim().len() == 0 || f.count == 0 { return Layer {} }
     let short = std.num.min(z.w, z.h).to_f32()
-    let px = std.num.max(2.0, (short * c.size.to_f32() / 100.0).round())
+    let px = std.num.max(2.0, (short * t.size.to_f32() / 100.0).round())
     let k = px / f.em
-    let lines = f.wrap(c.title, z.w.to_f32() * 0.92 / k)
+    let swell = if pen.bolder { px * SWELL } else { 0.0f32 }
+    let lean = if pen.slant { k * LEAN } else { 0.0f32 }
+    // Every letter of a swollen font takes a little more room.
+    let more = swell / k
+    let lines = f.wrap(t.words, z.w.to_f32() * 0.92 / k, more)
     let pitch = (f.up * k).ceil() + short / 270.0
+    let (fw, fh) = (z.w.to_f32(), z.h.to_f32())
+    let anchor = fw * t.x.to_f32()
     let edges = Edges {}
+    let bars = Edges {}
     for i in 0..lines.len() {
-        let x = (z.w.to_f32() - f.measure(lines[i]) * k) / 2.0
+        let wide = f.measure(lines[i], more) * k
+        let x = match t.align { "left" => anchor, "right" => anchor - wide, _ => anchor - wide / 2.0 }
         let y = (f.up * k).ceil() + pitch * i.to_f32()
+        if t.underline { let low = y - f.under * k; bars.bar(x, low, x + wide, low + std.num.max(1.0, f.line * k)) }
+        if t.strike { let low = y - f.middle * k; bars.bar(x, low, x + wide, low + std.num.max(1.0, f.line * k)) }
         for ch in lines[i].chars() {
             let g = f.glyph(ch.to_u64())
-            f.outline(g, [k, 0.0, 0.0, -k, x, y], mut edges, 0)
-            x += f.advance(g) * k
+            f.outline(g, [k, 0.0, lean, -k, x, y], mut edges, 0)
+            if swell > 0.0 { for part in 1..3u64 { f.outline(g, [k, 0.0, lean, -k, x + swell * part.to_f32() / 2.0, y], mut edges, 0) } }
+            x += f.advance(g) * k + swell
         }
     }
     if edges.list.len() == 0 { return Layer {} }
-    let (left, top, right, bottom) = (1.0e9f32, 1.0e9f32, -1.0e9f32, -1.0e9f32)
-    for (ax, ay, bx, by) in edges.list {
-        left = std.num.min(left, std.num.min(ax, bx))
-        right = std.num.max(right, std.num.max(ax, bx))
-        top = std.num.min(top, std.num.min(ay, by))
-        bottom = std.num.max(bottom, std.num.max(ay, by))
-    }
-    top = top.floor()
-    bottom = bottom.ceil()
-    let tall = bottom - top
-    let (fw, fh) = (z.w.to_f32(), z.h.to_f32())
-    let y = std.num.max(0.0, std.num.min(fh - tall, fh * c.position.to_f32() / 100.0 - tall / 2.0)).round()
+    let b = Bounds {}
+    b.take(edges)
+    let top = b.top.floor()
+    let tall = b.bottom.ceil() - top
+    // The letters alone decide the height, so that a line under them doesn't push them up.
+    let down = std.num.max(0.0, std.num.min(fh - tall, fh * t.y.to_f32() - tall / 2.0)).round() - top
+    let aside = if b.right - b.left > fw { 0.0 } else if b.left < 0.0 { (0.0 - b.left).ceil() } else if b.right > fw { (fw - b.right).floor() } else { 0.0f32 }
+    b.take(bars)
     let off = std.num.max(1.0, (px * 0.04).round())
-    let x = std.num.clamp(left.floor(), 0.0, fw - 1.0)
-    let w = std.num.min(fw - x, right.ceil() - x + off + 1.0).to_u64()
-    let h = std.num.min(fh - std.num.min(y, fh - 1.0), tall + off + 1.0).to_u64()
-    for i in 0..edges.list.len() { let e = edges.list[i]; edges.list[i] = (e.0 - x, e.1 - top, e.2 - x, e.3 - top) }
-    let ink = cover_of(edges, w, h)
-    let rgb = hex(c.color)
+    let x = std.num.clamp(b.left.floor() + aside, 0.0, fw - 1.0)
+    let y = std.num.clamp(b.top.floor() + down, 0.0, fh - 1.0)
+    let w = std.num.min(fw - x, b.right.ceil() + aside - x + off + 1.0).to_u64()
+    let h = std.num.min(fh - y, b.bottom.ceil() + down - y + off + 1.0).to_u64()
+    let ink = cover_of(edges.moved(aside - x, down - y), w, h)
+    if bars.list.len() > 0 { let more = cover_of(bars.moved(aside - x, down - y), w, h); for i in 0..ink.len() { ink[i] = std.num.max(ink[i], more[i]) } }
+    let rgb = hex(t.color)
     let out = Layer { x: x.to_u64(), y: y.to_u64(), w, h, rgba: Vec.filled<u8>(w * h * 4, 0u8) }
     let shift = off.to_u64()
     for r in 0..h { for q in 0..w {
@@ -322,4 +363,20 @@ fn Typeface.title(f: Typeface, c: Clip, z: Size) -> Layer {
         out.rgba[i + 3] = (all * 255.0 + 0.5).to_u8()
     } }
     move out
+}
+
+priv fn Edges.moved(e: Edges, x: f32, y: f32) -> Edges { let out = Edges {}; for (ax, ay, bx, by) in e.list { out.list.push((ax + x, ay + y, bx + x, by + y)) }; move out }
+
+/// Lays a text over a finished picture. `level` is how far it has faded in, and a dark one fades in from
+/// black.
+fn lay(mut p: shell.Pixels, l: Layer, level: f32, dark: bool) {
+    if l.w == 0 || level <= 0.0 && !dark { return }
+    let (show, light) = if dark { (1.0f32, level) } else { (level, 1.0f32) }
+    for y in 0..std.num.min(l.h, p.h - std.num.min(p.h, l.y)) { for x in 0..std.num.min(l.w, p.w - std.num.min(p.w, l.x)) {
+        let i = (y * l.w + x) * 4
+        let a = l.rgba[i + 3].to_f32() / 255.0 * show
+        if a == 0.0 { continue }
+        let o = ((l.y + y) * p.w + l.x + x) * 4
+        for k in 0..3u64 { p.rgba[o + k] = std.num.clamp(p.rgba[o + k].to_f32() * (1.0 - a) + l.rgba[i + k].to_f32() * light * a + 0.5, 0.0, 255.0).to_u8() }
+    } }
 }

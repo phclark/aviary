@@ -99,9 +99,9 @@ fn App.stock(mut s: App, mut sh: ui.Window, folder: str) needs { ui.WindowHost, 
     for id in s.art.ids { sh.release_image(id) }
     s.art = shell.Art {}
     s.art_scale = s.info.scale
-    let white: [(str, f32); 14] = [
+    let white: [(str, f32); 15] = [
         ("columns-2", 18.0), ("layout-grid", 18.0), ("chevron-left", 18.0), ("chevron-right", 18.0), ("rotate-ccw", 17.0), ("rotate-cw", 17.0)
-        ("flip-horizontal-2", 17.0), ("flip-vertical-2", 17.0), ("link", 16.0), ("unlink", 16.0), ("x", 17.0), ("chevron-down", 14.0), ("minus", 14.0), ("plus", 14.0)
+        ("flip-horizontal-2", 17.0), ("flip-vertical-2", 17.0), ("link", 16.0), ("unlink", 16.0), ("x", 17.0), ("chevron-down", 14.0), ("minus", 14.0), ("plus", 14.0), ("image", 20.0)
     ]
     for (name, size) in white { s.ink_icon(mut sh, folder, name, name, size, 0xfafafa) }
     for name in ["columns-2", "layout-grid"] { s.ink_icon(mut sh, folder, "${name} lit", name, 18.0, ACCENT) }
@@ -109,6 +109,7 @@ fn App.stock(mut s: App, mut sh: ui.Window, folder: str) needs { ui.WindowHost, 
     for (_, _, name) in TOOLS { s.ink_icon(mut sh, folder, name, name, 21.0, 0xfafafa); s.ink_icon(mut sh, folder, "${name} lit", name, 21.0, ACCENT) }
     for name in ["sun", "palette", "scan"] { s.ink_icon(mut sh, folder, "${name} small", name, 17.0, 0xfafafa); s.ink_icon(mut sh, folder, "${name} small lit", name, 17.0, ACCENT) }
     s.ink_icon(mut sh, folder, "sliders-horizontal small lit", "sliders-horizontal", 17.0, ACCENT)
+    s.ink_icon(mut sh, folder, "image small", "image", 13.0, 0xfafafa)
     s.ink_icon(mut sh, folder, "chevron small", "chevron-right", 14.0, 0xfafafa)
     s.ink_icon(mut sh, folder, "check dark", "check", 12.0, 0x17130a)
     s.ink_icon(mut sh, folder, "bird", "bird", 29.0, 0)

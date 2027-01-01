@@ -1,0 +1,134 @@
+/// Finds the fonts on this computer and chooses the file for a text. Only names are read here. The
+/// outlines stay in the files until type.blood draws with them.
+namespace swift
+
+/// The font that comes with Swift, in every copy of it.
+const OWN_FONT: str = "Manrope"
+
+/// One font file, or one font of several in a file.
+@derive(Eq)
+pub struct Cut { file: str, at: u64 = 0, weight: u64 = 400, italic: bool = false }
+
+@derive(Eq)
+pub struct Family { name: str, cuts: Vec<Cut> }
+
+/// What a text is drawn with. A family without a bold or a slanted font gets one from its plain font.
+@derive(Eq)
+pub struct Pen { file: str = "", at: u64 = 0, bolder: bool = false, slant: bool = false }
+
+fn own_family(folder: str) -> Family {
+    Family { name: OWN_FONT.clone(), cuts: [Cut { file: "${folder}assets/fonts/Manrope-500.ttf" }, Cut { file: "${folder}assets/fonts/Manrope-700.ttf", weight: 700 }] }
+}
+
+fn family_of(all: Vec<Family>, name: str) -> Option<u64> { for i in 0..all.len() { if all[i].name == name { return .Some(i) } }; .None }
+
+/// The pen for a text. A font that isn't here is replaced by Swift's own, which is the first family.
+fn pen_for(all: Vec<Family>, name: str, bold: bool, italic: bool) -> Pen {
+    if all.len() == 0 { return Pen {} }
+    let cuts = all[family_of(all, name) ?? 0].cuts.clone()
+    let want: i64 = if bold { 700 } else { 400 }
+    let best: u64 = 0
+    let least = std.i64.MAX
+    for i in 0..cuts.len() {
+        let off = (cuts[i].weight.to_i64() - want).abs() + (if cuts[i].italic == italic { 0 } else { 2000 })
+        if off < least { least = off; best = i }
+    }
+    let c = cuts[best].clone()
+    Pen { file: c.file.clone(), at: c.at, bolder: bold && c.weight < 600, slant: italic && !c.italic }
+}
+
+/// The folders where this system keeps fonts.
+fn font_folders() -> Vec<str> needs { std.sys.Env } {
+    if std.os.target() is .Windows {
+        let out: Vec<str> = ["${(std.sys.Env.var_non_empty("WINDIR") ?? "C:\\Windows").replace("\\", "/")}/Fonts/"]
+        if std.sys.Env.var_non_empty("LOCALAPPDATA") is .Some(own) { out.push("${own.replace("\\", "/")}/Microsoft/Windows/Fonts/") }
+        return move out
+    }
+    let out: Vec<str> = ["/System/Library/Fonts/", "/System/Library/Fonts/Supplemental/", "/Library/Fonts/"]
+    if std.sys.Env.var_non_empty("HOME") is .Some(own) { out.push("${own}/Library/Fonts/") }
+    move out
+}
+
+/// Every family that can write Latin letters, by name, after Swift's own.
+fn find_fonts(own: str, folders: Vec<str>) -> Vec<Family> needs { std.sys.Fs } {
+    let found: Vec<Family> = []
+    for f in folders { for e in std.sys.Fs.list(f) ?? [] {
+        let kind = ending(e.name)
+        if e.kind == .Dir || !(kind == "ttf" || kind == "ttc" || kind == "otf") { continue }
+        for (name, cut) in cuts_in("${f}${e.name}") ?? [] {
+            if name == OWN_FONT { continue }
+            if family_of(found, name) is .Some(i) { found[i].cuts.push(cut.clone()) } else { found.push(Family { name: name.clone(), cuts: [cut.clone()] }) }
+        }
+    } }
+    let names: Vec<str> = []
+    for f in found { names.push("${std.text.lower(f.name)}\t${f.name}") }
+    names.sort()
+    let out: Vec<Family> = [own_family(own)]
+    for n in names { let cut = std.text.find(n, "\t") ?? 0; if family_of(found, n[cut + 1..n.len()].clone()) is .Some(i) { out.push(found[i].clone()) } }
+    move out
+}
+
+/// The fonts in one file that can be drawn, with their family names.
+priv fn cuts_in(path: str) -> Vec<(str, Cut)> needs { std.sys.Fs } fails { std.sys.IoError } {
+    let fd = std.sys.Fs.open(path, std.sys.OpenHow.Read)?
+    defer std.sys.Fs.close_quiet(move fd)
+    let out: Vec<(str, Cut)> = []
+    let head = std.sys.Fs.read_exact_at(fd, 0, 16)?
+    let starts: Vec<u64> = [0]
+    if u32_at(head.view_of(), 0) == 0x74746366 {
+        let n = std.num.min(u32_at(head.view_of(), 8), 64)
+        let list = std.sys.Fs.read_exact_at(fd, 12, n * 4)?
+        starts = []
+        for i in 0..n { starts.push(u32_at(list.view_of(), i * 4)) }
+    }
+    for i in 0..starts.len() {
+        if one_cut(fd, starts[i])? is .Some(c) { out.push((c.0.clone(), Cut { file: path.clone(), at: i, weight: c.1, italic: c.2 })) }
+    }
+    move out
+}
+
+/// Name, weight and slant of the font whose table list starts at `from`.
+priv fn one_cut(fd: std.os.Fd, from: u64) -> Option<(str, u64, bool)> needs { std.sys.Fs } fails { std.sys.IoError } {
+    let n = std.num.min(u16_at(std.sys.Fs.read_exact_at(fd, from, 12)?.view_of(), 4), 80)
+    let list = std.sys.Fs.read_exact_at(fd, from + 12, n * 16)?
+    let b = list.view_of()
+    let (names, more, head, glyf) = ((0u64, 0u64), (0u64, 0u64), (0u64, 0u64), (0u64, 0u64))
+    for i in 0..n {
+        let at = (u32_at(b, i * 16 + 8), u32_at(b, i * 16 + 12))
+        match u32_at(b, i * 16) { 0x6E616D65 => names = at, 0x4F532F32 => more = at, 0x68656164 => head = at, 0x676C7966 => glyf = at, _ => () }
+    }
+    // Outlines of the other kind, which some .otf files have, can't be drawn here.
+    if glyf.1 == 0 || names.1 == 0 || names.1 > 4_000_000 || head.1 < 54 { return .None }
+    let family = family_name(std.sys.Fs.read_exact_at(fd, names.0, names.1)?.view_of())
+    // Names that begin with a dot belong to the system and are not meant to be chosen.
+    if family == "" || family.starts_with(".") || family.starts_with("@") { return .None }
+    let style = u16_at(std.sys.Fs.read_exact_at(fd, head.0, 54)?.view_of(), 44)
+    let (weight, italic) = (if style % 2 == 1 { 700u64 } else { 400 }, style / 2 % 2 == 1)
+    if more.1 >= 64 {
+        let o = std.sys.Fs.read_exact_at(fd, more.0, 64)?
+        weight = std.num.clamp(u16_at(o.view_of(), 4), 1, 1000)
+        italic = u16_at(o.view_of(), 62) % 2 == 1
+        // Fonts of signs only, such as Wingdings, have no Latin letters.
+        if u32_at(o.view_of(), 42) % 2 == 0 { return .None }
+    }
+    .Some((family, weight, italic))
+}
+
+/// The family in a font's own name table, in English where it has that.
+fn family_name(b: [u8]) -> str {
+    let (best, rank) = ("", 0u64)
+    let text = u16_at(b, 4)
+    for i in 0..u16_at(b, 2) {
+        let e = 6 + i * 12
+        if u16_at(b, e + 6) != 1 { continue }
+        let (system, language, size, at) = (u16_at(b, e), u16_at(b, e + 4), u16_at(b, e + 8), text + u16_at(b, e + 10))
+        if at + size > b.len { continue }
+        let good: u64 = if system == 3 { if language == 0x409 { 4 } else { 2 } } else if system == 0 { 3 } else if language == 0 { 1 } else { 0 }
+        if good <= rank { continue }
+        let units: Vec<u16> = []
+        if system == 1 { for k in at..(at + size) { units.push(b[k].to_u16()) } } else { for k in 0..(size / 2) { units.push(u16_at(b, at + k * 2).to_u16()) } }
+        best = desk.narrow(units.view_of()).trim().clone()
+        rank = good
+    }
+    best
+}

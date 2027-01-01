@@ -7,7 +7,7 @@ priv fn sample_frame(turn: u64) -> Still {
     Still { frame: reel.Frame { w: 64, h: 32, y: move y, uv: Vec.filled<u8>(64 * 16, 128u8), turn } }
 }
 priv fn at(p: shell.Pixels, x: u64, y: u64) -> u8 { p.rgba[(y * p.w + x) * 4 + 1] }
-priv fn make(s: Still, c: Clip, w: u64, h: u64, t: f64) -> shell.Pixels needs { std.tasks.Tasks } { let lab = Lab {}; compose(s, c, Size { w, h }, t, false, Layer {}, mut lab) }
+priv fn make(s: Still, c: Clip, w: u64, h: u64, t: f64) -> shell.Pixels needs { std.tasks.Tasks } { let lab = Lab {}; compose(s, c, Size { w, h }, t, false, mut lab) }
 
 test "video brightness runs from black to white" { provide { std.tasks.PoolTasks } {
     let p = make(sample_frame(0), Clip {}, 64, 32, 0.0)
@@ -48,11 +48,15 @@ test "looks and fades change every pixel by the same rule" { provide { std.tasks
     let p = make(sample_frame(0), c, 64, 32, 0.0)
     let i = (20 * 64 + 40) * 4
     assert p.rgba[i] == 80u8 && p.rgba[i + 1] == 67u8 && p.rgba[i + 2] == 44u8
-    let f = Clip { fade: 1.0 }
+    let f = Clip { fade_in: 1.0, fade_out: 1.0 }
     assert at(make(sample_frame(0), f, 64, 32, 0.0), 40, 20) == 0u8
     assert at(make(sample_frame(0), f, 64, 32, 0.5), 3, 3) == 128u8
     assert at(make(sample_frame(0), f, 64, 32, 2.5), 3, 3) == 255u8
     assert at(make(sample_frame(0), f, 64, 32, 4.75), 3, 3) == 64u8
+    // Each end has a fade of its own.
+    let slow = Clip { fade_in: 2.0, fade_out: 0.5 }
+    for (t, light) in [(0.5f64, 64u8), (1.0, 128), (2.0, 255), (4.5, 255), (4.75, 128)] { assert at(make(sample_frame(0), slow, 64, 32, t), 3, 3) == light }
+    assert at(make(sample_frame(0), Clip { fade_out: 1.0 }, 64, 32, 0.0), 3, 3) == 255u8
 } }
 
 test "photos and encoder pixels keep their colors" { provide { std.tasks.PoolTasks } {

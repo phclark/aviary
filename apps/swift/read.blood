@@ -57,11 +57,24 @@ fn Reader.close(mut r: Reader) needs { reel.Win, reel.Mac, std.Unsafe } {
 
 struct Photo { path: str = "", still: Still = Still {}, used: u64 = 0 }
 
-/// The open files, the last few photos and the title drawn last. Each thread keeps its own.
+/// A font in use, and a text as it was drawn with one.
+struct Loaded { file: str, at: u64, face: Typeface, used: u64 }
+struct Drawn { face: Text, pen: Pen, size: Size, layer: Layer, used: u64 }
+
+/// What a finished picture was made from, apart from the texts on it.
+@derive(Eq)
+struct Under { clip: Clip, size: Size, t: f64, level: f64, fine: bool }
+
+/// Where a text stands in the picture, in shares of the frame. `i` is its place in the project.
+@derive(Copy, Eq)
+struct Spot { i: u64, x: f32, y: f32, w: f32, h: f32 }
+
+/// The open files, the last few photos, fonts and texts. Each thread keeps its own.
 struct Shelf {
-    readers: Vec<Reader> = [], photos: Vec<Photo> = []
-    face: Option<Typeface> = .None
-    layer: Layer = Layer {}, words: str = "", lab: Lab = Lab {}
+    readers: Vec<Reader> = [], photos: Vec<Photo> = [], lab: Lab = Lab {}
+    faces: Vec<Loaded> = [], drawn: Vec<Drawn> = []
+    /// The last picture without its texts, so that moving a text or waiting on a photo costs little.
+    under: Option<Under> = .None, plain: shell.Pixels = shell.Pixels { w: 0, h: 0, rgba: [] }
     count: u64 = 0
     /// The upright size of the last picture read.
     size: Size = Size { w: 0, h: 0 }
@@ -105,26 +118,69 @@ fn open_photo(path: str) -> Option<Still> needs { std.sys.Fs, desk.Wic, desk.Ima
     let (w, h) = (std.num.max(1, (still.photo.w.to_f64() * k).round().to_u64()), std.num.max(1, (still.photo.h.to_f64() * k).round().to_u64()))
     let z = if c.rotation % 2 == 1 { Size { w: h, h: w } } else { Size { w, h } }
     let lab = Lab {}
-    .Some(Still { photo: compose(still, c, z, 0.0, true, Layer {}, mut lab) })
+    .Some(Still { photo: compose(still, c, z, 0.0, true, mut lab) })
 }
 
-/// The finished frame `t` seconds into a clip. Black where the file can't be read.
+/// The finished frame `t` seconds into a clip with the texts that are on it at `at` in the movie, and where
+/// each of those stands.
+fn Shelf.picture(mut s: Shelf, c: Clip, z: Size, t: f64, fine: bool, words: Vec<Word>, at: f64) -> (shell.Pixels, Vec<Spot>) needs { reel.Win, reel.Mac, std.Unsafe, std.sys.Fs, desk.Wic, desk.ImageIO, std.tasks.Tasks } {
+    let spots: Vec<Spot> = []
+    if words.len() == 0 && !c.photo() { return (s.frame(c, z, t, fine), move spots) }
+    let key = Under { clip: c.clone(), size: z, t: if c.photo() { 0.0 } else { t }, level: c.level(t), fine }
+    if s.under != .Some(key.clone()) { s.plain = s.frame(c, z, t, fine); s.under = .Some(move key) }
+    let out = shell.Pixels { w: s.plain.w, h: s.plain.h, rgba: s.plain.rgba.clone() }
+    for w in words {
+        let k = s.letters(w, z)
+        let l = s.drawn[k].layer
+        lay(mut out, l, w.text.level(at).to_f32(), w.text.dark)
+        let (fw, fh) = (std.num.max(1, z.w).to_f32(), std.num.max(1, z.h).to_f32())
+        if l.w > 0 { spots.push(Spot { i: w.i, x: l.x.to_f32() / fw, y: l.y.to_f32() / fh, w: l.w.to_f32() / fw, h: l.h.to_f32() / fh }) }
+    }
+    (move out, move spots)
+}
+
+/// How many texts and fonts stay ready.
+const KEPT: u64 = 24
+
+/// Which of the drawn texts is this one, drawing it first if there is none.
+priv fn Shelf.letters(mut s: Shelf, w: Word, z: Size) -> u64 needs { std.sys.Fs } {
+    s.count += 1
+    let face = w.text.face()
+    for i in 0..s.drawn.len() { if s.drawn[i].size == z && s.drawn[i].pen == w.pen && s.drawn[i].face == face { s.drawn[i].used = s.count; return i } }
+    let k = s.faced(w.pen)
+    let layer = s.faces[k].face.text(face, w.pen, z)
+    let new = Drawn { face: move face, pen: w.pen.clone(), size: z, layer: move layer, used: s.count }
+    if s.drawn.len() < KEPT { s.drawn.push(move new); return s.drawn.len() - 1 }
+    let old: u64 = 0
+    for i in 0..s.drawn.len() { if s.drawn[i].used < s.drawn[old].used { old = i } }
+    s.drawn[old] = move new
+    old
+}
+
+priv fn Shelf.faced(mut s: Shelf, p: Pen) -> u64 needs { std.sys.Fs } {
+    for i in 0..s.faces.len() { if s.faces[i].file == p.file && s.faces[i].at == p.at { s.faces[i].used = s.count; return i } }
+    let new = Loaded { file: p.file.clone(), at: p.at, face: Typeface.open(read_file(p.file) ?? [], p.at) ?? Typeface {}, used: s.count }
+    if s.faces.len() < KEPT { s.faces.push(move new); return s.faces.len() - 1 }
+    let old: u64 = 0
+    for i in 0..s.faces.len() { if s.faces[i].used < s.faces[old].used { old = i } }
+    s.faces[old] = move new
+    old
+}
+
+/// The finished frame `t` seconds into a clip, without texts. Black where the file can't be read.
 fn Shelf.frame(mut s: Shelf, c: Clip, z: Size, t: f64, fine: bool) -> shell.Pixels needs { reel.Win, reel.Mac, std.Unsafe, std.sys.Fs, desk.Wic, desk.ImageIO, std.tasks.Tasks } {
     s.count += 1
-    if c.title.trim().len() > 0 {
-        let words = "${z.w} ${z.h} ${c.size} ${c.position} ${c.color} ${c.title}"
-        if words != s.words { s.layer = if s.face is .Some(f) { f.title(c, z) } else { Layer {} }; s.words = move words }
-    } else { s.words = ""; s.layer = Layer {} }
+
     if c.photo() {
         let i = s.photo(c.path)
         s.photos[i].used = s.count
         s.size = s.photos[i].still.size()
-        return compose(s.photos[i].still, c, z, t, fine, s.layer, mut s.lab)
+        return compose(s.photos[i].still, c, z, t, fine, mut s.lab)
     }
     let i = s.reader(c.path)
     s.readers[i].used = s.count
     s.size = Size { w: 0, h: 0 }
-    if s.readers[i].go(c.source(t)) { s.size = s.readers[i].now.size(); compose(s.readers[i].now, c, z, t, fine, s.layer, mut s.lab) } else { compose(Still {}, c, z, t, fine, s.layer, mut s.lab) }
+    if s.readers[i].go(c.source(t)) { s.size = s.readers[i].now.size(); compose(s.readers[i].now, c, z, t, fine, mut s.lab) } else { compose(Still {}, c, z, t, fine, mut s.lab) }
 }
 
 const SAMPLE: f64 = 320.0
@@ -137,12 +193,7 @@ fn Shelf.sample(mut s: Shelf, c: Clip, t: f64) -> shell.Pixels needs { reel.Win,
     let plain = c.original()
     plain.zoom = 1.0
     plain.fill = false
-    // The title stays ready for the next picture.
-    let (layer, words) = (std.mem.replace(mut s.layer, Layer {}), std.mem.replace(mut s.words, ""))
-    let out = s.frame(plain, Size { w: std.num.max(1, (part.w.to_f64() * k).round().to_u64()), h: std.num.max(1, (part.h.to_f64() * k).round().to_u64()) }, t, false)
-    s.layer = move layer
-    s.words = move words
-    move out
+    s.frame(plain, Size { w: std.num.max(1, (part.w.to_f64() * k).round().to_u64()), h: std.num.max(1, (part.h.to_f64() * k).round().to_u64()) }, t, false)
 }
 
 priv fn Shelf.photo(mut s: Shelf, path: str) -> u64 needs { std.Unsafe, std.sys.Fs, desk.Wic, desk.ImageIO, std.tasks.Tasks } {
@@ -172,5 +223,5 @@ fn Shelf.clear(mut s: Shelf) needs { reel.Win, reel.Mac, std.Unsafe } {
     for i in 0..s.readers.len() { s.readers[i].close() }
     s.readers = []
     s.photos = []
-    s.words = ""
+    s.under = .None
 }
