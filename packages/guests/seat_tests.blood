@@ -106,3 +106,14 @@ test "a plug-in that is gone is left out at once" { provide { std.sys.Host } { p
     let _ = std.sync.Mutex.into_inner(move held)
     leave(all.ours)
 } } } } }
+
+test "a pretended seat makes its own sound" { provide { std.Unsafe } { provide { Mem, WinRoom, MacRoom } {
+    let s = simulate(0.5)
+    let pcm: Vec<f32> = [1.0, 1.0, 1.0, 1.0]
+    s.ask([Note { at: 1, bytes: [0x91u8, 60u8, 127u8] }, Note { at: 0, bytes: [0xB2u8, 123u8, 0u8] }], Place {}, pcm)
+    assert s.take(mut pcm, 0) && pcm == [0.0f32, 0.0, 1.5, 1.5]
+    assert !s.fails() && !Seat {}.fails() && !Seat {}.take(mut pcm, 0)
+    s.give_up()
+    s.ask([], Place {}, pcm)
+    assert s.fails() && !s.take(mut pcm, 0)
+} } }

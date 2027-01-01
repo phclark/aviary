@@ -1,0 +1,185 @@
+/// Plug-ins in the song, in the engine and in the window, without a plug-in: pretended ones make the sound,
+/// and the tests say what a plug-in would.
+namespace starling
+
+priv fn humbly(effects: Vec<Effect>) -> Song { let s = tone_song(); s.tracks[0].effects = effects.clone(); move s }
+priv fn guest_effect(id: str, wet: f64, branch: str) -> Effect { Effect { name: id.clone(), plugin: "C:/x/Gain.vst3", id: id.clone(), wet, branch: branch.clone() } }
+/// The hum through these effects, played by these seats.
+priv fn hummed(song: Song, seats: Vec<(str, guests.Seat)>) -> Vec<f32> needs { guests.Mem, guests.WinRoom, guests.MacRoom } fails { Trouble } {
+    let bank = Bank { names: ["a"], sounds: [hum_of(2)] }
+    played(Score.new(song, bank, Cue { seats: seats.clone() })?, bank, 0, 100).0
+}
+
+test "a plug-in's effect is mixed in by its wet part and on its branch, and a missing one lets the sound pass" {
+    provide { guests.Mem, guests.WinRoom, guests.MacRoom } {
+        let (half, fifth) = (guests.simulate(0.5), guests.simulate(0.2))
+        let plain = hummed(tone_song(), [])?
+        assert loudest(plain) > 0.3
+        let tries: Vec<(Vec<Effect>, f32)> = [
+            ([guest_effect("a", 100.0, "")], 0.5), ([guest_effect("a", 50.0, "")], 0.75), ([guest_effect("a", 100.0, ""), guest_effect("b", 100.0, "")], 0.1),
+            ([guest_effect("a", 100.0, "A"), guest_effect("b", 50.0, "B")], 0.55), ([guest_effect("none", 100.0, "")], 1.0), ([Effect { bypass: true, ..guest_effect("a", 100.0, "") }], 1.0)
+        ]
+        for (effects, factor) in tries {
+            let got = hummed(humbly(effects), [("a", half), ("b", fifth)])?
+            for i in 0..plain.len() { assert (got[i] - plain[i] * factor).abs() < 0.0000005 }
+        }
+    }
+}
+
+/// An instrument with two notes: at half a beat as hard as possible, and at one beat half as hard.
+priv fn keyed() -> Song {
+    let notes: Vec<Note> = [Note { start: 0.5, pitch: 60, length: 0.25, velocity: 127 }, Note { start: 1.0, pitch: 62, length: 0.25, velocity: 64 }]
+    Song { bpm: 60.0, tracks: [Track { name: "Keys", kind: "Plugin", plugin: "C:/x/Keys.vst3", id: "k", gain: 0.0, clips: [Clip { length: 2.0, id: "c", notes }] }] }
+}
+/// Where something sounds, and how much.
+priv fn spikes(pcm: [f32]) -> Vec<(u64, f32)> { let out: Vec<(u64, f32)> = []; for i in 0..pcm.len / 2 { if pcm[i * 2].abs() > 0.001 { out.push((i, pcm[i * 2])) } }; move out }
+
+test "an instrument gets each note at its sample" {
+    provide { guests.Mem, guests.WinRoom, guests.MacRoom } {
+        let bank = Bank {}
+        let (main, _) = played(Score.new(keyed(), bank, Cue { seats: [("k", guests.simulate(0.0))] })?, bank, 0, 400)
+        let got = spikes(main)
+        assert got.len() == 2 && got[0].0 == 24000 && got[0].1 == 1.0 && got[1].0 == 48000 && (got[1].1 - 64.0f32 / 127.0).abs() < 0.000001
+        assert spikes(played(Score.new(keyed(), bank, Cue {})?, bank, 0, 400).0).len() == 0
+    }
+}
+
+test "an export needs every plug-in it will hear" {
+    provide { guests.Mem, guests.WinRoom, guests.MacRoom } {
+        let bank = Bank {}
+        let why = try { let _ = Render.new(keyed(), bank, .Whole, Cue {}, mut Ids.fixed(1))?; "" } catch { Trouble { why } => why }
+        assert why == "Reconnect the plug-in on Keys before export."
+        let r = Render.new(keyed(), bank, .Whole, Cue { seats: [("k", guests.simulate(0.0))] }, mut Ids.fixed(1))?
+        while r.step(bank)? {}
+        assert r.peak > 0.99
+    }
+}
+
+test "the engine plays a plug-in round a loop, lets go of its keys, and never asks for memory" { provide { std.sys.Host, std.Unsafe } { provide { guests.Mem, guests.WinRoom, guests.MacRoom, jacks.Win, jacks.Mac } {
+    let g = Rig.new()
+    g.seats = [("k", guests.simulate(0.0))]
+    let s = keyed()
+    s.looping = true
+    s.loop_out = 0.75
+    g.speaker(MAIN, 480, 48000, 2, jacks.Sim { room: 48000 * 8 })
+    g.song(s, ["k"], [], [])
+    g.run(0.3)
+    g.go(0, 0, false)
+    g.run(3.0)
+    g.order(.Halt { round: g.round })
+    g.run(0.5)
+    // A key of a keyboard sounds while the song stands still.
+    strike(g, 0x90u8, 60u8, 127u8, 0)
+    g.run(0.3)
+    let heard = spikes(g.e.outs[0].jack.sim.played)
+    // The pretended plug-in clicks downwards when it is told to let go of all keys. That happens where the
+    // engine jumps and evens out the edge, so it is heard as a short slope.
+    let (notes, slopes, last): (Vec<u64>, Vec<u64>, u64) = ([], [], 0)
+    for h in heard { if h.1 == 1.0 { notes.push(h.0) } else if h.0 > last + 1 { slopes.push(h.0) }; last = h.0 }
+    std.sys.Stdio.eprintln("notes at ${notes}, all keys up at ${slopes}")
+    assert notes.len() == 5 && slopes.len() == 5
+    for i in 1..4u64 { assert notes[i] - notes[i - 1] == 36000 && slopes[i] - slopes[i - 1] == 36000 }
+    assert notes[4] > slopes[4] && g.asked == 0 && g.e.outs[0].jack.sim.starved == 0
+    g.close()
+} } }
+
+/// The orders for the thread with the plug-ins, as short words.
+priv fn App.ordered(mut s: App) -> str {
+    let out = ""
+    for o in std.mem.take(mut s.cast.orders) { let w = match o { .Load { key, .. } => "load ${key}", .Drop { key } => "drop ${key}", .Show { key, .. } => "show ${key}", .Give { key, state } => "give ${key} ${state}", .Fetch { key, word } => "fetch ${key} ${word}", _ => "?" }; out = if out == "" { w } else { "${out}, ${w}" } }
+    move out
+}
+priv fn App.later(mut s: App, ms: u64) -> str { s.now += ms * 1_000_000; s.tend_cast(); s.ordered() }
+
+test "a chosen plug-in joins the song once it works, its changes are steps, and undo gives them back" { provide { guests.Mem } {
+    let s = night(1376.0, 862.0)
+    let h = Hand.new(s)
+    h.do(mut s, .Pick { id: s.doc.song.tracks[1].id.clone() })
+    h.do(mut s, .PlugIn { goal: .NewEffect { track: s.selected.clone() } })
+    assert s.jobs.any({ j => j is .FindPlugIns { .. } })
+    s.jobs.clear()
+    s.offer_plugs(.NewEffect { track: s.selected.clone() }, ["C:/x/First.vst3", "C:/x/Second.vst3"])
+    h.frame(s)
+    // The second row, and the button.
+    h.click(mut s, 560.0, 440.0)
+    h.click(mut s, 844.0, 486.0)
+    assert s.ask is .None && s.later(10) == "load 1" && !s.can_step(true)
+    s.hear_plug(1, .Ready { seat: guests.simulate(1.0) })
+    assert s.later(10) == "fetch 1 usual"
+    s.hear_plug(1, .State { word: "usual", state: "AAA" })
+    assert s.later(10) == ""
+    let e = s.doc.song.tracks[1].effects[1].clone()
+    assert e.name == "Second" && e.plugin == "C:/x/Second.vst3" && e.state == "AAA" && s.can_step(true) && s.plug_note(e.id) == "" && s.unplugged() is .None
+    // Its button opens its window.
+    h.frame(s)
+    h.click(mut s, 175.0, 668.0)
+    assert s.ordered() == "show 1"
+    // Turning a knob for a while is one step, a moment after the last of it.
+    for _ in 0..3u64 { s.hear_plug(1, .Turned); assert s.later(300) == "" }
+    assert s.later(500) == "fetch 1 0" && s.unheard()
+    s.hear_plug(1, .State { word: "0", state: "BBB" })
+    assert s.later(10) == "" && s.doc.song.tracks[1].effects[1].state == "BBB" && !s.unheard()
+    h.do(mut s, .Undo)
+    assert s.later(10) == "give 1 AAA" && s.doc.song.tracks[1].effects[1].state == "AAA"
+    h.do(mut s, .Redo)
+    assert s.later(10) == "give 1 BBB"
+    // An answer from before an undo doesn't count.
+    s.hear_plug(1, .Turned)
+    assert s.later(800) == "fetch 1 2"
+    h.do(mut s, .Undo)
+    assert s.later(10) == "give 1 AAA"
+    s.hear_plug(1, .State { word: "2", state: "CCC" })
+    assert s.later(10) == "" && s.doc.song.tracks[1].effects[1].state == "AAA"
+    // Undoing the plug-in itself ends it, and redoing loads it again.
+    h.do(mut s, .Undo)
+    assert s.later(10) == "drop 1" && s.doc.song.tracks[1].effects.len() == 1
+    h.do(mut s, .Redo)
+    assert s.later(10) == "load 2"
+} }
+
+test "saving waits for what was changed in a plug-in's window, and another song lets all of them go" { provide { guests.Mem } {
+    let s = night(1376.0, 862.0)
+    s.doc.song.tracks[1].effects.push(Effect { name: "One", plugin: "C:/x/One.vst3", state: "AAA", id: "one" })
+    // Nothing is loaded before the person has asked for it.
+    assert s.later(10) == "" && s.plug_note("one") == "Not connected" && s.unplugged() is .Some(_)
+    s.act(.Reconnect { id: "" })
+    assert s.later(10) == "load 1" && s.plug_note("one") == "Loading…"
+    s.hear_plug(1, .Ready { seat: guests.simulate(1.0) })
+    let _ = s.later(10)
+    s.hear_plug(1, .Turned)
+    assert !s.hear_out() && s.ordered() == "fetch 1 0"
+    s.hear_plug(1, .State { word: "0", state: "BBB" })
+    assert s.hear_out() && s.doc.song.tracks[1].effects[1].state == "BBB"
+    // One that doesn't answer holds nothing up for long.
+    s.hear_plug(1, .Turned)
+    assert !s.hear_out()
+    s.now += 1_600_000_000
+    assert s.hear_out()
+    let _ = s.ordered()
+    s.dismiss_cast()
+    assert s.ordered() == "drop 1" && s.cast.all.len() == 0 && s.cast.trusted.len() == 0
+} }
+
+test "a lost plug-in keeps its place and its state, and can be connected again" { provide { guests.Mem } {
+    let s = night(1376.0, 862.0)
+    s.doc.song.tracks[1].effects.push(Effect { name: "One", plugin: "C:/x/One.vst3", state: "AAA", id: "one" })
+    s.act(.Reconnect { id: "one" })
+    let _ = s.later(10)
+    s.hear_plug(1, .Ready { seat: guests.simulate(1.0) })
+    assert s.track_note(s.doc.song.tracks[1]) == ""
+    s.hear_plug(1, .Stuck)
+    assert s.track_note(s.doc.song.tracks[1]) == "Not responding"
+    s.hear_plug(1, .Fine)
+    s.hear_plug(1, .Gone)
+    assert s.later(10) == "" && s.track_note(s.doc.song.tracks[1]) == "Not connected" && s.doc.song.tracks[1].effects[1].state == "AAA" && !s.can_step(true)
+    assert s.plug_fault("one") == "It stopped unexpectedly."
+    let h = Hand.new(s)
+    h.do(mut s, .Reconnect { id: "one" })
+    assert s.later(10) == "drop 1, load 2"
+    // One that never worked changes nothing and says why.
+    s.act(.TryPlugIn { goal: .NewTrack, path: "C:/x/Bad.vst3" })
+    assert s.later(10) == "load 3"
+    let n = s.doc.song.tracks.len()
+    s.hear_plug(3, .Failed { why: "It is for another kind of processor." })
+    assert s.later(10) == "" && s.doc.song.tracks.len() == n && s.ask is .Some(_) && s.cast.all.len() == 1
+} }

@@ -1,6 +1,7 @@
 /// The sound engine. `Score` is the song worked out for playing and never changes. `Graph` holds what
 /// sounds on from one block to the next. `Graph.render` is what the speaker, the headphones and an export
-/// all hear. It asks for no memory, waits for nothing and touches no file.
+/// all hear. It asks for no memory and touches no file. It waits for nothing but plug-ins, and for those
+/// until `Graph.until` at most.
 namespace starling
 
 /// Curves that don't say a value for every sample are read this often.
@@ -29,7 +30,7 @@ priv struct Phrase {
 }
 priv enum Branch { None, A, B }
 /// An effect in a chain. `unit` is its place among the graph's units.
-priv struct Insert { id: str, name: str, amount: f64, wet: f32, branch: Branch, unit: u64, cue: u64 = NOWHERE, alone: u64 = NOWHERE }
+priv struct Insert { id: str, name: str, amount: f64, wet: f32, branch: Branch, unit: u64, cue: u64 = NOWHERE, alone: u64 = NOWHERE, seat: guests.Seat = guests.nobody() }
 const NOWHERE: u64 = 0xffffffffffffffff
 
 pub struct Part {
@@ -41,16 +42,20 @@ pub struct Part {
     priv inserts: Vec<Insert> = [], priv blend: f32 = 0.5
     priv silent: bool = false, priv bus: u64 = NOWHERE, priv detector: u64 = NOWHERE, priv detects: bool = false
     priv trim: f32 = 1.0, priv alone: bool = false
+    /// The plug-in that plays this track, and what its clips send it.
+    priv seat: guests.Seat = guests.nobody(), priv sends: Vec<Sent> = []
 }
 
-/// How the headphones differ from the main mix. `alone` lists live tracks heard only there.
-pub struct Cue { custom: bool = false, alone: Vec<str> = [] }
+/// How the headphones differ from the main mix. `alone` lists live tracks heard only there. `seats` are
+/// the plug-ins that are connected, by the track or the effect they belong to. Others are left out.
+pub struct Cue { custom: bool = false, alone: Vec<str> = [], seats: Vec<(str, guests.Seat)> = [] }
+fn Cue.seat(c: Cue, id: str) -> guests.Seat { for s in c.seats { if s.0 == id { return s.1 } }; guests.nobody() }
 
 pub struct Score {
     parts: Vec<Part> = []
     spb: f64, end: i64
     priv gain: f64, priv makeup: f64, priv finish: f64, priv room: f32, priv room_trim: f32, priv custom: bool
-    priv units: u64 = 0, priv drums: Vec<f32> = []
+    priv units: u64 = 0, priv drums: Vec<f32> = [], priv loop_in: f64 = 0.0, priv loop_out: f64 = 0.0
 }
 
 priv fn points(list: [Lane], name: str) -> Vec<Point> { match lane(list, name) { .Some(l) => l.points.clone(), .None => [] } }
@@ -86,7 +91,7 @@ fn Score.new(s: Song, bank: Bank, cue: Cue) -> Score fails { Trouble } {
     for i in 0..order.len() { rank[order[i]] = i }
     let out = Score {
         spb, end: samples(s.end(), spb), gain: db(s.master), makeup: s.finish_gain, finish: s.finish, room: db(s.room).to_f32()
-        room_trim: if cue.custom { db(knob(s.cue, "room") ?? 0.0).to_f32() } else { 1.0 }, custom: cue.custom, drums: drums()
+        room_trim: if cue.custom { db(knob(s.cue, "room") ?? 0.0).to_f32() } else { 1.0 }, custom: cue.custom, drums: drums(), loop_in: s.loop_in, loop_out: s.loop_out
     }
     // The room is unit 0 and comes before every track's own.
     let units: u64 = 1
@@ -116,6 +121,7 @@ fn Score.new(s: Song, bank: Bank, cue: Cue) -> Score fails { Trouble } {
         for e in t.effects {
             // One that does nothing still counts: without a branch it joins the split before it.
             let it = Insert { id: e.id.clone(), name: e.name.clone(), amount: e.amount, wet: (e.wet / 100.0).to_f32(), branch: match e.branch { "A" => Branch.A, "B" => Branch.B, _ => Branch.None }, unit: NOWHERE }
+            if e.plugin != "" && !e.bypass { it.seat = cue.seat(e.id); if it.seat.there() { p.inserts.push(move it); continue } }
             if e.bypass || e.plugin != "" { if it.branch is .None { p.inserts.push(move it) }; continue }
             it.unit = units
             units += 1
@@ -123,6 +129,7 @@ fn Score.new(s: Song, bank: Bank, cue: Cue) -> Score fails { Trouble } {
             if p.alone { it.alone = units; units += 1 }
             p.inserts.push(move it)
         }
+        if kind is .Plugin && t.plugin != "" { p.seat = cue.seat(t.id); if p.seat.there() { p.sends = posts_of(t, spb) } }
         for c in t.clips { if phrase(c, t, p, bank, spb) is .Some(f) { p.phrases.push(move f) } }
         out.parts.push(move p)
     }
@@ -157,16 +164,26 @@ priv fn phrase(c: Clip, t: Track, p: Part, bank: Bank, spb: f64) -> Option<Phras
 pub struct Line {
     /// Samples a live instrument or input adds in this chunk, used while `live`. `held` mutes the clips.
     input: Vec<f32>, live: bool = false, held: bool = false
+    /// What a plug-in is to be told with the next chunk, besides what the clips send.
+    keys: Vec<guests.Note> = []
     /// The loudest sample since the meters were last read, and how far the detector turns the track down.
     peak: f32 = 0.0, down: f32 = 0.0
     priv dry: Vec<f32>, priv bus: Vec<f32>, priv cue: Vec<f32>, priv key: Vec<f32>, priv env: f64 = 0.0
 }
 
 pub struct Graph {
+    /// Until when plug-ins may take, by `std.perf.now_ns`, and whether the song goes round its loop.
+    until: u64 = 0, looping: bool = false, priv notes: Vec<guests.Note>
     lines: Vec<Line> = [], room_peak: f32 = 0.0, main_peak: f32 = 0.0
     priv units: Vec<Unit> = [], names: Vec<UnitName> = []
     priv main: Vec<f32>, priv cue: Vec<f32>, priv room: Vec<f32>, priv a: Vec<f32>, priv b: Vec<f32>, priv wet: Vec<f32>, priv fader: Vec<f32>, priv curve: Vec<f64>
 }
+
+/// How many notes and messages a plug-in gets with one chunk at most, and how many of those from keys.
+priv const MOST_NOTES: u64 = 512
+priv const MOST_KEYS: u64 = 128
+/// Passes a message on to the plug-in of this track, if it has one.
+fn Line.tell(mut l: Line, bytes: [u8; 3]) { if l.keys.len() < l.keys.cap() { l.keys.push(guests.Note { at: 0, bytes }) } }
 
 priv fn quiet(n: u64) -> Vec<f32> { Vec.filled<f32>(n, 0.0) }
 
@@ -186,8 +203,8 @@ fn Graph.new(s: Score) -> Graph { let (g, _) = Graph.after(s, Shape {}); g }
 /// `carry_on` brings it over, still sounding.
 fn Graph.after(s: Score, before: Shape) -> (Graph, Kin) {
     let two = CHUNK * 2
-    let g = Graph { main: quiet(two), cue: quiet(two), room: quiet(two), a: quiet(two), b: quiet(two), wet: quiet(two), fader: quiet(two), curve: Vec.filled<f64>(CHUNK, 0.0) }
-    for _ in 0..s.parts.len() { g.lines.push(Line { input: quiet(two), dry: quiet(two), bus: quiet(two), cue: quiet(two), key: quiet(CHUNK) }) }
+    let g = Graph { notes: Vec.with_capacity<guests.Note>(MOST_NOTES), main: quiet(two), cue: quiet(two), room: quiet(two), a: quiet(two), b: quiet(two), wet: quiet(two), fader: quiet(two), curve: Vec.filled<f64>(CHUNK, 0.0) }
+    for p in s.parts { g.lines.push(Line { input: quiet(two), dry: quiet(two), bus: quiet(two), cue: quiet(two), key: quiet(CHUNK), keys: Vec.with_capacity<guests.Note>(if p.kind is .Plugin { MOST_KEYS } else { 0 }) }) }
     let kin = Kin {}
     for p in s.parts { let was = NOWHERE; for j in 0..before.tracks.len() { if before.tracks[j] == p.id { was = j; break } }; kin.lines.push(was) }
     g.unit(mut kin, before, UnitName { track: "room", effect: "", copy: 0, name: "Reverb" }, 68.0)
@@ -220,6 +237,7 @@ fn Graph.carry_on(mut g: Graph, mut old: Graph, kin: Kin) {
         g.lines[i].env = old.lines[j].env
         g.lines[i].down = old.lines[j].down
         g.lines[i].peak = old.lines[j].peak
+        for n in old.lines[j].keys { g.lines[i].tell(n.bytes) }
     }
     g.room_peak = old.room_peak
     g.main_peak = old.main_peak
@@ -336,19 +354,52 @@ priv fn insert(mut u: Unit, e: Insert, mut pcm: [f32], mut wet: [f32], n: u64) {
     for i in 0..n { pcm[i] = dry * pcm[i] + e.wet * wet[i] }
 }
 
+/// Until when one plug-in may take: most of what is left, so that those after it have some too.
+priv fn fair(until: u64) -> u64 { let now = std.perf.now_ns(); if until <= now { now } else { now + (until - now) / 4 * 3 } }
+
+/// Has a plug-in work on `pcm`. While it is gone or stuck the sound goes past it.
+priv fn lend(e: Insert, at: guests.Place, until: u64, mut pcm: [f32], mut wet: [f32], n: u64) needs { guests.Mem, guests.WinRoom, guests.MacRoom } {
+    copy_to(pcm, mut wet, n)
+    let none: [guests.Note; 0] = []
+    e.seat.ask(none, at, wet[0..n])
+    if !e.seat.take(mut wet[0..n], fair(until)) { return }
+    let dry = 1.0 - e.wet
+    for i in 0..n { pcm[i] = dry * pcm[i] + e.wet * wet[i] }
+}
+
+/// Hands every instrument its notes, so that they all work at the same time. `start` is where the chunk begins.
+priv fn Graph.ask_players(mut g: Graph, s: Score, at: guests.Place, start: i64, n: u64, running: bool) needs { guests.Mem, guests.WinRoom, guests.MacRoom } {
+    for i in 0..s.parts.len() {
+        if !s.parts[i].seat.there() { continue }
+        g.notes.clear()
+        for k in g.lines[i].keys { g.notes.push(k) }
+        g.lines[i].keys.clear()
+        if running && !g.lines[i].held {
+            let sends = s.parts[i].sends.view_of()
+            let (lo, hi): (u64, u64) = (0, sends.len)
+            while lo < hi { let m = (lo + hi) / 2; if sends[m].at < start { lo = m + 1 } else { hi = m } }
+            while lo < sends.len && sends[lo].at < start + n.to_i64() && g.notes.len() < g.notes.cap() { g.notes.push(guests.Note { at: (sends[lo].at - start).to_u64(), bytes: sends[lo].bytes }); lo += 1 }
+        }
+        blank(mut g.wet, n * 2)
+        s.parts[i].seat.ask(g.notes, at, g.wet.view_of()[0..n * 2])
+    }
+}
+
 /// Runs a track's chain. Neighbouring effects on A and B share one split, and the next plain one joins it.
-priv fn Graph.chain(mut g: Graph, p: Part, slot: u64, mut pcm: [f32], n: u64) {
+priv fn Graph.chain(mut g: Graph, p: Part, slot: u64, place: guests.Place, mut pcm: [f32], n: u64) needs { guests.Mem, guests.WinRoom, guests.MacRoom } {
     let split = false
     for e in p.inserts {
         let at = if slot == 0 { e.unit } else if slot == 1 { e.cue } else { e.alone }
         match e.branch {
             .None => {
                 if split { join(mut pcm, g.a, g.b, p.blend, n); split = false }
+                if e.seat.there() { lend(e, place, g.until, mut pcm, mut g.wet, n); continue }
                 if at == NOWHERE { continue }
                 insert(mut g.units[at], e, mut pcm, mut g.wet, n)
             }
             _ => {
                 if !split { copy_to(pcm, mut g.a, n); copy_to(pcm, mut g.b, n); split = true }
+                if e.seat.there() { if e.branch is .A { lend(e, place, g.until, mut g.a, mut g.wet, n) } else { lend(e, place, g.until, mut g.b, mut g.wet, n) }; continue }
                 if e.branch is .A { insert(mut g.units[at], e, mut g.a, mut g.wet, n) } else { insert(mut g.units[at], e, mut g.b, mut g.wet, n) }
             }
         }
@@ -362,7 +413,7 @@ priv fn join(mut to: [f32], a: [f32], b: [f32], blend: f32, n: u64) { for i in 0
 
 /// Works out the next samples from `start` on, for the main mix and the headphones. Both are as long.
 /// With `running` off the clips are silent and only live parts sound.
-fn Graph.render(mut g: Graph, s: Score, bank: Bank, start: i64, running: bool, trial: Option<Trial>, mut main: [f32], mut cue: [f32]) {
+fn Graph.render(mut g: Graph, s: Score, bank: Bank, start: i64, running: bool, trial: Option<Trial>, mut main: [f32], mut cue: [f32]) needs { guests.Mem, guests.WinRoom, guests.MacRoom } {
     let at: u64 = 0
     while at < main.len / 2 {
         let from = start + at.to_i64()
@@ -381,8 +432,10 @@ priv const RECOVER: f64 = 0.18
 /// One decibel as a natural logarithm: ln 10 / 20.
 priv const DECIBEL: f64 = 0.11512925464970228
 
-priv fn Graph.chunk(mut g: Graph, s: Score, bank: Bank, start: i64, n: u64, running: bool, trial: Option<Trial>) {
+priv fn Graph.chunk(mut g: Graph, s: Score, bank: Bank, start: i64, n: u64, running: bool, trial: Option<Trial>) needs { guests.Mem, guests.WinRoom, guests.MacRoom } {
     let m = n * 2
+    let place = guests.Place { at: start, spb: s.spb, playing: running, loop_in: s.loop_in, loop_out: s.loop_out, looping: g.looping }
+    g.ask_players(s, place, start, n, running)
     // A chunk cut short by the device still reads its curves where the whole chunk begins.
     let beat = (start - start % CHUNK.to_i64()).to_f64() / s.spb
     blank(mut g.main, m)
@@ -406,15 +459,16 @@ priv fn Graph.chunk(mut g: Graph, s: Score, bank: Bank, start: i64, n: u64, runn
         }
         if on { sing(p, s, bank, tone, start, n, false, mut g.curve, mut dry) }
         if p.kind is .Bus { add_to(g.lines[i].bus, mut dry, m) }
+        if p.seat.there() { if p.seat.take(mut g.wet.items.slice_mut(0, m), fair(g.until)) { add_to(g.wet, mut dry, m) } }
         if live && !p.alone { add_to(g.lines[i].input, mut dry, m) }
         if p.detects && !(p.kind is .Kit && on) { peaks(dry, mut g.lines[i].key, n) }
         g.fade(p, s.spb, start, n)
-        g.chain(p, 0, mut dry, m)
+        g.chain(p, 0, place, mut dry, m)
         multiply(mut dry, g.fader, m)
         let apart = s.custom && p.kind is .Bus
         let other = std.mem.take(mut g.lines[i].cue)
         defer g.lines[i].cue = move other
-        if apart { g.chain(p, 1, mut other, m); multiply(mut other, g.fader, m) }
+        if apart { g.chain(p, 1, place, mut other, m); multiply(mut other, g.fader, m) }
         if p.detector != NOWHERE {
             let env = g.lines[i].env
             let low = 0.0
@@ -445,7 +499,7 @@ priv fn Graph.chunk(mut g: Graph, s: Score, bank: Bank, start: i64, n: u64, runn
         if p.alone {
             if !live { blank(mut g.lines[i].input, m) }
             let own = std.mem.take(mut g.lines[i].input)
-            g.chain(p, 2, mut own, m)
+            g.chain(p, 2, place, mut own, m)
             multiply(mut own, g.fader, m)
             add_scaled(own, p.trim, mut g.cue, m)
             for k in 0..m { top = std.num.max(top, (dry[k] + own[k]).abs()) }

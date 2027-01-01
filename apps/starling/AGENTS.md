@@ -35,6 +35,8 @@ To prove a change in the window, use the [verify-starling](../../.agents/skills/
 | `tape.blood` | Turns what the engine recorded into takes and writes the recovery copy, on a thread of its own |
 | `wires.blood` | MIDI ports, on a thread of their own |
 | `studio.blood` | What the window tells those helpers, and what it does with their answers |
+| `hosts.blood` | Starts, minds and ends the processes of plug-ins, on a thread of its own. [`packages/guests`](../../packages/guests/README.md) does the rest |
+| `plugs.blood` | Plug-ins as the window sees them: what the song uses, what is loaded, and when a changed state goes into the song |
 | `listening.blood` | The outputs and levels that this computer keeps |
 | `session.blood` | The open song as assistants see it, and the thread that holds the connection |
 | `orders.blood`, `arrange.blood`, `describe.blood` | What assistants may ask for, the edits that come of it, and the answers |
@@ -55,6 +57,8 @@ To prove a change in the window, use the [verify-starling](../../.agents/skills/
 - `Score` never changes. An edit makes a new one on another thread.
 - The engine works in blocks of 256 samples that start at the same places in the song, so a device's block size changes nothing.
 - A change in sound must be meant. `sound_tests.blood` fails when the mix moves by more than 2e-6 from that of 0.1.0.
+- A plug-in is loaded only after the person chose or reconnected it since the song was opened. Its process must be gone before the updater swaps files, so `hosts` ends before `Updater.close`. The program started with only `--plug-in` serves one plug-in and must not come near the updater or the window.
+- The engine waits for plug-ins for half of a block at most, and then that track is silent for the block.
 - Assistants change a song only while nobody plays, records or holds something, and only the version they have read. Each of their edits is one step of undo. `App.hands_on` decides. Add new gestures there.
 - Nothing is downloaded before the person asks for it, because they may be recording.
 - Tests never open a real device and never play a sound. `--home`, or `STARLING_TEST_PROFILE` for programs that start Starling, keeps a run away from the person's own settings and recovery copies.
@@ -81,7 +85,9 @@ Version 0.1.0 was written in Python. Its songs, presets, packs, recovery copies 
 - A song's MIDI outputs open when something is first to be heard.
 - StarlingMCP is a small program without the MCP Python SDK. Its tools, schemas and answers are the same, apart from the wording of a few errors about wrong types. It doesn't offer `completion/complete` or subscriptions.
 - An update is put in place by renaming, and the next start repairs one that was cut short. 0.1.0 also went back to the old version when the new one didn't open its window. This one doesn't check that.
-- Plug-ins aren't hosted yet.
+- Each plug-in runs in a process of its own. In 0.1.0 all of them shared the worker, and one that crashed took the engine along. Undo also gives back what was changed in a plug-in's window.
+- 0.1.0 plays a silent test note when it loads an instrument, so a few start a little differently there.
+- The song keeps `path#name` for a file that holds several plug-ins. 0.1.0 can't open such files.
 
 ## Recordings it can import
 
@@ -98,7 +104,7 @@ Version 0.1.0 was written in Python. Its songs, presets, packs, recovery copies 
 
 ## The Python version
 
-`starling`, `starling_mcp`, `hobby`, `licenses` and `ruff.toml` are version 0.1.0. They stay here until plug-ins are decided, to compare with. Nothing of them is packaged. To run them, use Python 3.12 with the packages in `starling/requirements*.txt` and Blood 0.0.26 on PATH, from this folder:
+`starling`, `starling_mcp`, `hobby`, `licenses` and `ruff.toml` are version 0.1.0. They stay here to compare with until the Blood version replaces them. Nothing of them is packaged. To run them, use Python 3.12 with the packages in `starling/requirements*.txt` and Blood 0.0.26 on PATH, from this folder:
 
 | To | Run |
 | --- | --- |

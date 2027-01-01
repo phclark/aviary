@@ -33,6 +33,9 @@ priv const SPENT: u64 = 160
 priv const WORST: u64 = 168
 /// After how long it counts as stuck.
 const LIMIT: u64 = 176
+/// Not 0 when there is no plug-in and the seat makes the sound itself.
+priv const PRETENDS: u64 = 184
+priv const LOUD: u64 = 192
 priv const OWN: u64 = 256
 priv const DESK: u64 = 8448
 
@@ -59,6 +62,30 @@ fn seat(r: Room, patient: bool) -> Seat needs { Mem } {
 }
 priv fn room_of(d: u64) -> Room needs { Mem } { Room { at: word(d), wake: word(d + 8), done: word(d + 16), process: word(d + 24), timer: word(d + 32) } }
 fn Seat.trouble(s: Seat) -> u64 needs { Mem } { word(s.at + TROUBLE) }
+/// No plug-in.
+pub fn nobody() -> Seat { Seat {} }
+pub fn Seat.there(s: Seat) -> bool { s.at != 0 }
+/// True when its plug-in is gone or hasn't answered for so long that something is wrong.
+pub fn Seat.fails(s: Seat) -> bool needs { Mem } { s.at != 0 && s.trouble() != FINE }
+/// True when it failed because its process has ended.
+pub fn Seat.died(s: Seat) -> bool needs { Mem } { s.at != 0 && s.trouble() == GONE }
+
+/// A seat without a plug-in, for tests. An effect makes what it gets `gain` times as loud. Each key that
+/// goes down adds a click as high as its velocity, and controller 123 one that is 0.5 deep.
+pub fn simulate(gain: f64) -> Seat needs { Mem } {
+    let d = Mem.fresh(1, DESK)
+    set_word(d + PRETENDS, 1)
+    set_real(d + LOUD, gain)
+    Seat { at: d }
+}
+priv fn Seat.pretend(s: Seat, mut pcm: [f32]) needs { Mem } {
+    for v in mut pcm { v = (v.to_f64() * real(s.at + LOUD)).to_f32() }
+    for i in 0..word(s.at + KEPT) {
+        let (at, b) = (word(s.at + OWN + i * 16), word(s.at + OWN + i * 16 + 8))
+        let high = if (b & 240) == 144 { (b >> 16 & 255).to_f32() / 127.0 } else if (b & 0x7ff0) == 0x7bb0 { -0.5f32 } else { 0.0f32 }
+        if at < pcm.len / 2 { pcm[at * 2] = pcm[at * 2] + high; pcm[at * 2 + 1] = pcm[at * 2 + 1] + high }
+    }
+}
 /// Says that the plug-in is gone. From here on it is left out.
 fn Seat.give_up(s: Seat) needs { Mem } { set_word(s.at + TROUBLE, GONE) }
 /// The plug-in has entered the room, whose signals are complete only now.
@@ -79,8 +106,10 @@ priv fn put_note(list: u64, count: u64, n: Note) needs { Mem } {
 /// busy with an earlier block gets these notes with the next one.
 pub fn Seat.ask(s: Seat, notes: [Note], at: Place, pcm: [f32]) needs { Mem, WinRoom, MacRoom } {
     let d = s.at
+    if d == 0 { return }
     set_word(d + FRESH, 0)
     if word(d + TROUBLE) == GONE { return }
+    if word(d + PRETENDS) != 0 { set_word(d + KEPT, 0); for n in notes { put_note(d + OWN, d + KEPT, n) }; return }
     let r = room_of(d)
     if word(d + WAITS) != 0 {
         match answered(r, 0) {
@@ -114,6 +143,8 @@ pub fn Seat.ask(s: Seat, notes: [Note], at: Place, pcm: [f32]) needs { Mem, WinR
 /// `until` at most. False when it is not to be heard at all: then `pcm` stays as it was.
 pub fn Seat.take(s: Seat, mut pcm: [f32], until: u64) -> bool needs { Mem, WinRoom, MacRoom } {
     let d = s.at
+    if d == 0 { return false }
+    if word(d + PRETENDS) != 0 { if word(d + TROUBLE) != FINE { return false }; s.pretend(mut pcm); return true }
     let came = false
     if word(d + FRESH) != 0 {
         set_word(d + FRESH, 0)

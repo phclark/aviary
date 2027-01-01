@@ -21,7 +21,7 @@ priv fn middles(pcm: [f32]) -> Vec<f64> {
 /// A song with a voice to record at 60 beats a minute, so a beat is a second.
 priv fn voice_song() -> Song { Song { bpm: 60.0, tracks: [Track { name: "Voice", kind: "Audio", id: "v", source: "5", gain: 0.0 }, Track { name: "Keys", id: "k", gain: 0.0 }, Track { name: "Drums", kind: "Kit", id: "d", gain: 0.0 }] } }
 
-test "takes lie where they were played: round a loop, with two clocks and a mono microphone at 44.1 kHz" { provide { std.sys.Host, std.Unsafe } { provide { jacks.Win, jacks.Mac } {
+test "takes lie where they were played: round a loop, with two clocks and a mono microphone at 44.1 kHz" { provide { std.sys.Host, std.Unsafe } { provide { guests.Mem, guests.WinRoom, guests.MacRoom, jacks.Win, jacks.Mac } {
     for (rate, channels, ppm, block) in [(48000u64, 2u64, 0.0f64, 480u64), (44100u64, 1u64, 200.0f64, 333u64)] {
         let g = Rig.new()
         let began = g.now
@@ -66,7 +66,7 @@ test "takes lie where they were played: round a loop, with two clocks and a mono
     }
 } } }
 
-test "a punch records only its bars, every time, and the song goes on after it" { provide { std.sys.Host, std.Unsafe } { provide { jacks.Win, jacks.Mac } {
+test "a punch records only its bars, every time, and the song goes on after it" { provide { std.sys.Host, std.Unsafe } { provide { guests.Mem, guests.WinRoom, guests.MacRoom, jacks.Win, jacks.Mac } {
     let g = Rig.new()
     let s = voice_song()
     g.speaker(MAIN, 480, 48000, 2, jacks.Sim {})
@@ -86,7 +86,7 @@ test "a punch records only its bars, every time, and the song goes on after it" 
     g.close()
 } } }
 
-test "an unplugged microphone ends its own take, and the rest goes on" { provide { std.sys.Host, std.Unsafe } { provide { jacks.Win, jacks.Mac } {
+test "an unplugged microphone ends its own take, and the rest goes on" { provide { std.sys.Host, std.Unsafe } { provide { guests.Mem, guests.WinRoom, guests.MacRoom, jacks.Win, jacks.Mac } {
     let g = Rig.new()
     let s = voice_song()
     s.tracks.push(Track { name: "Second", kind: "Audio", id: "w", source: "6", gain: 0.0 })
@@ -112,7 +112,7 @@ test "an unplugged microphone ends its own take, and the rest goes on" { provide
 
 priv fn strike(g: Rig, status: u8, a: u8, b: u8, ago: u64) { let _ = g.x.touches.try_send(Strike { from: 8, bytes: [status, a, b], at: g.now - ago }) }
 
-test "notes sound, hold with the pedal, and are recorded when they were played" { provide { std.sys.Host, std.Unsafe } { provide { jacks.Win, jacks.Mac } {
+test "notes sound, hold with the pedal, and are recorded when they were played" { provide { std.sys.Host, std.Unsafe } { provide { guests.Mem, guests.WinRoom, guests.MacRoom, jacks.Win, jacks.Mac } {
     let g = Rig.new()
     let s = voice_song()
     s.looping = true
@@ -155,7 +155,7 @@ test "notes sound, hold with the pedal, and are recorded when they were played" 
     g.close()
 } } }
 
-test "knobs turn controls while they are recorded, and pads start and stop the song" { provide { std.sys.Host, std.Unsafe } { provide { jacks.Win, jacks.Mac } {
+test "knobs turn controls while they are recorded, and pads start and stop the song" { provide { std.sys.Host, std.Unsafe } { provide { guests.Mem, guests.WinRoom, guests.MacRoom, jacks.Win, jacks.Mac } {
     let g = Rig.new()
     let s = voice_song()
     g.speaker(MAIN, 480, 48000, 2, jacks.Sim {})
@@ -187,7 +187,7 @@ test "knobs turn controls while they are recorded, and pads start and stop the s
     g.close()
 } } }
 
-test "an instrument outside gets its notes and the clock when they are heard" { provide { std.sys.Host, std.Unsafe } { provide { jacks.Win, jacks.Mac } {
+test "an instrument outside gets its notes and the clock when they are heard" { provide { std.sys.Host, std.Unsafe } { provide { guests.Mem, guests.WinRoom, guests.MacRoom, jacks.Win, jacks.Mac } {
     let g = Rig.new()
     let s = Song { bpm: 60.0, looping: true, loop_out: 1.0, tracks: [Track { name: "Box", kind: "External", id: "b", midi_out: "x", channel: 3, clips: [Clip { length: 1.0, notes: [Note { start: 0.0, pitch: 40, length: 0.5 }, Note { start: 0.5, pitch: 41, length: 0.5 }] }] }] }
     g.speaker(MAIN, 480, 48000, 2, jacks.Sim { outside: 10_000_000 })
@@ -210,7 +210,7 @@ test "an instrument outside gets its notes and the clock when they are heard" { 
     g.close()
 } } }
 
-test "a full disk costs the recovery copy, never the take" { provide { std.sys.Host, std.Unsafe } { provide { jacks.Win, jacks.Mac } {
+test "a full disk costs the recovery copy, never the take" { provide { std.sys.Host, std.Unsafe } { provide { guests.Mem, guests.WinRoom, guests.MacRoom, jacks.Win, jacks.Mac } {
     let root = std.sys.Fs.resolve(".") ?? "."
     let folder = "${root.replace("\\", "/")}/.work/tests/tape-${std.perf.now_ns()}"
     std.sys.Fs.make_dir_all("${folder}/good") ?? ()

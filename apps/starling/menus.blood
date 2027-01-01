@@ -71,6 +71,7 @@ fn App.menus(s: App) -> Vec<shell.Menu<Msg>> {
         shell.option("Arm for Recording", .None, any && !bus, s.deck.armed.contains(id), Msg.Arm { id: id.clone() })
         shell.entry("Output Routing…", .None, any, Msg.Pop { pop: .Output, x: HERE, y: HERE })
         shell.entry("MIDI Learn…", .None, any, Msg.Pop { pop: .Learn, x: HERE, y: HERE })
+        shell.entry("Reconnect Plug-ins", .None, roles(s.doc.song).any({ r => s.plug_note(r.id) != "" }), Msg.Reconnect { id: "" })
         shell.gap<Msg>()
         shell.entry("Remove Track", .None, any, Msg.RemoveTrack)
     ]

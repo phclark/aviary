@@ -235,6 +235,7 @@ fn App.changed(mut s: App) {
 /// Starts over with another song.
 fn App.take(mut s: App, move song: Song, move bank: Bank, path: str) {
     s.let_go()
+    s.dismiss_cast()
     let deck = s.deck.fresh()
     s.doc = History { song: move song }
     s.bank = move bank
@@ -325,6 +326,7 @@ fn App.leave(mut s: App, move next: Next) {
     if s.deck.settling { s.after = .Some(next); return }
     s.stop_trying()
     s.finish()
+    if s.unheard() { s.jobs.push(.Leave { next }); return }
     if s.dirty() { s.ask = .Some(.Save { next }) } else { s.go_on(next) }
 }
 

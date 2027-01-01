@@ -9,7 +9,7 @@ priv fn tone_in(pcm: [f32], side: u64, hz: f64) -> f64 {
     (a * a + b * b).sqrt() / 24000.0
 }
 
-test "two inputs of one interface are two mono tracks and a stereo one, at every rate it has" { provide { std.sys.Host, std.Unsafe } { provide { jacks.Win, jacks.Mac } {
+test "two inputs of one interface are two mono tracks and a stereo one, at every rate it has" { provide { std.sys.Host, std.Unsafe } { provide { guests.Mem, guests.WinRoom, guests.MacRoom, jacks.Win, jacks.Mac } {
     // Windows hands over 10 ms at a time. A Mac is asked for 5.3 ms.
     for (rate, block) in [(44100u64, 441u64), (48000u64, 256u64), (96000u64, 960u64), (192000u64, 1024u64)] {
         let g = Rig.new()
@@ -41,7 +41,7 @@ test "two inputs of one interface are two mono tracks and a stereo one, at every
     }
 } } }
 
-test "keys, pads, strips and the pedal of a keyboard with two ports reach the tracks they are meant for" { provide { std.sys.Host, std.Unsafe } { provide { jacks.Win, jacks.Mac } {
+test "keys, pads, strips and the pedal of a keyboard with two ports reach the tracks they are meant for" { provide { std.sys.Host, std.Unsafe } { provide { guests.Mem, guests.WinRoom, guests.MacRoom, jacks.Win, jacks.Mac } {
     let g = Rig.new()
     // The keys play on channel 1 and the pads on 10, both through the first port.
     let s = Song { bpm: 60.0, tracks: [Track { name: "Keys", id: "k", channel: 1, gain: 0.0 }, Track { name: "Drums", kind: "Kit", id: "d", channel: 10, gain: 0.0 }, Track { name: "All", id: "a", gain: 0.0 }] }

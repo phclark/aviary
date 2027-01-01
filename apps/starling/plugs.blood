@@ -1,0 +1,305 @@
+/// Plug-ins as the window sees them: which ones the song uses, what has become of each, and what the
+/// person can do about it. A plug-in is someone else's program, so none is loaded before the person has
+/// chosen it or asked to reconnect it since the song was opened.
+namespace starling
+
+/// Where a plug-in goes that a person has chosen. The names are ids of tracks and effects.
+@derive(Eq) enum Goal { NewTrack, Track { id: str }, NewEffect { track: str }, Effect { id: str } }
+fn Goal.plays(g: Goal) -> bool { g is .NewTrack | .Track { .. } }
+
+@derive(Copy, Eq) enum Phase { Loading, Ready, Stuck, Failed }
+
+/// A plug-in that the song uses, or one that is only being tried until `goal` is done.
+struct Hosted {
+    key: u64, id: str, path: str, phase: Phase = .Loading, why: str = "", seat: guests.Seat = guests.nobody(), goal: Option<Goal> = .None
+    /// The state it has as far as anyone here knows, and the one it began with by itself.
+    state: str = "", usual: str = ""
+    /// When it said that something was changed in its window, last and first, and when it was asked what.
+    turned_at: u64 = 0, turned_from: u64 = 0, asked_at: u64 = 0, asks: u64 = 0
+    /// What was changed there and isn't in the song yet.
+    fresh: Option<str> = .None
+    /// It was only tried so far, and works.
+    ripe: bool = false
+    /// Its window is open, or opens once it is ready.
+    shown: bool = false
+}
+fn Hosted.alive(h: Hosted) -> bool { h.phase is .Ready | .Stuck }
+
+/// A list to choose from: the installed plug-ins, or those in one file.
+@derive(Eq) enum Choice { Clip, Note, PlugIn { goal: Goal, paths: Vec<str> } }
+
+/// Everything about plug-ins. `seen` is the song that they were last brought in line with.
+struct Cast { all: Vec<Hosted> = [], trusted: Vec<str> = [], next: u64 = 1, seen_doc: u64 = 0, seen_at: u64 = 0, stale: bool = true, orders: Vec<Care> = [] }
+
+/// How long a plug-in has to be left alone before its changes go into the song, and how long at most.
+priv const CALM: u64 = 700_000_000
+priv const PATIENCE: u64 = 4_000_000_000
+/// How long saving and exporting wait for a plug-in to say how it is set.
+priv const ANSWER: u64 = 1_500_000_000
+
+fn App.hosted(s: App, id: str) -> Option<Hosted> { for h in s.cast.all { if h.id == id && h.goal is .None { return .Some(h.clone()) } }; .None }
+priv fn App.plugged(s: App, id: str) -> Option<Role> { for r in roles(s.doc.song) { if r.id == id { return .Some(r.clone()) } }; .None }
+
+/// The song a plug-in's state belongs to has changed hands: none of the old ones stays.
+fn App.dismiss_cast(mut s: App) {
+    for h in s.cast.all { s.cast.orders.push(.Drop { key: h.key }) }
+    let (orders, next) = (std.mem.take(mut s.cast.orders), s.cast.next)
+    s.cast = Cast { orders: move orders, next }
+}
+
+priv fn App.host(mut s: App, role: Role, goal: Option<Goal>, shown: bool) {
+    let key = s.cast.next
+    s.cast.next += 1
+    s.cast.all.push(Hosted { key, id: role.id.clone(), path: role.path.clone(), goal: goal.clone(), state: role.state.clone(), shown })
+    s.cast.orders.push(.Load { key, role: role.clone() })
+}
+
+/// Brings the plug-ins in line with the song: loads those that the person trusts, ends those the song no
+/// longer uses, and gives back the state after an undo. A clock for what was changed in their windows.
+fn App.tend_cast(mut s: App) {
+    for h in mut s.cast.all {
+        if h.turned_at == 0 || s.now < h.turned_at + CALM && s.now < h.turned_from + PATIENCE { continue }
+        h.turned_at = 0
+        h.asked_at = s.now
+        s.cast.orders.push(.Fetch { key: h.key, word: "${h.asks}" })
+    }
+    // Nothing may end up in the middle of another edit.
+    if !s.doc.open() {
+        s.keep_states()
+        for h in s.cast.all.clone() { if h.ripe { if h.goal is .Some(g) { s.adopt(h.key, g) } } }
+    }
+    if s.cast.seen_doc == s.bank_round && s.cast.seen_at == s.doc.revision && !s.cast.stale { return }
+    s.cast.seen_doc = s.bank_round
+    s.cast.seen_at = s.doc.revision
+    s.cast.stale = false
+    let list = roles(s.doc.song)
+    let i: u64 = 0
+    while i < s.cast.all.len() {
+        let h = s.cast.all[i].clone()
+        let used: Option<Role> = .None
+        for r in list { if r.id == h.id && r.path == h.path { used = .Some(r.clone()) } }
+        if h.goal is .Some(_) { i += 1; continue }
+        match used {
+            .None => { s.cast.orders.push(.Drop { key: h.key }); let _ = s.cast.all.try_remove(i); s.deck.touched = true; continue }
+            .Some(r) => if h.alive() && r.state != h.state && h.fresh is .None {
+                let to = if r.state == "" { h.usual.clone() } else { r.state.clone() }
+                if to != "" && to != (if h.state == "" { h.usual.clone() } else { h.state.clone() }) { s.cast.orders.push(.Give { key: h.key, state: to }) }
+                s.cast.all[i].state = r.state.clone()
+                // What it was about to say is about how it was before.
+                s.cast.all[i].turned_at = 0
+                s.cast.all[i].asked_at = 0
+                s.cast.all[i].asks += 1
+            }
+        }
+        i += 1
+    }
+    for r in list { if s.cast.trusted.contains(r.path) && !(s.cast.all.any { h => h.id == r.id && h.goal is .None }) { s.host(r, .None, false) } }
+}
+
+/// Puts what was changed in a plug-in's window into the song, as a step that can be undone.
+priv fn App.keep_states(mut s: App) {
+    for i in 0..s.cast.all.len() {
+        let text = match std.mem.replace(mut s.cast.all[i].fresh, Option<str>.None) { .Some(t) => move t, .None => continue }
+        let (id, path) = (s.cast.all[i].id.clone(), s.cast.all[i].path.clone())
+        let r = match s.plugged(id) { .Some(r) => r, .None => continue }
+        s.cast.all[i].state = text.clone()
+        if r.path != path || r.state == text || r.state == "" && text == s.cast.all[i].usual { continue }
+        s.doc.begin()
+        for t in mut s.doc.song.tracks { if t.id == id { t.state = text.clone() }; for e in mut t.effects { if e.id == id { e.state = text.clone() } } }
+        s.finish()
+    }
+}
+
+/// True when a plug-in may have been changed in a way that the song doesn't know yet.
+fn App.unheard(s: App) -> bool { s.cast.all.any { h => h.turned_at != 0 || h.asked_at != 0 || h.fresh is .Some(_) } }
+
+/// Asks the plug-ins at once how they are set, because the song is about to be written. True when it
+/// knows, or when one takes too long to answer.
+fn App.hear_out(mut s: App) -> bool {
+    for h in mut s.cast.all {
+        if h.turned_at != 0 { h.turned_at = 0; h.asked_at = s.now; s.cast.orders.push(.Fetch { key: h.key, word: "${h.asks}" }) }
+        if h.asked_at != 0 && (h.phase != .Ready || s.now > h.asked_at + ANSWER) { h.asked_at = 0 }
+    }
+    s.tend_cast()
+    !s.unheard()
+}
+/// What has to wait until the song knows how its plug-ins are set.
+fn Job.wants_states(j: Job) -> bool { j is .Save { .. } | .Export { .. } | .CheckPeak | .Analyze | .Leave { .. } }
+
+/// Why an export would not sound as it should, or nothing.
+fn App.unplugged(s: App) -> Option<str> {
+    for r in roles(s.doc.song) { if !r.bypass && !(s.cast.all.any { h => h.id == r.id && h.goal is .None && h.path == r.path && h.alive() }) { return .Some("Reconnect the plug-in on ${r.track} before export.") } }
+    .None
+}
+
+// What a person does.
+
+/// Looks for the installed plug-ins, to choose one for `goal`.
+fn App.plug_in(mut s: App, goal: Goal) {
+    if s.deck.recording { s.tell("Stop recording first"); return }
+    let id = match goal { .Track { id } => id.clone(), .NewEffect { track } => track.clone(), _ => "" }
+    if s.doc.song.find(id) is .Some(i) { if s.doc.song.tracks[i].kind == "Bus" || s.deck.phones.contains(id) { s.tell("Use a regular track with private input monitoring off"); return } }
+    s.dismiss()
+    s.jobs.push(.FindPlugIns { goal: goal.clone() })
+}
+
+/// The installed plug-ins are known.
+fn App.offer_plugs(mut s: App, goal: Goal, paths: Vec<str>) {
+    if paths.len() == 0 { s.jobs.push(.BrowsePlugIns { goal: goal.clone() }); return }
+    if s.ask is .Some(_) || s.busy is .Some(_) { return }
+    s.ask = .Some(.Choose { title: "Choose a trusted plug-in", rows: [plug_name(p) for p in paths], at: 0, of: .PlugIn { goal: goal.clone(), paths: paths.clone() } })
+}
+
+/// Loads a plug-in that was chosen. The song changes only once that has worked.
+fn App.try_plug(mut s: App, goal: Goal, path: str) {
+    let old: Option<Role> = .None
+    let id = match goal { .NewTrack | .NewEffect { .. } => s.ids.next(), .Track { id } | .Effect { id } => { old = s.plugged(id); id.clone() } }
+    // The same one again keeps how it was set.
+    let state = if old is .Some(r) { if r.path == path { r.state.clone() } else { "" } } else { "" }
+    // Of several tries for one place only the last counts.
+    for h in s.cast.all { if h.goal is .Some(_) && h.id == id { s.cast.orders.push(.Drop { key: h.key }) } }
+    s.cast.all.retain { h => !(h.goal is .Some(_) && h.id == id) }
+    s.tell("Loading ${plug_name(path)}…")
+    s.host(Role { id, track: "", path: path.clone(), state, plays: goal.plays() }, .Some(goal.clone()), false)
+}
+
+/// Loads the song's plug-ins again: the one of this track or effect and every other of the same file.
+/// With an empty name it takes all of them.
+fn App.reconnect(mut s: App, id: str) {
+    let paths = [r.path.clone() for r in roles(s.doc.song) if id == "" || r.id == id]
+    if paths.len() == 0 { s.tell("This song has no plug-ins"); return }
+    for p in paths { if !s.cast.trusted.contains(p) { s.cast.trusted.push(p.clone()) } }
+    for h in s.cast.all { if paths.contains(h.path) && h.goal is .None && h.phase is .Failed | .Stuck { s.cast.orders.push(.Drop { key: h.key }) } }
+    s.cast.all.retain { h => !(paths.contains(h.path) && h.goal is .None && h.phase is .Failed | .Stuck) }
+    s.cast.stale = true
+    s.deck.touched = true
+    s.tell(if paths.len() == 1 { "Loading ${plug_name(paths[0])}…" } else { "Loading ${paths.len()} plug-ins…" })
+}
+
+/// Opens a plug-in's own window. One that isn't connected is loaded first.
+fn App.show_plug(mut s: App, id: str) {
+    let r = match s.plugged(id) { .Some(r) => r, .None => { return } }
+    let there = false
+    for h in mut s.cast.all { if h.id == id && h.goal is .None && !(h.phase is .Failed | .Stuck) {
+        there = true
+        h.shown = true
+        if h.phase is .Ready { s.cast.orders.push(.Show { key: h.key, title: "${plug_name(r.path)}  ·  ${r.track}" }) }
+    } }
+    if there { return }
+    s.reconnect(id)
+    s.tend_cast()
+    for h in mut s.cast.all { if h.id == id && h.goal is .None { h.shown = true } }
+}
+
+// What the plug-ins say.
+
+/// Takes in what has become of a plug-in.
+fn App.hear_plug(mut s: App, key: u64, word: Tiding) {
+    let i: u64 = 0
+    while i < s.cast.all.len() && s.cast.all[i].key != key { i += 1 }
+    if i == s.cast.all.len() { return }
+    let h = s.cast.all[i].clone()
+    let name = plug_name(h.path)
+    match word {
+        .Ready { seat } => {
+            s.cast.all[i].seat = seat
+            s.cast.all[i].phase = .Ready
+            s.deck.touched = true
+            // How it is by itself is what an empty place in the song stands for.
+            if h.state == "" { s.cast.orders.push(.Fetch { key, word: "usual" }) } else if h.goal is .Some(_) { s.cast.all[i].ripe = true }
+            if h.goal is .None { s.cast.stale = true; if h.shown { let id = h.id.clone(); s.show_plug(id) } }
+        }
+        .State { word: about, state } => {
+            if about == "usual" {
+                s.cast.all[i].usual = state.clone()
+                if h.goal is .Some(_) { s.cast.all[i].state = state.clone(); s.cast.all[i].ripe = true }
+                return
+            }
+            if about != "${h.asks}" || h.asked_at == 0 { return }
+            s.cast.all[i].asked_at = 0
+            s.cast.all[i].fresh = .Some(state.clone())
+        }
+        .Shut { state } => {
+            s.cast.all[i].shown = false
+            s.cast.all[i].turned_at = 0
+            s.cast.all[i].asked_at = 0
+            s.cast.all[i].fresh = .Some(state.clone())
+        }
+        .Turned => { if h.turned_at == 0 { s.cast.all[i].turned_from = s.now }; s.cast.all[i].turned_at = s.now }
+        .Choose { names } => {
+            let _ = s.cast.all.try_remove(i)
+            if h.goal is .Some(g) { if s.ask is .None && s.busy is .None { s.ask = .Some(.Choose { title: "Choose a plug-in from ${name}", rows: names.clone(), at: 0, of: .PlugIn { goal: g.clone(), paths: ["${h.path}#${n}" for n in names] } }) } else { s.tell("${name} holds several plug-ins. Choose it again.") } }
+            // The file has changed since the song was made.
+            else { s.cast.all.push(Hosted { phase: .Failed, why: "Choose it again. Its file now holds several plug-ins.", ..h }) }
+        }
+        .NoWindow { why } => { s.cast.all[i].shown = false; s.tell("${name} has no window to show. ${why}") }
+        .Stuck => { s.cast.all[i].phase = .Stuck; s.tell("${name} is not responding") }
+        .Fine => { s.cast.all[i].phase = .Ready; s.tell("${name} is back") }
+        .Failed { why } => s.lose_plug(i, why)
+        .Gone => s.lose_plug(i, if h.phase is .Loading { "It stopped while it was loading." } else { "It stopped unexpectedly." })
+    }
+}
+
+/// A plug-in is of no use any more. The song keeps its place and its last known state.
+priv fn App.lose_plug(mut s: App, i: u64, why: str) {
+    let h = s.cast.all[i].clone()
+    let name = plug_name(h.path)
+    if h.goal is .Some(_) { let _ = s.cast.all.try_remove(i); s.fault("${name} can't be used.\n${why}"); return }
+    s.cast.all[i] = Hosted { key: h.key, id: h.id.clone(), path: h.path.clone(), phase: .Failed, why: why.clone(), state: h.state.clone(), usual: h.usual.clone() }
+    s.deck.touched = true
+    s.tell("${name} · ${why}")
+}
+
+/// A plug-in that was tried works, so it takes its place in the song.
+priv fn App.adopt(mut s: App, key: u64, goal: Goal) {
+    let i: u64 = 0
+    while i < s.cast.all.len() && s.cast.all[i].key != key { i += 1 }
+    if i == s.cast.all.len() { return }
+    let h = s.cast.all[i].clone()
+    let (path, name, id, state) = (h.path.clone(), plug_name(h.path), h.id.clone(), h.state.clone())
+    let fits = match goal { .NewTrack => true, .Track { id } | .NewEffect { track: id } => s.doc.song.find(id) is .Some(_), .Effect { id } => s.plugged(id) is .Some(_) }
+    if !fits { s.cast.orders.push(.Drop { key: h.key }); let _ = s.cast.all.try_remove(i); return }
+    // Whatever had this place before makes way.
+    for o in s.cast.all { if o.id == id && o.key != h.key { s.cast.orders.push(.Drop { key: o.key }) } }
+    s.cast.all[i].goal = .None
+    s.cast.all[i].ripe = false
+    s.cast.all.retain { o => o.id != id || o.key == h.key }
+    if !s.cast.trusted.contains(path) { s.cast.trusted.push(path.clone()) }
+    s.tell("${name} connected")
+    match goal {
+        .NewTrack => {
+            s.place(Track { name: name.clone(), kind: "Plugin", sound: name, plugin: path, state, id })
+        }
+        .Track { .. } => if s.begin_on(id) is .Some(k) { s.doc.song.tracks[k].plugin = path; s.doc.song.tracks[k].state = state; s.doc.song.tracks[k].sound = name; s.end() }
+        .NewEffect { track } => {
+            if s.begin_on(track) is .Some(k) { s.doc.song.tracks[k].effects.push(Effect { name, plugin: path, state, id }); s.end() }
+            if s.selected == track && s.panel is .None { s.last_effect() }
+        }
+        .Effect { .. } => {
+            s.begin()
+            for t in mut s.doc.song.tracks { for e in mut t.effects { if e.id == id { if e.plugin != path { e.name = name.clone() }; e.plugin = path.clone(); e.state = state.clone() } } }
+            s.end()
+        }
+    }
+    s.cast.stale = true
+    s.deck.touched = true
+}
+
+// What the window shows.
+
+/// What is wrong with a plug-in, in a word or two, or nothing. `id` is its track or effect.
+fn App.plug_note(s: App, id: str) -> str {
+    match s.hosted(id) {
+        .None => "Not connected"
+        .Some(h) => match h.phase { .Loading => "Loading…", .Ready => "", .Stuck => "Not responding", .Failed => "Not connected" }
+    }
+}
+/// What is wrong with it in full.
+fn App.plug_fault(s: App, id: str) -> str { if s.hosted(id) is .Some(h) { if h.why != "" { return h.why.clone() } }; s.plug_note(id) }
+
+/// What is wrong with the first plug-in on a track that needs attention. There is little room for it.
+fn App.track_note(s: App, t: Track) -> str {
+    if t.plugin != "" && t.kind == "Plugin" { let n = s.plug_note(t.id); if n != "" { return n } }
+    for e in t.effects { if e.plugin != "" && !e.bypass { let n = s.plug_note(e.id); if n != "" { return n } } }
+    ""
+}

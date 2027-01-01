@@ -9,7 +9,7 @@ priv fn say(s: str) needs { std.sys.Stdio } { std.sys.Stdio.write_out("${s}\n") 
 
 /// Starts one and waits until it is ready.
 priv fn begin(path: str, name: str, state: Vec<u8>, plays: bool, patient: bool) -> guests.Guest needs { guests.Mem, guests.WinRoom, guests.MacRoom, std.sys.Process, std.sys.Random, std.sys.Env, std.sys.Clock, std.Unsafe } fails { guests.Fault } {
-    let g = guests.Guest.start(std.sys.Process.self_path() ?? "", "--plug-in", guests.Want { path: path.clone(), name: name.clone(), plays, state: state.clone(), patient })?
+    let g = guests.Guest.start(std.sys.Process.self_path() ?? "", "--plug-in", std.sys.Env.var_non_empty("TMPDIR") ?? "", guests.Want { path: path.clone(), name: name.clone(), plays, state: state.clone(), patient })?
     let why = ""
     loop {
         match heard(mut g, 20000) { .Some(guests.Said.Ready { .. }) => break, .Some(guests.Said.Failed { why: w }) => { why = w; break }, .Some(guests.Said.Choose { names }) => { why = "several: ${names.len()}"; break }, .Some(guests.Said.Gone) => { why = "gone"; break }, .None => { why = "no answer"; break }, _ => () }

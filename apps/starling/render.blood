@@ -1,21 +1,25 @@
 /// Turning a song into a file, and measuring its mix for mastering.
 namespace starling
 
-/// Refuses what an export could not reproduce.
-fn exportable(s: Song) fails { Trouble } {
+/// Refuses what an export could not reproduce. Every plug-in that sounds needs a copy among `seats`.
+fn exportable(s: Song, cue: Cue) fails { Trouble } {
     if !s.tracks.any({ t => t.clips.len() > 0 }) { fail Trouble { why: "Add a clip before exporting." } }
     if s.tracks.any({ t => t.kind == "External" && t.clips.len() > 0 && !t.mute }) { fail Trouble { why: "Capture the external return to audio and mute the hardware track before exporting." } }
-    for t in s.tracks { if t.plugin != "" || t.effects.any({ e => e.plugin != "" && !e.bypass }) { fail Trouble { why: "Reconnect the plug-in on ${t.name} before export." } } }
+    for r in roles(s) { if !r.bypass && !cue.seat(r.id).there() { fail Trouble { why: "Reconnect the plug-in on ${r.track} before export." } } }
 }
+
+/// Who plays in a render, to say which plug-in has let it down.
+priv fn cast_of(s: Song, cue: Cue) -> Vec<(str, guests.Seat)> { [("${plug_name(r.path)} on ${r.track}", cue.seat(r.id)) for r in roles(s) if !r.bypass] }
+priv fn all_well(cast: Vec<(str, guests.Seat)>) needs { guests.Mem } fails { Trouble } { for c in cast { if c.1.fails() { fail Trouble { why: "${c.0} stopped ${if c.1.died() { "unexpectedly" } else { "responding" }}, so the mix couldn't be finished." } } } }
 
 /// Which part of the song to render: all of it with some seconds for the last notes to fade, or the loop.
 @derive(Copy, Eq) pub enum Range { Whole, Loop }
 
 /// A render that works its way through a song a piece at a time, so the caller can show progress or stop.
-pub struct Render { priv score: Score, priv graph: Graph, priv at: i64, priv from: i64, priv to: i64, peak: f32 = 0.0, pcm: Vec<f32> = [], priv phones: bool }
+pub struct Render { priv score: Score, priv graph: Graph, priv at: i64, priv from: i64, priv to: i64, peak: f32 = 0.0, pcm: Vec<f32> = [], priv phones: bool, priv cast: Vec<(str, guests.Seat)> = [] }
 
 fn Render.new(s: Song, bank: Bank, range: Range, cue: Cue, mut ids: Ids, tail: f64 = 3.0) -> Render fails { Trouble } {
-    exportable(s)?
+    exportable(s, cue)?
     let song = s.clone()
     let (from, to) = (0i64, samples(s.end(), s.spb()) + (tail * HZ).round_ties_even().to_i64())
     if range is .Loop {
@@ -25,11 +29,11 @@ fn Render.new(s: Song, bank: Bank, range: Range, cue: Cue, mut ids: Ids, tail: f
     }
     let score = Score.new(song, bank, cue)?
     let graph = Graph.new(score)
-    Render { score: move score, graph: move graph, at: from, from, to, phones: cue.custom }
+    Render { score: move score, graph: move graph, at: from, from, to, phones: cue.custom, cast: cast_of(s, cue) }
 }
 
 /// Adds the next stretch to `pcm`. False once the end is reached.
-fn Render.step(mut r: Render, bank: Bank) -> bool fails { Trouble } {
+fn Render.step(mut r: Render, bank: Bank) -> bool needs { guests.Mem, guests.WinRoom, guests.MacRoom } fails { Trouble } {
     if r.at >= r.to { return false }
     let n = std.num.min(r.to - r.at, 8192).to_u64()
     let at = r.pcm.len()
@@ -37,6 +41,7 @@ fn Render.step(mut r: Render, bank: Bank) -> bool fails { Trouble } {
     let other = Vec.filled<f32>(n * 2, 0.0)
     if r.phones { r.graph.render(r.score, bank, r.at, true, .None, mut other, mut r.pcm.items.slice_mut(at, at + n * 2)) }
     else { r.graph.render(r.score, bank, r.at, true, .None, mut r.pcm.items.slice_mut(at, at + n * 2), mut other.items.slice_mut(0, 0)) }
+    all_well(r.cast)?
     for v in r.pcm.view_of()[at..at + n * 2] { if !v.is_finite() { fail Trouble { why: "Non-finite signal. Check track effects." } } }
     r.peak = std.num.max(r.peak, loudest(r.pcm.view_of()[at..at + n * 2]))
     r.at += n.to_i64()
@@ -48,12 +53,13 @@ fn Render.part(r: Render) -> f64 { if r.to == r.from { 1.0 } else { (r.at - r.fr
 /// The whole mix measured once. Counting how often each level comes up makes every later answer quick.
 pub struct Study { peak: f64 = 0.0, gain: f64 = 0.0, suggested: f64 = 0.0, before: f64 = 0.0, priv levels: Vec<(f64, f64)> = [] }
 
-fn Study.new(s: Song, bank: Bank) -> Study fails { Trouble } {
+fn Study.new(s: Song, bank: Bank, cue: Cue) -> Study needs { guests.Mem, guests.WinRoom, guests.MacRoom } fails { Trouble } {
     let song = s.clone()
     song.finish = 0.0
     song.finish_gain = 0.0
-    exportable(song)?
-    let score = Score.new(song, bank, Cue {})?
+    exportable(song, cue)?
+    let cast = cast_of(song, cue)
+    let score = Score.new(song, bank, cue)?
     let graph = Graph.new(score)
     let counts = Vec.filled<u64>(65537, 0)
     let out = Study {}
@@ -63,6 +69,7 @@ fn Study.new(s: Song, bank: Bank) -> Study fails { Trouble } {
     while at < score.end {
         let n = std.num.min(score.end - at, 8192).to_u64() * 2
         graph.render(score, bank, at, true, .None, mut block.items.slice_mut(0, n), mut none)
+        all_well(cast)?
         let top = loudest(block.view_of()[0..n]).to_f64()
         if !top.is_finite() { fail Trouble { why: "Check the levels on the master bus." } }
         out.peak = std.num.max(out.peak, top)

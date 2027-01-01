@@ -103,7 +103,7 @@ fn App.list(mut s: App, clips: bool) {
         if note { let n = s.doc.song.tracks[i].clips[s.clip ?? 0].notes[list[k]]; rows.push("${pitch_name(n.pitch)} · Beat ${short_number(n.start + 1.0)} · ${short_number(n.length)} beats") }
         else { let c = s.doc.song.tracks[i].clips[list[k]]; rows.push("Beat ${short_number(c.start + 1.0)} · ${short_number(c.length)} beats") }
     }
-    s.ask = .Some(.Choose { title: if note { "Choose a note" } else { "Choose a clip" }, rows: move rows, at, note })
+    s.ask = .Some(.Choose { title: if note { "Choose a note" } else { "Choose a clip" }, rows: move rows, at, of: if note { .Note } else { .Clip } })
 }
 
 /// The first bar without music from where Chords was opened.

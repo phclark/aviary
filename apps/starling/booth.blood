@@ -52,6 +52,7 @@ fn Rack.new(song: Song, cue: Cue, trial: Option<Trial>, lines: Vec<Listener>, ro
     let spb = song.spb()
     let (a, b) = (samples(song.loop_in, spb), samples(song.loop_out, spb))
     let r = Rack { score: move score, graph: move graph, kin: move kin, routes: routes.clone(), loop_in: a, loop_out: b, looping: song.looping && b > a, trial, clocks: clocks.clone() }
+    r.graph.looping = r.looping
     for p in r.score.parts {
         let e = Ear { key: NOWHERE, voices: Vec.with_capacity<Voice>(if p.kind is .Synth | .Kit | .Sampler { KEYS } else { 0 }) }
         if p.kind is .Kit { e.laps = Vec.with_capacity<Hit>(2048); e.lap = Vec.with_capacity<Hit>(1024) }
@@ -168,7 +169,7 @@ fn prepare(inbox: std.sync.Channel<Play>, back: std.sync.Channel<Back>, x: Excha
 }
 
 /// Makes the sound until it is told to leave.
-fn perform(x: Exchange) needs { jacks.Win, jacks.Mac, std.Unsafe, std.sys.Clock } {
+fn perform(x: Exchange) needs { guests.Mem, guests.WinRoom, guests.MacRoom, jacks.Win, jacks.Mac, std.Unsafe, std.sys.Clock } {
     jacks.hurry()
     let e = Engine.new()
     while !e.left {

@@ -44,13 +44,13 @@ priv fn hidden(words: str) -> str needs { std.sys.Random } fails { Fault } {
 }
 
 /// Starts a process for a plug-in and tells it what to load. What becomes of it comes from `hear`.
-/// `program` is this program, whose `main` calls `serve` when its only argument is `word`.
-pub fn Guest.start(program: str, word: str, want: Want) -> Guest needs { Mem, WinRoom, MacRoom, std.sys.Process, std.sys.Random, std.sys.Env, std.Unsafe } fails { Fault } {
+/// `program` is this program, whose `main` calls `serve` when its only argument is `word`. `folder` is the
+/// person's own folder for passing things, which only the Mac needs (`TMPDIR`).
+pub fn Guest.start(program: str, word: str, folder: str, want: Want) -> Guest needs { Mem, WinRoom, MacRoom, std.sys.Process, std.sys.Random, std.Unsafe } fails { Fault } {
     let names = Names {}
     if std.os.target() is .MacOs {
-        // This folder is the person's own.
-        let folder = std.sys.Env.var_non_empty("TMPDIR") ?? "/tmp"
-        names = Names { section: hidden("/")?, wake: hidden("${folder}/starling-")?, done: hidden("${folder}/starling-")? }
+        let to = if folder == "" { "/tmp" } else { folder }
+        names = Names { section: hidden("/")?, wake: hidden("${to}/starling-")?, done: hidden("${to}/starling-")? }
     }
     let r = match room(names) { .Some(r) => r, .None => { fail Fault { why: "The system gave no memory to share." } } }
     let c = std.sys.command(program)

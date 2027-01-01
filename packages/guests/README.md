@@ -6,7 +6,7 @@ A plug-in is a program by someone else. It can crash, hang or end the process it
 
 | To | Use |
 | --- | --- |
-| Load a plug-in | `Guest.start(program, word, want)`, then `hear()` until it says `Ready`, `Choose` or `Failed` |
+| Load a plug-in | `Guest.start(program, word, folder, want)`, then `hear()` until it says `Ready`, `Choose` or `Failed` |
 | Have it play | `guest.seat`: `ask` hands a block over, and `take` brings the result |
 | Show its window, keep or give back its state | `show`, `fetch`, `give`. What comes of it comes from `hear()` |
 | End it | `part()` asks, and `close(ms, quiet)` waits that long and then ends it |
@@ -16,7 +16,7 @@ The plug-in's process is the same program, started with one word as its only arg
 
 ## The sound
 
-`ask` and `take` are for the thread that makes the sound. They ask for no memory, and `take` waits until the moment it is given at most. A plug-in that isn't ready by then is silent for that block. What it played last fades out within 3 ms, and it fades in again when it is back. Its notes wait for it. After three seconds without an answer `stuck()` is true. Until it answers, `take` says that the sound should go past it. With `patient` a block may take 30 seconds, which is for exports.
+`ask` and `take` are for the thread that makes the sound. They ask for no memory, and `take` waits until the moment it is given at most. A plug-in that isn't ready by then is silent for that block. What it played last fades out within 3 ms, and it fades in again when it is back. Its notes wait for it. After three seconds without an answer `stuck()` is true. Until it answers, `take` says that the sound should go past it. With `patient` a block may take 30 seconds, which is for exports. `fails()` says that it is gone or stuck, and `died()` that it is gone. `simulate(gain)` is a seat without a plug-in for tests of an app.
 
 A `Seat` stays valid after its plug-in has gone, because a song that still plays may hold on to it. Give `close` a true `quiet` only when no sound can reach the seat any more. Otherwise 16 KB stay behind.
 
