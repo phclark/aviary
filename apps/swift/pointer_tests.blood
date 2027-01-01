@@ -231,3 +231,22 @@ test "the update notice restarts only when asked, and keeping unsaved work open 
     s.act(.Answer { reply: .Cancel })
     assert !s.restart
 }
+
+test "every icon button has a note with the shortcut of its menu row" {
+    let s = sample_app()
+    let h = Hand.new(s)
+    let all = shell.hints(h.scene)
+    let menus = s.menus()
+    for want in [("Undo", shell.Keys.Main { ch: key("z") }), ("Split", shell.Keys.Plain { ch: key("s") }), ("Clip settings", shell.Keys.Plain { ch: key("i") }), ("Duplicate", shell.Keys.Main { ch: key("d") }), ("Fit timeline", shell.Keys.Plain { ch: key("0") }), ("Play", shell.Keys.Named { key: .Space }), ("Add media", shell.Keys.Main { ch: key("o") }), ("Text", shell.Keys.None), ("Hold to compare", shell.Keys.None)] {
+        let found = false
+        for n in all { if n.0 == want.0 { found = true; assert (shell.keys_of(menus, n.1) ?? "") == want.1.label() } }
+        assert found
+    }
+    // The pointer finds the same note through the clear layer that holds a comparison.
+    for n in all { if n.0 == "Hold to compare" {
+        h.move_to(mut s, n.2.x + n.2.w / 2.0, n.2.y + n.2.h / 2.0)
+        let (first, _) = s.tips.watch(h.scene, 1_000_000_000, || s.menus())
+        let (note, drawn) = first.watch(h.scene, 2_000_000_000, || s.menus())
+        assert drawn && note.text == n.0 && note.at == n.2
+    } }
+}

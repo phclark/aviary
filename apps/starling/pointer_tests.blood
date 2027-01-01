@@ -274,3 +274,29 @@ test "the update panel's buttons fetch, wait while it loads, and restart" {
     h.click(mut s, a.x + a.w - 220.0, y)
     assert s.panel is .None
 }
+
+test "every icon button has a note with the shortcut of its menu row" {
+    let s = night(1376.0, 862.0)
+    let h = Hand.new(s)
+    let all = shell.hints(h.scene)
+    let menus = s.menus()
+    for want in [("Undo", shell.Keys.Main { ch: key("z") }), ("Sound library", shell.Keys.Plain { ch: key("b") }), ("Play", shell.Keys.Named { key: .Space }), ("Start or finish recording", shell.Keys.Plain { ch: key("r") }), ("Loop the selected bars", shell.Keys.Plain { ch: key("l") }), ("Split", shell.Keys.Plain { ch: key("x") }), ("Automate", shell.Keys.Plain { ch: key("a") }), ("Fit song", shell.Keys.Plain { ch: key("0") }), ("Zoom in", shell.Keys.Plain { ch: key("=") }), ("Add a track", shell.Keys.Main { ch: key("t") }), ("Devices", shell.Keys.None), ("Hold to compare", shell.Keys.None)] {
+        let found = false
+        for n in all { if n.0 == want.0 { found = true; assert (shell.keys_of(menus, n.1) ?? "") == want.1.label() } }
+        assert found
+    }
+    // The pointer finds the same note over a button that is switched off.
+    for n in all { if n.0 == "Zoom out" {
+        h.move_to(mut s, n.2.x + n.2.w / 2.0, n.2.y + n.2.h / 2.0)
+        let (first, _) = s.tips.watch(h.scene, 1_000_000_000, || s.menus())
+        let (note, drawn) = first.watch(h.scene, 2_000_000_000, || s.menus())
+        assert drawn && note.text == n.0 && note.at == n.2
+    } }
+    // An open panel's shade hides the notes of what it covers.
+    h.do(mut s, .Panel { panel: .Devices })
+    for n in all { if n.0 == "Zoom out" {
+        h.move_to(mut s, n.2.x + n.2.w / 2.0, n.2.y + n.2.h / 2.0)
+        let (first, _) = s.tips.watch(h.scene, 3_000_000_000, || s.menus())
+        assert !first.watch(h.scene, 4_000_000_000, || s.menus()).0.open
+    } }
+}

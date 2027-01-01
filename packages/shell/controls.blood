@@ -7,6 +7,8 @@ pub fn block<Msg>(mut v: ui.View<Msg>, key: str, a: Area) {
     v.stack(key, at(a)) { mut v =>
         v.col("area", ui.Box { w: pt(a.w), h: pt(a.h), style: clear }) { mut _v => }
         v.on_input_masked(ui.InputMask.of(.Down).with(.Wheel), |move _ev| ui.Reply<Msg>.Take)
+        // Nor do the buttons under it show their notes.
+        hint(mut v, "")
     }
 }
 

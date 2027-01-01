@@ -43,6 +43,7 @@ Compact starts below 930 wide or 520 high. Rows are shorter when the panel has l
 - Closing a panel keeps the changes. A change to one setting leaves the others alone.
 - I shows or hides details, Escape closes, H shows the work alone and Tab moves between controls.
 - Pointing at, focusing and disabling a control each look different.
+- Resting the pointer on a button shows its name and its shortcut, written as the system writes it. The shortcut comes from the menu row that does the same, so it is never written twice. A button that already says what it does and has no shortcut needs no note. Notes are for buttons that are switched off as well. Use `shell.hint`, and draw `shell.tip` last.
 - The person's original file is never changed. Export makes a new file from the full-size original.
 
 ## Look at it

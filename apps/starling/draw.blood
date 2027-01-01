@@ -37,6 +37,7 @@ fn draw(_id: ui.app.Main, s: App, mut v: ui.View<Msg>) {
             }
         }
         if s.ask is .Some(a) { question(mut v, s, p, a) }
+        shell.tip(mut v, s.tips, p.w, p.h)
         keys(mut v, s)
         // Letting go of a key is only reported to what has the keyboard, so computer keys give it to this.
         if s.keys {
@@ -116,7 +117,7 @@ priv fn top_bar(mut v: ui.View<Msg>, s: App, p: Plan) {
     if !(std.os.target() is .MacOs) { let menus = s.menus(); shell.menu_bar(mut v, [m.clone() for m in menus if m.title != ""], shell.titles(menus, h.menus, y), s.menu, |step| Msg.Menu { step }) }
     let any = s.ready()
     let l = h.library
-    button(mut v, s, "Library", l.x, y, l.w, "", if any { "layout-grid" } else { "plus" }, Look { h: 34.0, on: s.panel == .Some(if any { .Library } else { .Add }), tip: if any { "Sound library" } else { "Add a track" } }, .Panel { panel: if any { .Library } else { .Add } })
+    button(mut v, s, "Library", l.x, y, l.w, "", if any { "layout-grid" } else { "plus" }, Look { h: 34.0, on: s.panel == .Some(if any { .Library } else { .Add }), tip: if any { "Sound library" } else { "Add a track" }, row: if any { "Sound Library" } else { "Add Track" } }, .Panel { panel: if any { .Library } else { .Add } })
     if s.panel is .None { controls(mut v, s) }
     if h.full { glass(mut v, s, "export", h.export, 10.0) }
     button(mut v, s, "Export song", h.export.x, y, h.export.w, if h.full { "Export song" } else { "" }, if h.full { "" } else { "arrow-up-from-line" }, Look { h: h.export.h, size: 14.0, line: .Some(false), off: s.doc.song.end() <= 0.0 }, .Export)
@@ -175,9 +176,10 @@ priv fn rail(mut v: ui.View<Msg>, s: App, p: Plan) {
         if i == 3 || i == 5 { shell.rule(mut v, "rail line ${i}", p.dock.x + 12.0, a.y - 7.0, p.dock.w - 24.0) }
         let able = s.ready() || i == 0 || i > 4
         let art = s.shown.art.get(icon_name(symbol, 21.0, if on { VIOLET } else if able { TEXT } else { OFF }))
-        if !able { shell.picture(mut v, "tool ${label} off", a.inset((a.w - 21.0) / 2.0), art); continue }
+        let row = if i == 3 { "Split at Playhead" } else if i == 4 { "Automation" } else { label }
+        if !able { shell.picture(mut v, "tool ${label} off", a.inset((a.w - 21.0) / 2.0), art); shell.hint_at(mut v, "tool ${label} note", a, label, row); continue }
         let msg = match i { 0 => Msg.Go { tool: .Song }, 1 => Msg.Go { tool: .Mix }, 2 => Msg.Go { tool: .Patch }, 3 => Msg.Split, 4 => Msg.Automate, 5 => Msg.Panel { panel: .Outputs }, _ => Msg.Panel { panel: .Devices } }
-        shell.tool(mut v, "tool ${label}", "${label}${if on { ", on" } else { "" }}", a, art, 21.0, on, VIOLET, move msg)
+        shell.tool(mut v, "tool ${label}", "${label}${if on { ", on" } else { "" }}", a, art, 21.0, on, VIOLET, move msg, row)
     }
 }
 
@@ -210,7 +212,7 @@ priv fn strip(mut v: ui.View<Msg>, s: App, p: Plan) {
     w = (if compact { 65.0f32 } else { 87.0 })
     button(mut v, s, "Effects", x, y, w, "Effects", "", Look { on: s.edit == .Chain }, .Edit { edit: .Chain }); x += w + gap * 2.0
     let side = (if compact { 68.0f32 } else { 105.0 })
-    button(mut v, s, "Details", p.right - side - 9.0, y, side, "Details", if compact { "" } else { "sliders-horizontal" }, Look { on: s.details }, .Details)
+    button(mut v, s, "Details", p.right - side - 9.0, y, side, "Details", if compact { "" } else { "sliders-horizontal" }, Look { on: s.details, row: "Track Details" }, .Details)
     recorder(mut v, s, x, y, p.right - side - 9.0 - gap * 2.0 - x, compact)
 }
 

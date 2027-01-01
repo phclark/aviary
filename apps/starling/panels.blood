@@ -10,6 +10,7 @@ fn panel_view(mut v: ui.View<Msg>, s: App, p: Plan) {
     let clear = v.style(ui.Style { bg: .Some(ui.Color.clear()) })
     v.stack("scrim press", shell.at(under)) { mut v =>
         v.col("area", ui.Box { w: shell.pt(under.w), h: shell.pt(under.h), style: clear }) { mut _v => }
+        shell.hint(mut v, "")
         v.on_input_masked(ui.InputMask.of(.Down).with(.Wheel), |move ev| if ev.kind is .Down { ui.Reply<Msg>.Send(Msg.Dismiss) } else { ui.Reply<Msg>.Take })
     }
     let top = area(0.0, 0.0, p.w, p.head)
@@ -54,7 +55,7 @@ priv fn shortcuts(mut v: ui.View<Msg>, f: shell.Area) {
     let cmd = if std.os.target() is .MacOs { "⌘" } else { "Ctrl+" }
     let rows: [(str, str); 20] = [
         ("Play or stop", "Space"), ("Record", "R"), ("Loop", "L"), ("Add track", "${cmd}T"), ("Edit clip", "Enter"), ("Split", "X"), ("Duplicate clip", "${cmd}D"), ("Computer keys", "K"), ("Library", "B"), ("Automation", "A")
-        ("Track details", "I"), ("Hide controls", "H"), ("Close current view", "Esc"), ("Undo", "${cmd}Z"), ("Redo", "${cmd}Shift+Z"), ("Save", "${cmd}S"), ("Save as", "${cmd}Shift+S"), ("Export", "${cmd}E"), ("Clip or note list", "${cmd}G"), ("Select previous / next", "← / →")
+        ("Track details", "I"), ("Hide controls", "H"), ("Close current view", "Esc"), ("Undo", "${cmd}Z"), ("Redo", if std.os.target() is .MacOs { "⇧⌘Z" } else { "Ctrl+Shift+Z" }), ("Save", "${cmd}S"), ("Save as", if std.os.target() is .MacOs { "⇧⌘S" } else { "Ctrl+Shift+S" }), ("Export", "${cmd}E"), ("Clip or note list", "${cmd}G"), ("Select previous / next", "← / →")
     ]
     for i in 0..rows.len {
         let (x, y) = (f.x + (i / 10).to_f32() * f.w / 2.0, f.y + ((i % 10).to_f32() + 0.5) * f.h / 10.0)

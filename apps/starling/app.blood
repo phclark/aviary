@@ -91,7 +91,7 @@ struct Tile { key: str, area: shell.Area, id: ui.ImageId, scale: f32, round: u64
 struct Sheet { id: ui.ImageId = ui.ImageId.none(), key: str = "", area: shell.Area = shell.Area { x: 0.0, y: 0.0, w: 0.0, h: 0.0 } }
 
 struct App {
-    info: ui.WindowInfo = ui.WindowInfo {}, now: u64 = 0
+    info: ui.WindowInfo = ui.WindowInfo {}, now: u64 = 0, tips: shell.Tips = shell.Tips {}
     /// `bank_round` goes up with every other song, whose recordings are all new.
     doc: History = History {}, bank: Bank = Bank {}, bank_round: u64 = 0, ids: Ids = Ids { a: 7, b: 9 }
     /// The loudest moments of each recording, a value for every 256 samples.

@@ -22,6 +22,7 @@ out/starling/Starling/Starling.exe --sim --home .work/home --size 1024x700 --do 
 - `--size` is the window's size in points. 780x500 is the smallest.
 - `--do` is a list of steps with `;` between them: any row of the menu bar by its words, `Track 2`, `Open Notes` (also `Steps`, `Audio`, `Takes`, `Instrument`, `Chain`, `None`), `Panel Devices`, `Bar 1` (opens the second menu), `Add Synth`, `Seek 32`, `Output Main s1`, `Click 400 300`, `Menu 400 300` (the other button), `Wait 500`, `Shot file.png`. Each step waits until the one before has been drawn. An unknown step says so and ends the program.
 - `Record`, `Arm 8`, `Live 8` and `Output Input m1` record from a soft tone that is not there. `Blocks` says how long the engine took. `Restore 1` opens the first recovery copy.
+- `Tip Undo` shows the note beside the button with that name, as the pointer would, and keeps it open. Put it last.
 - `Time` draws 400 times and prints how long that took. `Drag 450 342` does the same while it drags what is there. Most frames must stay under 16 ms.
 
 After an idle moment the graphics card itself can take 0.1 to 0.45 s to wake. On Windows, tell that apart with `BLOOD_UI_FORCE_WARP=1`, which draws without the card.

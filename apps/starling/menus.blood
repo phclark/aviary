@@ -157,8 +157,8 @@ test "every action has a menu row, and no name or shortcut is used twice" {
         assert !labels.contains(it.label)
         labels.push(it.label.clone())
         if it.keys is .None { continue }
-        assert !used.contains(it.keys.label())
-        used.push(it.keys.label())
+        assert !used.contains(it.keys.written(false))
+        used.push(it.keys.written(false))
     } }
     for k in ["Ctrl+N", "Ctrl+O", "Ctrl+S", "Ctrl+Shift+S", "Ctrl+Z", "Ctrl+Shift+Z", "Ctrl+D", "Ctrl+G", "Ctrl+T", "Space", "R", "L", "K", "B", "X", "A", "I", "H", "Delete", "F11"] { assert used.contains(k) }
     // While the letters play notes, they do nothing else.

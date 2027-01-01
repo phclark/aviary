@@ -413,7 +413,7 @@ fn run(k: Desks, o: Launch, home: str, folder: str, rooms: str, mut u: update.Up
         sh.on_close(Msg.Quit)
         sh.on_change(|info| Msg.Window { info })
         sh.on_quit(Msg.Quit)
-    }, draw, |mut s, move msg, mut c| { let full = s.full; let home = s.takes_keys(msg); s.act(move msg); if s.full != full { c.fullscreen() }; if home && s.keys && s.ask is .None { c.focus(key_home()) } }) {
+    }, draw, |mut s, move msg, mut c| { s.tips.hush(); let full = s.full; let home = s.takes_keys(msg); s.act(move msg); if s.full != full { c.fullscreen() }; if home && s.keys && s.ask is .None { c.focus(key_home()) } }) {
         r.sample_clock()
         s.now = r.now_ns()
         let changed = false
@@ -492,6 +492,11 @@ fn run(k: Desks, o: Launch, home: str, folder: str, rooms: str, mut u: update.Up
         // Drawing without a pause until then avoids it.
         if awake == 0 { awake = s.now + 1_000_000_000 }
         let waking = s.now < awake
+        // The note beside the button under the pointer.
+        if r.find_slot(id) is .Some(at) {
+            let leased = r.take_slot(at)
+            if move leased is .Some(w) { let (t, drawn) = s.tips.watch(w.session.scene, s.now, || s.menus()); s.tips = move t; if drawn { changed = true }; r.restore_slot(at, move w) }
+        }
         if changed || waking { r.invalidate(id) }
         r.set_idle_wait_ms(if d.timing.left > 0 { 0 } else if s.deck.playing || s.deck.settling || waking { 4 } else if s.deck.live.len() > 0 || s.held.len() > 0 || s.taps.len() > 0 { 12 } else if s.busy is .Some(_) || !settled { 8 } else { 40 })
         if d.leaving && s.busy is .None { r.request_quit() }
@@ -520,6 +525,13 @@ fn run(k: Desks, o: Launch, home: str, folder: str, rooms: str, mut u: update.Up
                 continue
             }
             if name == "Blocks" { say("${d.told.blocks} blocks, ${fixed(d.told.took.to_f64() / 1.0e6 / std.num.max(1, d.told.blocks).to_f64(), 2)} ms each, ${fixed(d.told.worst.to_f64() / 1.0e6, 2)} ms at worst, at ${starling.bar(s.deck.beat)}"); continue }
+            if name.starts_with("Tip ") {
+                let found = false
+                if r.find_slot(id) is .Some(at) { let leased = r.take_slot(at); if move leased is .Some(w) { let menus = s.menus(); found = s.tips.pin(w.session.scene, name[4..name.len()].clone(), menus); r.restore_slot(at, move w) } }
+                if !found { say("No button called ${name}"); d.leaving = true }
+                r.invalidate(id)
+                continue
+            }
             let msgs = s.named_step(name)
             if msgs.len() == 0 { say("No step called ${name}"); d.leaving = true }
             for m in msgs { s.act(m.clone()) }
