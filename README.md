@@ -1,14 +1,15 @@
 # Aviary
 
-Three small desktop apps for Windows and Apple Silicon Macs.
+A collection of small, yet powerful desktop apps for Windows and Apple Silicon Macs.
 
-| App | What it does | Written in |
-| --- | --- | --- |
-| [Kestrel](apps/kestrel) | Edits photos | Blood |
-| [Swift](apps/swift) | Edits video | Blood |
-| [Starling](apps/starling) | Records and arranges music | Python, with a Blood version to come |
+| App | Purpose |
+| --- | --- |
+| [Kestrel](apps/kestrel) | Photo Editor |
+| [Swift](apps/swift) | Video Editor |
+| [Starling](apps/starling) | Digital Audio Workstation |
 
-Downloads are under [Releases](https://github.com/phclark/aviary/releases). Each app looks for a newer release by itself.
+Downloads are under [Releases](https://github.com/phclark/aviary/releases). 
+Each app automatically updates on startup.
 
 ## License
 
@@ -21,6 +22,6 @@ Some parts come from others and keep their own licenses:
 - The coding agent skills in `.agents`, except `verify-*`, under the [MIT License](.agents/LICENSE-pstack) of their author.
 - The packaged Starling includes GPLv3 components, so that download as a whole is under the [GPLv3](apps/starling/licenses). Its own source stays MIT.
 
-## Work on it
+## Developing
 
 `./nest help` lists the commands to build, test and package every app. [Where things live](docs/layout.md) explains the folders.
