@@ -22,6 +22,7 @@ To prove a change in the window, use the [verify-starling](../../.agents/skills/
 | `instruments.blood`, `effects.blood`, `noise.blood` | What the tracks are made of |
 | `sounds.blood`, `standin.blood` | The instruments and effects that remember, by id. Only this file knows their packages. They keep to [`packages/tone`](../../packages/tone/README.md) |
 | `singer.blood`, `band.blood` | Plays a track on such an instrument, and the four threads that do it ahead of time |
+| `gears.blood` | The effects that remember: their curves, what they listen to, and what waits for slower tracks |
 | `render.blood` | Export and the mastering measurements |
 | `examples.blood` | The three example songs |
 | `app.blood` | Everything the window knows, and every action (`Msg`) |
@@ -61,6 +62,8 @@ To prove a change in the window, use the [verify-starling](../../.agents/skills/
 - Instruments that remember play 43 ms ahead on threads of their own, in pieces that the engine only copies. An export calls the same functions in place, so both give the same samples. Live keys have a second instrument on the engine's thread, only for chosen, live and armed tracks.
 - A jump starts such an instrument silently from where the notes that sound there began, at most 4 seconds back. Play waits 0.15 s for that at most, and a newer jump makes the band give up on an older one.
 - A piece that comes too late is a dropout: it fades in 3 ms and comes back the same way.
+- Some effects are late by a fixed number of samples. `Score.align` has faster tracks wait, so everything is heard together, and the playhead, the click, MIDI outputs, takes and exports make up for the rest (`Score.late`). A live track waits for nobody.
+- Automation lanes of an effect are named `<effect id>/<control id>`, and `<effect id>/mix` for its blend.
 - The old Synth, Kit, Sampler and effects stay as they are, for the songs that use them. New sounds get ids, and a song with an id or control that this Starling doesn't have is refused by name.
 - A change in sound must be meant. `sound_tests.blood` fails when the mix moves by more than 2e-6 from that of 0.1.0.
 - A plug-in is loaded only after the person chose or reconnected it since the song was opened. Its process must be gone before the updater swaps files, so `hosts` ends before `Updater.close`. The program started with only `--plug-in` serves one plug-in and must not come near the updater or the window.

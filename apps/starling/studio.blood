@@ -69,7 +69,7 @@ priv fn App.as_played(mut s: App, move song: Song) -> Play {
     let clocks: Vec<u64> = []
     for n in s.deck.clocks { if n != "" { clocks.push(s.deck.key(midi_key(n))) } }
     let alone: Vec<str> = [id.clone() for id in s.deck.phones if s.deck.live.contains(id)]
-    .Song { song: move song, cue: Cue { custom: s.deck.custom, alone: move alone, seats: [(h.id.clone(), h.seat) for h in s.cast.all if h.alive() && h.goal is .None] }, trial: s.deck.trial, lines: move lines, routes: move routes, clocks: move clocks }
+    .Song { song: move song, cue: Cue { live: s.deck.live.clone(), custom: s.deck.custom, alone: move alone, seats: [(h.id.clone(), h.seat) for h in s.cast.all if h.alive() && h.goal is .None] }, trial: s.deck.trial, lines: move lines, routes: move routes, clocks: move clocks }
 }
 
 /// Tells the helpers everything that changed since the last time.

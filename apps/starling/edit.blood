@@ -256,7 +256,7 @@ fn App.move_effect(mut s: App, by: i64) {
 
 fn App.remove_effect(mut s: App) {
     let at = s.step
-    s.wire { mut t => let _ = t.effects.try_remove(at) }
+    s.wire { mut t => if t.effects.try_remove(at) is .Some(e) { t.automation.retain { l => !l.name.starts_with("${e.id}/") } } }
     if s.at() is .Some(i) { s.step = std.num.min(s.step, std.num.max(1, s.doc.song.tracks[i].effects.len()) - 1) }
 }
 

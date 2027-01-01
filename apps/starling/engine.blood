@@ -336,6 +336,9 @@ fn Engine.again(mut e: Engine, x: Exchange, slot: u64, at: i64) {
     x.band.bid(slot, .Again { slot, turn: e.turns, lap: e.laps, at })
 }
 
+/// How much later than the song everything is heard, for the slowest chain of effects.
+fn Engine.late(e: Engine) -> i64 { if e.racks.len() == 0 { 0 } else { e.racks[0].score.late.to_i64() } }
+
 fn channel_byte(channel: u64) -> u8 { if channel == 0 { 0u8 } else { (channel - 1).to_u8() & 15u8 } }
 
 fn Engine.unplug(mut e: Engine, x: Exchange, place: u64) {

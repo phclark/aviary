@@ -52,29 +52,33 @@ fn Tiny.run(mut p: Tiny, mut out: [f32]) {
 
 // Effects: one that is late and listens to a key, and one that echoes.
 
-struct TinyGear { priv echo: bool, priv amount: f64 = 50.0, priv data: Vec<f32>, priv at: u64 = 0, priv down: f64 = 0.0 }
+struct TinyGear { priv echo: bool, priv amount: f64 = 50.0, priv data: Vec<f32>, priv heard: Vec<f32> = [], priv at: u64 = 0, priv down: f64 = 0.0 }
 priv const TINY_LATE: u64 = 64
 priv const TINY_ECHO: u64 = 12000
 
 fn tiny_gear_controls(echo: bool) -> Vec<tone.Control> { [tone.Control { id: "amount", name: "Amount", group: "Main", usual: 50.0, unit: "%", hint: if echo { "Echoes last longer" } else { "Loud parts are turned down more" }, front: true }] }
-fn TinyGear.new(echo: bool) -> TinyGear { TinyGear { echo, data: Vec.filled<f32>((if echo { TINY_ECHO } else { TINY_LATE }) * 2, 0.0) } }
+fn TinyGear.new(echo: bool) -> TinyGear { TinyGear { echo, heard: Vec.filled<f32>(TINY_LATE * 2, 0.0), data: Vec.filled<f32>((if echo { TINY_ECHO } else { TINY_LATE }) * 2, 0.0) } }
 fn TinyGear.set(mut u: TinyGear, _i: u64, v: f64) { u.amount = v }
 fn TinyGear.late(u: TinyGear) -> u64 { if u.echo { 0 } else { TINY_LATE } }
 fn TinyGear.tail(u: TinyGear) -> u64 { if u.echo { RATE * 8 } else { TINY_LATE } }
 fn TinyGear.taken(u: TinyGear) -> f64 { u.down }
-fn TinyGear.hush(mut u: TinyGear) { for i in 0..u.data.len() { u.data[i] = 0.0 }; u.down = 0.0; u.at = 0 }
+fn TinyGear.hush(mut u: TinyGear) { for i in 0..u.data.len() { u.data[i] = 0.0 }; for i in 0..u.heard.len() { u.heard[i] = 0.0 }; u.down = 0.0; u.at = 0 }
 fn TinyGear.run(mut u: TinyGear, mut pcm: [f32], key: [f32]) {
     let size = u.data.len()
-    if !u.echo {
-        let top: f32 = 0.0
-        if key.len > 0 { top = loudest(key) } else { for v in pcm { top = std.num.max(top, v.abs()) } }
-        u.down = top.to_f64() * u.amount / 10.0
-    }
-    let g = (if u.echo { u.amount / 125.0 } else { db(-u.down) }).to_f32()
+    u.down = 0.0
     for i in 0..pcm.len {
         let old = u.data[u.at]
-        u.data[u.at] = if u.echo { (pcm[i] + old * g + 0.1) - 0.1 } else { pcm[i] }
-        pcm[i] = if u.echo { old } else { old * g }
+        if u.echo {
+            u.data[u.at] = (pcm[i] + old * (u.amount / 125.0).to_f32() + 0.1) - 0.1
+            pcm[i] = old
+        } else {
+            // What it listens to waits as long as the sound itself.
+            let down = u.heard[u.at].to_f64() * u.amount / 10.0
+            u.data[u.at] = pcm[i]
+            u.heard[u.at] = if key.len > 0 { std.num.max(key[i].abs(), key[i ^ 1].abs()) } else { std.num.max(pcm[i].abs(), pcm[i ^ 1].abs()) }
+            pcm[i] = old * db(-down).to_f32()
+            u.down = std.num.max(u.down, down)
+        }
         u.at = (u.at + 1) % size
     }
 }

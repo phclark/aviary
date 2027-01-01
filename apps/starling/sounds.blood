@@ -36,6 +36,9 @@ fn gears() -> Vec<tone.About> { [] }
 fn is_gear(id: str) -> bool { id == "tiny press" || id == "tiny echo" }
 fn gear_controls(id: str) -> Vec<tone.Control> { if is_gear(id) { tiny_gear_controls(id == "tiny echo") } else { [] } }
 fn gear_presets(_id: str) -> Vec<tone.Preset> { [] }
+/// How much later its sound comes, in samples, and whether it listens to another track.
+fn gear_late(id: str) -> u64 { Gear.new(id).late() }
+fn gear_hears(id: str) -> bool { id == "tiny press" }
 fn Gear.new(id: str) -> Gear { let g = Gear { id: id.clone() }; if is_gear(id) { g.tiny.push(TinyGear.new(id == "tiny echo")) }; move g }
 fn Gear.set(mut g: Gear, i: u64, v: f64) { if g.tiny.len() > 0 { g.tiny[0].set(i, v) } }
 fn Gear.place(mut _g: Gear, _at: tone.Place) { () }

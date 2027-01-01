@@ -1,0 +1,153 @@
+/// The effects that remember, in the engine: their controls and curves, the tracks they listen to, and
+/// what has to wait so that everything is heard together.
+namespace starling
+
+/// Keeps sound back for a while. It holds numbers of any kind: both sides in turn, or one.
+struct Lag { priv data: Vec<f32> = [], priv at: u64 = 0 }
+fn Lag.new(n: u64) -> Lag { Lag { data: Vec.filled<f32>(n, 0.0) } }
+fn Lag.run(mut l: Lag, mut pcm: [f32]) {
+    let n = l.data.len()
+    if n == 0 { return }
+    let at = l.at
+    for i in 0..pcm.len { let old = l.data[at]; l.data[at] = pcm[i]; pcm[i] = old; at = if at + 1 == n { 0 } else { at + 1 } }
+    l.at = at
+}
+/// Goes on with what another one held, also when that was longer or shorter.
+fn Lag.carry(mut l: Lag, mut old: Lag) {
+    let (n, m) = (l.data.len(), old.data.len())
+    if n == m { l.data = std.mem.replace(mut old.data, std.mem.take(mut l.data)); l.at = old.at; return }
+    for i in 0..std.num.min(n, m) { l.data[n - 1 - i] = old.data[(old.at + m - 1 - i) % m] }
+    l.at = 0
+}
+
+/// One such effect of a track. Its curves go by the places of its controls.
+struct Gearing {
+    id: str = "", values: Vec<f64> = [], bends: Vec<(u64, Vec<Point>)> = [], mix: Vec<Point> = []
+    /// The track it listens to, or none, and how long that one has to wait.
+    key: u64 = NOWHERE, wait: u64 = 0
+    /// How much later than the song the sound arrives here, and how much this effect adds.
+    ahead: u64 = 0, late: u64 = 0
+}
+
+/// The name of an automation lane of one of its controls.
+fn gear_lane(effect: str, control: str) -> str { "${effect}/${control}" }
+
+fn Gearing.new(e: Effect, t: Track) -> Gearing {
+    let controls = gear_controls(e.gear)
+    let out = Gearing { id: e.gear.clone(), values: values_of(controls, e.params), late: gear_late(e.gear) }
+    for l in t.automation {
+        if l.points.len() == 0 || !l.name.starts_with("${e.id}/") { continue }
+        if l.name == gear_lane(e.id, "mix") { out.mix = l.points.clone(); continue }
+        for i in 0..controls.len() { if l.name == gear_lane(e.id, controls[i].id) { out.bends.push((i, l.points.clone())) } }
+    }
+    move out
+}
+
+/// The effect itself with the values it has now.
+struct Geared { gear: Gear, priv set: Vec<f64>, priv dry: Lag, priv quiet: u64 = 0, level: f32 = 0.0, taken: f32 = 0.0 }
+fn Geared.new(g: Gearing) -> Geared { Geared { gear: Gear.new(g.id), set: Vec.filled<f64>(g.values.len(), std.f64.NAN), dry: Lag.new(g.late * 2) } }
+
+/// Works on `pcm`, which the song reaches at `start`. `key` is what it listens to, or nothing.
+fn Geared.run(mut u: Geared, g: Gearing, wet: f32, start: i64, spb: f64, running: bool, key: [f32], mut pcm: [f32], mut room: [f32], mut curve_: [f64]) {
+    let n = pcm.len
+    let here = start - g.ahead.to_i64()
+    // Curves are read where whole chunks begin, so the size of a device's blocks changes nothing.
+    let beat = (start - start % CHUNK.to_i64() - g.ahead.to_i64()).to_f64() / spb
+    for i in 0..g.values.len() {
+        let v = g.values[i]
+        for b in g.bends { if b.0 == i { v = curve(b.1, beat) } }
+        if u.set[i] != v { u.set[i] = v; u.gear.set(i, v) }
+    }
+    u.gear.place(tone.Place { beat: here.to_f64() / spb, bpm: HZ * 60.0 / spb, running })
+    let top = loudest(pcm)
+    for i in 0..n { room[i] = pcm[i] }
+    u.dry.run(mut pcm)
+    // After a silence longer than its echoes there is nothing to work out.
+    u.quiet = if top > 0.0000001 { 0 } else { u.quiet + n / 2 }
+    if u.quiet <= u.gear.tail() + g.late + CHUNK { u.gear.run(mut room[0..n], key) } else { for i in 0..n { room[i] = 0.0 } }
+    u.taken = std.num.max(u.taken, u.gear.taken().to_f32())
+    if g.mix.len() > 0 {
+        trace(g.mix, here, 0, spb, n / 2, mut curve_)
+        for i in 0..n { let w = std.num.clamp(curve_[i / 2] / 100.0, 0.0, 1.0).to_f32(); pcm[i] = (1.0 - w) * pcm[i] + w * room[i] }
+    } else { for i in 0..n { pcm[i] = (1.0 - wet) * pcm[i] + wet * room[i] } }
+    u.level = std.num.max(u.level, loudest(pcm))
+}
+
+/// How a track keeps in step with the others. All of these count samples.
+@derive(Copy) struct Pace {
+    /// Before the chain, when something in it listens to a track that comes later.
+    enter: u64 = 0
+    /// After the chain, until the bus or the mix is as far, and from there to the room.
+    leave: u64 = 0, room: u64 = 0
+    /// What its detector hears, until the track itself is there.
+    key: u64 = 0
+    /// How much later than the song the track is at its fader.
+    behind: u64 = 0
+}
+
+/// Works out who waits for whom. Parts are in the order they sound. A live track waits for nobody: its
+/// player would hear the delay.
+fn Score.align(mut s: Score, live: Vec<str>) {
+    let n = s.parts.len()
+    let (into, begins, ends) = (Vec.filled<u64>(n, 0), Vec.filled<u64>(n, 0), Vec.filled<u64>(n, 0))
+    let needs_ = Vec.filled<u64>(n, 0)
+    s.late = 0
+    for i in 0..n {
+        let now = live.contains(s.parts[i].id)
+        for f in 0..i { if s.parts[f].bus == i { into[i] = std.num.max(into[i], needs_[f]) } }
+        // First how long its chain takes, and then when it may begin.
+        let length = s.parts[i].lay(0)
+        begins[i] = into[i]
+        if !now { for e in s.parts[i].inserts { let k = e.gearing.key; if k != NOWHERE && ends[k] > e.gearing.ahead { begins[i] = std.num.max(begins[i], ends[k] - e.gearing.ahead) } } }
+        let _ = s.parts[i].lay(begins[i])
+        ends[i] = begins[i] + length
+        for e in mut s.parts[i].inserts { let k = e.gearing.key; if k != NOWHERE && e.gearing.ahead > ends[k] { e.gearing.wait = e.gearing.ahead - ends[k] } else { e.gearing.wait = 0 } }
+        let d = s.parts[i].detector
+        needs_[i] = if d != NOWHERE && !now { std.num.max(ends[i], begins[d]) } else { ends[i] }
+        if s.parts[i].bus == NOWHERE { s.late = std.num.max(s.late, needs_[i]) }
+    }
+    for i in 0..n {
+        let now = live.contains(s.parts[i].id)
+        let goal = if now { ends[i] } else if s.parts[i].bus == NOWHERE { s.late } else { into[s.parts[i].bus] }
+        let d = s.parts[i].detector
+        let key: u64 = if d != NOWHERE && goal > begins[d] { goal - begins[d] } else { 0 }
+        s.parts[i].pace = Pace { enter: begins[i] - into[i], leave: goal - ends[i], room: if now { 0 } else { s.late - goal }, key, behind: goal }
+    }
+}
+
+/// Tells every effect of a chain that begins at `from` when the sound reaches it, and both paths of a
+/// split how long they wait for each other. Returns how long the chain takes.
+priv fn Part.lay(mut p: Part, from: u64) -> u64 {
+    let (at, a, b, split) = (from, 0u64, 0u64, false)
+    p.pads.clear()
+    for e in mut p.inserts {
+        if e.branch is .None {
+            if split { p.pads.push((std.num.max(a, b) - a, std.num.max(a, b) - b)); at = std.num.max(a, b); split = false }
+            e.gearing.ahead = at
+            at += e.gearing.late
+        } else {
+            if !split { a = at; b = at; split = true }
+            if e.branch is .A { e.gearing.ahead = a; a += e.gearing.late } else { e.gearing.ahead = b; b += e.gearing.late }
+        }
+    }
+    if split { p.pads.push((std.num.max(a, b) - a, std.num.max(a, b) - b)); at = std.num.max(a, b) }
+    if !(p.pads.any { q => q.0 + q.1 > 0 }) { p.pads.clear() }
+    at - from
+}
+
+/// Everything of one track that waits.
+struct Waits { enter: Lag = Lag {}, leave: Lag = Lag {}, other: Lag = Lag {}, room: Lag = Lag {}, key: Lag = Lag {}, pads: Vec<(Lag, Lag)> = [] }
+fn Waits.new(p: Part, custom: bool) -> Waits {
+    let w = Waits { enter: Lag.new(p.pace.enter * 2), leave: Lag.new(p.pace.leave * 2), other: Lag.new(if custom && p.kind is .Bus { p.pace.leave * 2 } else { 0 }), room: Lag.new(p.pace.room * 2), key: Lag.new(p.pace.key) }
+    // Each of the three copies of a chain has its own.
+    if p.pads.len() > 0 { for _ in 0..3u64 { for q in p.pads { w.pads.push((Lag.new(q.0 * 2), Lag.new(q.1 * 2))) } } }
+    move w
+}
+fn Waits.carry(mut w: Waits, mut old: Waits) {
+    w.enter.carry(mut old.enter)
+    w.leave.carry(mut old.leave)
+    w.other.carry(mut old.other)
+    w.room.carry(mut old.room)
+    w.key.carry(mut old.key)
+    if w.pads.len() == old.pads.len() { for i in 0..w.pads.len() { w.pads[i].0.carry(mut old.pads[i].0); w.pads[i].1.carry(mut old.pads[i].1) } }
+}

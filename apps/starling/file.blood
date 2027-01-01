@@ -107,6 +107,7 @@ priv fn put_track(mut o: std.bytes.Bytes, t: Track) {
         q.text(mut o, "plugin", e.plugin)
         q.text(mut o, "state", e.state)
         q.text(mut o, "id", e.id)
+        if e.gear != "" { q.text(mut o, "gear", e.gear); put_key(mut o, mut q.first, "params"); put_knobs(mut o, e.params); q.text(mut o, "key", e.key) }
         o.push_byte(125u8)
     }
     o.push_byte(93u8)
@@ -127,7 +128,7 @@ priv fn put_track(mut o: std.bytes.Bytes, t: Track) {
 }
 
 /// The version its file has: 2 if it uses anything that Starling 0.1.0 would lose.
-fn Song.edition(s: Song) -> u64 { if (s.tracks.any { t => t.instrument != "" || t.kind == "Instrument" }) { 2 } else { 1 } }
+fn Song.edition(s: Song) -> u64 { if (s.tracks.any { t => t.instrument != "" || t.kind == "Instrument" || t.effects.any { e => e.gear != "" } }) { 2 } else { 1 } }
 
 /// The song as `project.json`.
 fn encode(s: Song) -> Vec<u8> {
@@ -241,6 +242,9 @@ priv fn get_effect(c: std.json.Cursor) -> Effect fails { std.json.Bad } {
         "plugin" => o.plugin = v.as_str()?
         "state" => o.state = v.as_str()?
         "id" => o.id = v.as_str()?
+        "gear" => o.gear = v.as_str()?
+        "params" => o.params = get_knobs(v)?
+        "key" => o.key = v.as_str()?
         _ => ()
     } }
     move o
@@ -312,11 +316,20 @@ priv const LATER: str = "This song was made with a newer Starling. Update Starli
 
 /// Refuses sounds and controls that this Starling doesn't have, by name: they would be lost without a word.
 priv fn Track.check(t: Track) fails { Trouble } {
+    for e in t.effects {
+        if e.gear == "" { continue }
+        if !is_gear(e.gear) { fail unknown(t, "effect", e.gear) }
+        let controls = gear_controls(e.gear)
+        for k in e.params { if place_of_control(controls, k.name) is .None { fail unknown(t, "control", "${e.gear} ${k.name}") } }
+        for l in t.automation { if l.name.starts_with("${e.id}/") && l.name != gear_lane(e.id, "mix") && !(controls.any { c => l.name == gear_lane(e.id, c.id) }) { fail unknown(t, "control", "${e.gear} ${l.name.replace("${e.id}/", "")}") } }
+    }
     if t.kind != "Instrument" { return }
-    if !is_instrument(t.instrument) { fail Trouble { why: "“${t.name}” uses the instrument “${t.instrument}”, which this Starling doesn't have. Update Starling to open the song." } }
+    if !is_instrument(t.instrument) { fail unknown(t, "instrument", t.instrument) }
     let controls = instrument_controls(t.instrument)
-    for k in t.params { if place_of_control(controls, k.name) is .None { fail Trouble { why: "“${t.name}” uses the control “${k.name}”, which this Starling doesn't have. Update Starling to open the song." } } }
+    for k in t.params { if place_of_control(controls, k.name) is .None { fail unknown(t, "control", k.name) } }
 }
+
+priv fn unknown(t: Track, what: str, name: str) -> Trouble { Trouble { why: "“${t.name}” uses the ${what} “${name}”, which this Starling doesn't have. Update Starling to open the song." } }
 
 /// Refuses a song that the engine could not play.
 fn Song.check(s: Song) fails { Trouble } {
