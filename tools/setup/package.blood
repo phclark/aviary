@@ -9,7 +9,7 @@ Package {
             "RegCreateKeyExW", "RegOpenKeyExW", "RegSetValueExW", "RegQueryValueExW", "RegDeleteTreeW", "RegDeleteValueW"
             "RegDeleteKeyW", "RegQueryInfoKeyW", "RegCloseKey", "SHGetKnownFolderPath", "SHChangeNotify", "CoInitializeEx"
             "CoCreateInstance", "CoTaskMemFree", "wcslen", "memmove", "K32EnumProcesses", "OpenProcess"
-            "QueryFullProcessImageNameW", "WaitForSingleObject", "CloseHandle", "CreateFileW", "CreateProcessW"
+            "QueryFullProcessImageNameW", "CloseHandle", "CreateProcessW"
             "RemoveDirectoryW", "GetFileAttributesW", "MessageBoxW", "@indirect"
         ]
         windows: Link { libs: ["advapi32", "shell32", "ole32", "user32"], ld_flags: ["-Wl,/SUBSYSTEM:WINDOWS"] }

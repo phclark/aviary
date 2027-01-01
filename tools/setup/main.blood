@@ -2,7 +2,7 @@
 namespace setup
 
 /// What was asked for on the command line.
-struct Wish { quiet: bool = false, remove: bool = false, desktop: bool = false, folder: str = "", refresh: Option<Vec<str>> = .None, finish: u64 = 0, show: str = "", shot: str = "", scale: f32 = 0.0, wrong: str = "" }
+struct Wish { quiet: bool = false, remove: bool = false, desktop: bool = false, folder: str = "", refresh: Option<Vec<str>> = .None, show: str = "", shot: str = "", scale: f32 = 0.0, wrong: str = "" }
 
 fn wish(args: [str]) -> Wish {
     let w = Wish {}
@@ -16,7 +16,6 @@ fn wish(args: [str]) -> Wish {
             "--desktop" => w.desktop = true
             "--folder" => { w.folder = move next; used = 2; if w.folder == "" { w.wrong = "--folder needs a folder" } }
             "--refresh" => { w.refresh = .Some(args[i + 1..args.len].to_vec()); return move w }
-            "--finish" => { w.finish = next.parse_u64() ?? 0; return move w }
             // For pictures of each page.
             "--show" => { w.show = move next; used = 2 }
             "--shot" => { w.shot = move next; used = 2 }
@@ -69,14 +68,10 @@ fn refresh(g: Goods, p: Places, parts: [str]) needs { Os, std.sys.Fs } {
     }
 }
 
-/// The uninstaller can't delete itself while it runs. A copy of it waits for its end and does that, and
-/// Windows deletes the copy.
-fn leave_nothing(self_: str) needs { Os, std.sys.Fs, std.sys.Process, std.sys.Env } {
-    let temp = (std.sys.Env.var_non_empty("TEMP") ?? "").replace("\\", "/")
-    if temp == "" { return }
-    let copy = "${temp}/aviary-uninstall-${std.sys.Process.pid()}.exe"
-    let made = try { std.sys.Fs.write(copy, std.sys.Fs.read(self_)?)?; true } catch { std.sys.IoError { .. } => false }
-    if !made || !run_once(copy, "--finish ${std.sys.Process.pid()}") { let _ = try std.sys.Fs.remove(copy) }
+/// The uninstaller can't delete itself while it runs, so Windows' command line does it a moment later. It
+/// starts in the folder and uses fixed names only, and `rd` removes a folder only when it is empty.
+fn leave_nothing(g: Goods, p: Places) needs { Shell32, std.sys.Env } {
+    let _ = run_hidden("/d /q /s /c \"(for /l %i in (1,1,60) do @if exist uninstall.exe (del /f /q uninstall.exe & if exist uninstall.exe ping -n 2 127.0.0.1 >nul)) & cd .. & rd ${g.key} & cd .. & rd setup & cd .. & rd Aviary\"", p.notes)
 }
 
 pub fn main() -> u8 needs { std.sys.Env, std.sys.Fs, std.sys.Stdio, std.sys.Process, std.sys.Clock } {
@@ -93,11 +88,10 @@ fn start() -> u8 needs { All, desk.Win, desk.Mac, desk.WinLaunch, desk.MacLaunch
         return broken()
     }
     let p = places(b.goods.key)
-    if w.finish > 0 { wait_for(w.finish.to_u32(), 60_000u32); if !there("${p.notes}/record.json") { clear_notes(p) }; return 0u8 }
     if w.refresh is .Some(parts) { refresh(b.goods, p, parts); return 0u8 }
     if w.wrong != "" { std.sys.Stdio.eprintln("${w.wrong}. Options: --quiet, --folder FOLDER, --desktop, --uninstall"); return Stop.Words.code() }
     let own = update.same_folder(self_, "${p.notes}/uninstall.exe")
     let code = if w.quiet { quiet(all.view_of(), b, w, p, own) } else { window(all.view_of(), b, w, p, own) }
-    if own && !there("${p.notes}/record.json") { leave_nothing(self_) }
+    if own && !there("${p.notes}/record.json") { leave_nothing(b.goods, p) }
     code
 }

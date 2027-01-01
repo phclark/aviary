@@ -208,3 +208,18 @@ test "a program that runs from a folder is noticed" {
 }
 
 test "the day is written as Windows wants it" { assert day_of(0) == "19700101" && day_of(1_798_675_200_000_000_000) == "20261231" && day_of(1_709_164_800_000_000_000) == "20240229" }
+
+@target(os: "windows")
+test "the uninstaller and its folders go once it has ended, unless something else is in them" {
+    provide { std.sys.Host, std.Unsafe } { provide { Reg, Shell32 } {
+        let t = std.r#test.TempDir.with_prefix("aviary-last")?
+        defer { let _ = try std.r#test.TempDir.close(move t) }
+        let at = t.path().replace("\\", "/")
+        let g = goods(note("1.0.0")) ?? { return }
+        for side in ["a & b", "c"] { write("${at}/${side}/Aviary/setup/wren/uninstall.exe", "x")? }
+        write("${at}/c/Aviary/wren/update-check", "1")?
+        for side in ["a & b", "c"] { leave_nothing(g, Places { start: "", desktop: "", programs: "", notes: "${at}/${side}/Aviary/setup/wren", uninstall: "", classes: "" }) }
+        for _ in 0..200u64 { if !there("${at}/a & b/Aviary") && !there("${at}/c/Aviary/setup") { break }; std.sys.Clock.sleep(std.time.millis(25)) }
+        assert !there("${at}/a & b/Aviary") && there("${at}/a & b") && !there("${at}/c/Aviary/setup") && got("${at}/c/Aviary/wren/update-check") == "1"
+    } }
+}

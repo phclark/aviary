@@ -136,4 +136,5 @@ fn clear_notes(p: Places) needs { Shell32, std.sys.Fs, std.sys.Clock } {
     }
     let _ = drop_folder(p.notes)
     let _ = drop_folder(above(p.notes))
+    let _ = drop_folder(above(above(p.notes)))
 }
