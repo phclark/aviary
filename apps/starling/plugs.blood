@@ -28,8 +28,11 @@ fn Hosted.alive(h: Hosted) -> bool { h.phase is .Ready | .Stuck }
 /// A list to choose from: the installed plug-ins, or those in one file.
 @derive(Eq) enum Choice { Clip, Note, PlugIn { goal: Goal, paths: Vec<str> } }
 
-/// Everything about plug-ins. `seen` is the song that they were last brought in line with.
-struct Cast { all: Vec<Hosted> = [], trusted: Vec<str> = [], next: u64 = 1, seen_doc: u64 = 0, seen_at: u64 = 0, stale: bool = true, orders: Vec<Care> = [] }
+/// Everything about plug-ins. `seen_doc` and `seen_at` are the song that they were last brought in line with.
+struct Cast { all: Vec<Hosted> = [], trusted: Vec<str> = [], next: u64 = 1, seen_doc: u64 = 0, seen_at: u64 = 0, stale: bool = true, orders: Vec<Care> = []
+    /// The song was opened with plug-ins, and the person has neither loaded them nor put that off.
+    offers: bool = false
+}
 
 /// How long a plug-in has to be left alone before its changes go into the song, and how long at most.
 priv const CALM: u64 = 700_000_000
@@ -167,6 +170,7 @@ fn App.try_plug(mut s: App, goal: Goal, path: str) {
 /// With an empty name it takes all of them.
 fn App.reconnect(mut s: App, id: str) {
     let paths = [r.path.clone() for r in roles(s.doc.song) if id == "" || r.id == id]
+    s.cast.offers = s.cast.offers && id != ""
     if paths.len() == 0 { s.tell("This song has no plug-ins"); return }
     for p in paths { if !s.cast.trusted.contains(p) { s.cast.trusted.push(p.clone()) } }
     for h in s.cast.all { if paths.contains(h.path) && h.goal is .None && h.phase is .Failed | .Stuck { s.cast.orders.push(.Drop { key: h.key }) } }
@@ -286,6 +290,9 @@ priv fn App.adopt(mut s: App, key: u64, goal: Goal) {
 }
 
 // What the window shows.
+
+/// True while the window offers to load the plug-ins of a song that was just opened.
+fn App.offers_plugs(s: App) -> bool { s.cast.offers && s.say == "" && s.panel is .None && s.ask is .None && s.busy is .None && !s.quiet && (roles(s.doc.song).any { r => s.hosted(r.id) is .None }) }
 
 /// What is wrong with a plug-in, in a word or two, or nothing. `id` is its track or effect.
 fn App.plug_note(s: App, id: str) -> str {

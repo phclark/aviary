@@ -160,6 +160,30 @@ test "saving waits for what was changed in a plug-in's window, and another song 
     assert s.ordered() == "drop 1" && s.cast.all.len() == 0 && s.cast.trusted.len() == 0
 } }
 
+test "a song with plug-ins offers to load them, and nothing loads before the person says so" {
+    let s = night(1376.0, 862.0)
+    s.doc.song.tracks[1].effects.push(Effect { name: "One", plugin: "C:/x/One.vst3", id: "one" })
+    s.cast.offers = true
+    let h = Hand.new(s)
+    assert s.offers_plugs() && s.later(10) == ""
+    s.tell("Something else")
+    assert !s.offers_plugs()
+    s.say = ""
+    h.frame(s)
+    // The cross puts it off, and the message says where it is.
+    h.click(mut s, 905.0, 91.0)
+    assert !s.offers_plugs() && s.say.contains("Track → Reconnect Plug-ins") && s.later(10) == "" && !s.deck.playing
+    s.cast.offers = true
+    s.say = ""
+    h.frame(s)
+    // A press beside the buttons goes no further, and the button loads them.
+    let beat = s.deck.beat
+    h.click(mut s, 540.0, 91.0)
+    assert s.deck.beat == beat && s.offers_plugs()
+    h.click(mut s, 800.0, 91.0)
+    assert !s.offers_plugs() && s.later(10) == "load 1"
+}
+
 test "a lost plug-in keeps its place and its state, and can be connected again" { provide { guests.Mem } {
     let s = night(1376.0, 862.0)
     s.doc.song.tracks[1].effects.push(Effect { name: "One", plugin: "C:/x/One.vst3", state: "AAA", id: "one" })

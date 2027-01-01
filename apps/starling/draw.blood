@@ -507,11 +507,26 @@ priv fn news(mut v: ui.View<Msg>, s: App, p: Plan) {
         button(mut v, s, "Cancel work", a.x + w - 112.0, a.y + a.h - 30.0, 90.0, "Cancel", "", Look { h: 34.0, size: 14.0 }, .StopWork)
         return
     }
+    if s.offers_plugs() { offer(mut v, s, p) }
     if s.say == "" { return }
     let w = std.num.min(p.w - 40.0, (v.measure_text(s.say, shell.type_face(14.0, .Semi)) + 44.0).round())
     let a = area(((p.w - w) / 2.0).round(), p.head + 10.0, w, 34.0)
     card(mut v, "say", a, 14.0)
     text(mut v, "say text", p.w / 2.0, a.y + 17.0, s.say, 14.0, TEXT, .Mid, w - 20.0)
+}
+
+/// Offers to load the plug-ins of a song. They are programs by others, so they wait for the person.
+priv fn offer(mut v: ui.View<Msg>, s: App, p: Plan) {
+    let words = "This song's plug-ins aren't loaded"
+    let said = v.measure_text(words, shell.type_face(14.0, .Semi)).round()
+    let w = said + 218.0
+    let a = area(((p.w - w) / 2.0).round(), p.head + 10.0, w, 34.0)
+    shell.block(mut v, "offer block", a)
+    card(mut v, "offer", a, 14.0)
+    let y = a.y + 17.0
+    text(mut v, "offer text", a.x + 18.0, y, words, 14.0, TEXT, .Left)
+    button(mut v, s, "Reconnect plug-ins", a.x + said + 32.0, y, 144.0, "Reconnect plug-ins", "", Look { go: true, row: "Reconnect Plug-ins" }, .Reconnect { id: "" })
+    button(mut v, s, "Not now", a.x + w - 36.0, y, 28.0, "", "x", Look { tip: "Not now" }, .NotNow)
 }
 
 /// A question over everything else.

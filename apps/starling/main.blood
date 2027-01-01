@@ -216,7 +216,7 @@ fn App.collect(mut s: App, mut d: Desk, k: Desks, move done: Done) {
             let plug = roles(song).len() > 0
             s.take(move song, move bank, if left { "" } else { path.clone() })
             if left { s.recovered = path.clone(); s.never_saved = true; s.tell("Recovered copy · Save to choose a new file") }
-            else if plug { s.tell("Reconnect plug-ins from the sound or effects menu") }
+            s.cast.offers = plug
             let rest = std.mem.take(mut d.later)
             s.bring(mut d, k, rest)
         }

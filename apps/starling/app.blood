@@ -53,7 +53,7 @@ enum Msg {
     Trim, Listen, UseTake, Degree { i: u64, keep: bool }, Harmony, Key { i: i64 }, Minor
     Add { kind: str }, Voice { kind: str }, RemoveTrack, Bus { id: str }, Detector { id: str }, MidiSource { name: str }, MidiOut { name: str }, Channel { n: i64, midi: bool }, Clock, Return
     AddEffect { name: str }, AddPack { name: str }, Branch { name: str }, Bypass, MoveEffect { by: i64 }, RemoveEffect
-    PlugIn { goal: Goal }, TryPlugIn { goal: Goal, path: str }, ShowPlugIn { id: str }, Reconnect { id: str }
+    PlugIn { goal: Goal }, TryPlugIn { goal: Goal, path: str }, ShowPlugIn { id: str }, Reconnect { id: str }, NotNow
     Try { name: str }, Keep, Preset { path: str }, LoadPack { path: str }, StorePreset { name: str }, StorePack { name: str }, ResetTrack
     Keys, KeyDown { ch: u32, again: bool }, KeyUp { ch: u32 }, KeysOff
     Assign { slot: str, id: str }, Unassign { slot: str }, Refresh { slot: str }, Midi { name: str }, Phones { id: str, on: bool }, PhonesOnly, MuteSlot { slot: str }, ClickSlot { slot: str }, Custom { on: bool }, Resume, PlayThrough { id: str }, Learn { name: str }, ClearLearned, Map { to: Mapping }
@@ -266,6 +266,7 @@ fn App.act(mut s: App, move m: Msg) {
         .TryPlugIn { goal, path } => s.try_plug(goal, path)
         .ShowPlugIn { id } => s.show_plug(id)
         .Reconnect { id } => s.reconnect(id)
+        .NotNow => { s.cast.offers = false; s.tell("Load them any time with Track → Reconnect Plug-ins") }
         .Try { name } => s.try_sound(name)
         .Keep => s.keep_sound()
         .Preset { path } => { s.dismiss(); s.jobs.push(.UsePreset { path }) }
