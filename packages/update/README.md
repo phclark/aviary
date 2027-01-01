@@ -8,6 +8,8 @@ let u = update.Updater.open(home)
 if u.step() { redraw() }            // every turn of the main loop, also while nothing else happens
 u.opened()                          // every turn that has a window. This is how a new version shows that it works
 u.words()                           // one line for the person, or nothing
+u.news()                            // always one line, for the About card
+u.look()                            // they want to know now. u.can_look() says whether it would ask
 u.accept()                          // they chose to update, while u.state is .Offered
 u.close(restart)                    // the window is gone, their work is saved
 ```
@@ -18,14 +20,14 @@ After `Failed`, `accept` tries again. `forget()` gives up a version that is read
 
 An app that needs more can say so:
 
-- `open(home, notes, quiet)` keeps the time of the last check in `notes` instead of the usual folder. With `quiet` it never looks for a release, for test runs.
+- `open(home, notes, quiet)` keeps the time of the last check in `notes` instead of the usual folder. With `quiet` it never looks for a release by itself, for test runs.
 - `takes_over(home, hold)` with `hold` leaves a version that `waits` for a later start, for instance while another window is open.
 
 An app that uses this package needs `allow_ffi` for it, and provides `update.WinStart` and `update.MacStart`.
 
 ## What it promises
 
-- It asks at most once a day, only in a packaged app, and says nothing when there is no connection. The time of the last check is in `Aviary/<app>/update-check` in the person's application data folder.
+- By itself it asks at most once a day, only in a packaged app, and says nothing when there is no connection. The time of the last check is in `Aviary/<app>/update-check` in the person's application data folder.
 - It asks GitHub for the public list of releases, as `aviary-updater`. It sends nothing about the person, their computer or their version.
 - It only takes HTTPS addresses of GitHub and its file hosts. It checks each redirect before it follows it.
 - It installs a file only when its SHA-256 is in `SHA256SUMS.txt`, no entry lands outside the app's folder, and the app, version and system inside are the expected ones. On a Mac the signature has to be whole too.

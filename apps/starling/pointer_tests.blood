@@ -375,3 +375,29 @@ test "the end of the song comes out from beneath Details, which stays clear of t
         assert (seen(s).x(s.bars() * 4.0) - g.end).abs() < 1.0 || s.look.origin < 1.0
     }
 }
+
+test "About opens from File over everything, and closes before anything else does" {
+    for empty in [true, false] {
+        let s = if empty { App {} } else { night(780.0, 500.0) }
+        s.info = ui.WindowInfo { w: 780.0, h: 500.0 }
+        let menus = s.menus()
+        for it in menus[0].items { if it.label == "About Starling" { s.act(it.msg.clone() ?? Msg.Escape) } }
+        assert s.about.open
+        let h = Hand.new(s)
+        let jobs = s.jobs.len()
+        // Nothing behind it starts, and its own button answers.
+        h.send(mut s, .Key { key: .Space })
+        s.act(.Browse)
+        assert s.jobs.len() == jobs && !s.deck.playing
+        let a = shell.about_area(780.0, 500.0)
+        h.click(mut s, a.x + 300.0, a.y + a.h - 40.0)
+        assert s.about.take() == .Some(shell.AboutStep.Notices) && s.about.open
+        h.send(mut s, .Key { key: .Escape })
+        assert !s.about.open
+        // A newer version has its own panel, so the card makes room for it.
+        s.act(.About { step: .Show })
+        s.jobs = []
+        s.hear_news(.Offered("9.0.0"))
+        assert !s.about.open && s.panel == .Some(.Update)
+    }
+}

@@ -28,17 +28,35 @@ namespace update
     Back { version: str }
 }
 
+/// What became of the last look for a newer version.
+@derive(Copy, Eq, Show) pub enum Look {
+    /// This copy has no place to put an update, such as a program built for development.
+    Off
+    /// Not asked since the app started.
+    Rest
+    Asking
+    /// There is none.
+    Latest
+    /// GitHub didn't answer.
+    Lost
+    /// There is one, but it did not open on this computer.
+    Refused
+    /// One is here already and goes in at the next start.
+    Waits
+}
+
 priv enum Stage { Idle, List, Sums, Zip, Hash, Names, Unpack, MacUnpack }
 
 pub struct Updater {
     pub state: State = State.Quiet
+    pub looked: Look = Look.Off
     priv stage: Stage = Stage.Idle
     priv me: Release
     priv place: Place
     priv home: str = ""
     priv data: str = ""
     /// A state from the last start that `step` has yet to report.
-    priv news: bool = false
+    priv untold: bool = false
     /// A version that did not open its window here. It is not offered again.
     priv refused: str = ""
     /// Turns since the window opened, up to three.
@@ -88,18 +106,18 @@ pub fn Updater.open(home: str, notes: str = "", quiet: bool = false) -> Updater 
     u.data = if notes != "" { notes.clone() } else { data_folder(u.me.app) }
     if u.data != "" { u.look_back() }
     settle(u.place)
-    if quiet || waits(home) { return u }
     let other = std.sys.Env.var("AVIARY_UPDATE_URL") ?? ""
     u.local = other != ""
     u.feed = if u.local { other } else { FEED }
     if u.data == "" || !allowed(u.feed, u.local) { return u }
-    let now = (std.sys.Clock.wall().ns / 1_000_000_000).to_u64()
-    let note = "${u.data}/update-check"
-    if !u.local && !due(now, (std.sys.Fs.read_text(note) ?? "").trim().parse_u64() ?? 0) { return u }
-    // Noted before asking, so a computer that is offline does not ask again at every start.
-    let noted = try { std.sys.Fs.make_dir_all(u.data)?; std.sys.Fs.write_atomic(note, "${now}")?; true } catch { std.sys.IoError { .. } => false }
-    if !noted || !u.fetch(u.feed.clone(), "${u.data}/releases.json", 5_000_000, 30) { return u }
-    u.stage = .List
+    u.looked = .Rest
+    if waits(home) {
+        u.looked = .Waits
+        u.found.version = (std.sys.Fs.read_text("${u.place.side}/ready") ?? "").trim()
+    }
+    if quiet || u.looked is .Waits { return u }
+    let last = (std.sys.Fs.read_text("${u.data}/update-check") ?? "").trim().parse_u64() ?? 0
+    if u.local || due((std.sys.Clock.wall().ns / 1_000_000_000).to_u64(), last) { u.ask() }
     u
 }
 
@@ -108,7 +126,7 @@ priv fn Updater.look_back(mut u: Updater) needs { std.sys.Fs } {
     let note = "${u.data}/refused"
     let word = (std.sys.Fs.read_text("${u.place.side}/back") ?? "").trim()
     if word != "" {
-        u.news = true
+        u.untold = true
         if word.starts_with("!") { u.state = State.Failed { why: "${u.me.name} ${word[1..word.len()]} could not be put in place. This is still ${u.me.version}" } }
         else {
             u.state = State.Back { version: word.clone() }
@@ -117,6 +135,26 @@ priv fn Updater.look_back(mut u: Updater) needs { std.sys.Fs } {
         let _ = try std.sys.Fs.remove("${u.place.side}/back")
     }
     u.refused = (std.sys.Fs.read_text(note) ?? "").trim()
+}
+
+/// Asks for the list of releases. Noted before asking, so a computer that is offline does not ask again at
+/// every start.
+priv fn Updater.ask(mut u: Updater) needs { std.sys.Fs, std.sys.Process, std.sys.Env, std.sys.Clock } {
+    let now = (std.sys.Clock.wall().ns / 1_000_000_000).to_u64()
+    let noted = try { std.sys.Fs.make_dir_all(u.data)?; std.sys.Fs.write_atomic("${u.data}/update-check", "${now}")?; true } catch { std.sys.IoError { .. } => false }
+    u.hops = 0
+    if noted && u.fetch(u.feed.clone(), "${u.data}/releases.json", 5_000_000, 30) { u.stage = .List; u.looked = .Asking } else { u.looked = .Lost }
+}
+
+/// True when `look` would ask now.
+pub fn Updater.can_look(u: Updater) -> bool { !(u.looked is .Off | .Waits) && u.stage is .Idle && u.state is .Quiet | .Failed(_) | .Back(_) }
+
+/// The person wants to know now, whatever the time of the last check.
+pub fn Updater.look(mut u: Updater) needs { std.sys.Fs, std.sys.Process, std.sys.Env, std.sys.Clock } {
+    if !u.can_look() { return }
+    u.state = .Quiet
+    u.found = blank("")
+    u.ask()
 }
 
 /// Starts curl on `url`. It runs on its own and writes one line to `<to>.said` when it is done.
@@ -194,7 +232,7 @@ priv fn Updater.arrived(mut u: Updater, to: str, most: u64, secs: u64) -> Option
 
 /// Moves the work along without waiting. True when `state` changed. Call it every turn.
 pub fn Updater.step(mut u: Updater) -> bool needs { std.sys.Fs, std.sys.Process, std.sys.Env, std.sys.Clock } {
-    if u.news { u.news = false; return true }
+    if u.untold { u.untold = false; return true }
     let side = u.place.side.clone()
     let version = u.found.version.clone()
     if (u.state is .Loading { .. } | .Ready(_)) && std.sys.Clock.now() > u.remark { u.remark = std.sys.Clock.now() + 30_000_000_000; let _ = mark_busy(u.place) }
@@ -208,11 +246,15 @@ pub fn Updater.step(mut u: Updater) -> bool needs { std.sys.Fs, std.sys.Process,
             let _ = try std.sys.Fs.remove_tree(to)
             let _ = try std.sys.Fs.remove_tree("${to}.said")
             if move pick(list, u.me.app, u.me.name, u.me.system, u.me.version) is .Some(f) {
-                if f.version == u.refused || !allowed(f.zip, u.local) || !allowed(f.sums, u.local) { return false }
+                if f.version == u.refused { u.looked = .Refused; return false }
+                if !allowed(f.zip, u.local) || !allowed(f.sums, u.local) { u.looked = .Lost; return false }
+                u.looked = .Rest
                 u.state = State.Offered { version: f.version.clone() }
                 u.found = move f
                 return true
             }
+            // Only worth a word where the person looks for one.
+            u.looked = if ok { .Latest } else { .Lost }
             false
         }
         .Sums => {
@@ -372,6 +414,24 @@ pub fn Updater.forget(mut u: Updater) { u.stage = .Idle; u.state = .Quiet }
 
 /// The version that is running.
 pub fn Updater.have(u: Updater) -> str { u.me.version.clone() }
+
+/// The system and processor this copy was made for, such as "windows-x64".
+pub fn Updater.system(u: Updater) -> str { u.me.system.clone() }
+
+/// Always one line about updates, for a place where the person asks: `words`, or what the last look found.
+pub fn Updater.news(u: Updater) -> str {
+    let w = u.words()
+    if w != "" { return move w }
+    match u.looked {
+        .Off => "This copy doesn't look for updates"
+        .Rest => "Looks for a newer version daily"
+        .Asking => "Looking for a newer version…"
+        .Latest => "You have the newest version"
+        .Lost => "GitHub didn't answer. Try again later"
+        .Refused => "${u.me.name} ${u.refused} did not open on this computer. There is no newer one yet"
+        .Waits => "${u.me.name} ${u.found.version} is ready. It starts the next time you open ${u.me.name}"
+    }
+}
 
 /// One line for the person, or nothing when there is nothing to say.
 pub fn Updater.words(u: Updater) -> str {

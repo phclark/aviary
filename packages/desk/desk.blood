@@ -69,7 +69,8 @@ pub fn encode_photo(ext: str, move p: Bitmap, quality: u64) -> Option<Vec<u8>> n
     .None
 }
 
-/// One row for the Mac's own menu bar. A row with an empty label is a dividing line.
+/// One row for the Mac's own menu bar. A row with an empty label is a dividing line. The menu "App" is the
+/// one with the app's own name, where people look for About.
 pub struct MenuRow { menu: str, label: str, key: str = "", shift: bool = false, on: bool = true, tick: bool = false }
 
 /// Fills the Mac's menu bar with these rows. Other systems draw their own menus.

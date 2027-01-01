@@ -82,7 +82,7 @@ fn App.named(s: App, step: str) -> Option<Msg> {
     if step.starts_with("Tile ") { return .Some(.Tile { i: number(step[5..step.len()]), clicks: 1u32, extend: false }) }
     match step {
         "Apply" => .Some(.Apply), "Enter" => .Some(.Enter), "Escape" => .Some(.Escape), "Actual" => .Some(.Actual), "Plain" => .Some(.Plain)
-        "Half" => .Some(.Percent { n: 50 }), "Discard" => .Some(.Answer { yes: true }), "Keep" => .Some(.Answer { yes: false })
+        "Half" => .Some(.Percent { n: 50 }), "Check Now" => .Some(.About { step: .Look }), "Discard" => .Some(.Answer { yes: true }), "Keep" => .Some(.Answer { yes: false })
         _ => .None
     }
 }
@@ -285,10 +285,27 @@ fn App.send_off(mut s: App) needs { desk.Win, desk.Mac, std.Unsafe } {
     s.reset_sending([])
 }
 
+/// Does what the About card asks for and keeps its line about updates true. True when that has to be drawn.
+fn App.tend_about(mut s: App, mut u: update.Updater, folder: str) -> bool needs { desk.Mac, desk.WinLaunch, desk.MacLaunch, std.sys.Env, std.sys.Fs, std.sys.Process, std.sys.Clock } {
+    let want = s.about.take()
+    match want {
+        .Some(.Look) => u.look()
+        .Some(.Site) => if !desk.visit(shell.PAGE) { s.about.go(.Close); s.say("The page couldn't be opened") }
+        .Some(.Notices) => if !desk.launch("${folder}licenses/README.txt") { s.about.go(.Close); s.say("The licenses couldn't be opened") }
+        _ => ()
+    }
+    s.about.hear(u.news(), u.can_look()) || want is .Some(_)
+}
+
 /// The rows of the Mac's menu bar, in the same order as their messages.
 fn native_rows(menus: Vec<shell.Menu<Msg>>) -> (Vec<desk.MenuRow>, Vec<Option<Msg>>) {
     let rows: Vec<desk.MenuRow> = []
     let msgs: Vec<Option<Msg>> = []
+    // The Mac keeps About in the menu with the app's name.
+    rows.push(desk.MenuRow { menu: "App", label: "About Kestrel" })
+    msgs.push(.Some(.About { step: .Show }))
+    rows.push(desk.MenuRow { menu: "App", label: "" })
+    msgs.push(.None)
     for i in 0..menus.len() { for k in 0..menus[i].items.len() {
         let it = menus[i].items[k]
         // Only Command keys, because plain letters in a menu would swallow typing.
@@ -299,6 +316,13 @@ fn native_rows(menus: Vec<shell.Menu<Msg>>) -> (Vec<desk.MenuRow>, Vec<Option<Ms
     (move rows, move msgs)
 }
 
+test "the Mac's own menu has About, and every row keeps its action" {
+    let (rows, msgs) = native_rows(App {}.menus())
+    assert rows.len() == msgs.len() && rows[0].menu == "App" && rows[0].label == "About Kestrel"
+    assert msgs[0] == .Some(Msg.About { step: .Show }) && rows[1].label == ""
+    for i in 0..rows.len() { if rows[i].label == "Undo" { assert msgs[i] == .Some(Msg.Undo) } }
+}
+
 fn same_rows(a: Vec<desk.MenuRow>, b: Vec<desk.MenuRow>) -> bool {
     if a.len() != b.len() { return false }
     for i in 0..a.len() { if a[i].label != b[i].label || a[i].on != b[i].on || a[i].tick != b[i].tick { return false } }
@@ -306,7 +330,8 @@ fn same_rows(a: Vec<desk.MenuRow>, b: Vec<desk.MenuRow>) -> bool {
 }
 
 /// Runs the window. True when the person asked to come back in the new version, with the photos that were open.
-fn run(d: Desks, mut u: update.Updater) -> (bool, Vec<str>) needs { std.Unsafe, std.tasks.Tasks, desk.Win, desk.Mac, ui.WindowHost, std.sys.Env, std.sys.Fs, std.sys.Stdio, std.sys.Process, std.sys.Clock } {
+/// `bad` becomes true when a check asked for something that isn't there or didn't work.
+fn run(d: Desks, mut u: update.Updater, mut bad: bool) -> (bool, Vec<str>) needs { std.Unsafe, std.tasks.Tasks, desk.Win, desk.Mac, desk.WinLaunch, desk.MacLaunch, ui.WindowHost, std.sys.Env, std.sys.Fs, std.sys.Stdio, std.sys.Process, std.sys.Clock } {
     let args = std.os.args()
     let o = launch(args.view_of())
     let folder = desk.home()
@@ -331,6 +356,7 @@ fn run(d: Desks, mut u: update.Updater) -> (bool, Vec<str>) needs { std.Unsafe, 
     let leaving = false
     let bar: Vec<desk.MenuRow> = []
     let bar_msgs: Vec<Option<Msg>> = []
+    s.about = shell.About { version: u.have(), system: u.system() }
     s.busy = 1
     let _ = d.bulk.try_send(.Extras)
     while r.next(mut s, |s, mut sh| {
@@ -348,6 +374,7 @@ fn run(d: Desks, mut u: update.Updater) -> (bool, Vec<str>) needs { std.Unsafe, 
         if u.step() {
             match u.state { .Offered(_) => u.accept(), .Ready(v) => { s.newer = v.clone(); changed = true }, .Back(_) => { s.say(u.words()); s.note_until = s.now + 12_000_000_000; changed = true }, _ => () }
         }
+        if s.tend_about(mut u, folder) { changed = true }
         if r.window(id) is .Some(info) { if info != s.info { s.info = info; changed = true } } else { continue }
         u.opened()
         if handle == 0 && tries < 200 {
@@ -424,11 +451,11 @@ fn run(d: Desks, mut u: update.Updater) -> (bool, Vec<str>) needs { std.Unsafe, 
             if name.starts_with("Tip ") {
                 let found = false
                 if r.find_slot(id) is .Some(at) { let leased = r.take_slot(at); if move leased is .Some(w) { let menus = s.menus(); found = s.tips.pin(w.session.scene, name[4..name.len()].clone(), menus); r.restore_slot(at, move w) } }
-                if !found { std.sys.Stdio.write_out("No button called ${name[4..name.len()]}\n") ?? (); r.request_quit() }
+                if !found { std.sys.Stdio.write_out("No button called ${name[4..name.len()]}\n") ?? (); bad = true; r.request_quit() }
                 r.invalidate(id)
                 continue
             }
-            if s.named(name) is .Some(m) { s.act(move m) } else { std.sys.Stdio.write_out("No step called ${name}\n") ?? (); r.request_quit() }
+            if s.named(name) is .Some(m) { s.act(move m) } else { std.sys.Stdio.write_out("No step called ${name}\n") ?? (); bad = true; r.request_quit() }
             r.invalidate(id)
             continue
         }
@@ -451,6 +478,7 @@ fn run(d: Desks, mut u: update.Updater) -> (bool, Vec<str>) needs { std.Unsafe, 
             s.queue = [Work.Save { item: s.item(s.at), options: Options { kind, quality: 95 }, folder: "", stem: "", exact: o.export.clone() }]
             continue
         }
+        if o.export.len() > 0 && s.failed > 0 { bad = true }
         if o.shot.len() > 0 || o.time || o.export.len() > 0 { r.request_quit() }
     }
     // A command line takes no more than about 30,000 characters.
@@ -459,20 +487,20 @@ fn run(d: Desks, mut u: update.Updater) -> (bool, Vec<str>) needs { std.Unsafe, 
     (s.restart && leaving, open)
 }
 
-fn work_and_run() needs { update.WinStart, update.MacStart, std.Unsafe, std.tasks.Tasks, desk.Win, desk.Mac, desk.Wic, desk.ImageIO, ui.WindowHost, std.sys.Env, std.sys.Fs, std.sys.Stdio, std.sys.Process, std.sys.Clock } {
-    if update.takes_over(desk.home()) { return }
+fn work_and_run() -> u8 needs { update.WinStart, update.MacStart, std.Unsafe, std.tasks.Tasks, desk.Win, desk.Mac, desk.WinLaunch, desk.MacLaunch, desk.Wic, desk.ImageIO, ui.WindowHost, std.sys.Env, std.sys.Fs, std.sys.Stdio, std.sys.Process, std.sys.Clock } {
+    if update.takes_over(desk.home()) { return 0u8 }
     let d = Desks {
         front: std.sync.Channel.unbounded<Work>(), bulk: std.sync.Channel.unbounded<Work>()
         small: std.sync.Channel.unbounded<Work>(), out: std.sync.Channel.unbounded<Done>()
     }
     let u = update.Updater.open(desk.home())
-    let (restart, open): (bool, Vec<str>) = (false, [])
+    let (restart, open, bad): (bool, Vec<str>, bool) = (false, [], false)
     scope {
         let front = fork { serve(d.front, d.out) }
         let bulk = fork { serve(d.bulk, d.out) }
         let small = fork { serve(d.small, d.out) }
         let more = fork { serve(d.small, d.out) }
-        let (again, photos) = run(d, mut u)
+        let (again, photos) = run(d, mut u, mut bad)
         restart = again
         open = move photos
         d.front.close()
@@ -488,8 +516,9 @@ fn work_and_run() needs { update.WinStart, update.MacStart, std.Unsafe, std.task
     d.small.release()
     d.out.release()
     let _ = u.close(restart, open)
+    if bad { 1u8 } else { 0u8 }
 }
 
-pub fn main() needs { std.sys.Env, std.sys.Fs, std.sys.Stdio, std.sys.Process, std.sys.Clock } {
-    provide { std.tasks.PoolTasks } { provide { std.Unsafe } { provide { update.WinStart, update.MacStart, desk.Win, desk.Mac, desk.Wic, desk.ImageIO, ui.WindowHost } { work_and_run() } } }
+pub fn main() -> u8 needs { std.sys.Env, std.sys.Fs, std.sys.Stdio, std.sys.Process, std.sys.Clock } {
+    provide { std.tasks.PoolTasks } { provide { std.Unsafe } { provide { update.WinStart, update.MacStart, desk.Win, desk.Mac, desk.WinLaunch, desk.MacLaunch, desk.Wic, desk.ImageIO, ui.WindowHost } { work_and_run() } } }
 }

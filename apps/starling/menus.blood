@@ -33,6 +33,8 @@ fn App.menus(s: App) -> Vec<shell.Menu<Msg>> {
         shell.entry("Export Song…", .Main { ch: key("e") }, s.doc.song.end() > 0.0, Msg.Export)
         shell.entry("Export MIDI…", .None, s.doc.song.end() > 0.0, Msg.WriteFile { midi: true })
         shell.gap<Msg>()
+        shell.entry("About Starling", .None, true, Msg.About { step: .Show })
+        shell.gap<Msg>()
         shell.entry(if mac { "Close Window" } else { "Exit" }, .Main { ch: key("w") }, true, Msg.Quit)
     ]
     let edit: Vec<shell.Item<Msg>> = [
@@ -111,7 +113,6 @@ fn App.menus(s: App) -> Vec<shell.Menu<Msg>> {
         shell.gap<Msg>()
         shell.entry("Keyboard Shortcuts…", .None, true, Msg.Panel { panel: .Shortcuts })
         shell.entry(if s.news.version == "" { "Updates…" } else { "Update to Starling ${s.news.version}…" }, .None, true, Msg.Panel { panel: .Update })
-        shell.entry("About Starling ${s.news.mine} and Its Licenses", .None, true, Msg.Licenses)
     ]
     let out: Vec<shell.Menu<Msg>> = [
         shell.Menu<Msg> { title: "File", items: move file }

@@ -32,7 +32,7 @@ It must end within ten seconds with code 0 and write a picture of Night Relay wi
 
 ## Drive
 
-`--do` runs steps one after another, separated by semicolons. Each waits until the one before has been drawn.
+`--do` runs steps one after another, separated by semicolons. Each waits until the one before has been drawn. A step that isn't there ends the app with code 1 and no picture.
 
 ```sh
 $S --sim --home .work/home --size 1024x700 --do "Example 1;Track 4;Open Notes;Octave up" --shot .work/proof/starling/notes.png
@@ -50,6 +50,7 @@ $S --sim --home .work/home --size 1024x700 --do "Example 1;Track 4;Open Notes;Oc
 | `Click 400 300`, `Menu 400 300` | Presses on the song, notes or mixer at that point, or opens its menu |
 | `Yes`, `No`, `Escape` | Answers a question |
 | `Wait 500`, `Shot file.png` | Waits half a second, or takes a picture in between |
+| `Check Now` | Presses the button of that name in About. Set `AVIARY_UPDATE_URL=http://127.0.0.1:9/list` to see it without an answer |
 | `Tip Undo` | Shows the note beside the button with that name, as the pointer would, and keeps it open. Put it last |
 | `Blocks`, `Time`, `Drag 450 342` | Prints how long the engine took, or how long 400 pictures took, the last one while it drags |
 

@@ -144,6 +144,8 @@ test "a program built for development never checks" {
         std.sys.Env.Test.set("AVIARY_UPDATE_URL", "http://127.0.0.1:9/list")
         let u = Updater.open("${t.path()}/")
         assert u.stage is .Idle && !u.step() && u.words() == ""
+        u.look()
+        assert u.stage is .Idle && !u.can_look() && u.news() == "This copy doesn't look for updates"
         u.accept()
         assert !u.close(true)
     } } } }
@@ -185,5 +187,64 @@ test "a start after a crash puts back even the note that names the app" {
         std.sys.Fs.rename("${at}/assets", "${p.side}/old/assets")?
         let u = Updater.open("${at}/")
         assert u.me.app == "wren" && whole(at, "one") && !there(p.side)
+    } } } }
+}
+
+/// Steps until the list of releases has been read.
+fn looked_up(mut u: Updater, mut s: Shelf, on: std.os.Fd) needs { std.sys.Fs, std.sys.Process, std.sys.Env, std.sys.Clock, std.sys.Net } fails { std.sys.IoError } {
+    for _ in 0..1500u64 { s.answer(on)?; let _ = u.step(); if u.looked != .Asking { return }; std.sys.Clock.sleep(std.time.millis(5)) }
+}
+
+@target(os: "windows")
+test "a person can look for a newer version at any time and hears what came of it" {
+    provide { std.sys.Host } { let temp = std.sys.Env.var("TEMP") ?? "/tmp"; provide { std.Unsafe } { provide { WinStart } { provide { std.sys.Env.Test } {
+        std.sys.Env.Test.set("TEMP", temp)
+        let t = std.r#test.TempDir.with_prefix("aviary-look")?
+        defer { let _ = try std.r#test.TempDir.close(move t) }
+        let at = t.path().replace("\\", "/")
+        put("${at}/Wren/Wren.exe", "one")?
+        put("${at}/Wren/assets/release.json", note("wren", "1.0.0"))?
+        let on = std.sys.Net.listen(.V4 { ip: std.sys.Ipv4Addr { addr: 0x7f00_0001u32 }, port: 0u16 }, std.sys.ListenOptions {})?
+        defer { let _ = try std.sys.Net.close(move on) }
+        std.sys.Net.set_nonblocking(on, true)?
+        let s = Shelf { port: std.sys.Net.local_port(on)? }
+        std.sys.Env.Test.set("SystemRoot", "C:/Windows")
+        std.sys.Env.Test.set("AVIARY_UPDATE_URL", "http://127.0.0.1:${s.port}/list")
+        let u = Updater.open("${at}/Wren/", "${at}/mine", true)
+        assert u.have() == "1.0.0" && u.system() == "windows-x64" && u.can_look()
+        assert u.news() == "Looks for a newer version daily" && !there("${at}/mine/update-check")
+        // The server has no list yet.
+        u.look()
+        assert !u.can_look() && u.news() == "Looking for a newer version…" && there("${at}/mine/update-check")
+        looked_up(mut u, mut s, on)?
+        assert u.can_look() && u.news() == "GitHub didn't answer. Try again later" && u.words() == ""
+        s.files = [("list", std.bytes.of_str("[]"))]
+        u.look()
+        looked_up(mut u, mut s, on)?
+        assert u.can_look() && u.news() == "You have the newest version" && u.words() == ""
+        s.stock(good()?, "")
+        u.look()
+        looked_up(mut u, mut s, on)?
+        assert !u.can_look() && u.state is .Offered(_) && u.news() == "Wren 2.0.0 is available"
+        // After a failure the person can look again.
+        u.state = .Failed(LOST)
+        assert u.can_look() && u.news() == LOST
+        u.look()
+        assert u.state is .Quiet
+        looked_up(mut u, mut s, on)?
+        // One that did not open here is not offered, and the person hears why.
+        u.refused = "2.0.0"
+        u.state = .Back("2.0.0")
+        assert u.can_look() && u.news() == "Wren 2.0.0 did not open on this computer, so 1.0.0 is back"
+        u.look()
+        looked_up(mut u, mut s, on)?
+        assert u.state is .Quiet && u.can_look() && u.news() == "Wren 2.0.0 did not open on this computer. There is no newer one yet"
+        let _ = u.close(false)
+        // One that waits for the next start is neither looked for nor fetched again.
+        put("${at}/Wren/.update/ready", "2.0.0")?
+        let w = Updater.open("${at}/Wren/", "${at}/mine")
+        assert !w.can_look() && w.stage is .Idle && w.news() == "Wren 2.0.0 is ready. It starts the next time you open Wren"
+        let _ = w.close(false)
+        assert there("${at}/Wren/.update/ready")
     } } } }
 }

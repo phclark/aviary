@@ -15,6 +15,7 @@ fn App.hear_news(mut s: App, state: update.State) {
         .Offered(v) => {
             s.news.version = v.clone()
             s.news.say = ""
+            s.about.go(.Close)
             if s.hands_on() || s.keys { s.tell("Starling ${v} is available · See View") } else { s.show(.Update) }
         }
         .Loading { percent, .. } => { s.news.loading = true; s.news.say = if percent == 0 { "Downloading…" } else { "Downloading…  ${percent}%" } }

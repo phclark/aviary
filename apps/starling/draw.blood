@@ -37,6 +37,7 @@ fn draw(_id: ui.app.Main, s: App, mut v: ui.View<Msg>) {
             }
         }
         if s.ask is .Some(a) { question(mut v, s, p, a) }
+        shell.about(mut v, s.about, "Starling", "Records, arranges and mixes songs", s.shown.art.get(icon_name("bird", 44.0, 0)), s.shown.art.get(icon_name("x", 18.0, TEXT)), VIOLET, DEEP, p.w, p.h, |step| Msg.About { step })
         shell.tip(mut v, s.tips, p.w, p.h)
         keys(mut v, s)
         // Letting go of a key is only reported to what has the keyboard, so computer keys give it to this.

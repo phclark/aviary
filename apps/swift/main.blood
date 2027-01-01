@@ -65,7 +65,7 @@ fn App.named(s: App, step: str) -> Vec<Msg> {
     if step.starts_with("Tile ") { return [Msg.Tile { i: (step[5..step.len()].parse_i64() ?? 0).to_u64(), clicks: 1u32, extend: false }] }
     match step {
         "Fold Trim" => [Msg.Fold { group: .Trim }], "Fold Playback" => [Msg.Fold { group: .Playback }], "Fold Sound" => [Msg.Fold { group: .Sound }]
-        "Escape" => [Msg.Escape], "Enter" => [Msg.Enter], "Add Selected" => [Msg.AddPicked], "Save" => [Msg.Answer { reply: .Yes }], "Discard" => [Msg.Answer { reply: .No }]
+        "Escape" => [Msg.Escape], "Enter" => [Msg.Enter], "Check Now" => [Msg.About { step: .Look }], "Add Selected" => [Msg.AddPicked], "Save" => [Msg.Answer { reply: .Yes }], "Discard" => [Msg.Answer { reply: .No }]
         _ => []
     }
 }
@@ -288,10 +288,27 @@ fn App.keep_up(mut s: App) {
     if s.t < s.view.left || s.t > s.view.left + span { s.view.left = std.num.clamp(s.t - span * 0.15, 0.0, std.num.max(0.0, s.length - span)) }
 }
 
+/// Does what the About card asks for and keeps its line about updates true. True when that has to be drawn.
+fn App.tend_about(mut s: App, mut u: update.Updater, folder: str) -> bool needs { desk.Mac, desk.WinLaunch, desk.MacLaunch, std.sys.Env, std.sys.Fs, std.sys.Process, std.sys.Clock } {
+    let want = s.about.take()
+    match want {
+        .Some(.Look) => u.look()
+        .Some(.Site) => if !desk.visit(shell.PAGE) { s.about.go(.Close); s.say("The page couldn't be opened") }
+        .Some(.Notices) => if !desk.launch("${folder}licenses/README.txt") { s.about.go(.Close); s.say("The licenses couldn't be opened") }
+        _ => ()
+    }
+    s.about.hear(u.news(), u.can_look()) || want is .Some(_)
+}
+
 /// The rows of the Mac's menu bar, in the same order as their messages.
 fn native_rows(menus: Vec<shell.Menu<Msg>>) -> (Vec<desk.MenuRow>, Vec<Option<Msg>>) {
     let rows: Vec<desk.MenuRow> = []
     let msgs: Vec<Option<Msg>> = []
+    // The Mac keeps About in the menu with the app's name.
+    rows.push(desk.MenuRow { menu: "App", label: "About Swift" })
+    msgs.push(.Some(.About { step: .Show }))
+    rows.push(desk.MenuRow { menu: "App", label: "" })
+    msgs.push(.None)
     for i in 0..menus.len() { for k in 0..menus[i].items.len() {
         let it = menus[i].items[k]
         // AppKit already supplies Enter/Exit Full Screen with its system shortcut.
@@ -314,6 +331,13 @@ test "the Mac View menu leaves full screen to AppKit and keeps its other actions
         if rows[i].label == "Fit Timeline" { found = msgs[i] is .Some(Msg.Fit) }
     }
     assert found
+}
+
+test "the Mac's own menu has About, and every row keeps its action" {
+    let (rows, msgs) = native_rows(App {}.menus())
+    assert rows.len() == msgs.len() && rows[0].menu == "App" && rows[0].label == "About Swift"
+    assert msgs[0] == .Some(Msg.About { step: .Show }) && rows[1].label == ""
+    for i in 0..rows.len() { if rows[i].label == "Undo" { assert msgs[i] == .Some(Msg.Undo) } }
 }
 
 fn same_rows(a: Vec<desk.MenuRow>, b: Vec<desk.MenuRow>) -> bool {
@@ -397,12 +421,14 @@ priv fn App.order(mut s: App, k: Desks, path: str, short: u64) {
 fn say(s: str) needs { std.sys.Stdio } { std.sys.Stdio.write_out("${s}\n") ?? () }
 
 /// Runs the window. True when the person asked to come back in the new version, with the project that was open.
-fn run(k: Desks, mut u: update.Updater) -> (bool, str) needs { std.Unsafe, std.tasks.Tasks, desk.Win, desk.Mac, desk.WinLaunch, desk.MacLaunch, ui.WindowHost, std.sys.Env, std.sys.Fs, std.sys.Stdio, std.sys.Process, std.sys.Clock } {
+/// `bad` becomes true when a check asked for something that isn't there or didn't work.
+fn run(k: Desks, mut u: update.Updater, mut bad: bool) -> (bool, str) needs { std.Unsafe, std.tasks.Tasks, desk.Win, desk.Mac, desk.WinLaunch, desk.MacLaunch, ui.WindowHost, std.sys.Env, std.sys.Fs, std.sys.Stdio, std.sys.Process, std.sys.Clock } {
     let args = std.os.args()
     let o = launch(args.view_of())
     let d = Desk { folder: desk.home(), home: draft_home(o.home) }
     std.sys.Fs.make_dir_all(d.home) ?? ()
     let s = App { info: ui.WindowInfo { w: o.w, h: o.h } }
+    s.about = shell.About { version: u.have(), system: u.system() }
     s.can_resume = draft_path(d.home) is .Some(_)
     let documents = desk.watch_documents()
     let r = ui.app.Runner<ui.app.Main, Msg>.open()
@@ -442,6 +468,7 @@ fn run(k: Desks, mut u: update.Updater) -> (bool, str) needs { std.Unsafe, std.t
             d.handle = desk.window_named("Swift")
             if d.handle != 0 { let _ = desk.watch_drops(d.folder, d.handle) }
         }
+        if s.tend_about(mut u, d.folder) { changed = true }
         if !begun { begun = true; s.bring(mut d, k, o.files); changed = true }
         if documents && !d.leaving && s.can_receive_document() {
             let files = desk.take_documents()
@@ -458,7 +485,7 @@ fn run(k: Desks, mut u: update.Updater) -> (bool, str) needs { std.Unsafe, std.t
                 changed = true
                 match m {
                     .Done { path } => if o.export.len() > 0 { say("exported ${path}"); d.leaving = true } else { s.asking = .Some(.Made { path }) }
-                    .Failed { why } => { if o.export.len() > 0 { say("export failed: ${why}"); d.leaving = true }; s.asking = .Some(.Tell { title: "The movie wasn't exported", text: why }) }
+                    .Failed { why } => { if o.export.len() > 0 { say("export failed: ${why}"); bad = true; d.leaving = true }; s.asking = .Some(.Tell { title: "The movie wasn't exported", text: why }) }
                     .Stopped => s.say("Export stopped")
                 }
             } else { break }
@@ -534,12 +561,12 @@ fn run(k: Desks, mut u: update.Updater) -> (bool, str) needs { std.Unsafe, std.t
             if name.starts_with("Tip ") {
                 let found = false
                 if r.find_slot(id) is .Some(at) { let leased = r.take_slot(at); if move leased is .Some(w) { let menus = s.menus(); found = s.tips.pin(w.session.scene, name[4..name.len()].clone(), menus); r.restore_slot(at, move w) } }
-                if !found { say("No button called ${name[4..name.len()]}"); d.leaving = true }
+                if !found { say("No button called ${name[4..name.len()]}"); bad = true; d.leaving = true }
                 r.invalidate(id)
                 continue
             }
             let msgs = s.named(name)
-            if msgs.len() == 0 { say("No step called ${name}"); d.leaving = true }
+            if msgs.len() == 0 { say("No step called ${name}"); bad = true; d.leaving = true }
             for m in msgs { s.act(m.clone()) }
             continue
         }
@@ -551,8 +578,8 @@ fn run(k: Desks, mut u: update.Updater) -> (bool, str) needs { std.Unsafe, std.t
     (s.restart && d.leaving, s.path.clone())
 }
 
-fn work_and_run() needs { update.WinStart, update.MacStart, std.Unsafe, std.tasks.Tasks, reel.Win, reel.Mac, desk.Win, desk.Mac, desk.WinLaunch, desk.MacLaunch, desk.Wic, desk.ImageIO, ui.WindowHost, std.sys.Env, std.sys.Fs, std.sys.Stdio, std.sys.Process, std.sys.Clock } {
-    if update.takes_over(desk.home()) { return }
+fn work_and_run() -> u8 needs { update.WinStart, update.MacStart, std.Unsafe, std.tasks.Tasks, reel.Win, reel.Mac, desk.Win, desk.Mac, desk.WinLaunch, desk.MacLaunch, desk.Wic, desk.ImageIO, ui.WindowHost, std.sys.Env, std.sys.Fs, std.sys.Stdio, std.sys.Process, std.sys.Clock } {
+    if update.takes_over(desk.home()) { return 0u8 }
     let k = Desks {
         sees: std.sync.Channel.unbounded<See>(), stills: std.sync.Channel.unbounded<Shot>(), shots: std.sync.Channel.new<Shot>(QUEUE + 2)
         hears: std.sync.Channel.unbounded<Hear>(), clock: Clock.new()
@@ -562,14 +589,14 @@ fn work_and_run() needs { update.WinStart, update.MacStart, std.Unsafe, std.task
     }
     let font = "${desk.home()}assets/fonts/Manrope-700.ttf"
     let u = update.Updater.open(desk.home())
-    let (restart, project) = (false, "")
+    let (restart, project, bad) = (false, "", false)
     scope {
         let a = fork { watch(k.sees, k.stills, k.shots, k.clock, font) }
         let b = fork { listen(k.hears, k.clock) }
         let c = fork { fetch(k.fetches, k.found, k.halt) }
         let e = fork { fetch(k.waves, k.found, k.halt) }
         let f = fork { write_movies(k.orders, k.made, k.progress, font) }
-        let (again, path) = run(k, mut u)
+        let (again, path) = run(k, mut u, mut bad)
         restart = again
         project = move path
         k.halt.store(std.u64.MAX, .Relaxed)
@@ -595,8 +622,9 @@ fn work_and_run() needs { update.WinStart, update.MacStart, std.Unsafe, std.task
     k.made.release()
     let words: Vec<str> = if project == "" { [] } else { [project] }
     let _ = u.close(restart, words)
+    if bad { 1u8 } else { 0u8 }
 }
 
-pub fn main() needs { std.sys.Env, std.sys.Fs, std.sys.Stdio, std.sys.Process, std.sys.Clock } {
+pub fn main() -> u8 needs { std.sys.Env, std.sys.Fs, std.sys.Stdio, std.sys.Process, std.sys.Clock } {
     provide { std.tasks.PoolTasks } { provide { std.Unsafe } { provide { update.WinStart, update.MacStart, reel.Win, reel.Mac, desk.Win, desk.Mac, desk.WinLaunch, desk.MacLaunch, desk.Wic, desk.ImageIO, ui.WindowHost } { work_and_run() } } }
 }
