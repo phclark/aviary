@@ -20,8 +20,9 @@ enum See {
 }
 
 /// A finished picture. While playing, `at` is when to show it, `i` is its clip and `simple` says that
-/// its detail was left out. Standing still it comes with a small one of the clip without adjustments.
-struct Shot { round: u64, at: f64, i: u64, picture: shell.Pixels, simple: bool = false, whole: bool = false, small: shell.Pixels = shell.Pixels { w: 0, h: 0, rgba: [] } }
+/// its detail was left out. Standing still it comes with a small one of the clip without adjustments,
+/// and `took` is how many nanoseconds both needed.
+struct Shot { round: u64, at: f64, i: u64, picture: shell.Pixels, simple: bool = false, whole: bool = false, small: shell.Pixels = shell.Pixels { w: 0, h: 0, rgba: [] }, took: u64 = 0 }
 
 /// Movie time as heard. `base` is the wall clock's reading, in nanoseconds, when the movie was at 0.
 struct Clock {
@@ -68,8 +69,10 @@ fn watch(inbox: std.sync.Channel<See>, stills: std.sync.Channel<Shot>, shots: st
         match ask {
             .Rest { close } => if close { shelf.clear() }
             .Show { round, clip, t, size, original, whole } => {
+                let begun = std.perf.now_ns()
                 let picture = shelf.frame(if original { clip.original() } else { clip.clone() }, size, t, false)
-                let _ = stills.try_send(Shot { round, at: t, i: 0, picture: move picture, whole, small: shelf.sample(clip, t) })
+                let small = shelf.sample(clip, t)
+                let _ = stills.try_send(Shot { round, at: t, i: 0, picture: move picture, whole, small: move small, took: std.perf.now_ns() - begun })
             }
             .Play { round, project, from, size } => roll(mut shelf, round, project, from, size, inbox, shots, clock)
         }

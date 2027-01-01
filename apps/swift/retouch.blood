@@ -8,9 +8,6 @@ struct Finish { edit: darkroom.Edit, look: str }
 fn Clip.finish(c: Clip) -> Finish { Finish { edit: c.retouch.edit(), look: c.look.clone() } }
 fn Clip.wear(mut c: Clip, f: Finish) { c.retouch.take(f.edit); c.look = f.look.clone() }
 
-/// Whether anything was done to the clip's light and color.
-fn Clip.adjusted(c: Clip) -> bool { c.finish() != (Clip {}).finish() }
-
 /// Changes only the sliders and keeps the look, as in Kestrel.
 priv fn App.revalue(mut s: App, change: |darkroom.Adjust| -> darkroom.Adjust) {
     s.modify(|mut c| { let e = c.retouch.edit(); e.values = change(e.values); c.retouch.take(e) })

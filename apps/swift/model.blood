@@ -98,7 +98,6 @@ fn Retouch.take(mut r: Retouch, e: darkroom.Edit) {
     r.look = e.look.name()
     r.strength = e.strength
 }
-fn Retouch.cut(r: Retouch) -> bool { r.w < 1.0 || r.h < 1.0 || r.tilt != 0.0 }
 
 /// Quarter turns clockwise, as seen on screen. The crop stays on the same things.
 fn Clip.turn(mut c: Clip, by: u64) {

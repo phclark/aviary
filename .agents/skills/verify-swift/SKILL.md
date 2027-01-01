@@ -51,7 +51,7 @@ $X --home $P/home --do "Try Sample;Seek 7;Split;Set Speed=150;Look Warm" --shot 
 | `Shot name.png` | A picture in the middle of the steps |
 | `State`, `Report` | Prints the project as JSON, or how late pictures came while playing |
 
-An unknown step prints `No step called …` and ends the run. Other options: files to open, `--size 780x500` for the window, `--export movie.mp4` to write the movie, with `--short 720` for the smaller size, and `--time` to print how long the window takes to draw.
+An unknown step prints `No step called …` and ends the run. Other options: files to open, `--size 780x500` for the window, `--export movie.mp4` to write the movie, with `--short 720` for the smaller size, and `--time` to print how long each picture of a paused clip took to make.
 
 `--do` skips the pointer. Presses, drags and the wheel are proven by `./nest test swift`, whose `pointer_tests.blood` sends them through the drawn window. Add a case there when you change what a press does.
 

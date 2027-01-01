@@ -483,7 +483,7 @@ fn run(k: Desks, mut u: update.Updater, mut bad: bool) -> bool needs { std.Unsaf
         let dropped = desk.take_drops(d.handle)
         if dropped.len() > 0 && s.asking is .None && !s.sending.open { s.bring(mut d, k, dropped); changed = true }
         loop { if k.found.try_recv() is .Ok(found) { if s.hear(mut d, k, move found) { changed = true } } else { break } }
-        loop { if k.stills.try_recv() is .Ok(shot) { s.shown.got = shot.round; if !s.playing && s.ready() { s.shown.size = Size { w: shot.picture.w, h: shot.picture.h }; s.shown.whole = shot.whole; s.shown.fresh = .Some(move shot.picture); s.shown.small = move shot.small; changed = true } } else { break } }
+        loop { if k.stills.try_recv() is .Ok(shot) { s.shown.got = shot.round; if o.time { say("picture of ${shot.picture.w} by ${shot.picture.h} in ${plain(hundredth(shot.took.to_f64() / 1.0e6))} ms") }; if !s.playing && s.ready() { s.shown.size = Size { w: shot.picture.w, h: shot.picture.h }; s.shown.whole = shot.whole; s.shown.fresh = .Some(move shot.picture); s.shown.small = move shot.small; changed = true } } else { break } }
         loop {
             if k.made.try_recv() is .Ok(m) {
                 s.making = false
@@ -543,7 +543,7 @@ fn run(k: Desks, mut u: update.Updater, mut bad: bool) -> bool needs { std.Unsaf
         }
         if changed { r.invalidate(id) }
         let waiting = s.loading is .Some(_) || s.making || d.waves > 0 || s.shown.got != s.shown.sent
-        r.set_idle_wait_ms(if s.playing { 3 } else if waiting { 8 } else { 40 })
+        r.set_idle_wait_ms(if s.playing || s.shown.got != s.shown.sent { 3 } else if waiting { 8 } else { 40 })
         if d.leaving && !s.making { r.request_quit() }
         if s.snap && !changed {
             s.snap = false
