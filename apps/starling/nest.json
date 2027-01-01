@@ -3,7 +3,7 @@
   "bundle": "studio.hobby.starling",
   "inside": "_internal",
   "programs": { "StarlingMCP": "starlingmcp" },
-  "documents": [{ "name": "Starling Project", "endings": ["starling"], "role": "Editor" }],
+  "documents": [{ "name": "Starling Project", "endings": ["starling"], "role": "Editor", "own": "studio.hobby.starling.project" }],
   "category": "public.app-category.music",
   "asks": { "NSMicrophoneUsageDescription": "Starling uses the audio input you select to monitor and record sound." },
   "commands": {

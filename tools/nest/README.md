@@ -31,7 +31,7 @@ It also needs `.agents/skills/verify-<name>/SKILL.md`.
 | `name` | The name people see. The program, the Mac app and the zip have it too |
 | `bundle` | The Mac bundle identifier. Never change it after a release |
 | `category` | The Mac App Store category, such as `public.app-category.photography` |
-| `documents` | Files the app opens on a Mac: `[{"name": "Photo", "endings": ["jpg"], "role": "Editor"}]` |
+| `documents` | Files the app opens on a Mac: `[{"name": "Photo", "endings": ["jpg"], "role": "Editor"}]`. With `"own": "org.example.app.project"` the app defines that type itself and opens it first |
 | `asks` | What macOS tells the person when the app wants something: `{"NSMicrophoneUsageDescription": "..."}` |
 | `programs` | More programs in the download, each with its package: `{"StarlingMCP": "starlingmcp"}`. They are next to the app on Windows and in `Contents/Helpers` on a Mac |
 | `inside` | A folder on Windows for everything but the programs. Only Starling uses it, because its version 0.1.0 accepts no other package as an update |

@@ -91,10 +91,15 @@ fn stamped(raw: str, a: App) -> str fails { Oops } {
 
 fn xml(text: str) -> str { text.replace("&", "&amp;").replace("<", "&lt;").replace(">", "&gt;") }
 
+fn strings_of(list: Vec<str>) -> str { "<array>${std.text.join(["<string>${xml(s)}</string>" for s in list], "")}</array>" }
+
+/// The version as one whole number that grows with it. macOS opens files with the copy that has the highest.
+fn build_number(version: str) -> u64 { let n: u64 = 0; for p in version.split(".") { n = n * 1000 + (p.parse_u64() ?? 0) }; n }
+
 fn plist(a: App) -> str {
     let row = "    <key>K</key><string>V</string>\n"
     let out = "<?xml version=\"1.0\" encoding=\"UTF-8\"?>\n<!DOCTYPE plist PUBLIC \"-//Apple//DTD PLIST 1.0//EN\" \"http://www.apple.com/DTDs/PropertyList-1.0.dtd\">\n<plist version=\"1.0\"><dict>\n"
-    let rows: Vec<(str, str)> = [("CFBundleExecutable", a.name.clone()), ("CFBundleName", a.name.clone()), ("CFBundleDisplayName", a.name.clone()), ("CFBundleIdentifier", a.bundle.clone()), ("CFBundlePackageType", "APPL"), ("CFBundleVersion", a.version.clone()), ("CFBundleShortVersionString", a.version.clone()), ("CFBundleIconFile", "${a.name}.icns"), ("CFBundleInfoDictionaryVersion", "6.0")]
+    let rows: Vec<(str, str)> = [("CFBundleExecutable", a.name.clone()), ("CFBundleName", a.name.clone()), ("CFBundleDisplayName", a.name.clone()), ("CFBundleIdentifier", a.bundle.clone()), ("CFBundlePackageType", "APPL"), ("CFBundleVersion", "${build_number(a.version)}"), ("CFBundleShortVersionString", a.version.clone()), ("CFBundleIconFile", "${a.name}.icns"), ("CFBundleInfoDictionaryVersion", "6.0")]
     if a.category != "" { rows.push(("LSApplicationCategoryType", a.category.clone())) }
     for (k, v) in a.asks { rows.push((k.clone(), v.clone())) }
     for (k, v) in rows { out.push(row.replace("K", k).replace(">V<", ">${xml(v)}<")) }
@@ -102,11 +107,16 @@ fn plist(a: App) -> str {
     if a.documents.len() > 0 {
         out.push("    <key>CFBundleDocumentTypes</key><array>\n")
         for d in a.documents {
-            out.push("        <dict><key>CFBundleTypeName</key><string>${xml(d.name)}</string><key>CFBundleTypeRole</key><string>${xml(d.role)}</string><key>LSHandlerRank</key><string>Alternate</string><key>CFBundleTypeExtensions</key><array>")
-            for e in d.endings { out.push("<string>${xml(e)}</string>") }
-            out.push("</array></dict>\n")
+            out.push("        <dict><key>CFBundleTypeName</key><string>${xml(d.name)}</string><key>CFBundleTypeRole</key><string>${xml(d.role)}</string><key>LSHandlerRank</key><string>${if d.own == "" { "Alternate" } else { "Owner" }}</string>")
+            if d.own == "" { out.push("<key>CFBundleTypeExtensions</key>${strings_of(d.endings)}</dict>\n") } else { out.push("<key>LSItemContentTypes</key>${strings_of([d.own.clone()])}</dict>\n") }
         }
         out.push("    </array>\n")
+        let own = [d.clone() for d in a.documents if d.own != ""]
+        if own.len() > 0 {
+            out.push("    <key>UTExportedTypeDeclarations</key><array>\n")
+            for d in own { out.push("        <dict><key>UTTypeIdentifier</key><string>${xml(d.own)}</string><key>UTTypeDescription</key><string>${xml(d.name)}</string><key>UTTypeConformsTo</key>${strings_of(["public.data"])}<key>UTTypeTagSpecification</key><dict><key>public.filename-extension</key>${strings_of(d.endings)}</dict></dict>\n") }
+            out.push("    </array>\n")
+        }
     }
     out.push("</dict></plist>\n")
     move out
@@ -235,5 +245,9 @@ test "the Mac description names the app, its version and its documents" {
     let p = plist(App { id: "kite", name: "Kite", version: "1.2.3", bundle: "org.example.kite", documents: [Document { name: "A & B", endings: ["kit", "kte"], role: "Editor" }] })
     assert p.contains("<key>CFBundleShortVersionString</key><string>1.2.3</string>")
     assert p.contains("<string>A &amp; B</string>") && p.contains("<string>kit</string><string>kte</string>")
-    assert p.contains("<key>CFBundleExecutable</key><string>Kite</string>")
+    assert p.contains("<key>CFBundleExecutable</key><string>Kite</string>") && p.contains("<key>CFBundleVersion</key><string>1002003</string>")
+    assert p.contains("<string>Alternate</string>") && !p.contains("UTExported")
+    let q = plist(App { id: "kite", name: "Kite", version: "1.2.3", bundle: "org.example.kite", documents: [Document { name: "Kite Plan", endings: ["kite"], role: "Editor", own: "org.example.kite.plan" }] })
+    assert q.contains("<string>Owner</string><key>LSItemContentTypes</key><array><string>org.example.kite.plan</string></array>")
+    assert q.contains("<key>UTTypeIdentifier</key><string>org.example.kite.plan</string>") && q.contains("<key>public.filename-extension</key><array><string>kite</string></array>")
 }

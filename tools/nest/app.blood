@@ -1,7 +1,8 @@
 /// `apps/<name>/nest.json`, the one file in which an app describes itself to the build.
 namespace nest
 
-pub struct Document { name: str, endings: Vec<str>, role: str }
+/// `own` is the name of a type that the app itself defines, such as its project files.
+pub struct Document { name: str, endings: Vec<str>, role: str, own: str = "" }
 
 pub struct App {
     id: str
@@ -30,7 +31,7 @@ fn Repo.app(r: Repo, name: str) -> App needs { std.sys.Fs } fails { Oops } {
         let a = App { id: name.clone(), name: c.str_or("name", name)?, version: read(r.at("${t.dir}/VERSION"))?.trim(), bundle: c.str_or("bundle", "")?, category: c.str_or("category", "")?, inside: c.str_or("inside", "")?, programs: programs(raw), raw: raw.clone() }
         if c.opt_field("documents")? is .Some(found) {
             let list = found
-            while list.next_elem()? is .Some(d) { a.documents.push(Document { name: d.str_or("name", "")?, endings: strings(d.opt_field("endings")?)?, role: d.str_or("role", "Editor")? }) }
+            while list.next_elem()? is .Some(d) { a.documents.push(Document { name: d.str_or("name", "")?, endings: strings(d.opt_field("endings")?)?, role: d.str_or("role", "Editor")?, own: d.str_or("own", "")? }) }
         }
         if c.opt_field("asks")? is .Some(found) { let map = found; while map.next_field()? is .Some(f) { a.asks.push((f.key_str()?, f.value.as_str()?)) } }
         move a
