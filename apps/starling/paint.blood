@@ -7,26 +7,31 @@ struct Board { p: shell.Pixels, x: f32, y: f32, scale: f32 }
 
 priv fn parts(rgb: u32) -> [u32; 3] { [(rgb >> 16) & 255u32, (rgb >> 8) & 255u32, rgb & 255u32] }
 
-/// The window's background: dark, with a faint violet glow in the middle.
-fn sky(w: u64, h: u64) -> shell.Pixels {
+/// How bright a light at `at` is in each of `n` places along a side.
+priv fn fall(n: u64, at: f32, reach: f32) -> Vec<f32> {
+    let out = Vec.with_capacity<f32>(n)
+    for i in 0..n { let d = ((i.to_f32() + 0.5) / n.to_f32() - at) / reach; out.push((d * d * -0.5).exp()) }
+    move out
+}
+
+/// The window's background: near black, with a soft violet light on the left, a blue one on the right,
+/// and the short dark fade that the header sits on.
+fn sky(w: u64, h: u64, scale: f32) -> shell.Pixels {
     let p = shell.Pixels.new(w, h)
-    let (fw, fh) = (w.to_f32(), h.to_f32())
-    let r = fw * 0.58
-    let e = -fh * 0.08
-    let a = e * e - r * r
     let under = parts(INK)
-    let near: [f32; 3] = [37.0, 34.0, 66.0]
+    let lights: [(f32, f32, f32, [f32; 3]); 2] = [(0.26, 0.34, 0.34, [38.0, 27.0, 66.0]), (0.86, 0.82, 0.36, [14.0, 30.0, 58.0])]
+    // Each light fades the same way along both sides, so a share for every column and row is enough.
+    let across = [fall(w, l.0, l.2) for l in lights]
+    let down = [fall(h, l.1, l.2 * 1.2) for l in lights]
     for y in 0..h {
-        let dy = y.to_f32() + 0.5 - fh / 2.0
-        let b = dy * e
-        for x in 0..(w + 1) / 2 {
-            let dx = x.to_f32() + 0.5 - fw / 2.0
-            let t = std.num.clamp((b - (b * b - a * (dx * dx + dy * dy)).sqrt()) / a, 0.0, 1.0)
-            let k = (1.0 - t) * 0.627
-            for (i) in [(y * w + x) * 4, (y * w + w - 1 - x) * 4] {
-                for c in 0..3u64 { p.rgba[i + c] = (under[c].to_f32() * (1.0 - k) + near[c] * k + 0.5).to_u8() }
-                p.rgba[i + 3] = 255u8
-            }
+        let fade = 1.0 - 0.6 * std.num.max(0.0, 1.0 - y.to_f32() / (108.0 * scale))
+        for x in 0..w {
+            let (a, b) = (across[0][x] * down[0][y], across[1][x] * down[1][y])
+            // A fixed pattern smaller than one step of color keeps the slow change free of stripes.
+            let grain = ((x * 5 + y * 11) % 16).to_f32() / 16.0
+            let i = (y * w + x) * 4
+            for c in 0..3u64 { p.rgba[i + c] = ((under[c].to_f32() + lights[0].3[c] * a + lights[1].3[c] * b) * fade + grain).to_u8() }
+            p.rgba[i + 3] = 255u8
         }
     }
     move p
@@ -254,7 +259,7 @@ fn App.band_picture(s: App, g: Grid, a: shell.Area) -> shell.Pixels {
     let n: u64 = 0
     while n.to_f64() < s.bars() {
         let x = g.x(n.to_f64() * 4.0)
-        if x >= g.start - 1.0 && x < g.end { b.fill(area(x - 0.5, g.y, 1.0, g.bottom - g.y), 0.0, 0x282938, 1.0) }
+        if x >= g.start - 1.0 && x < g.end { b.fill(area(x - 0.5, g.y, 1.0, g.bottom - g.y), 0.0, 0x2b2d34, 1.0) }
         n += g.step()
     }
     let (from, to) = s.reach_of(g, a)
@@ -273,12 +278,13 @@ priv fn App.paint_clip(s: App, mut b: Board, g: Grid, i: u64, k: u64, cy: f32, q
     let w = (c.length * g.scale).to_f32()
     if x + w < g.start || x > g.end { return }
     let chosen = s.selected == t.id && s.clip == .Some(k)
-    let rgb: u32 = if c.muted || quiet { 0x717487 } else { VIOLET }
+    let rgb: u32 = if c.muted || quiet { OFF } else { VIOLET }
     let bold = chosen || s.look.zoom != 1.0
     let a = if bold { area(x, cy - g.row * 0.38, w, g.row * 0.76) } else { area(x + 0.5, cy - g.row * 0.38, std.num.max(1.0, w - 1.0), g.row * 0.76) }
     let r: f32 = if bold { 5.0 } else { 3.0 }
     b.fill(a, r, 0xa580eb, if bold { 0.122 } else { 0.067 })
-    b.ring(a, r, if chosen { TEXT } else { LINE })
+    b.ring(a, r, if chosen { VIOLET } else { LINE })
+    if chosen { b.ring(a.inset(1.0), r - 1.0, VIOLET) }
     if chosen && w >= 16.0 { for edge in [x + 2.0, x + w - 2.0] { b.fill(area(edge - 1.5, cy - 7.0, 3.0, 14.0), 1.0, TEXT, 1.0) } }
     if c.audio != "" {
         if s.bank.find(c.audio) is .Some(sound) { b.wave(area(x, cy - g.row / 2.0, w, g.row), g.row * 0.41, rgb, |u, v| s.clip_peak(sound, c, u, v)) }
@@ -298,7 +304,7 @@ priv fn App.paint_clip(s: App, mut b: Board, g: Grid, i: u64, k: u64, cy: f32, q
 fn App.lane_y(s: App, g: Grid, middle: f32, v: f64) -> f32 { middle + g.row * (0.42 - 0.84 * lane_share(s.lane, v)).to_f32() }
 
 priv fn App.paint_lane(s: App, mut b: Board, g: Grid, i: u64, cy: f32) {
-    b.fill(area(g.start, cy - g.row / 2.0, g.end - g.start, g.row), 0.0, 0x151326, 0.76)
+    b.fill(area(g.start, cy - g.row / 2.0, g.end - g.start, g.row), 0.0, 0x17161f, 0.76)
     let points = s.lane_points()
     if points.len() == 0 { let y = s.lane_y(g, cy, resting(s.doc.song.tracks[i], s.lane)); b.fill(area(g.start, y - 1.0, g.end - g.start, 2.0), 0.0, VIOLET, 1.0); return }
     for k in 1..points.len() { b.line(g.x(points[k - 1].at), s.lane_y(g, cy, points[k - 1].v), g.x(points[k].at), s.lane_y(g, cy, points[k].v), 2.0, TEXT) }
@@ -404,7 +410,7 @@ const PREVIEWS: [(u32, u32, str); 3] = [
 fn example_picture(i: u64, w: f32, h: f32, scale: f32) -> shell.Pixels {
     let (ink, wash, levels) = PREVIEWS[i]
     let b = Board { p: shell.Pixels.new((w * scale).round().to_u64(), (h * scale).round().to_u64()), x: 0.0, y: 0.0, scale }
-    let (a, z) = (parts(wash), parts(0x101422))
+    let (a, z) = (parts(wash), parts(0x121419))
     let r = 7.0 * scale
     for y in 0..b.p.h { for x in 0..b.p.w {
         let (px, py) = (x.to_f32() + 0.5, y.to_f32() + 0.5)
@@ -434,7 +440,7 @@ test "a painted box covers exactly its pixels and a line crosses corner to corne
     for i in 0..200u64 { if b.p.rgba[i * 4] == 255u8 { n += 1 } }
     assert n == 12 && b.p.rgba[(2 * 20 + 2) * 4] == 255u8 && b.p.rgba[(2 * 20 + 1) * 4] == 13u8
     b.line(10.0, 20.0, 30.0, 10.0, 2.0, 0xff0000)
-    assert b.p.rgba[(5 * 20 + 10) * 4] > 200u8 && b.p.rgba[1] == 16u8
+    assert b.p.rgba[(5 * 20 + 10) * 4] > 200u8 && b.p.rgba[1] == 15u8
 }
 
 test "a note repaints its own row, a level none, and the bands leave no gap" {

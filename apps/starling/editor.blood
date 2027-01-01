@@ -4,7 +4,7 @@ namespace starling
 fn drawer(mut v: ui.View<Msg>, s: App) {
     let d = match s.drawer() { .Some(d) => d, .None => { return } }
     let t = match s.at() { .Some(i) => s.doc.song.tracks[i].clone(), .None => { return } }
-    glass(mut v, "drawer", d, 14.0)
+    glass(mut v, s, "drawer", d, 18.0)
     let (x, end) = (d.x, d.x + d.w)
     let cy = d.y + 22.0
     let compact = d.w <= 840.0
@@ -24,9 +24,9 @@ fn drawer(mut v: ui.View<Msg>, s: App) {
     let wide = std.num.min(106.0, options - x - 414.0)
     mute_solo(mut v, s, t, "drawer", options - wide - 7.0, cy, wide)
     button(mut v, s, "Editor options", options, cy, 91.0, "Options", "", Look { menu: true }, .Pop { pop: .Editor, x: options, y: cy + 18.0 })
-    if !short { button(mut v, s, "Expand editor", end - 86.0, cy, 36.0, "", if s.expanded { "shrink" } else { "expand" }, Look { line: .Some(true), tip: if s.expanded { "Restore drawer" } else { "Expand drawer" } }, .Expand) }
-    button(mut v, s, "Close drawer", end - 45.0, cy, 34.0, "", "x", Look { line: .Some(true), tip: "Close ${title}" }, .Open { edit: .None })
-    hline(mut v, "drawer line", x + 10.0, d.y + 43.0, end - 10.0, LINE)
+    if !short { button(mut v, s, "Expand editor", end - 86.0, cy, 36.0, "", if s.expanded { "shrink" } else { "expand" }, Look { h: 32.0, tip: if s.expanded { "Restore drawer" } else { "Expand drawer" } }, .Expand) }
+    button(mut v, s, "Close drawer", end - 45.0, cy, 34.0, "", "x", Look { h: 32.0, tip: "Close" }, .Open { edit: .None })
+    shell.rule(mut v, "drawer line", x + 1.0, d.y + 43.0, d.w - 2.0)
     let a = inner(d)
     match s.edit {
         .Instrument => instrument(mut v, s, t, a)
@@ -67,7 +67,7 @@ priv fn instrument(mut v: ui.View<Msg>, s: App, t: Track, a: shell.Area) {
 priv fn piano(mut v: ui.View<Msg>, s: App, t: Track) {
     for (k, pitch, black) in s.piano() {
         let down = s.held.any({ h => h.id == t.id && h.pitch == pitch }) || s.grab is .Key { id, pitch: p } && id == t.id && p == pitch
-        box(mut v, "key ${pitch}", k, if down { VIOLET } else if black { 0x202231 } else { 0xe2e1ea }, 4.0, if black { .Some(INK) } else { .None })
+        box(mut v, "key ${pitch}", k, if down { VIOLET } else if black { 0x222329 } else { 0xe2e1ea }, 4.0, if black { .Some(INK) } else { .None })
         let i = pitch - (s.octave + 1) * 12
         if s.keys && i < PIANO.len().to_i64() { let c = i.to_u64(); text(mut v, "key name ${pitch}", k.x + k.w / 2.0, k.y + k.h - 12.0, PIANO[c..c + 1].upper(), 12.0, if black && !down { TEXT } else { INK }, .Mid) }
         else if i % 12 == 0 { text(mut v, "key name ${pitch}", k.x + k.w / 2.0, k.y + k.h - 12.0, "C${s.octave + i / 12}", 11.0, LINE, .Mid) }
@@ -76,7 +76,7 @@ priv fn piano(mut v: ui.View<Msg>, s: App, t: Track) {
 
 priv fn chain_view(mut v: ui.View<Msg>, s: App, t: Track, a: shell.Area) {
     let (y, r, b) = (a.y + 16.0, a.x + a.w, a.y + a.h)
-    button(mut v, s, "Add effect", a.x, y, 124.0, "+ Effect", "", Look { tip: "Add an effect" }, .Pop { pop: .Effects, x: a.x, y: y + 18.0 })
+    button(mut v, s, "Add effect", a.x, y, 124.0, "Effect", "plus", Look { tip: "Add an effect" }, .Pop { pop: .Effects, x: a.x, y: y + 18.0 })
     button(mut v, s, "Effect packs", a.x + 133.0, y, 127.0, "Packs", "", Look { menu: true }, .Pop { pop: .Packs, x: a.x + 133.0, y: y + 18.0 })
     button(mut v, s, "Open Patch", r - 143.0, y, 143.0, "Open in Patch", "", Look {}, .Go { tool: .Patch })
     let n = t.effects.len()
@@ -122,7 +122,7 @@ priv fn clip_view(mut v: ui.View<Msg>, s: App, t: Track, c: Clip, a: shell.Area)
             button(mut v, s, "Listen", a.x + 152.0, y, 104.0, if on { "Stop" } else { "Listen" }, "", Look { on, tip: "Hear this take in the song" }, .Listen)
             text(mut v, "takes hint", a.x + 274.0, y, "Drag to select a phrase", 12.0, DIM, .Left, a.w - 428.0)
             let label = if s.phrase is .Some(_) { "Use phrase" } else { "Use full take" }
-            button(mut v, s, "Use take", r - 142.0, y, 140.0, label, "", Look { on: true, tip: label.clone() }, .UseTake)
+            button(mut v, s, "Use take", r - 142.0, y, 140.0, label, "", Look { go: true, tip: label.clone() }, .UseTake)
             sound_view(mut v, s)
         }
         .Audio => {
@@ -140,7 +140,7 @@ priv fn clip_view(mut v: ui.View<Msg>, s: App, t: Track, c: Clip, a: shell.Area)
 priv fn sound_view(mut v: ui.View<Msg>, s: App) {
     let a = match s.pad() { .Some(a) => a, .None => { return } }
     shell.picture(mut v, "recording", a, s.shown.inner.id)
-    if s.phrase is .Some(_) { let (from, to) = s.chosen(); let (x, w) = (from.to_f32() * a.w, (to - from).to_f32() * a.w); box(mut v, "phrase", area(a.x + x, a.y, w, a.h), 0xb983ff, 4.0, .Some(TEXT), 0.14) }
+    if s.phrase is .Some(_) { let (from, to) = s.chosen(); let (x, w) = (from.to_f32() * a.w, (to - from).to_f32() * a.w); box(mut v, "phrase", area(a.x + x, a.y, w, a.h), VIOLET, 4.0, .Some(TEXT), 0.14) }
     if s.shown_clip() is .Some(c) {
         let at = ((s.deck.beat - c.start) / c.length).to_f32()
         if at >= 0.0 && at <= 1.0 { vline(mut v, "recording head", a.x + at * a.w, a.y, a.y + a.h, TEXT, 2.0) }
@@ -179,13 +179,13 @@ priv fn note_view(mut v: ui.View<Msg>, s: App, c: Clip, a: shell.Area) {
     v.stack("note grid", shell.at(g)) { mut v => v.stack("cells", ui.Box { w: shell.pt(g.w), h: shell.pt(g.h) }) { mut v =>
         for i in 0..rows {
             let yy = h * i.to_f32()
-            if steps { for j in 0..16u64 { cell(mut v, j.to_f32() * g.w / 16.0 + 1.0, yy + 1.0, g.w / 16.0 - 4.0, h - 3.0, if j % 4 == 0 { 0x37324b } else { 0x27293b }, 4.0, .Some(0x595870)) } }
+            if steps { for j in 0..16u64 { cell(mut v, j.to_f32() * g.w / 16.0 + 1.0, yy + 1.0, g.w / 16.0 - 4.0, h - 3.0, if j % 4 == 0 { 0x33303f } else { 0x27282e }, 4.0, .Some(0x4d4e57)) } }
             else {
-                if in_scale(s.row_pitch(i), s.doc.song.key, s.doc.song.minor) { cell(mut v, 0.0, yy, g.w, h, 0x1e1e30) }
+                if in_scale(s.row_pitch(i), s.doc.song.key, s.doc.song.minor) { cell(mut v, 0.0, yy, g.w, h, 0x211f2b) }
                 cell(mut v, 0.0, yy.round(), g.w, 1.0, LINE)
             }
         }
-        if !steps { for j in 0..17u64 { cell(mut v, std.num.min(g.w - 1.0, (j.to_f32() * g.w / 16.0).round()), 0.0, 1.0, g.h, if j % 4 == 0 { 0x48495d } else { 0x272a3a }) } }
+        if !steps { for j in 0..17u64 { cell(mut v, std.num.min(g.w - 1.0, (j.to_f32() * g.w / 16.0).round()), 0.0, 1.0, g.h, if j % 4 == 0 { 0x4a4b53 } else { 0x2a2c33 }) } }
         for k in 0..c.notes.len() {
             let n = c.notes[k]
             if n.start < 0.0 || n.start >= c.length { continue }

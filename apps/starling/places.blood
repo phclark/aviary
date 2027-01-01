@@ -2,39 +2,43 @@
 /// is always what answers.
 namespace starling
 
-/// The header's parts. `menus` is where the first title begins.
+/// The header's parts. `mark` is the bird's left edge and `menus` is where the first title begins.
+/// `step` is the space from one button on the right to the next, and `last` the left edge of redo.
 @derive(Copy, Eq)
-struct Head { mark: f32, menus: f32, wordmark: bool, library: shell.Area, named: bool, transport: shell.Area, compact: bool, export: shell.Area, full: bool, step: f32, compare: bool }
+struct Head { y: f32, mark: f32, menus: f32, wordmark: bool, library: shell.Area, transport: shell.Area, compact: bool, export: shell.Area, full: bool, step: f32, last: f32, compare: bool }
 
-fn head(w: f32, mac: bool) -> Head {
+fn head(w: f32, high: f32, mac: bool) -> Head {
+    let y = high / 2.0
     let compact = w < 1000.0
-    let wordmark = mac || w >= 1076.0
-    let menus: f32 = if wordmark { 118.0 } else { 42.0 }
-    // AppKit puts the three window buttons over the first 70 points of the header.
-    let mark: f32 = if mac { 99.0 } else { 25.0 }
-    let left = if mac { mark + 94.0 } else { menus + 261.0 }
-    let named = mac || w >= 1140.0
-    let wide: f32 = if !named { 30.0 } else if w >= 1100.0 { 92.0 } else { 62.0 }
+    let tight = w < 840.0
+    let wordmark = mac || w >= 1104.0
+    // AppKit puts the three window buttons over the first 80 points of the header.
+    let mark: f32 = if mac { 86.0 } else if wordmark { 25.0 } else { 10.0 }
+    let menus = if wordmark { mark + 117.0 } else { mark + 30.0 }
+    // The Mac has its menus at the top of the screen.
+    let left = if mac { mark + 121.0 } else { menus + 262.0 }
+    let wide: f32 = if tight { 30.0 } else { 34.0 }
     let tw: f32 = if compact { 322.0 } else { 476.0 }
-    let full = if mac { w >= 1030.0 } else { w >= 1245.0 }
-    let ew: f32 = if full { 132.0 } else { 35.0 }
-    let ex = w - 14.0 - ew
-    let step: f32 = if compact { 34.0 } else { 43.0 }
-    let compare = mac || w >= 830.0
-    let edge = ex - step * (if compare { 3.0 } else { 2.0 }) - 7.0
-    let x = std.num.max(left + wide + 8.0, std.num.min((w - tw) / 2.0, edge - tw)).round()
-    let y = HEADER / 2.0
-    Head { mark, menus, wordmark, library: area(left, y - 14.0, wide, 28.0), named, transport: area(x, y - 17.0, tw, 34.0), compact, export: area(ex, y - 14.0, ew, 28.0), full, step, compare }
+    let full = if mac { w >= 860.0 } else { w >= 1196.0 }
+    let ew: f32 = if full { 114.0 } else { 34.0 }
+    let ex = w - (if full { 18.0 } else { 12.0 }) - ew
+    let step: f32 = if compact { 34.0 } else { 40.0 }
+    let last = ex - step - (if full { 8.0 } else { 2.0 })
+    let compare = mac || !tight
+    let edge = last - step * (if compare { 2.0 } else { 1.0 }) - 4.0
+    let x = std.num.max(left + wide + 6.0, std.num.min((w - tw) / 2.0, edge - tw)).round()
+    Head { y, mark, menus, wordmark, library: area(left, y - 17.0, wide, 34.0), transport: area(x, y - 17.0, tw, 34.0), compact, export: area(ex, y - 16.0, ew, 32.0), full, step, last, compare }
 }
-fn App.header(s: App) -> Head { head(s.info.w, std.os.target() is .MacOs) }
+fn App.header(s: App) -> Head { head(s.info.w, s.plan().head, std.os.target() is .MacOs) }
 
 test "nothing in the header overlaps, at any width" {
-    for mac in [false, true] { for w in [780.0f32, 810.0, 900.0, 999.0, 1000.0, 1024.0, 1029.0, 1030.0, 1060.0, 1076.0, 1139.0, 1140.0, 1245.0, 1376.0, 1920.0] {
-        let h = head(w, mac)
-        if mac { assert h.mark - 13.0 >= 80.0 && h.library.x >= h.mark + 90.0 }
+    for mac in [false, true] { for w in [780.0f32, 810.0, 839.0, 840.0, 860.0, 900.0, 999.0, 1000.0, 1024.0, 1060.0, 1103.0, 1104.0, 1195.0, 1196.0, 1376.0, 1920.0] {
+        let h = head(w, 52.0, mac)
+        if mac { assert h.mark >= 80.0 }
+        assert h.mark + 29.0 <= h.menus && h.library.x >= h.menus
         assert h.library.x + h.library.w < h.transport.x
-        assert h.transport.x + h.transport.w <= h.export.x - h.step * (if h.compare { 3.0 } else { 2.0 })
-        assert h.export.x + h.export.w < w
+        assert h.transport.x + h.transport.w <= h.last - h.step * (if h.compare { 2.0 } else { 1.0 })
+        assert h.last + h.step <= h.export.x && h.export.x + h.export.w < w
     } }
 }
 
@@ -47,8 +51,8 @@ fn App.strip(s: App) -> Strip {
     let buttons = s.tool == .Song && !s.quiet
     if buttons { w -= 120.0 }
     let h: f32 = if p.small { 14.0 } else if s.doc.song.end() > 0.0 { 20.0 } else { 7.0 }
-    let y = if p.small { p.top + 20.0 } else { p.top + 30.0 + h }
-    Strip { wave: area(p.x, y - h, w, h * 2.0), zoom: if buttons { p.x + w + 8.0 } else { 0.0 }, zoom_y: p.top + (if p.small { 20.0 } else { 46.0 }), next: y + h + 7.0 }
+    let y = if p.small { p.top + 20.0 } else { p.top + 32.0 + h }
+    Strip { wave: area(p.x, y - h, w, h * 2.0), zoom: if buttons { p.x + w + 8.0 } else { 0.0 }, zoom_y: p.top + (if p.small { 20.0 } else { 48.0 }), next: y + h + 7.0 }
 }
 fn App.overview(s: App) -> Option<shell.Area> { if s.ready() && !s.focused() { .Some(s.strip().wave) } else { .None } }
 /// The work area's top, under the overview when that is there.
@@ -200,7 +204,7 @@ fn App.detail_rows(s: App) -> Vec<(Detail, f32)> {
 fn App.details_bottom(s: App) -> f32 { (if s.drawer() is .Some(d) { d.y } else { s.plan().bottom }) - 8.0 }
 fn App.details_box(s: App) -> (shell.Area, f32) {
     let bottom = s.details_bottom()
-    let top = std.num.min(std.num.max(64.0, (s.info.h * 0.116).round()), std.num.max(60.0, bottom - 550.0))
+    let top = std.num.max(s.plan().head + 6.0, std.num.min(std.num.max(64.0, (s.info.h * 0.116).round()), std.num.max(60.0, bottom - 550.0)))
     let narrow = s.info.w < 930.0
     let w: f32 = if narrow { 224.0 } else { 244.0 }
     let total: f32 = 8.0
@@ -210,3 +214,50 @@ fn App.details_box(s: App) -> (shell.Area, f32) {
 }
 fn App.on_details(s: App, x: f32, y: f32) -> bool { if s.side_width() > 0.0 { s.details_box().0.contains(x, y) } else { false } }
 fn App.details_most(s: App) -> f32 { s.details_box().1 }
+
+/// What an empty window offers: the card, the space inside it, where its two halves part, and how wide
+/// the first is. The bird and the name stand above it.
+fn App.start_box(s: App) -> (shell.Area, f32, f32, f32) {
+    let p = s.plan()
+    let compact = p.w < 900.0 || p.h < 600.0
+    let w = std.num.min(782.0, p.w - p.x - 24.0)
+    let h: f32 = if compact { 316.0 } else { 344.0 }
+    let named: f32 = if compact { 56.0 } else { 76.0 }
+    let a = area(((p.w + p.x - w - 12.0) / 2.0).round(), (p.top + (p.h - p.top - h - named) / 2.0 + named).round(), w, h)
+    let (pad, width): (f32, f32) = if compact { (18.0, 220.0) } else { (24.0, 244.0) }
+    (a, pad, a.x + pad * 2.0 + width, width)
+}
+
+/// Every pane of glass on show: its name, its place and how round it is.
+fn App.glasses(s: App) -> Vec<(str, shell.Area, f32)> {
+    let out: Vec<(str, shell.Area, f32)> = []
+    let p = s.plan()
+    if !s.quiet {
+        let h = s.header()
+        out.push(("dock", p.dock, 19.0))
+        out.push(("transport", h.transport, 11.0))
+        if h.full { out.push(("export", h.export, 10.0)) }
+    }
+    if s.ready() {
+        out.push(("strip", p.tray, 16.0))
+        if s.drawer() is .Some(d) { out.push(("drawer", d, 18.0)) }
+        if s.side_width() > 0.0 { out.push(("details", s.details_box().0, 18.0)) }
+    } else if s.panel is .None { out.push(("start", s.start_box().0, 18.0)) }
+    move out
+}
+
+test "panes of glass never cover each other" {
+    let (song, bank) = example(0, Ids.fixed(3))
+    let s = App {}
+    s.take(move song, move bank, "")
+    for z in [(780.0f32, 500.0f32), (1024.0, 700.0), (1376.0, 862.0)] { for edit in [Edit.None, .Notes, .Instrument] {
+        s.info = ui.WindowInfo { w: z.0, h: z.1 }
+        s.edit = edit
+        s.details = true
+        let all = s.glasses()
+        for i in 0..all.len() { for k in 0..i {
+            let (a, b) = (all[i].1, all[k].1)
+            assert a.x >= b.x + b.w || b.x >= a.x + a.w || a.y >= b.y + b.h || b.y >= a.y + a.h
+        } }
+    } }
+}

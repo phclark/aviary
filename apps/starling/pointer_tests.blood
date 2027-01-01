@@ -172,17 +172,17 @@ test "a menu stays open while the pointer moves, changes with the title under it
     if std.os.target() is .MacOs {
         // AppKit owns the menu bar. Library takes its place in the window.
         let b = s.header().library
-        h.click(mut s, b.x + b.w / 2.0, HEADER / 2.0)
+        h.click(mut s, b.x + b.w / 2.0, s.header().y)
         assert s.panel == .Some(.Library) && s.menu.open is .None
         h.send(mut s, .Key { key: .Escape })
         assert s.panel is .None
     } else {
-        let spot = shell.titles(s.menus(), s.header().menus, HEADER / 2.0)
-        h.click(mut s, spot[0].x + 10.0, HEADER / 2.0)
+        let spot = shell.titles(s.menus(), s.header().menus, s.header().y)
+        h.click(mut s, spot[0].x + 10.0, s.header().y)
         assert s.menu.open == .Some(0)
         for i in 0..12u64 { h.move_to(mut s, spot[0].x + 20.0 + i.to_f32() * 3.0, 60.0 + i.to_f32() * 18.0) }
         assert s.menu.open == .Some(0)
-        h.move_to(mut s, spot[3].x + 10.0, HEADER / 2.0)
+        h.move_to(mut s, spot[3].x + 10.0, s.header().y)
         assert s.menu.open == .Some(3)
         h.click(mut s, 900.0, 600.0)
         assert s.menu.open is .None && s.clip is .None

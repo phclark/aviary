@@ -1,7 +1,6 @@
 /// Where everything goes, worked out from the window's size. Drawing, painting and clicks all ask here.
 namespace starling
 
-const HEADER: f32 = 48.0
 @derive(Copy, Eq) enum Tool { Song, Mix, Patch }
 /// What fills the drawer. Clip stands for whichever of the next four suits the clip.
 @derive(Copy, Eq) enum Edit { None, Clip, Notes, Steps, Audio, Takes, Instrument, Chain }
@@ -11,29 +10,46 @@ fn Edit.of_clip(e: Edit) -> bool { e is .Clip | .Notes | .Steps | .Audio | .Take
 @derive(Copy, Eq)
 struct Plan {
     w: f32, h: f32
+    /// How tall the header is.
+    head: f32
     /// The work area's sides. `top` is under the header and `bottom` over the strip.
     x: f32, right: f32, top: f32, bottom: f32
     small: bool, short: bool
-    dock: shell.Area, cell: f32
+    /// The tools on the left, and the strip along the bottom.
+    dock: shell.Area, cell: f32, tray: shell.Area
 }
+
+const TOOL_COUNT: u64 = 7
 
 fn plan(w: f32, h: f32, quiet: bool) -> Plan {
     let small = w < 1030.0 || h < 620.0
-    let dock = area(10.0, HEADER + 8.0, 84.0, h - HEADER - 16.0)
-    Plan { w, h, x: if quiet { 14.0 } else { dock.x + dock.w + 12.0 }, right: w - (if small { 12.0 } else { 22.0 }), top: if quiet { 50.0 } else { HEADER }, bottom: h - 56.0, small, short: h < 680.0, dock, cell: if h < 560.0 { 53.0 } else { 60.0 } }
+    let compact = w < 930.0 || h < 620.0
+    let head: f32 = if compact { 52.0 } else { 62.0 }
+    let bottom = h - (if compact { 56.0 } else { 64.0 })
+    let right = w - (if small { 12.0 } else { 22.0 })
+    let cell = std.num.min(if compact { 44.0 } else { 48.0 }, (bottom - head - 44.0) / TOOL_COUNT.to_f32())
+    // Two thin lines part the views, what acts on the song, and the devices.
+    let tall = cell * TOOL_COUNT.to_f32() + 32.0
+    let dock = area(if compact { 10.0 } else { 18.0 }, (head + (bottom - head - tall) / 2.0).round(), if compact { 48.0 } else { 56.0 }, tall)
+    let x = if quiet { 14.0 } else { dock.x + dock.w + (if small { 10.0 } else { 14.0 }) }
+    let edge = if quiet { x } else { dock.x }
+    Plan { w, h, head, x, right, top: if quiet { 50.0 } else { head }, bottom, small, short: h < 680.0, dock, cell, tray: area(edge, bottom + 3.0, right - edge, 46.0) }
 }
 
-/// Where the i-th of the seven tools sits. The last two stay at the bottom.
+/// Where the i-th of the seven tools sits.
 fn Plan.tool(p: Plan, i: u64) -> shell.Area {
-    let y = if i < 5 { p.dock.y + 5.0 + i.to_f32() * p.cell + (if i < 3 { 0.0 } else { 12.0 }) } else { p.dock.y + p.dock.h - 5.0 - (7 - i).to_f32() * p.cell }
-    area(p.dock.x + 4.0, y, p.dock.w - 8.0, p.cell)
+    let size = std.num.min(p.cell - 2.0, p.dock.w - 10.0)
+    let gap: f32 = if i < 3 { 0.0 } else if i < 5 { 10.0 } else { 20.0 }
+    area(p.dock.x + (p.dock.w - size) / 2.0, p.dock.y + 6.0 + p.cell * i.to_f32() + (p.cell - size) / 2.0 + gap, size, size)
 }
 
-test "two tools stay pinned below the other five" {
-    for h in [500.0f32, 565.0, 862.0] {
-        let p = plan(780.0, h, false)
-        assert p.tool(4).y + p.tool(4).h < p.tool(5).y && p.tool(6).y + p.tool(6).h == h - 13.0
-        assert p.tool(0).y == HEADER + 13.0 && p.tool(0).w == 76.0 && p.tool(2).y + p.tool(2).h < p.tool(3).y
+test "the tools stand in three groups between the header and the strip" {
+    for z in [(780.0f32, 500.0f32), (810.0, 565.0), (1024.0, 700.0), (1376.0, 862.0)] {
+        let p = plan(z.0, z.1, false)
+        assert p.dock.y >= p.head && p.dock.y + p.dock.h <= p.bottom && p.tool(0).w >= 38.0
+        for i in 0..6u64 { assert p.tool(i).y + p.tool(i).h + (if i == 2 || i == 4 { 10.0 } else { 0.0 }) <= p.tool(i + 1).y }
+        assert p.tool(6).y + p.tool(6).h < p.dock.y + p.dock.h && p.x > p.dock.x + p.dock.w
+        assert p.tray.y + p.tray.h < p.h && p.tray.x == p.dock.x && p.tray.x + p.tray.w == p.right
     }
 }
 

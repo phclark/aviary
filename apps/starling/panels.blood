@@ -5,22 +5,22 @@ fn panel_view(mut v: ui.View<Msg>, s: App, p: Plan) {
     let which = match s.panel { .Some(k) => k, .None => { return } }
     let a = match s.panel_box() { .Some(a) => a, .None => { return } }
     // The scrim. A press on it closes the panel, and transport stays clear for playing along.
-    let under = area(0.0, HEADER, p.w, p.h - HEADER)
-    shade(mut v, "scrim", under, 0x03040c, 0.737)
+    let under = area(0.0, p.head, p.w, p.h - p.head)
+    shade(mut v, "scrim", under, 0x000000, 0.55)
     let clear = v.style(ui.Style { bg: .Some(ui.Color.clear()) })
     v.stack("scrim press", shell.at(under)) { mut v =>
         v.col("area", ui.Box { w: shell.pt(under.w), h: shell.pt(under.h), style: clear }) { mut _v => }
         v.on_input_masked(ui.InputMask.of(.Down).with(.Wheel), |move ev| if ev.kind is .Down { ui.Reply<Msg>.Send(Msg.Dismiss) } else { ui.Reply<Msg>.Take })
     }
-    let top = area(0.0, 0.0, p.w, HEADER)
-    shade(mut v, "scrim top", top, 0x090c18, 0.588)
+    let top = area(0.0, 0.0, p.w, p.head)
+    shade(mut v, "scrim top", top, 0x000000, 0.55)
     shell.block(mut v, "scrim block", top)
     if !s.quiet { controls(mut v, s) }
-    glass(mut v, "panel", a, 18.0)
+    card(mut v, "panel", a, 18.0)
     shell.block(mut v, "panel block", a)
-    text(mut v, "panel title", a.x + 22.0, a.y + 25.0, which.title(), 17.0, TEXT, .Left)
-    button(mut v, s, "Dismiss", a.x + a.w - 49.0, a.y + 25.0, 36.0, "", "x", Look { tip: "Close" }, .Dismiss)
-    hline(mut v, "panel line", a.x + 17.0, a.y + 50.0, a.x + a.w - 17.0, LINE)
+    text(mut v, "panel title", a.x + 23.0, a.y + 25.0, which.title(), 16.0, TEXT, .Left)
+    button(mut v, s, "Dismiss", a.x + a.w - 44.0, a.y + 25.0, 32.0, "", "x", Look { h: 32.0, tip: "Close" }, .Dismiss)
+    shell.rule(mut v, "panel line", a.x + 1.0, a.y + 49.0, a.w - 2.0)
     let f = area(a.x + 23.0, a.y + 56.0, a.w - 46.0, a.h - 72.0)
     match which {
         .Examples => if s.examples_area() is .Some(b) { examples(mut v, s, b) }
@@ -41,8 +41,8 @@ fn panel_view(mut v: ui.View<Msg>, s: App, p: Plan) {
         .Exported => {
             let name = s.exported.split("/")
             text(mut v, "exported", f.x, f.y + 24.0, name.try_pop() ?? "", 15.0, TEXT, .Left, f.w)
-            button(mut v, s, "Show in folder", f.x, f.y + f.h - 22.0, 170.0, "Show in folder", "", Look {}, .ShowFolder)
-            button(mut v, s, "Done", f.x + f.w - 95.0, f.y + f.h - 22.0, 95.0, "Done", "", Look { on: true, tip: "Done" }, .Dismiss)
+            button(mut v, s, "Show in folder", f.x, f.y + f.h - 22.0, 170.0, "Show in folder", "", Look { h: 34.0, size: 14.0 }, .ShowFolder)
+            button(mut v, s, "Done", f.x + f.w - 95.0, f.y + f.h - 22.0, 95.0, "Done", "", Look { go: true, h: 34.0, size: 14.0, tip: "Done" }, .Dismiss)
         }
         .Export => export_panel(mut v, s, f)
         .Mastering => mastering(mut v, s, f)
@@ -67,7 +67,7 @@ priv fn add_panel(mut v: ui.View<Msg>, s: App, f: shell.Area) {
         ("Synth", "Synthesizer", "Play keys and shape a sound"), ("Kit", "Drum kit", "Tap pads or draw steps"), ("Sampler", "Sampler", "Play a recording across keys"), ("Audio", "Audio input", "Guitar, voice or line")
         ("File", "Import", "Audio file or MIDI"), ("Plugin", "Plug-in", "Installed instrument"), ("External", "External MIDI", "Send notes and listen to a return"), ("Bus", "Bus", "Group tracks and effects")
     ]
-    let style = v.style(ui.Style { radius: 11.0, border_w: 1.0, bg: .Some(shell.ink(PLAIN)), border: .Some(shell.ink(LINE)), hover_bg: .Some(shell.ink(WELL)), hover_border: .Some(shell.ink(VIOLET)), pressed_bg: .Some(shell.ink(WELL)), pressed_border: .Some(shell.ink(VIOLET)) })
+    let style = v.style(ui.Style { radius: 11.0, bg: .Some(shell.veil(0xffffff, 0.07)), hover_bg: .Some(shell.veil(0xffffff, 0.14)), pressed_bg: .Some(shell.veil(0xffffff, 0.2)) })
     for i in 0..rows.len {
         let (kind, title, detail) = rows[i]
         let b = area(f.x + (i % 2).to_f32() * (f.w / 2.0 + 4.0), f.y + 10.0 + (i / 2).to_f32() * f.h / 4.0, f.w / 2.0 - 8.0, f.h / 4.0 - 12.0)
@@ -136,8 +136,8 @@ priv fn record_panel(mut v: ui.View<Msg>, s: App, f: shell.Area) {
     if audio { button(mut v, s, "Recording input", f.x, f.y + 56.0, f.w, if missing { "Choose input" } else { t.source.clone() }, "", Look { menu: true }, .Pop { pop: .Device { slot: "Input", all: false }, x: f.x, y: f.y + 74.0 }) }
     else { text(mut v, "record source", f.x, f.y + 56.0, if t.midi_source != "" { t.midi_source.clone() } else { "Playing keys and MIDI" }, 13.0, DIM, .Left, f.w) }
     text(mut v, "record kind", f.x, f.y + 86.0, "${if t.kind == "Kit" { "Add hits" } else { "New take · ${if audio { "Dry input" } else { "Notes and expression" }}" }}   ·   Earlier takes kept", 13.0, VIOLET, .Left)
-    button(mut v, s, "Cancel", end - 244.0, b - 20.0, 89.0, "Cancel", "", Look {}, .Dismiss)
-    button(mut v, s, "Arm and record", end - 146.0, b - 20.0, 146.0, "Arm & record", "", Look { on: !missing, off: missing, tip: if missing { "Choose an input first" } else { "Start recording" } }, .Record)
+    button(mut v, s, "Cancel", end - 244.0, b - 20.0, 89.0, "Cancel", "", Look { h: 34.0, size: 14.0 }, .Dismiss)
+    button(mut v, s, "Arm and record", end - 146.0, b - 20.0, 146.0, "Arm & record", "", Look { go: true, h: 34.0, size: 14.0, off: missing, tip: if missing { "Choose an input first" } else { "Start recording" } }, .Record)
 }
 
 /// A file's name without its folder and ending.
@@ -171,7 +171,7 @@ priv fn library(mut v: ui.View<Msg>, s: App, f: shell.Area) {
     if !plays { return }
     let trying = s.trying is .Some(_)
     compare_button(mut v, s, "Compare sound", end - 235.0, b - 18.0, 108.0, "Compare", trying)
-    button(mut v, s, "Keep sound", end - 115.0, b - 18.0, 115.0, "Keep", "", Look { on: trying, off: !trying, tip: "Keep this sound" }, .Keep)
+    button(mut v, s, "Keep sound", end - 115.0, b - 18.0, 115.0, "Keep", "", Look { go: true, off: !trying, tip: "Keep this sound" }, .Keep)
 }
 
 priv fn recover(mut v: ui.View<Msg>, s: App, f: shell.Area) {
@@ -204,7 +204,7 @@ priv fn chords(mut v: ui.View<Msg>, s: App, f: shell.Area) {
         button(mut v, s, "Place ${i}", x, f.y + 173.0, w - 6.0, "+", "", Look { on: true, tip: "Add ${names[i]}" }, .Degree { i, keep: true })
     }
     text(mut v, "harmony hint", f.x, b - 92.0, "Add a third above the current clip on a new editable track.", 13.0, DIM, .Left, f.w)
-    button(mut v, s, "Harmonize", f.x, b - 44.0, 180.0, "Add harmony", "", Look { on: true, tip: "Add harmony" }, .Harmony)
+    button(mut v, s, "Harmonize", f.x, b - 44.0, 180.0, "Add harmony", "", Look { go: true, tip: "Add harmony" }, .Harmony)
 }
 
 priv fn export_panel(mut v: ui.View<Msg>, s: App, f: shell.Area) {
@@ -222,8 +222,8 @@ priv fn export_panel(mut v: ui.View<Msg>, s: App, f: shell.Area) {
     text(mut v, "export states", f.x, y + 34.0, if states != "" { states } else { "Main mix · No click or live inputs" }, 12.0, DIM, .Left, f.w)
     button(mut v, s, "Check peak", end - 119.0, y, 119.0, "Check peak", "", Look {}, .CheckPeak)
     if s.export_peak is .Some(peak) { text(mut v, "export peak", end - 220.0, y, "${if peak > 1.0 { "Clips · " } else { "Peak · " }}${if peak > 0.0 { "${signed(20.0 * peak.log10(), 1)} dBFS" } else { "Silent" }}", 13.0, if peak > 1.0 { ALERT } else { TEXT }, .Mid) }
-    button(mut v, s, "Export MIDI", f.x, b - 21.0, 145.0, "Export MIDI…", "", Look {}, .WriteFile { midi: true })
-    button(mut v, s, "Write file", end - 160.0, b - 21.0, 160.0, "Export song…", "", Look { on: true, tip: "Export song" }, .WriteFile { midi: false })
+    button(mut v, s, "Export MIDI", f.x, b - 21.0, 145.0, "Export MIDI…", "", Look { h: 34.0, size: 14.0 }, .WriteFile { midi: true })
+    button(mut v, s, "Write file", end - 160.0, b - 21.0, 160.0, "Export song…", "", Look { go: true, h: 34.0, size: 14.0, tip: "Export song" }, .WriteFile { midi: false })
 }
 
 priv fn mastering(mut v: ui.View<Msg>, s: App, f: shell.Area) {
@@ -235,8 +235,8 @@ priv fn mastering(mut v: ui.View<Msg>, s: App, f: shell.Area) {
     value_bar(mut v, s, "finish", "Saturation", f.x + f.w * 0.53, f.y + 170.0, f.w * 0.47, .Finish)
     let line = if s.study is .Some(k) { "Suggested  ${if k.gain >= 0.0 { "+" } else { "" }}${short_number(k.gain)} dB / ${short_number(k.suggested)}     ·     Peak  ${signed(20.0 * k.peak.log10(), 1)} dBFS     ·     RMS  ${signed(20.0 * k.before.log10(), 1)} dB     ·     Level matched" } else { "Analyze the song for a suggestion and a level-matched comparison." }
     text(mut v, "master study", f.x, f.y + 232.0, line, 13.0, DIM, .Left, f.w)
-    compare_button(mut v, s, "Compare master", f.x, b - 28.0, 160.0, "Hold for original", true)
-    button(mut v, s, "Keep mastering", end - 161.0, b - 28.0, 161.0, "Keep mastering", "", Look { on: true, tip: "Keep mastering" }, .KeepMaster)
+    compare_button(mut v, s, "Compare master", f.x, b - 28.0, 160.0, "Hold to compare", true)
+    button(mut v, s, "Keep mastering", end - 161.0, b - 28.0, 161.0, "Keep mastering", "", Look { go: true, tip: "Keep mastering" }, .KeepMaster)
 }
 
 priv fn outputs(mut v: ui.View<Msg>, s: App, f: shell.Area) {
@@ -256,7 +256,7 @@ priv fn outputs(mut v: ui.View<Msg>, s: App, f: shell.Area) {
         if phones && d.paused {
             text(mut v, "paused", x, y + 106.0, "Listening paused", 14.0, ALERT, .Left)
             text(mut v, "paused hint", x, y + 141.0, "Resume when the device is ready.", 12.0, DIM, .Left)
-            button(mut v, s, "Resume listening", x, y + 188.0, 184.0, "Resume listening", "", Look { on: port is .Some(_), off: port is .None, tip: "Resume listening" }, .Resume)
+            button(mut v, s, "Resume listening", x, y + 188.0, 184.0, "Resume listening", "", Look { go: true, off: port is .None, tip: "Resume listening" }, .Resume)
             if d.phones_only { button(mut v, s, "Unmute Speakers", x, y + 237.0, 184.0, "Unmute Speakers", "", Look {}, .PhonesOnly) }
             continue
         }

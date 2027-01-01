@@ -129,8 +129,9 @@ const HERE: f32 = -1.0
 fn App.open_pop(mut s: App, pop: Pop, x: f32, y: f32) {
     let (left, top) = (x, y)
     if x < 0.0 {
-        let spot = shell.titles(s.menus(), s.header().menus, HEADER / 2.0)
-        let (a, b) = s.menu.place ?? (match s.menu.open { .Some(i) => if i < BAR { spot[i].x } else { 40.0 }, .None => 40.0 }, HEADER + 2.0)
+        let h = s.header()
+        let spot = shell.titles(s.menus(), h.menus, h.y)
+        let (a, b) = s.menu.place ?? (match s.menu.open { .Some(i) => if i < BAR { spot[i].x } else { 40.0 }, .None => 40.0 }, h.y * 2.0 + 2.0)
         left = a
         top = b
     }

@@ -129,7 +129,7 @@ fn App.hear_through(mut s: App, move then: Msg) -> bool {
     }
     s.resume = .Some(then)
     s.jobs.push(.Ports)
-    s.open_pop(.Through { all: false }, s.info.w / 2.0 - 160.0, HEADER + 6.0)
+    s.open_pop(.Through { all: false }, s.info.w / 2.0 - 160.0, s.plan().head + 6.0)
     false
 }
 

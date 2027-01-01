@@ -2,17 +2,20 @@
 namespace starling
 
 const VIOLET: u32 = 0xbb90ff
-const INK: u32 = 0x0d101b
-const TEXT: u32 = 0xf6f6fc
-const DIM: u32 = 0xb4b7cb
-const LINE: u32 = 0x32374a
+/// Words and icons on violet.
+const DEEP: u32 = 0x160f24
+const INK: u32 = 0x0d0f13
+const TEXT: u32 = shell.TEXT
+const DIM: u32 = shell.MUTED
+const LINE: u32 = 0x34363d
 const ALERT: u32 = 0xff8390
-const WELL: u32 = 0x2c2445
+const WELL: u32 = 0x2c2640
 const SOLO: u32 = 0x7ce2d1
-const PLAIN: u32 = 0x191d2a
-const LIT: u32 = 0x36374a
-const EDGE: u32 = 0x4a5064
-const OFF: u32 = 0x717889
+const PLAIN: u32 = 0x1f2127
+const LIT: u32 = 0x35373e
+const OFF: u32 = 0x767a84
+/// Cards, questions and short news.
+const CARD: u32 = 0x1b1d23
 
 /// Drawn on a 24 by 24 grid with a line 1.8 wide.
 const ICONS: [(str, str); 16] = [
@@ -54,10 +57,7 @@ fn area(x: f32, y: f32, w: f32, h: f32) -> shell.Area { shell.Area { x, y, w, h 
 /// Where a line of text sits from its x.
 @derive(Copy, Eq) enum At { Mid, Left, Right }
 
-priv fn face(size: f32, thin: bool) -> ui.Font {
-    let px = std.num.max(13.0, size + 1.0)
-    shell.type_face(px, if thin { .Medium } else if px <= 14.0 { .Semi } else { .Bold })
-}
+priv fn face(size: f32, thin: bool) -> ui.Font { shell.type_face(size, if thin { .Medium } else { .Semi }) }
 
 /// Cuts text that is too long and ends it in dots.
 fn fitted(mut v: ui.View<Msg>, s: str, font: ui.Font, width: f32) -> (str, f32) {
@@ -101,10 +101,15 @@ fn ring(mut v: ui.View<Msg>, key: str, a: shell.Area, r: f32, rgb: u32) {
     shell.fill(mut v, key, a, ui.Style { radius: r, border_w: 1.0, bg: .Some(ui.Color.clear()), border: .Some(shell.ink(rgb)) })
 }
 
-/// A panel of smoked glass with its shadow. The background is nearly even, so there is nothing to blur.
-fn glass(mut v: ui.View<Msg>, key: str, a: shell.Area, r: f32) {
-    shell.fill(mut v, key, a, ui.Style { radius: r, gradient: .Some(ui.Gradient { from: shell.ink(0x1e2126), to: shell.ink(0x0e1116), vertical: true }), shadow_blur: 9.0, shadow_dy: 3.0, shadow_alpha: 0.3 })
-    ring(mut v, "${key} rim", a, r, 0x46484d)
+/// Smoked glass over the window's background. `App.glasses` names every pane, so its picture is ready.
+fn glass(mut v: ui.View<Msg>, s: App, key: str, a: shell.Area, r: f32) {
+    for t in s.shown.glass { if t.key == key && t.area == a { shell.picture(mut v, key, a.inset(-shell.HALO), t.id); return } }
+    card(mut v, key, a, r)
+}
+
+/// A plain dark card, for what has to be answered or read before anything else.
+fn card(mut v: ui.View<Msg>, key: str, a: shell.Area, r: f32) {
+    shell.fill(mut v, key, a, ui.Style { radius: r, border_w: 1.0, bg: .Some(shell.ink(CARD)), border: .Some(shell.veil(0xffffff, 0.16)) })
 }
 
 /// Darkens what is below, as strongly as the share says to the eye.
@@ -127,35 +132,38 @@ fn icon(mut v: ui.View<Msg>, s: App, key: str, name: str, x: f32, y: f32, size: 
     shell.picture(mut v, key, area(x - size / 2.0, y - size / 2.0, size, size), s.shown.art.get(icon_name(name, size, rgb)))
 }
 
-/// What a button looks like besides its words.
-struct Look { on: bool = false, h: f32 = 28.0, line: Option<bool> = .None, off: bool = false, menu: bool = false, left: bool = false, lit: u32 = VIOLET, tip: str = "" }
+/// What a button looks like besides its words. `go` marks the one that finishes what a card is for.
+struct Look { on: bool = false, go: bool = false, h: f32 = 28.0, line: Option<bool> = .None, off: bool = false, menu: bool = false, left: bool = false, lit: u32 = VIOLET, size: f32 = 13.0, tip: str = "" }
+
+/// How large the icon of a button is: a little larger when it stands alone.
+fn icon_size(label: str) -> f32 { if label.len() > 0 { 16.0 } else { 18.0 } }
 
 /// A button with words, an icon or both, centered on `y`. `name` tells it from the others and is what
 /// assistive tools read out when there is no hint.
 fn button(mut v: ui.View<Msg>, s: App, name: str, x: f32, y: f32, w: f32, label: str, symbol: str, k: Look, move msg: Msg) {
     let a = area(x, y - k.h / 2.0, w, k.h)
-    let lined = k.line ?? (label.len() > 0)
-    let clear = ui.Color.clear()
-    let edge: Option<ui.Color> = if k.on { .Some(shell.ink(k.lit)) } else if lined { .Some(shell.ink(EDGE)) } else { .None }
-    let st = ui.Style { radius: 8.0, border_w: if edge is .Some(_) { 1.0 } else { 0.0 }, bg: .Some(if k.on { shell.ink(WELL) } else if lined { shell.ink(PLAIN) } else { clear }), border: edge }
+    let filled = k.line ?? (label.len() > 0)
+    let st = ui.Style { radius: if label.len() > 0 || k.h < 30.0 { std.num.min(9.0, k.h * 0.34) } else { 11.0 } }
+    st.bg = .Some(if k.off { if filled { shell.veil(0xffffff, 0.03) } else { ui.Color.clear() } } else if k.go { shell.ink(VIOLET) } else if k.on { shell.veil(k.lit, 0.17) } else if filled { shell.veil(0xffffff, 0.07) } else { ui.Color.clear() })
+    if k.on && !k.off && !k.go { st.border_w = 1.0; st.border = .Some(shell.veil(k.lit, 0.36)) }
     if k.off { shell.fill(mut v, "${name} off", a, st) }
     else {
-        if !k.on { st.hover_bg = .Some(shell.ink(LIT)) }
-        st.pressed_bg = .Some(shell.ink(if k.on { WELL } else { LIT }))
+        st.hover_bg = .Some(if k.go { shell.ink(0xcbaaff) } else if k.on { shell.veil(k.lit, 0.24) } else { shell.veil(0xffffff, if filled { 0.14 } else { 0.10 }) })
+        st.pressed_bg = .Some(if k.go { shell.ink(0xa77be8) } else { shell.veil(0xffffff, 0.2) })
         let style = v.style(st)
         v.stack(name, shell.at(a)) { mut v =>
             v.button_box("press", "", shell.pt(a.w), shell.pt(a.h), style, move msg)
             v.describe_label("${if k.tip.len() > 0 { k.tip.clone() } else { name.clone() }}${if k.on { ", on" } else { "" }}")
         }
     }
-    let rgb = if k.on { k.lit } else if k.off { OFF } else { TEXT }
+    let rgb = if k.off { OFF } else if k.go { DEEP } else if k.on { k.lit } else { TEXT }
     let room = w
-    if k.menu { icon(mut v, s, "${name} arrow", "chevron-down", x + w - 12.0, y, 13.0, rgb); room -= 17.0 }
-    if symbol.len() > 0 { icon(mut v, s, "${name} icon", symbol, x + (if label.len() > 0 { 17.0 } else { room / 2.0 }), y, 16.0, rgb) }
+    if k.menu { icon(mut v, s, "${name} arrow", "chevron-down", x + w - 13.0, y, 13.0, rgb); room -= 17.0 }
+    if symbol.len() > 0 { icon(mut v, s, "${name} icon", symbol, x + (if label.len() > 0 { 18.0 } else { room / 2.0 }), y, icon_size(label), rgb) }
     if label.len() > 0 {
-        let pad: f32 = if symbol.len() > 0 { 30.0 } else if k.left { 20.0 } else { 5.0 }
-        if k.left { text(mut v, "${name} label", x + 10.0, y, label, 13.0, rgb, .Left, room - pad) }
-        else { text(mut v, "${name} label", x + room / 2.0 + (if symbol.len() > 0 { 10.0 } else { 0.0 }), y, label, 13.0, rgb, .Mid, room - pad) }
+        let pad: f32 = if symbol.len() > 0 { 32.0 } else if k.left { 20.0 } else { 5.0 }
+        if k.left { text(mut v, "${name} label", x + 10.0, y, label, k.size, rgb, .Left, room - pad) }
+        else { text(mut v, "${name} label", x + room / 2.0 + (if symbol.len() > 0 { 10.0 } else { 0.0 }), y, label, k.size, rgb, .Mid, room - pad) }
     }
 }
 
@@ -182,7 +190,7 @@ fn teeth(scale: f32) -> shell.Pixels {
     let x: f32 = 4.0
     while x < COMB {
         let from = (x * scale).round().to_u64()
-        for y in 0..p.h { for k in from..std.num.min(p.w, from + wide) { let i = (y * p.w + k) * 4; p.rgba[i] = 13u8; p.rgba[i + 1] = 16u8; p.rgba[i + 2] = 27u8; p.rgba[i + 3] = 255u8 } }
+        for y in 0..p.h { for k in from..std.num.min(p.w, from + wide) { let i = (y * p.w + k) * 4; p.rgba[i] = 16u8; p.rgba[i + 1] = 18u8; p.rgba[i + 2] = 22u8; p.rgba[i + 3] = 255u8 } }
         x += 5.0
     }
     move p
@@ -193,10 +201,9 @@ fn track_line(mut v: ui.View<Msg>, key: str, x: f32, y: f32, w: f32, r: shell.Ra
     let span = std.num.max(1, r.high - r.low).to_f32()
     let zero = x + w * std.num.clamp((0 - r.low).to_f32() / span, 0.0, 1.0)
     let at = x + w * std.num.clamp((r.value - r.low).to_f32() / span, 0.0, 1.0)
-    shell.fill(mut v, "${key} line", area(x, y - 1.5, w, 3.0), ui.Style { radius: 1.5, bg: .Some(shell.veil(0xffffff, 0.29)) })
+    shell.fill(mut v, "${key} line", area(x, y - 1.5, w, 3.0), ui.Style { radius: 1.5, bg: .Some(shell.veil(0xffffff, 0.38)) })
     box(mut v, "${key} part", area(std.num.min(zero, at), y - 1.5, (at - zero).abs(), 3.0), VIOLET, 1.5)
-    box(mut v, "${key} under", area(at - 6.0, y - 5.0, 12.0, 10.0), 0x000000, 5.0, .None, 0.29)
-    box(mut v, "${key} knob", area(at - 5.0, y - 5.0, 10.0, 10.0), TEXT, 5.0)
+    shell.fill(mut v, "${key} knob", area(at - 5.0, y - 5.0, 10.0, 10.0), ui.Style { corners: .Circle, bg: .Some(shell.ink(0xffffff)), shadow_blur: 2.0, shadow_dy: 0.5, shadow_alpha: 0.3 })
 }
 
 /// Makes an area answer for a slider whose line starts `pad` points in from both sides. A drag is one
@@ -228,8 +235,8 @@ fn slide(mut v: ui.View<Msg>, key: str, label: str, a: shell.Area, pad: f32, r: 
 /// A named slider: its name and value above the line.
 fn value_bar(mut v: ui.View<Msg>, s: App, key: str, name: str, x: f32, y: f32, w: f32, d: Dial, caption: str = "") {
     let (r, _) = s.dial(d)
-    text(mut v, "${key} name", x, y - 10.0, name, 12.0, TEXT, .Left, w - 42.0)
-    text(mut v, "${key} value", x + w - 19.0, y - 10.0, if caption.len() > 0 { caption.clone() } else { short_number(s.dial_value(d)) }, 11.0, VIOLET, .Mid)
+    text(mut v, "${key} name", x, y - 10.0, name, 13.0, TEXT, .Left, w - 42.0)
+    text(mut v, "${key} value", x + w, y - 10.0, if caption.len() > 0 { caption.clone() } else { short_number(s.dial_value(d)) }, 13.0, VIOLET, .Right)
     track_line(mut v, key, x, y + 8.0, w, r)
     slide(mut v, key, name, area(x - 3.0, y - 21.0, w + 6.0, 40.0), 3.0, r, d)
 }

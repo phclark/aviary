@@ -20,7 +20,7 @@ priv fn channel(mut v: ui.View<Msg>, s: App, c: Channel) {
     let main = c.id == "main"
     let now = c.id == s.selected
     let name = if c.track is .Some(i) { song.tracks[i].name.clone() } else if main { "Main" } else { "Room" }
-    box(mut v, "strip ${c.id}", a, if now { WELL } else { 0x151826 }, 11.0, .Some(if now { VIOLET } else { LINE }))
+    shell.fill(mut v, "strip ${c.id}", a, ui.Style { radius: 12.0, border_w: 1.0, bg: .Some(if now { shell.veil(VIOLET, 0.16) } else { shell.veil(0xffffff, 0.05) }), border: .Some(if now { shell.veil(VIOLET, 0.36) } else { shell.veil(0xffffff, 0.10) }) })
     button(mut v, s, "Select ${c.id}", x + 4.0, y + 19.0, w - 10.0, name, "", Look { tip: if main { "Mastering" } else if c.track is .None { "Room reverb return" } else { "Select ${name}" } }, if main { .Panel { panel: .Mastering } } else if c.track is .None { .Ask { aim: .Room } } else { .Pick { id: c.id.clone() } })
     if c.track is .Some(i) {
         let t = song.tracks[i]
@@ -47,7 +47,7 @@ priv fn channel(mut v: ui.View<Msg>, s: App, c: Channel) {
         box(mut v, "fader level ${c.id}", area(m + 21.0, f.y + f.h * (1.0 - share), 6.0, f.h * share), VIOLET, 2.0)
         if c.auto { button(mut v, s, "Automated fader ${c.id}", f.x, f.y + f.h / 2.0, f.w, "", "", Look { h: f.h, tip: "${name} level follows automation" }, .Pop { pop: .Control { id: c.id.clone(), name: "Level" }, x: m, y: f.y + f.h / 2.0 }) }
     }
-    if c.track is .Some(i) { if s.hushed(song.tracks[i]) { shade(mut v, "quiet ${c.id}", area(x + 3.0, y + 152.0, w - 7.0, b - y - 153.0), 0x080a16, 0.44, 8.0) } }
+    if c.track is .Some(i) { if s.hushed(song.tracks[i]) { shade(mut v, "quiet ${c.id}", area(x + 3.0, y + 152.0, w - 7.0, b - y - 153.0), INK, 0.44, 8.0) } }
 }
 
 /// One step of the way a track's sound takes.
@@ -115,7 +115,7 @@ fn patch(mut v: ui.View<Msg>, s: App, p: Plan) {
         let k = stops[i]
         let b = area(column(p, w, gap, nodes[i].0), y + nodes[i].1 - 39.0, w, 78.0)
         let on = i == 2 && ducked is .Some(_)
-        let style = v.style(ui.Style { radius: 13.0, border_w: 1.0, bg: .Some(shell.ink(if on { WELL } else { 0x1b1d2c })), border: .Some(shell.ink(if on { VIOLET } else { 0x51566b })), hover_bg: .Some(shell.ink(WELL)), hover_border: .Some(shell.ink(VIOLET)) })
+        let style = v.style(ui.Style { radius: 13.0, border_w: 1.0, bg: .Some(shell.ink(if on { WELL } else { PLAIN })), border: .Some(if on { shell.veil(VIOLET, 0.36) } else { shell.veil(0xffffff, 0.14) }), hover_bg: .Some(shell.ink(if on { 0x3a3254 } else { LIT })), pressed_bg: .Some(shell.ink(LIT)) })
         v.stack("node ${i}", shell.at(b)) { mut v => v.button_box("press", "", shell.pt(b.w), shell.pt(b.h), style, k.msg.clone()); v.describe_label("${k.label}, ${k.value}") }
         text(mut v, "node name ${i}", b.x + 15.0, b.y + 22.0, k.label, 13.0, if i == 2 { VIOLET } else { TEXT }, .Left)
         text(mut v, "node value ${i}", b.x + 15.0, b.y + 50.0, k.value, 12.0, DIM, .Left, w - 28.0)

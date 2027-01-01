@@ -9,17 +9,21 @@ priv fn put(mut sh: ui.Window, mut id: ui.ImageId, p: shell.Pixels) needs { ui.W
 /// Every icon in the window: its name, size and color.
 fn icons() -> Vec<(str, f32, u32)> {
     let out: Vec<(str, f32, u32)> = []
-    for name in ["play", "pause", "stop", "loop", "undo-2", "redo-2", "columns-2", "arrow-up-from-line", "layout-grid", "chevron-left", "chevron-right", "plus", "x", "expand", "shrink", "rotate-ccw", "sliders-horizontal", "curve", "ear", "ellipsis", "folder-open", "music-2", "headphones", "volume-2"] {
+    for name in ["play", "pause", "stop", "loop", "undo-2", "redo-2", "columns-2", "arrow-up-from-line", "layout-grid", "chevron-left", "chevron-right", "plus", "x", "expand", "shrink", "rotate-ccw", "ear", "ellipsis", "zoom-in", "zoom-out", "square-dashed"] {
+        for rgb in [TEXT, VIOLET, OFF] { out.push((name.clone(), 18.0, rgb)) }
+    }
+    for name in ["plus", "sliders-horizontal", "curve", "folder-open", "music-2", "headphones", "volume-2"] {
         for rgb in [TEXT, VIOLET, OFF] { out.push((name.clone(), 16.0, rgb)) }
     }
     let kinds: [str; 7] = ["Synth", "Kit", "Sampler", "Audio", "External", "Plugin", "Bus"]
-    for name in kinds { for rgb in [TEXT, VIOLET, OFF] { out.push((name.clone(), 16.0, rgb)) }; out.push((name.clone(), 20.0, VIOLET)) }
+    for name in kinds { for rgb in [TEXT, VIOLET, OFF] { out.push((name.clone(), 16.0, rgb)) }; out.push((name.clone(), 18.0, TEXT)); out.push((name.clone(), 20.0, VIOLET)) }
+    out.push(("Synth", 16.0, DEEP))
     out.push(("folder-open", 20.0, VIOLET))
-    for (_, name) in TOOLS { for rgb in [TEXT, VIOLET, 0x7f8499] { out.push((name.clone(), 18.0, rgb)) } }
-    for rgb in [TEXT, VIOLET, OFF] { out.push(("chevron-down", 13.0, rgb)) }
+    for (_, name) in TOOLS { for rgb in [TEXT, VIOLET, OFF] { out.push((name.clone(), 21.0, rgb)) } }
+    for rgb in [TEXT, VIOLET, OFF, ALERT] { out.push(("chevron-down", 13.0, rgb)) }
     for name in ["chevron-right", "chevron-down"] { for size in [15.0f32, 16.0] { out.push((name.clone(), size, DIM)) } }
-    out.push(("sliders-horizontal", 17.0, VIOLET))
-    out.push(("bird", 26.0, 0))
+    out.push(("sliders-horizontal", 18.0, VIOLET))
+    for size in [29.0f32, 44.0] { out.push(("bird", size, 0)) }
     move out
 }
 
@@ -41,12 +45,14 @@ priv fn App.stock(mut s: App, mut sh: ui.Window, folder: str) needs { ui.WindowH
 
 /// Brings everything up to date and says whether anything changed. `settled` is false while the window
 /// is being resized, when the old pictures stretch rather than being made again.
-fn App.sync(mut s: App, mut sh: ui.Window, folder: str, settled: bool) -> bool needs { ui.WindowHost, std.sys.Fs } {
+fn App.sync(mut s: App, mut sh: ui.Window, folder: str, settled: bool) -> bool needs { ui.WindowHost, std.sys.Fs, std.tasks.Tasks } {
     let changed = false
     if s.shown.art_scale != s.info.scale { s.stock(mut sh, folder); changed = true }
     if (s.shown.sky_w, s.shown.sky_h, s.shown.sky_scale) != (s.info.w, s.info.h, s.info.scale) && (settled || s.shown.sky.is_none()) {
-        let p = sky((s.info.w * s.info.scale).round().to_u64(), (s.info.h * s.info.scale).round().to_u64())
+        let p = sky((s.info.w * s.info.scale).round().to_u64(), (s.info.h * s.info.scale).round().to_u64(), s.info.scale)
         put(mut sh, mut s.shown.sky, p)
+        s.shown.soft = .Some(shell.Backdrop.of(p))
+        s.shown.round += 1
         s.shown.back_w = p.w
         s.shown.back_h = p.h
         s.shown.back = std.mem.take(mut p.rgba)
@@ -57,6 +63,7 @@ fn App.sync(mut s: App, mut sh: ui.Window, folder: str, settled: bool) -> bool n
         s.shown.over.key = ""
         changed = true
     }
+    if settled && s.sync_glass(mut sh) { changed = true }
     if !s.ready() || !settled { return changed }
     if s.grid() is .Some(g) {
         let bands = s.bands(g)
@@ -75,5 +82,26 @@ fn App.sync(mut s: App, mut sh: ui.Window, folder: str, settled: bool) -> bool n
         let key = s.inner_key(a)
         if key != s.shown.inner.key { put(mut sh, mut s.shown.inner.id, s.inner_picture(a)); s.shown.inner.key = move key; changed = true }
     }
+    changed
+}
+
+/// Makes the panes that are new, moved or over another background, and forgets those that are gone.
+priv fn App.sync_glass(mut s: App, mut sh: ui.Window) -> bool needs { ui.WindowHost, std.tasks.Tasks } {
+    let b = match s.shown.soft { .Some(b) => b, .None => { return false } }
+    let want = s.glasses()
+    let changed = false
+    let all = area(0.0, 0.0, s.info.w, s.info.h)
+    for w in want {
+        let old = ui.ImageId.none()
+        let fresh = false
+        for t in s.shown.glass { if t.key == w.0 { old = t.id; fresh = t.area == w.1 && t.scale == s.info.scale && t.round == s.shown.round } }
+        if fresh { continue }
+        put(mut sh, mut old, b.panel(w.1, w.2, all, s.info.scale))
+        s.shown.glass.retain { t => t.key != w.0 }
+        s.shown.glass.push(Tile { key: w.0.clone(), area: w.1, id: old, scale: s.info.scale, round: s.shown.round })
+        changed = true
+    }
+    for t in s.shown.glass { if !want.any({ w => w.0 == t.key }) { sh.release_image(t.id) } }
+    s.shown.glass.retain { t => want.any({ w => w.0 == t.key }) }
     changed
 }
