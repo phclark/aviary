@@ -85,3 +85,29 @@ test "cut and late tracks keep every picture and sound in its place" { provide {
         assert wrong == ""
     } }
 } } }
+
+// Both fixtures contain one second at 48 kHz, with one impulse at frame 24000.
+// The last FLAC block is partial. The MP3 has a Xing header with encoder padding.
+test "Mac imports keep the full MP3 attack and stop at the last real FLAC frame" {
+    if std.os.target() is .MacOs { provide { std.sys.Host, std.Unsafe } { provide { Win, Mac } {
+        assert enter()
+        let wrong = ""
+        for ext in ["mp3", "flac"] {
+            let path = "packages/reel/proof/click.${ext}"
+            assert (probe(path).length - 1.0).abs() < 0.00001
+            match Tape.open(path) { .None => assert false, .Some(o) => {
+                let t = o
+                let pcm: Vec<f32> = []
+                while t.read(mut pcm) {}
+                if pcm.len() != 96000 { wrong = "${wrong} ${ext} frames: ${pcm.len() / 2}." }
+                if pcm.len() <= 48000 || pcm[48000].abs() < 0.2f32 { wrong = "${wrong} ${ext} missing attack." }
+                for from in [0.0f64, 0.3, 0.45] {
+                    let at = click(mut t, from)
+                    if (at - 0.5).abs() > 0.001 { wrong = "${wrong} ${ext} impulse from ${from}: ${at}." }
+                }
+                Tape.close(move t)
+            } }
+        }
+        assert wrong == ""
+    } } }
+}

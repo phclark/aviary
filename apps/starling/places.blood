@@ -4,18 +4,19 @@ namespace starling
 
 /// The header's parts. `menus` is where the first title begins.
 @derive(Copy, Eq)
-struct Head { menus: f32, wordmark: bool, library: shell.Area, named: bool, transport: shell.Area, compact: bool, export: shell.Area, full: bool, step: f32, compare: bool }
+struct Head { mark: f32, menus: f32, wordmark: bool, library: shell.Area, named: bool, transport: shell.Area, compact: bool, export: shell.Area, full: bool, step: f32, compare: bool }
 
 fn head(w: f32, mac: bool) -> Head {
     let compact = w < 1000.0
     let wordmark = mac || w >= 1076.0
     let menus: f32 = if wordmark { 118.0 } else { 42.0 }
-    // The Mac has its menus at the top of the screen.
-    let left = if mac { 119.0 } else { menus + 261.0 }
+    // AppKit puts the three window buttons over the first 70 points of the header.
+    let mark: f32 = if mac { 99.0 } else { 25.0 }
+    let left = if mac { mark + 94.0 } else { menus + 261.0 }
     let named = mac || w >= 1140.0
     let wide: f32 = if !named { 30.0 } else if w >= 1100.0 { 92.0 } else { 62.0 }
     let tw: f32 = if compact { 322.0 } else { 476.0 }
-    let full = if mac { !compact } else { w >= 1245.0 }
+    let full = if mac { w >= 1030.0 } else { w >= 1245.0 }
     let ew: f32 = if full { 132.0 } else { 35.0 }
     let ex = w - 14.0 - ew
     let step: f32 = if compact { 34.0 } else { 43.0 }
@@ -23,13 +24,14 @@ fn head(w: f32, mac: bool) -> Head {
     let edge = ex - step * (if compare { 3.0 } else { 2.0 }) - 7.0
     let x = std.num.max(left + wide + 8.0, std.num.min((w - tw) / 2.0, edge - tw)).round()
     let y = HEADER / 2.0
-    Head { menus, wordmark, library: area(left, y - 14.0, wide, 28.0), named, transport: area(x, y - 17.0, tw, 34.0), compact, export: area(ex, y - 14.0, ew, 28.0), full, step, compare }
+    Head { mark, menus, wordmark, library: area(left, y - 14.0, wide, 28.0), named, transport: area(x, y - 17.0, tw, 34.0), compact, export: area(ex, y - 14.0, ew, 28.0), full, step, compare }
 }
 fn App.header(s: App) -> Head { head(s.info.w, std.os.target() is .MacOs) }
 
 test "nothing in the header overlaps, at any width" {
-    for mac in [false, true] { for w in [780.0f32, 810.0, 900.0, 999.0, 1000.0, 1024.0, 1060.0, 1076.0, 1139.0, 1140.0, 1245.0, 1376.0, 1920.0] {
+    for mac in [false, true] { for w in [780.0f32, 810.0, 900.0, 999.0, 1000.0, 1024.0, 1029.0, 1030.0, 1060.0, 1076.0, 1139.0, 1140.0, 1245.0, 1376.0, 1920.0] {
         let h = head(w, mac)
+        if mac { assert h.mark - 13.0 >= 80.0 && h.library.x >= h.mark + 90.0 }
         assert h.library.x + h.library.w < h.transport.x
         assert h.transport.x + h.transport.w <= h.export.x - h.step * (if h.compare { 3.0 } else { 2.0 })
         assert h.export.x + h.export.w < w
