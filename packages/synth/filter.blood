@@ -12,6 +12,8 @@ const LINE: u64 = 4096
     /// Gain after the filter, feedback and damping of a comb, and the peaks of a vowel.
     gain: Ramp = Ramp {}, fb: Ramp = Ramp {}, damp: Ramp = Ramp {}, peak: [Ramp; 6] = [Ramp {}; 6], loud: [Ramp; 3] = [Ramp {}; 3]
     s: [f32; 16] = [0.0f32; 16], at: u64 = 0, was: [Worn; 2] = [Worn {}; 2]
+    /// What it did last, and the numbers for that, because most of it seldom changes.
+    last: Sift = Sift {}, now: Tuned = Tuned {}, pushed: f64 = 1.0, eased: f64 = 1.0
 }
 
 /// A soft limit that starts at once: a fraction close to tanh, from -1 to 1.
@@ -87,11 +89,13 @@ fn loop_time(hz: f64, damp: f64, hollow: bool) -> f64 {
 
 fn Filter.next(mut f: Filter, w: Sift, n: u64, fresh: bool) {
     if w.kind == 0 { return }
-    let t = tuned(w.kind, w.res, w.color)
+    if fresh || f.last.res != w.res || f.last.color != w.color { f.now = tuned(w.kind, w.res, w.color) }
     let drive = std.num.clamp(w.drive, 0.0, 1.0)
-    let push = std.f64.pow(10.0, drive * 1.7)
-    f.push.go(push, n, fresh)
-    f.ease.go(0.55 / soft((push * 0.55).to_f32()).to_f64(), n, fresh)
+    if fresh || f.last.drive != w.drive { f.pushed = std.f64.pow(10.0, drive * 1.7); f.eased = 0.55 / soft((f.pushed * 0.55).to_f32()).to_f64() }
+    f.last = w
+    let t = f.now
+    f.push.go(f.pushed, n, fresh)
+    f.ease.go(f.eased, n, fresh)
     f.rough.go(std.num.min(1.0, drive * 6.0), n, fresh)
     f.mix.go(std.num.clamp(w.mix, 0.0, 1.0), n, fresh)
     f.gain.go(t.gain, n, fresh)
@@ -135,8 +139,7 @@ fn Filter.run(mut f: Filter, kind: u64, mut line: [f32], from: u64, n: u64, mut 
         1 | 2 | 3 | 4 | 5 | 6 | 7 | 8 => {
             let double = kind % 2 == 0
             let what = (kind - 1) / 2
-            f.stage(what, 0, if kind == 8 { 0.78 } else { 1.0 }, from, n, mut x)
-            if double { f.stage(what, 1, if kind == 8 { 1.28 } else { 1.0 }, from, n, mut x) }
+            match what { 0 => f.stages(0, double, 1.0, 1.0, from, n, mut x), 1 => f.stages(1, double, 1.0, 1.0, from, n, mut x), 2 => f.stages(2, double, 1.0, 1.0, from, n, mut x), _ => f.stages(3, double, if double { 0.78 } else { 1.0 }, 1.28, from, n, mut x) }
         }
         LADDER => f.ladder(from, n, mut x)
         COMB | HOLLOW => f.comb(mut line, from, n, mut x)
@@ -151,39 +154,45 @@ fn Filter.run(mut f: Filter, kind: u64, mut line: [f32], from: u64, n: u64, mut 
     }
 }
 
-/// One stage of two poles. `what` is low, high, band or notch. Both sides go side by side, because the
-/// processor can work on one while it waits for the other.
-priv fn Filter.stage(mut f: Filter, what: u64, which: u64, off: f32, from: u64, n: u64, mut x: Pair) {
-    let (kr, gl, gr) = (f.k[which], f.g[0], f.g[1])
-    let at = which * 4
-    let (l1, l2, r1, r2) = (f.s[at], f.s[at + 1], f.s[at + 2], f.s[at + 3])
-    let still = gl.d == 0.0 && gr.d == 0.0 && kr.d == 0.0
-    let (g, h, k) = (gl.at(from) * off, gr.at(from) * off, kr.at(from))
-    let (a, b) = (1.0 / (1.0 + g * (g + k)), 1.0 / (1.0 + h * (h + k)))
+/// The numbers of one stage of two poles, from its grip and its damping.
+@inline(always) priv fn poles(g: f32, k: f32) -> (f32, f32, f32) { let a = 2.0 / (1.0 + g * (g + k)); let q = a * g; (2.0 - a, q, q * g) }
+/// Moves one side of a stage on by a sample and gives what is low or high in it. Solved for the new states,
+/// so that the processor waits for as few sums as possible from one sample to the next.
+@inline(always) priv fn turn(mut one: f32, mut two: f32, w: (f32, f32, f32), k: f32, what: u64, x: f32) -> f32 {
+    let d = x - two
+    let a = one + (w.1 * d - w.0 * one)
+    let b = two + (w.1 * one + w.2 * d)
+    let (band, low) = ((a + one) * 0.5, (b + two) * 0.5)
+    one = a
+    two = b
+    if what == 0 { low } else if what == 1 { x - k * band - low } else if what == 2 { k * band } else { x - k * band }
+}
+
+/// One or two stages in a row. `what` is low, high, band or notch. Both sides and stages go side by side,
+/// because the processor can work on one while it waits for the other.
+@inline(always) priv fn Filter.stages(mut f: Filter, what: u64, double: bool, low: f32, high: f32, from: u64, n: u64, mut x: Pair) {
+    let (ka, kb, gl, gr) = (f.k[0], f.k[1], f.g[0], f.g[1])
+    let (a1, a2, b1, b2) = (f.s[0], f.s[1], f.s[2], f.s[3])
+    let (c1, c2, d1, d2) = (f.s[4], f.s[5], f.s[6], f.s[7])
+    let still = gl.d == 0.0 && gr.d == 0.0 && ka.d == 0.0 && kb.d == 0.0
+    let (g, h, k, j) = (gl.at(from), gr.at(from), ka.at(from), kb.at(from))
+    let (a, b, c, d) = (poles(g * low, k), poles(h * low, k), poles(g * high, j), poles(h * high, j))
     for i in 0..n {
         if !still {
-            g = gl.at(from + i) * off
-            h = gr.at(from + i) * off
-            k = kr.at(from + i)
-            a = 1.0 / (1.0 + g * (g + k))
-            b = 1.0 / (1.0 + h * (h + k))
+            g = gl.at(from + i)
+            h = gr.at(from + i)
+            k = ka.at(from + i)
+            a = poles(g * low, k)
+            b = poles(h * low, k)
+            if double { j = kb.at(from + i); c = poles(g * high, j); d = poles(h * high, j) }
         }
-        let (l, r) = (x.l[i], x.r[i])
-        let lb = a * (l1 + g * (l - l2))
-        let rb = b * (r1 + h * (r - r2))
-        let ll = l2 + g * lb
-        let rl = r2 + h * rb
-        l1 = 2.0 * lb - l1
-        r1 = 2.0 * rb - r1
-        l2 = 2.0 * ll - l2
-        r2 = 2.0 * rl - r2
-        x.l[i] = if what == 0 { ll } else if what == 1 { l - k * lb - ll } else if what == 2 { k * lb } else { l - k * lb }
-        x.r[i] = if what == 0 { rl } else if what == 1 { r - k * rb - rl } else if what == 2 { k * rb } else { r - k * rb }
+        let l = turn(mut a1, mut a2, a, k, what, x.l[i])
+        let r = turn(mut b1, mut b2, b, k, what, x.r[i])
+        if double { l = turn(mut c1, mut c2, c, j, what, l); r = turn(mut d1, mut d2, d, j, what, r) }
+        x.l[i] = l
+        x.r[i] = r
     }
-    f.s[at] = l1
-    f.s[at + 1] = l2
-    f.s[at + 2] = r1
-    f.s[at + 3] = r2
+    for (i, v) in [(0u64, a1), (1, a2), (2, b1), (3, b2), (4, c1), (5, c2), (6, d1), (7, d2)] { f.s[i] = v }
 }
 
 /// Four poles in a row with feedback around them that saturates, after Moog, 1965.

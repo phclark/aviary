@@ -73,6 +73,8 @@ fn Voice.to_key(mut v: Voice, p: Panel, key: u64, pitch: f64, velocity: f64, lev
 
 fn Voice.let_go(mut v: Voice) { v.down = false; for i in 0..3u64 { v.env[i].let_go() } }
 
+/// An LFO that follows the song goes two, four or eight times as fast, so that it stays on the grid.
+fn doubled(m: f64) -> f64 { if m == 0.0 { 1.0 } else { std.f64.exp2(std.num.clamp((m * 6.0).round(), -6.0, 6.0)) } }
 /// How much longer or shorter the matrix makes a time.
 @inline priv fn haste(m: [f64; 56], at: u64) -> f64 { let x = m[AIM_TIMES + at]; if x == 0.0 { 1.0 } else { std.f64.exp2(x * 6.0) } }
 @inline priv fn edge(st: f64) -> f64 { std.num.clamp(440.0 * std.f64.exp2((st - 69.0) / 12.0), 16.0, 21000.0) }
@@ -101,15 +103,15 @@ fn Voice.tick(mut v: Voice, p: Panel, w: Outside, seed: u64, n: u64) {
         let mode = p.whole(at + MODE)
         let shape = p.whole(at)
         let x = 0.0
-        if mode == 1 { x = w.lfo[i] } else {
+        if mode == 1 { x = w.lfo[i] + p.v[at + PHASE] } else {
             let beat = p.whole(at + BEAT)
-            v.lfo[i] += if beat > 0 { w.beats * dt / LENGTHS[beat - 1] } else { std.f64.exp2(p.v[at + RATE] + v.m[AIM_RATE + i] * 6.0) / 48000.0 * dt }
+            v.lfo[i] += if beat > 0 { w.beats * dt / LENGTHS[beat - 1] * doubled(v.m[AIM_RATE + i]) } else { std.f64.exp2(p.v[at + RATE] + v.m[AIM_RATE + i] * 6.0) / 48000.0 * dt }
             x = v.lfo[i]
             if mode == 2 { x = std.num.min(x, p.v[at + PHASE].floor() + 0.999999) }
         }
         let y = swing(shape, x, if mode == 1 { seed + i } else { v.seed + i * 77 })
         // Corners are rounded over about a millisecond, so that a volume moved by them doesn't click.
-        let soft = shape >= 2 && shape <= 5 && !fresh
+        let soft = (mode == 1 || shape >= 2 && shape <= 5) && !fresh
         v.held[i] = if soft { v.held[i] + (y - v.held[i]) * (1.0 - (-dt / 30.0).exp()) } else { y }
         let fade = p.v[at + FADE]
         src[i + 4] = v.held[i] * std.num.clamp(p.v[at + DEPTH] + v.m[AIM_DEPTH + i], 0.0, 1.0) * (if v.age < fade { v.age / fade } else { 1.0 })
@@ -225,7 +227,7 @@ fn Voice.run(mut v: Voice, p: Panel, bank: Bank, mut d: Desk, mut lines: [f32], 
     let from = v.pos
     for k in 0..n { d.one.l[k] = 0.0; d.one.r[k] = 0.0; d.two.l[k] = 0.0; d.two.r[k] = 0.0; d.past.l[k] = 0.0; d.past.r[k] = 0.0 }
     if p.noise {
-        v.hiss.run(p.whole(NOISE), p.v[NOISE + 2], v.width.to_f32(), v.hz[3] * 2.0, from, n, mut d.hiss)
+        v.hiss.run(p.whole(NOISE), std.num.clamp(p.v[NOISE + 2] + v.m[AIM_HISS], -1.0, 1.0), v.width.to_f32(), v.hz[3] * 2.0, from, n, mut d.hiss)
         d.pour(p.whole(NOISE + 4), v.loud[4], from, n, true)
         if p.feeds[3] { for k in 0..n { d.feeds[3][k] = d.hiss.l[k] } }
     }

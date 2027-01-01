@@ -292,3 +292,16 @@ test "the pictures ask for no memory and stay in their frame" {
     assert r.up == 0.25 && r.down == 0.25
     assert std.perf.heap_allocs() == before
 }
+
+test "macros change the speed of every kind of LFO, and one that follows the song stays on its grid" {
+    let p = Player.new(1)
+    // The LFO opens and closes the sound, so each of its rounds is one burst.
+    for (mode, rate, want) in [("For_all_notes", "lfo1=Square/4", 8u64), ("For_each_note", "lfo1=Square/4", 8), ("For_all_notes", "lfo1=Square/1/8", 8), ("For_each_note", "lfo1=Square/1/8", 8)] {
+        p.dress("$rate lfo1_mode=$mode lfo1>volume:100 a=Triangle/70 m1>lfo1.rate:16.6666 macro_1=100")
+        let pcm = p.play([Stroke { at: 0, long: 48000, pitch: 72 }], 120.0, 48000)
+        let (rounds, loud): (u64, bool) = (0, false)
+        for i in 0..200u64 { let now = rms(pcm.view_of(), i * 240, 240, 0) > 0.05; if now && !loud { rounds += 1 }; loud = now }
+        assert rounds == want
+        for i in 1..8u64 { assert rms(pcm.view_of(), i * 6000 + 600, 1800, 0) > 0.05 && rms(pcm.view_of(), i * 6000 + 3600, 1800, 0) < 0.001 }
+    }
+}

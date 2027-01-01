@@ -296,6 +296,19 @@ priv fn Player.aim(mut p: Player, n: u64, fresh: bool) {
     p.push.go(p.p.v[OUT + 3], n * 2, fresh)
 }
 
+/// What the matrix adds to a target that all notes share. Only what belongs to no single note counts:
+/// the wheel, the bend, the macros and "Always".
+priv fn Player.pull(p: Player, to: u64) -> f64 {
+    let sum = 0.0
+    for i in 0..p.p.used {
+        let s = p.p.slots[i]
+        if s.to == to && shared(s.from) && (s.via == 0 || shared(s.via)) { sum += s.amount * p.common(s.from) * (if s.via == 0 { 1.0 } else { p.common(s.via) }) }
+    }
+    sum
+}
+@inline priv fn shared(source: u64) -> bool { source == 10 || source == 11 || source >= 14 }
+priv fn Player.common(p: Player, source: u64) -> f64 { match source { 10 => p.wheel, 11 => std.num.clamp(p.bend / 2.0, -1.0, 1.0), 18 => 1.0, _ => p.p.v[MACRO + source - 14] } }
+
 /// What happens every 16 samples: controls glide, shared LFOs turn, voices look at what moves them.
 priv fn Player.tick(mut p: Player) {
     p.p.step()
@@ -305,8 +318,11 @@ priv fn Player.tick(mut p: Player) {
         let at = LFO + i * LFO_N
         let beat = p.p.whole(at + BEAT)
         let n = TICK.to_f64()
-        if beat > 0 && p.running { p.lfo[i] = p.p.v[at + PHASE] + p.beat_at(p.clock + TICK) / LENGTHS[beat - 1] }
-        else { p.lfo[i] += if beat > 0 { p.bpm / 2880000.0 * n / LENGTHS[beat - 1] } else { std.f64.exp2(p.p.v[at + RATE]) / 48000.0 * n } }
+        let more = p.pull(AIM_RATE + i)
+        if beat > 0 {
+            let part = doubled(more) / LENGTHS[beat - 1]
+            if p.running { p.lfo[i] = p.beat_at(p.clock + TICK) * part } else { p.lfo[i] += p.bpm / 2880000.0 * n * part }
+        } else { p.lfo[i] += std.f64.exp2(p.p.v[at + RATE] + more * 6.0) / 48000.0 * n }
     }
     if !p.awake { return }
     if p.p.waiting {
