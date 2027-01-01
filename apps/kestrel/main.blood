@@ -394,6 +394,11 @@ fn run(d: Desks, mut u: update.Updater) -> bool needs { std.Unsafe, std.tasks.Ta
             if s.art_scale != s.info.scale { s.stock(mut sh, folder); changed = true }
             if s.sync(mut sh, settled) { changed = true }
         }
+        // The note beside the button under the pointer.
+        if r.find_slot(id) is .Some(at) {
+            let leased = r.take_slot(at)
+            if move leased is .Some(w) { let (t, drawn) = s.tips.watch(w.session.scene, s.now, || s.menus()); s.tips = move t; if drawn { changed = true }; r.restore_slot(at, move w) }
+        }
         if changed { r.invalidate(id) }
         let waiting = s.busy > 0 || s.saving > 0
         r.set_idle_wait_ms(if waiting { 8 } else { 40 })
@@ -415,6 +420,13 @@ fn run(d: Desks, mut u: update.Updater) -> bool needs { std.Unsafe, std.tasks.Ta
         step += 1
         if step <= o.steps.len() {
             let name = o.steps[step - 1]
+            if name.starts_with("Tip ") {
+                let found = false
+                if r.find_slot(id) is .Some(at) { let leased = r.take_slot(at); if move leased is .Some(w) { let menus = s.menus(); found = s.tips.pin(w.session.scene, name[4..name.len()].clone(), menus); r.restore_slot(at, move w) } }
+                if !found { std.sys.Stdio.write_out("No button called ${name[4..name.len()]}\n") ?? (); r.request_quit() }
+                r.invalidate(id)
+                continue
+            }
             if s.named(name) is .Some(m) { s.act(move m) } else { std.sys.Stdio.write_out("No step called ${name}\n") ?? (); r.request_quit() }
             r.invalidate(id)
             continue

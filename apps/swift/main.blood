@@ -428,7 +428,7 @@ fn run(k: Desks, mut u: update.Updater) -> bool needs { std.Unsafe, std.tasks.Ta
         sh.on_close(Msg.Quit)
         sh.on_change(|info| Msg.Window { info })
         sh.on_quit(Msg.Quit)
-    }, draw, |mut s, move msg, mut c| { let was = s.full; s.act(move msg); if s.full != was { c.fullscreen() } }) {
+    }, draw, |mut s, move msg, mut c| { s.tips.hush(); let was = s.full; s.act(move msg); if s.full != was { c.fullscreen() } }) {
         r.sample_clock()
         s.now = r.now_ns()
         let changed = false
@@ -501,6 +501,11 @@ fn run(k: Desks, mut u: update.Updater) -> bool needs { std.Unsafe, std.tasks.Ta
             if s.shown.art_scale != s.info.scale { s.stock(mut sh, d.folder); changed = true }
             if s.sync(mut sh, settled) { changed = true }
         }
+        // The note beside the button under the pointer.
+        if r.find_slot(id) is .Some(at) {
+            let leased = r.take_slot(at)
+            if move leased is .Some(w) { let (t, drawn) = s.tips.watch(w.session.scene, s.now, || s.menus()); s.tips = move t; if drawn { changed = true }; r.restore_slot(at, move w) }
+        }
         if changed { r.invalidate(id) }
         let waiting = s.loading is .Some(_) || s.making || d.waves > 0 || s.shown.got != s.shown.sent
         r.set_idle_wait_ms(if s.playing { 3 } else if waiting { 8 } else { 40 })
@@ -524,6 +529,13 @@ fn run(k: Desks, mut u: update.Updater) -> bool needs { std.Unsafe, std.tasks.Ta
             if name.starts_with("Shot ") { let _ = r.with_window(id) { mut sh => let _ = sh.screenshot(name[5..name.len()].clone()) }; continue }
             if name == "Report" { say("shown ${d.shown} average ${plain(hundredth(if d.shown > 0 { d.late * 1000.0 / d.shown.to_f64() } else { 0.0 }))} ms late worst ${plain(hundredth(d.worst * 1000.0))} ms at ${clock(s.t)}"); continue }
             if name == "State" { say(std.json.encode(s.p)); continue }
+            if name.starts_with("Tip ") {
+                let found = false
+                if r.find_slot(id) is .Some(at) { let leased = r.take_slot(at); if move leased is .Some(w) { let menus = s.menus(); found = s.tips.pin(w.session.scene, name[4..name.len()].clone(), menus); r.restore_slot(at, move w) } }
+                if !found { say("No button called ${name}"); d.leaving = true }
+                r.invalidate(id)
+                continue
+            }
             let msgs = s.named(name)
             if msgs.len() == 0 { say("No step called ${name}"); d.leaving = true }
             for m in msgs { s.act(m.clone()) }

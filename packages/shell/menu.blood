@@ -97,18 +97,22 @@ priv fn letter(ch: u32) -> str {
     b.to_str() ?? ""
 }
 
-pub fn Keys.label(k: Keys) -> str {
+/// A shortcut as this system writes it.
+pub fn Keys.label(k: Keys) -> str { k.written(std.os.target() is .MacOs) }
+
+pub fn Keys.written(k: Keys, mac: bool) -> str {
     match k {
         .None => ""
-        .Main { ch } => "Ctrl+${letter(ch)}"
-        .MainShift { ch } => "Ctrl+Shift+${letter(ch)}"
+        .Main { ch } => "${if mac { "⌘" } else { "Ctrl+" }}${letter(ch)}"
+        .MainShift { ch } => "${if mac { "⇧⌘" } else { "Ctrl+Shift+" }}${letter(ch)}"
         .Plain { ch } => letter(ch)
-        .Named { key } => match key { .Left => "Left", .Right => "Right", .Delete => "Delete", .Escape => "Esc", .Enter => "Enter", .Space => "Space", .F { n } => "F${n}", _ => "" }
+        .Named { key } => match key { .Left => if mac { "←" } else { "Left" }, .Right => if mac { "→" } else { "Right" }, .Delete => if mac { "⌦" } else { "Delete" }, .Escape => "Esc", .Enter => "Enter", .Space => "Space", .F { n } => "F${n}", _ => "" }
     }
 }
 
-test "shortcuts read the way Windows writes them" {
-    assert Keys.label(.Main { ch: 111u32 }) == "Ctrl+O" && Keys.label(.MainShift { ch: 122u32 }) == "Ctrl+Shift+Z" && Keys.label(.Plain { ch: 48u32 }) == "0"
+test "shortcuts read the way each system writes them" {
+    assert Keys.written(.Main { ch: 111u32 }, false) == "Ctrl+O" && Keys.written(.MainShift { ch: 122u32 }, false) == "Ctrl+Shift+Z" && Keys.written(.Plain { ch: 48u32 }, false) == "0"
+    assert Keys.written(.Main { ch: 100u32 }, true) == "⌘D" && Keys.written(.MainShift { ch: 122u32 }, true) == "⇧⌘Z"
 }
 
 /// Makes every row that is switched on answer to its key.
@@ -191,6 +195,7 @@ pub fn menu_sheet<Msg: std.Clone>(mut v: ui.View<Msg>, menu: Menu<Msg>, a: Area,
     v.stack("menu away", at(Area { x: 0.0, y: top, w, h })) { mut v =>
         v.col("area", ui.Box { w: pt(w), h: pt(std.num.max(1.0, h - top)), style: clear }) { mut _v => }
         v.on_input_masked(ui.InputMask.of(.Down).with(.Wheel), |move ev| if ev.kind is .Down { ui.Reply<Msg>.Send(send(.Close)) } else { ui.Reply<Msg>.Take })
+        hint(mut v, "")
     }
     // Under full brightness the glass alone would make the rows hard to read.
     picture(mut v, "menu glass", a.inset(-HALO), glass)

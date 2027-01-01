@@ -59,8 +59,9 @@ pub fn rule<Msg>(mut v: ui.View<Msg>, key: str, x: f32, y: f32, w: f32) {
     fill(mut v, key, Area { x, y, w, h: 1.0 }, ui.Style { bg: .Some(veil(0xffffff, 0.16)) })
 }
 
-/// An icon button. The label is what assistive tools read out.
-pub fn tool<Msg>(mut v: ui.View<Msg>, key: str, label: str, a: Area, art: ui.ImageId, size: f32, on: bool, accent: u32, move msg: Msg) {
+/// An icon button. The label is what assistive tools read out and what its note says. `row` is the menu row
+/// that does the same when it has another name.
+pub fn tool<Msg>(mut v: ui.View<Msg>, key: str, label: str, a: Area, art: ui.ImageId, size: f32, on: bool, accent: u32, move msg: Msg, row: str = "") {
     let style = v.style(ui.Style {
         radius: 11.0
         border_w: 1.0
@@ -72,19 +73,23 @@ pub fn tool<Msg>(mut v: ui.View<Msg>, key: str, label: str, a: Area, art: ui.Ima
     v.stack(key, at(a)) { mut v =>
         v.button_box("press", "", pt(a.w), pt(a.h), style, move msg)
         v.describe_label(label)
+        let name = bare(label)
+        hint(mut v, name, if row == "" { name } else { row })
     }
     let gap = (a.w - size) / 2.0
     picture(mut v, "${key} icon", Area { x: a.x + gap, y: a.y + (a.h - size) / 2.0, w: size, h: size }, art)
 }
 
-/// A labelled button drawn over its own glass or a plain fill.
-pub fn press<Msg>(mut v: ui.View<Msg>, key: str, label: str, a: Area, size: f32, bg: ui.Color, color: u32, move msg: Msg) {
+/// A labelled button drawn over its own glass or a plain fill. It has a note when its menu row has a
+/// shortcut. `row` is that row when it has another name.
+pub fn press<Msg>(mut v: ui.View<Msg>, key: str, label: str, a: Area, size: f32, bg: ui.Color, color: u32, move msg: Msg, row: str = "") {
     let style = v.style(ui.Style {
         radius: 10.0, bg: .Some(bg), hover_bg: .Some(veil(0xffffff, 0.12)), pressed_bg: .Some(veil(0xffffff, 0.2))
     })
     v.stack(key, at(a)) { mut v =>
         v.button_box("press", "", pt(a.w), pt(a.h), style, move msg)
         v.describe_label(label)
+        hint(mut v, "", if row == "" { label } else { row })
     }
     words(mut v, "${key} label", a, label, size, .Semi, ink(color), .Center)
 }

@@ -1,0 +1,87 @@
+namespace shell
+
+priv struct Bar { tips: Tips = Tips {}, pressed: u64 = 0, covered: bool = false }
+
+priv fn rows() -> Vec<Menu<u64>> {
+    let items: Vec<Item<u64>> = [entry("Undo", .Main { ch: 122u32 }, false, 1), entry("Fit Song…", .Plain { ch: 48u32 }, true, 2), entry("Import…", .None, true, 3)]
+    [Menu<u64> { title: "Edit", items: move items }]
+}
+
+priv fn paint_bar(s: Bar, mut v: ui.View<u64>) {
+    v.stack("root", ui.Box { w: pt(400.0), h: pt(300.0) }) { mut v =>
+        tool(mut v, "fit", "Fit song, on", Area { x: 100.0, y: 10.0, w: 30.0, h: 30.0 }, ui.ImageId.none(), 18.0, true, 0xffffff, 1)
+        tool(mut v, "edge", "A long name at the edge", Area { x: 366.0, y: 10.0, w: 30.0, h: 30.0 }, ui.ImageId.none(), 18.0, false, 0xffffff, 2, "Undo")
+        hint_at(mut v, "off", Area { x: 134.0, y: 10.0, w: 30.0, h: 30.0 }, "Switched off")
+        press(mut v, "import", "Import", Area { x: 200.0, y: 10.0, w: 60.0, h: 30.0 }, 13.0, ink(DARK), TEXT, 3)
+        press(mut v, "low", "Undo", Area { x: 200.0, y: 264.0, w: 60.0, h: 30.0 }, 13.0, ink(DARK), TEXT, 4)
+        if s.covered { block(mut v, "cover", Area { x: 90.0, y: 0.0, w: 100.0, h: 60.0 }) }
+        tip(mut v, s.tips, 400.0, 300.0)
+    }
+}
+
+priv struct Desk2 { scene: ui.Scene<u64>, screen: ui.Window, now: u64 = 1_000_000_000 }
+
+priv fn Desk2.new(s: Bar) -> Desk2 {
+    let scene = ui.Scene.open<u64>(256u64, 400.0, 300.0)
+    scene.prefer(.Instant)
+    let d = Desk2 { scene: move scene, screen: ui.Window.headless(.Dark) }
+    d.frame(s)
+    move d
+}
+priv fn Desk2.frame(mut d: Desk2, s: Bar) { d.scene.invalidate(); let _ = d.scene.step_with(s, mut d.screen, ui.OutlineText {}, paint_bar) }
+priv fn Desk2.send(mut d: Desk2, mut s: Bar, ev: ui.Input) { d.scene.input_with(mut s, ev, paint_bar, |mut s: Bar, move m: u64, move c: ui.Cmds<u64>| -> ui.Cmds<u64> { s.pressed = m; c }); d.frame(s) }
+/// Lets time pass and says whether a note is open.
+priv fn Desk2.wait(mut d: Desk2, mut s: Bar, ms: u64) -> bool { d.now += ms * 1_000_000; let (t, drawn) = s.tips.watch(d.scene, d.now, || rows()); s.tips = move t; if drawn { d.frame(s) }; s.tips.open }
+priv fn Desk2.over(mut d: Desk2, mut s: Bar, x: f32, y: f32) -> bool { d.send(mut s, .Move { x, y }); d.wait(mut s, 0) }
+
+test "a note comes after a rest, moves along a row without a gap, and goes" {
+    let s = Bar {}
+    let d = Desk2.new(s)
+    assert !d.over(mut s, 110.0, 20.0) && !d.wait(mut s, 300)
+    assert d.wait(mut s, 200) && s.tips.text == "Fit song" && s.tips.keys == "0"
+    // Over the gap it stays, and the next button, which is switched off, answers at once.
+    assert d.over(mut s, 132.0, 20.0) && d.wait(mut s, 60) && s.tips.text == "Fit song"
+    assert d.over(mut s, 150.0, 20.0) && s.tips.text == "Switched off" && s.tips.keys == ""
+    assert d.over(mut s, 150.0, 150.0) && !d.wait(mut s, 130)
+    // Soon after, the next one needs no rest. Later it does.
+    assert d.over(mut s, 110.0, 20.0)
+    assert d.over(mut s, 150.0, 150.0) && !d.wait(mut s, 130) && !d.wait(mut s, 900) && !d.over(mut s, 110.0, 20.0)
+}
+
+test "a press closes the note until the pointer is somewhere else" {
+    let s = Bar {}
+    let d = Desk2.new(s)
+    let _ = d.over(mut s, 110.0, 20.0)
+    assert d.wait(mut s, 500)
+    d.send(mut s, .Down { x: 110.0, y: 20.0 })
+    assert !d.wait(mut s, 10)
+    d.send(mut s, .Up { x: 110.0, y: 20.0 })
+    assert s.pressed == 1 && !d.wait(mut s, 900)
+    s.tips.hush()
+    assert !d.wait(mut s, 900) && !d.over(mut s, 150.0, 20.0) && d.wait(mut s, 500)
+}
+
+test "buttons that say it all only show a shortcut, and covered ones show nothing" {
+    let s = Bar {}
+    let d = Desk2.new(s)
+    let _ = d.over(mut s, 220.0, 20.0)
+    assert !d.wait(mut s, 900)
+    let _ = d.over(mut s, 220.0, 280.0)
+    assert d.wait(mut s, 500) && s.tips.text == "Undo" && s.tips.keys == (keys_of(rows(), "undo") ?? "?")
+    s = Bar { covered: true }
+    d.frame(s)
+    let _ = d.over(mut s, 110.0, 20.0)
+    assert !d.wait(mut s, 900)
+}
+
+test "a note stays inside the window and off its button, and clicks go through it" {
+    for a in [Area { x: 366.0, y: 10.0, w: 30.0, h: 30.0 }, Area { x: 2.0, y: 10.0, w: 30.0, h: 30.0 }, Area { x: 200.0, y: 264.0, w: 60.0, h: 30.0 }, Area { x: 20.0, y: 100.0, w: 46.0, h: 46.0 }] {
+        let n = beside(a, 180.0, 400.0, 300.0)
+        assert n.x >= 0.0 && n.y >= 0.0 && n.x + n.w <= 400.0 && n.y + n.h <= 300.0
+        assert n.x >= a.x + a.w || a.x >= n.x + n.w || n.y >= a.y + a.h || a.y >= n.y + n.h
+    }
+    let s = Bar { tips: Tips { open: true, text: "Over the button below", at: Area { x: 200.0, y: 226.0, w: 60.0, h: 30.0 } } }
+    let d = Desk2.new(s)
+    for ev in [ui.Input.Move { x: 230.0, y: 270.0 }, .Down { x: 230.0, y: 270.0 }, .Up { x: 230.0, y: 270.0 }] { d.send(mut s, ev) }
+    assert s.pressed == 4
+}
