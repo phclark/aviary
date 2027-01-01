@@ -65,7 +65,7 @@ priv fn App.stops(s: App, t: Track) -> Vec<Stop> {
     [
         Stop { label: "Input", value: if t.source != "" { t.source.clone() } else { t.sound.clone() }, msg: .Panel { panel: .Devices }, menu: false }
         Stop { label: "Effects", value: if chain != "" { chain } else { "+ Add effect" }, msg: .Open { edit: .Chain }, menu: false }
-        Stop { label: "Listen to", value: if key is .Some(k) { "${song.tracks[k].name}${if song.tracks[k].kind == "Kit" { " / Kick" } else { "" }}" } else { "Choose detector" }, msg: .Pop { pop: .Detector, x, y: y - 80.0 }, menu: true }
+        Stop { label: "Listen to", value: if key is .Some(k) { "${song.tracks[k].name}${if song.tracks[k].drums() { " / Kick" } else { "" }}" } else { "Choose detector" }, msg: .Pop { pop: .Detector, x, y: y - 80.0 }, menu: true }
         Stop { label: "Send", value: if auto is .Some(n) { "Room · Auto ${fixed(n, 0)}%" } else { "Room    ${short_number(t.send)}%" }, msg: if auto is .Some(_) { .Pop { pop: .Control { id: t.id.clone(), name: "Room" }, x, y: y + 120.0 } } else { .Ask { aim: .Send } }, menu: auto is .Some(_) }
         Stop { label: "Track output", value: if song.find(t.bus) is .Some(b) { song.tracks[b].name.clone() } else { "Main  ·  Stereo" }, msg: .Pop { pop: .Output, x, y }, menu: true }
         Stop { label: "Speakers / phones", value: if outs != "" { outs } else { "Choose output" }, msg: .Panel { panel: .Outputs }, menu: false }

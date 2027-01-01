@@ -32,6 +32,7 @@ fn App.ask_for(mut s: App, aim: Aim) {
         .Section { beat } => .Some(words("Section", "Name from bar ${(beat / 4.0).to_i64() + 1}", "", aim))
         .TrackName => if s.ready() { .Some(words("Track", "Track name", song.tracks[i].name, aim)) } else { .None }
         .Preset => if s.ready() { .Some(words("Save preset", "Name", song.tracks[i].name, aim)) } else { .None }
+        .Value { dial } => if s.control_of(dial) is .Some(c) { .Some(number("${c.name}${if c.unit != "" { " · ${c.unit}" } else { "" }}", short_number(s.dial_value(dial), 3), c.low, c.high, aim)) } else { .None }
         .Pack => if s.ready() { .Some(words("Save effect pack", "Pack name", song.tracks[i].name, aim)) } else { .None }
     }
     if ask is .None { return }
@@ -88,6 +89,7 @@ priv fn App.use_number(mut s: App, aim: Aim, n: f64) {
         .Send => s.wire { mut t => t.send = n }
         .Room => { s.begin(); s.doc.song.room = n; s.end() }
         .Offset => s.deck.offset = n
+        .Value { dial } => if s.control_of(dial) is .Some(c) { s.begin(); s.set_dial(dial, c.keep(n)); s.finish() }
         .Trim { id } => { s.begin(); set_knob(mut s.doc.song.cue, id, n); s.end() }
         _ => ()
     }

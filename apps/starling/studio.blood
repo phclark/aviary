@@ -47,9 +47,10 @@ fn App.hearing(s: App) -> Hearing {
 }
 
 /// What a message of a mapping looks like when it arrives.
-priv fn route(mut d: Deck, m: Mapping) -> Option<Route> {
+/// `at` is its place in the song's list, which stands for a control that only the window knows.
+priv fn route(mut d: Deck, m: Mapping, at: u64) -> Option<Route> {
     let kind = match m.kind { "note_on" => 0x90u8, "note_off" => 0x80u8, "control_change" => 0xB0u8, "polytouch" => 0xA0u8, "aftertouch" => 0xD0u8, "pitchwheel" => 0xE0u8, _ => 0u8 }
-    let does = match m.control { "Record" => RECORD, "Play" => PLAY, "Stop" => STOP, "Loop" => LOOPS, "Level" => LEVEL, _ => control(m.control) ?? NOWHERE }
+    let does = match m.control { "Record" => RECORD, "Play" => PLAY, "Stop" => STOP, "Loop" => LOOPS, "Level" => LEVEL, _ => control(m.control) ?? OTHERS + at }
     if kind == 0u8 || does == NOWHERE { return .None }
     .Some(Route { from: d.key(midi_key(m.port)), channel: m.channel.to_u8(), kind, number: if m.number < 0 { 255u8 } else { m.number.to_u8() }, does, track: d.key(m.target) })
 }
@@ -65,7 +66,7 @@ priv fn App.as_played(mut s: App, move song: Song) -> Play {
         })
     }
     let routes: Vec<Route> = []
-    for m in song.mappings { if route(mut s.deck, m) is .Some(r) { routes.push(r) } }
+    for k in 0..song.mappings.len() { if route(mut s.deck, song.mappings[k], k) is .Some(r) { routes.push(r) } }
     let clocks: Vec<u64> = []
     for n in s.deck.clocks { if n != "" { clocks.push(s.deck.key(midi_key(n))) } }
     let alone: Vec<str> = [id.clone() for id in s.deck.phones if s.deck.live.contains(id)]
@@ -177,6 +178,9 @@ fn App.answer_back(mut s: App, mut t: Told, move b: Back) {
     }
 }
 
+/// Routes from here on stand for a mapping of the song: its place in the list comes on top.
+const OTHERS: u64 = 1000000
+
 fn App.word(mut s: App, mut t: Told, w: Word) {
     match w {
         .Lost { place } => {
@@ -211,13 +215,17 @@ fn App.word(mut s: App, mut t: Told, w: Word) {
             s.learned(port.replace("midi ", ""), channel.to_i64(), if kind == 0x90u8 { "note_on" } else { "control_change" }, number.to_i64())
         }
         .Pressed { does } => s.act(match does { RECORD => Msg.Record, PLAY => Msg.Play, STOP => Msg.Stop, _ => Msg.Loop })
-        .Turned { track, control: which, v } => {
+        .Turned { track, control: which, v: turned } => {
+            let v = turned
             let id = s.deck.named(track)
             let i = match s.doc.song.find(id) { .Some(i) => i, .None => { return } }
             s.begin()
-            let name = if which == LEVEL { "Level" } else { CONTROLS[which].clone() }
-            if which == LEVEL { s.doc.song.tracks[i].gain = v } else { set_knob(mut s.doc.song.tracks[i].params, name, v) }
-            if s.deck.playing && (s.write || which == LEVEL && s.deck.recording && s.deck.armed.contains(id)) { s.doc.song.tracks[i].automate(name, Point { at: s.deck.beat, v }) }
+            if which >= OTHERS && which - OTHERS >= s.doc.song.mappings.len() { return }
+            let name = if which == LEVEL { "Level" } else if which >= OTHERS { s.doc.song.mappings[which - OTHERS].control.clone() } else { CONTROLS[which].clone() }
+            // A control of a new instrument or effect has a scale of its own.
+            if which >= OTHERS { if s.lane_control(s.doc.song.tracks[i], name) is .Some(c) { v = tidy(c, c.at(v / 100.0)) } else { return } }
+            if which == LEVEL { s.doc.song.tracks[i].gain = v } else { s.set_named(i, name, v) }
+            if s.deck.playing && (s.write || (which == LEVEL || which >= OTHERS) && s.deck.recording && s.deck.armed.contains(id)) { s.doc.song.tracks[i].automate(name, Point { at: s.deck.beat, v }) }
             s.deck.turned_at = s.now
         }
     }
@@ -248,7 +256,7 @@ fn App.keep_takes(mut s: App, move takes: Vec<Take>, move tags: Vec<str>) {
             let c = t.clip.clone()
             c.id = s.ids.next()
             if t.pcm.len() > 0 { c.audio = s.ids.next(); s.bank.add(c.audio, Sound { pcm: std.mem.take(mut t.pcm) }) }
-            if s.doc.song.tracks[i].kind == "Kit" { s.doc.song.tracks[i].clips.push(move c); continue }
+            if s.doc.song.tracks[i].drums() { s.doc.song.tracks[i].clips.push(move c); continue }
             if s.doc.song.tracks[i].takes.len() == 0 { s.doc.song.tracks[i].takes = s.doc.song.tracks[i].clips.clone() }
             s.doc.song.tracks[i].takes.push(c.clone())
             if t.full || !whole.contains(t.track) { s.doc.song.tracks[i].paste_take(c, c.start, c.end(), mut s.ids) }

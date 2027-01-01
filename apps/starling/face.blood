@@ -1,0 +1,157 @@
+/// The layout of the panel of an instrument or an effect. Drawing, pictures and the pointer all ask here.
+namespace starling
+
+struct Cell { area: shell.Area, control: u64 }
+struct Face {
+    tabs: Vec<(str, shell.Area)> = [], parts: Vec<(str, shell.Area)> = [], heads: Vec<(str, shell.Area)> = []
+    cells: Vec<Cell> = [], pics: Vec<(Pic, shell.Area)> = []
+    /// What can be dragged onto a control to move it, by its place among the synth's sources.
+    from: Vec<(u64, shell.Area)> = []
+    /// Where the sentences of the modulation page go.
+    moves: Option<shell.Area> = .None
+    /// A line of words above the keys.
+    foot: Option<shell.Area> = .None
+}
+
+/// A control needs at least this much height: its name over its line.
+const CELL: f32 = 34.0
+
+/// Spreads controls over an area in rows, as wide as they fit.
+fn spread(list: [u64], a: shell.Area, wide: f32 = 150.0, high: f32 = 48.0) -> Vec<Cell> {
+    let out: Vec<Cell> = []
+    if list.len == 0 || a.w < 40.0 || a.h < CELL { return out }
+    let most = std.num.max(1, (a.h / CELL).to_i64()).to_u64()
+    let cols = std.num.clamp(((a.w + 18.0) / wide).to_i64(), 1, 6).to_u64()
+    while cols * most < list.len && cols < 12 { cols += 1 }
+    // No more columns than needed when everything fits in fewer.
+    cols = std.num.min(cols, list.len)
+    let rows = (list.len + cols - 1) / cols
+    let (w, h) = ((a.w + 18.0) / cols.to_f32(), std.num.min(high, a.h / rows.to_f32()))
+    for i in 0..list.len { out.push(Cell { area: area((a.x + (i % cols).to_f32() * w).floor(), a.y + (i / cols).to_f32() * h, (w - 18.0).floor(), h), control: list[i] }) }
+    move out
+}
+
+priv fn row_of(names: Vec<str>, x: f32, y: f32, w: f32, h: f32) -> Vec<(str, shell.Area)> {
+    let letters: f32 = 0.0
+    for n in names { letters += n.len().to_f32() * 6.6 }
+    let spare = std.num.clamp((w - letters) / std.num.max(1, names.len()).to_f32(), 4.0, 30.0)
+    let out: Vec<(str, shell.Area)> = []
+    let at = x
+    for n in names { let wide = n.len().to_f32() * 6.6 + spare; out.push((n.clone(), area(at, y, wide, h))); at += wide }
+    move out
+}
+
+/// The page with `tab` on top, or the first one.
+fn Table.page(b: Table, tab: str) -> u64 { for i in 0..b.pages.len() { if b.pages[i].name == tab { return i } }; 0 }
+
+/// The sources that are worth a handle of their own, the most used first.
+const HANDLES: [(u64, str); 15] = [(4, "LFO 1"), (5, "LFO 2"), (6, "LFO 3"), (2, "Filter env"), (3, "Free env"), (7, "Steps"), (8, "Velocity"), (9, "Key"), (10, "Wheel"), (1, "Amp env"), (12, "Chance"), (14, "Macro 1"), (15, "Macro 2"), (16, "Macro 3"), (17, "Macro 4")]
+
+/// The pages of one table inside `a`. `tabbed` leaves out the row of tabs when there is only one page.
+fn Table.face(b: Table, a: shell.Area, tab: str, part: u64) -> Face {
+    let f = Face {}
+    let page = b.page(tab)
+    if b.pages.len() == 0 { return f }
+    let y = a.y
+    if b.pages.len() > 1 { f.tabs = row_of([p.name.clone() for p in b.pages], a.x, a.y, a.w - 132.0, 26.0); y += 34.0 }
+    let bottom = a.y + a.h
+    if b.id == SYNTH {
+        bottom -= 27.0
+        let w: f32 = 61.0
+        let n = std.num.min(HANDLES.len, ((a.w + 4.0) / w).to_u64())
+        let wide = (a.w + 4.0) / n.to_f32()
+        for i in 0..n { f.from.push((HANDLES[i].0, area(a.x + i.to_f32() * wide, bottom + 4.0, wide - 4.0, 22.0))) }
+    } else if is_instrument(b.id) { bottom -= 20.0; f.foot = .Some(area(a.x, bottom + 3.0, a.w, 17.0)) }
+    let c = area(a.x, y, a.w, bottom - y)
+    let p = b.pages[page]
+    if b.id == SYNTH && p.name == MAIN_PAGE { b.synth_front(mut f, c); return f }
+    if p.name == MOVES_PAGE { f.moves = .Some(c); return f }
+    let at = std.num.min(part, p.parts.len() - 1)
+    let q = p.parts[at]
+    let side: f32 = 0.0
+    if p.parts.len() > 1 || q.pic != .None {
+        let two = p.parts.len() > 6
+        side = if two { 190.0 } else { 150.0 }
+        let rows = if two { (p.parts.len() + 1) / 2 } else { p.parts.len() }
+        let h = std.num.min(27.0, c.h / std.num.max(1, rows).to_f32())
+        let w = if two { 95.0 } else { 150.0f32 }
+        if p.parts.len() > 1 { for i in 0..p.parts.len() { f.parts.push((p.parts[i].name.clone(), area(c.x + (i / rows).to_f32() * w, c.y + (i % rows).to_f32() * h, w - 4.0, h - 3.0))) } }
+        let top = c.y + (if p.parts.len() > 1 { rows.to_f32() * h + 5.0 } else { 0.0 })
+        if q.pic is .Steps { f.pics.push((.Steps, area(c.x, c.y, c.w, std.num.max(60.0, c.h - 46.0)))); f.cells = spread(q.controls, area(c.x, c.y + c.h - 40.0, c.w, 40.0)); return f }
+        if q.pic != .None && c.y + c.h - top >= 46.0 { f.pics.push((q.pic, area(c.x, top, side - 4.0, std.num.min(118.0, c.y + c.h - top)))) }
+        side += 14.0
+    }
+    f.cells = spread(q.controls, area(c.x + side, c.y, c.w - side, c.h), if b.id == SYNTH || is_gear(b.id) { 138.0 } else { 190.0 }, if b.id == SYNTH || is_gear(b.id) { 48.0 } else { 60.0 })
+    f
+}
+
+priv fn front_column(c: shell.Area, i: u64) -> shell.Area { let w = (c.w + 22.0) / 4.0; area((c.x + i.to_f32() * w).floor(), c.y, (w - 22.0).floor(), c.h) }
+priv fn Table.stack(b: Table, mut f: Face, ids: [str], a: shell.Area) {
+    let h = std.num.min(48.0, a.h / ids.len.to_f32())
+    for i in 0..ids.len { if place_of_control(b.controls, ids[i]) is .Some(k) { f.cells.push(Cell { area: area(a.x, a.y + i.to_f32() * h, a.w, h), control: k }) } }
+}
+
+/// The synth's first page: macros, oscillators, filter and loudness, side by side.
+priv fn Table.synth_front(b: Table, mut f: Face, c: shell.Area) {
+    let head: f32 = 18.0
+    for (i, name) in [(0u64, "Macros"), (1u64, "Oscillators"), (2u64, "Filter"), (3u64, "Loudness")] { let a = front_column(c, i); f.heads.push((name.clone(), area(a.x, a.y, a.w, head))) }
+    let a = front_column(c, 0)
+    b.stack(mut f, ["macro_1", "macro_2", "macro_3", "macro_4"], area(a.x, a.y + head, a.w, a.h - head))
+    let a = front_column(c, 1)
+    let h = (a.h - head) / 3.0
+    for i in 0..3u64 {
+        let y = a.y + head + i.to_f32() * h
+        let p = ["a", "b", "c"][i]
+        f.pics.push((.Wave { which: i }, area(a.x, y + 3.0, 44.0, h - 9.0)))
+        let r = area(a.x + 52.0, y, a.w - 52.0, h)
+        if h >= CELL * 2.0 - 8.0 { b.stack(mut f, ["${p}_wave", "${p}_level"], r) } else { b.stack(mut f, ["${p}_level"], r) }
+    }
+    for (i, pic, ids) in [(2u64, Pic.Filter { which: 2 }, ["f1_type", "f1_cutoff", "f1_resonance", "f1_envelope"]), (3u64, Pic.Envelope { which: 0 }, ["amp_attack", "amp_decay", "amp_sustain", "amp_release"])] {
+        let a = front_column(c, i)
+        let high = std.num.clamp(a.h - head - 4.0 * 38.0, 26.0, 74.0)
+        f.pics.push((pic, area(a.x, a.y + head, a.w, high)))
+        b.stack(mut f, ids, area(a.x, a.y + head + high + 4.0, a.w, a.h - head - high - 4.0))
+    }
+}
+
+/// Which table the open drawer shows, and where. `fx` is the effect whose controls are all on show.
+fn App.panel_table(s: App) -> Option<view Table> from { s } {
+    let t = match s.at() { .Some(i) => s.doc.song.tracks[i], .None => { return .None } }
+    if s.edit == .Instrument && t.kind == "Instrument" { return s.atlas.find(t.instrument) }
+    if s.edit == .Chain && s.whole && s.step < t.effects.len() { return s.atlas.find(t.effects[s.step].gear) }
+    .None
+}
+fn App.face(s: App) -> Face {
+    let b = match s.panel_table() { .Some(b) => b, .None => { return Face {} } }
+    let d = match s.drawer() { .Some(d) => inner(d), .None => { return Face {} } }
+    if s.edit == .Chain { return b.face(area(d.x, d.y + 36.0, d.w, d.h - 36.0), "", 0) }
+    b.face(area(d.x, d.y - 4.0, d.w, d.h - 56.0), s.tab, s.part)
+}
+
+/// The dial of a control of the open panel.
+fn App.dial_of(s: App, id: str) -> Dial {
+    if s.edit == .Chain { if s.at() is .Some(i) { if s.step < s.doc.song.tracks[i].effects.len() { return .Gear { fx: s.doc.song.tracks[i].effects[s.step].id.clone(), id: id.clone() } } } }
+    .Ctl { id: id.clone() }
+}
+
+test "every page fits the smallest window, and nothing on it overlaps" {
+    let a = Atlas {}
+    for i in instruments() { a.learn(i.id) }
+    for g in gears() { a.learn(g.id) }
+    for t in a.all { for room in [area(0.0, 0.0, 665.0, 267.0), area(0.0, 0.0, 1240.0, 290.0)] { for p in t.pages { for k in 0..std.num.max(1, p.parts.len()) {
+        let f = t.face(room, p.name, k)
+        let all: Vec<shell.Area> = []
+        for x in f.tabs { all.push(x.1) }
+        for x in f.parts { all.push(x.1) }
+        for x in f.heads { all.push(x.1) }
+        for x in f.pics { all.push(x.1) }
+        for x in f.from { all.push(x.1) }
+        for x in f.cells { all.push(x.area); if !(x.area.w >= 88.0 && x.area.h >= 30.0) { assert "${t.id} ${p.name} $k: ${x.area.w} x ${x.area.h}" == "" } }
+        if p.parts.len() > 0 && !(t.id == SYNTH && p.name == MAIN_PAGE) { assert f.cells.len() == p.parts[k].controls.len() }
+        for i in 0..all.len() {
+            let x = all[i]
+            if !(x.x >= 0.0 && x.y >= 0.0 && x.x + x.w <= room.w + 0.6 && x.y + x.h <= room.h + 0.6) { assert "${t.id} ${p.name} $k leaves: ${x.x} ${x.y} ${x.w} ${x.h}" == "" }
+            for j in 0..i { let y = all[j]; if x.x + 0.6 < y.x + y.w && y.x + 0.6 < x.x + x.w && x.y + 0.6 < y.y + y.h && y.y + 0.6 < x.y + x.h { assert "${t.id} ${p.name} $k overlaps: ${x.x} ${x.y} ${x.w} ${x.h} and ${y.x} ${y.y} ${y.w} ${y.h}" == "" } }
+        }
+    } } } }
+}

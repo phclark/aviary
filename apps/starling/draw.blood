@@ -96,6 +96,11 @@ priv fn keys(mut v: ui.View<Msg>, s: App) {
         let few: Vec<shell.Item<Msg>> = []
         for m in menus { for it in m.items { if it.msg is .Some(g) { if g is .Play | .Stop | .Quit || p == .Chords && (g is .Undo | .Redo) { few.push(it.clone()) } } } }
         shell.shortcuts(mut v, [shell.Menu<Msg> { title: "", items: move few }])
+        if p == .Library || p == .Effects {
+            v.key(.Up, ui.Mods {}, .Look { step: .Next { by: -1 } })
+            v.key(.Down, ui.Mods {}, .Look { step: .Next { by: 1 } })
+            v.key(.Enter, ui.Mods {}, .Look { step: .Use })
+        }
         return
     }
     shell.shortcuts(mut v, menus)
@@ -197,10 +202,10 @@ priv fn strip(mut v: ui.View<Msg>, s: App, p: Plan) {
     let x = p.tray.x + 9.0
 
     let bus = t.kind == "Bus"
-    let plays = controls_of(t.kind).len() > 0
+    let plays = t.plays()
     let (live, armed) = (d.live.contains(t.id), d.armed.contains(t.id))
     let w = (if compact { 96.0f32 } else { 145.0 })
-    button(mut v, s, "Pick track", x, y, w, t.name, if compact { "" } else { t.kind }, Look { menu: true, tip: "Select a track" }, .Panel { panel: .Tracks }); x += w + gap
+    button(mut v, s, "Pick track", x, y, w, t.name, if compact { "" } else { t.face() }, Look { menu: true, tip: "Select a track" }, .Panel { panel: .Tracks }); x += w + gap
     w = (if compact { 46.0f32 } else { 62.0 })
     button(mut v, s, "Live", x, y, w, "Live", "", Look { on: live, off: bus, tip: "Hear this input through its effects" }, .Live { id: t.id.clone() }); x += w + gap
     w = (if compact { 46.0f32 } else { 64.0 })
@@ -227,7 +232,7 @@ fn App.recorder_text(s: App, compact: bool) -> (str, str) {
     let d = s.deck
     let song = s.doc.song
     let targets = [t.name.clone() for t in song.tracks if d.armed.contains(t.id)]
-    let kit = song.tracks.any { t => t.kind == "Kit" && targets.len() > 0 && t.name == targets[0] }
+    let kit = song.tracks.any { t => t.drums() && targets.len() > 0 && t.name == targets[0] }
     let names = if targets.len() == 0 { "" } else if targets.len() == 1 { targets[0].clone() } else { "${targets[0]} + ${targets.len() - 1}" }
     let punch = if d.punch is .Some(p) { "Punch ${short_number((p.0 / 4.0).floor() + 1.0)}–${short_number(p.1 / 4.0)}" } else { "" }
     let time = clock(d.elapsed.to_f64() / HZ)
@@ -364,7 +369,7 @@ priv fn track_row(mut v: ui.View<Msg>, s: App, p: Plan, g: Grid, i: u64) {
     let lane = now && s.lane != ""
     hline(mut v, "row line ${i}", p.x, cy - g.row / 2.0, g.end, LINE)
     if now { box(mut v, "row back", area(p.x, cy - g.row / 2.0 + 2.0, g.start - p.x - 4.0, g.row - 4.0), WELL, 9.0, .Some(0x5a4b7c)) }
-    button(mut v, s, "Track options ${i}", p.x + 1.0, cy, 25.0, "", if now { "ellipsis" } else { t.kind }, Look { h: 30.0, line: .Some(now), tip: "${t.name}, track options" }, .Touch { t: .Menu, x: p.x + 30.0, y: cy, alt: false, shift: false })
+    button(mut v, s, "Track options ${i}", p.x + 1.0, cy, 25.0, "", if now { "ellipsis" } else { t.face() }, Look { h: 30.0, line: .Some(now), tip: "${t.name}, track options" }, .Touch { t: .Menu, x: p.x + 30.0, y: cy, alt: false, shift: false })
     let mx = g.start - (if p.small { 97.0 } else { 109.0 })
     let (live, armed) = (s.deck.live.contains(t.id), s.deck.armed.contains(t.id))
     let kept: f32 = if live { 66.0 } else if armed { 50.0 } else { 32.0 }
@@ -372,7 +377,7 @@ priv fn track_row(mut v: ui.View<Msg>, s: App, p: Plan, g: Grid, i: u64) {
     let note = if lane { "" } else { s.track_note(t) }
     text(mut v, "track name ${i}", p.x + 31.0, if lane { cy - 10.0 } else if note != "" { cy - 8.0 } else { cy }, t.name, 13.0, if s.hushed(t) { DIM } else { TEXT }, .Left, mx - p.x - kept - 3.0)
     if note != "" { text(mut v, "track note ${i}", p.x + 31.0, cy + 9.0, note, 10.5, ALERT, .Left, mx - p.x - 34.0) }
-    if lane { button(mut v, s, "Automation parameter", p.x + 29.0, cy + 9.0, mx - p.x - 32.0, s.lane, "", Look { menu: true, h: 18.0, on: true }, .Pop { pop: .Lane { point: .None }, x: p.x + 29.0, y: cy + 20.0 }) }
+    if lane { button(mut v, s, "Automation parameter", p.x + 29.0, cy + 9.0, mx - p.x - 32.0, s.lane_title(t, s.lane), "", Look { menu: true, h: 18.0, on: true }, .Pop { pop: .Lane { point: .None }, x: p.x + 29.0, y: cy + 20.0 }) }
     let ly = if lane { cy - 9.0 } else { cy }
     if live { button(mut v, s, "Stop monitoring ${i}", mx - 38.0, ly, 19.0, "", "ear", Look { h: 18.0, tip: "Turn off Live, ${t.name}" }, .Live { id: t.id.clone() }) }
     if armed {

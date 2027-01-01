@@ -13,7 +13,7 @@ fn App.pop_rows(s: App, pop: Pop) -> Vec<shell.Item<Msg>> {
     let song = s.doc.song
     let i = match s.at() { .Some(i) => i, .None => { if !(pop is .Through { .. } | .Device { .. } | .MidiIn) { return out }; 0 } }
     let t = if s.ready() { song.tracks[i].clone() } else { Track { name: "", kind: "" } }
-    let plays = controls_of(t.kind).len() > 0
+    let plays = t.plays()
     let chosen: Option<Clip> = if s.spot() is .Some(p) { .Some(song.tracks[p.0].clips[p.1].clone()) } else { .None }
     match pop {
         .Track => {
@@ -95,7 +95,7 @@ fn App.pop_rows(s: App, pop: Pop) -> Vec<shell.Item<Msg>> {
         }
         .Lane { point } => {
             if point is .Some(k) { out.push(row("Delete point", Msg.DropPoint { i: k })); out.push(shell.gap<Msg>()) }
-            for name in s.lanes() { out.push(pick(name, name == s.lane, Msg.Lane { name: name.clone() })) }
+            for name in s.lanes() { out.push(pick(s.lane_title(t, name), name == s.lane, Msg.Lane { name: name.clone() })) }
             out.push(shell.gap<Msg>())
             out.push(pick("Write on touch", s.write, Msg.Write))
             out.push(row("Hide lane", Msg.Lane { name: "" }))
@@ -160,16 +160,47 @@ fn App.pop_rows(s: App, pop: Pop) -> Vec<shell.Item<Msg>> {
         }
         .Learn => {
             for name in ["Play", "Stop", "Record", "Loop", "Level"] { out.push(row(name, Msg.Learn { name: name.clone() })) }
-            for k in t.params { out.push(row(k.name, Msg.Learn { name: k.name.clone() })) }
+            if t.kind != "Instrument" { for k in t.params { out.push(row(k.name, Msg.Learn { name: k.name.clone() })) } }
+            else if s.atlas.find(t.instrument) is .Some(b) { for c in b.controls { if c.front { out.push(row(control_title(t, c), Msg.Learn { name: c.id.clone() })) } } }
             out.push(row("Clear mappings", Msg.ClearLearned, song.mappings.len() > 0))
         }
         .Control { id, name } => {
-            out.push(row("Edit ${name} automation", Msg.EditLane { id: id.clone(), name: name.clone() }))
+            out.push(row("Edit ${s.lane_title(t, name)} automation", Msg.EditLane { id: id.clone(), name: name.clone() }))
             out.push(row("Switch to manual and clear curve", Msg.Manual { id: id.clone(), name: name.clone() }))
         }
         .Voice => for (kind, label) in [("Voice", "Voice · Clean mono"), ("Guitar", "Guitar · Clean amp"), ("Line", "Line · Clean stereo")] { out.push(row(label, Msg.Voice { kind: kind.clone() })) }
+        .Choice { dial } => if s.control_of(dial) is .Some(c) {
+            let now = s.dial_value(dial).round().to_u64()
+            for k in 0..c.choices.len() { out.push(pick(c.choices[k], k == now, Msg.Choice { dial: dial.clone(), v: k.to_f64() })) }
+        }
+        .Dial { dial } => if s.control_of(dial) is .Some(c) {
+            let name = match dial { .Ctl { id } => id.clone(), .Gear { fx, id } => gear_lane(fx, id), .Mix { fx } => gear_lane(fx, "mix"), _ => "" }
+            let bent = if lane(t.automation, name) is .Some(l) { l.points.len() > 0 } else { false }
+            if c.choices.len() == 0 { out.push(row("Set ${control_title(t, c)}…", Msg.Ask { aim: .Value { dial: dial.clone() } }, !bent)) }
+            out.push(row("Back to ${spoken(c, c.usual)}", Msg.Turn { dial: dial.clone(), slide: .Reset }, !bent))
+            out.push(shell.gap<Msg>())
+            out.push(row(if bent { "Edit its curve" } else { "Automate" }, Msg.EditLane { id: t.id.clone(), name: name.clone() }))
+            if bent { out.push(row("Switch to manual and clear curve", Msg.Manual { id: t.id.clone(), name: name.clone() })) }
+            out.push(row("MIDI Learn…", Msg.Learn { name: name.clone() }))
+            if dial is .Ctl { id } { if s.synth_table() is .Some(b) { if place_of_control(b.controls, id) is .Some(k) { let to = b.aim(k); if to != 0 {
+                out.push(shell.gap<Msg>())
+                out.push(next("Move it with…", .MoveBy { to }))
+                for m in moves_of(t) { if m.to == to { out.push(row("Remove  ·  ${m.words(b.aims)}", Msg.MoveDrop { slot: m.slot })) } }
+            } } } }
+        }
+        .MoveBy { to } => for h in HANDLES { out.push(row(h.1, Msg.MoveAdd { from: h.0, to })) }
+        .MoveFrom { slot } => for k in 1..synth.SOURCES.len { out.push(pick(synth.SOURCES[k], moves_of(t).any({ m => m.slot == slot && m.from == k }), Msg.MoveSet { slot, what: "from", v: k.to_f64() })) }
+        .MoveVia { slot } => for k in 0..synth.SOURCES.len - 1 { out.push(pick(if k == 0 { "Always" } else { "With ${synth.SOURCES[k]}" }, moves_of(t).any({ m => m.slot == slot && m.via == k }), Msg.MoveSet { slot, what: "via", v: k.to_f64() })) }
+        .MoveTo { slot, group } => if s.synth_table() is .Some(b) {
+            let seen: Vec<str> = []
+            for k in 1..b.aims.len() {
+                let g = b.controls[b.aims[k].control].group.clone()
+                if group == g { out.push(pick(b.aims[k].name, moves_of(t).any({ m => m.slot == slot && m.to == k }), Msg.MoveSet { slot, what: "to", v: k.to_f64() })) }
+                else if group == "" && !seen.contains(g) { seen.push(g.clone()); out.push(next("$g…", .MoveTo { slot, group: g })) }
+            }
+        }
         .Detector => {
-            for k in song.tracks { if k.id != t.id { out.push(pick("${k.name}${if k.kind == "Kit" { " / Kick" } else { "" }}", t.detector == k.id, Msg.Detector { id: k.id.clone() })) } }
+            for k in song.tracks { if k.id != t.id { out.push(pick("${k.name}${if k.drums() { " / Kick" } else { "" }}", t.detector == k.id, Msg.Detector { id: k.id.clone() })) } }
             out.push(row("Disconnect", Msg.Detector { id: "" }, t.detector != ""))
         }
         .Scale => for k in 0..12i64 { out.push(pick(key_name(k), song.key == k, Msg.Key { i: k })) }

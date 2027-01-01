@@ -16,6 +16,10 @@ enum Grab {
     Note { u: f64, v: f64, start: f64, pitch: i64 }
     Stretch { start: f64 }
     Key { id: str, pitch: i64 }
+    /// Something of the synth that will move the control it is dropped on.
+    Source { from: u64, x: f32, y: f32 }
+    /// Drawing over the sixteen steps.
+    Steps
 }
 
 fn App.holding(s: App) -> bool { !(s.grab is .None) }
@@ -62,6 +66,7 @@ fn App.press(mut s: App, x: f32, y: f32, double: bool) {
     }
     if s.tool != .Song { return }
     if s.overview() is .Some(a) { if a.contains(x, y) { s.seek(s.bars() * 4.0 * ((x - a.x) / a.w).to_f64()); return } }
+    if s.press_face(x, y) { return }
     if s.edit != .None { if s.pad() is .Some(a) { if a.contains(x, y) { s.press_pad(x, y, a, double); return } } }
     let g = match s.grid() { .Some(g) => g, .None => { return } }
     if y >= g.top && y < g.y && x >= g.start && x < g.end { s.seek(g.beat(x)); s.grab = .Loop { x }; return }
@@ -122,7 +127,7 @@ fn App.point_at(s: App, x: f32, y: f32) -> Option<u64> {
     let near: f32 = 8.0
     let points = s.lane_points()
     for k in 0..points.len() {
-        let (dx, dy) = (g.x(points[k].at) - x, mid + g.row * (0.42 - 0.84 * lane_share(s.lane, points[k].v)).to_f32() - y)
+        let (dx, dy) = (g.x(points[k].at) - x, mid + g.row * (0.42 - 0.84 * s.lane_share(s.doc.song.tracks[i], s.lane, points[k].v)).to_f32() - y)
         let d = (dx * dx + dy * dy).sqrt()
         if d <= near { near = d; best = .Some(k) }
     }
@@ -153,8 +158,8 @@ fn App.drag(mut s: App, x: f32, y: f32, alt: bool) {
             }
         }
         .Point { top, row, rest, old, x: from, y: at_y } => if s.lane != "" && !(old is .Some(_) && x == from && y == at_y) {
-            let (low, high) = lane_range(s.lane)
-            let v = std.num.clamp(0.5 + ((top + row / 2.0 - y) / (0.84 * row)).to_f64(), 0.0, 1.0) * (high - low) + low
+            let share = std.num.clamp(0.5 + ((top + row / 2.0 - y) / (0.84 * row)).to_f64(), 0.0, 1.0)
+            let v = if s.at() is .Some(i) { s.lane_value(s.doc.song.tracks[i], s.lane, share) } else { 0.0 }
             let beat = if s.grid() is .Some(g) { quarter(g.beat(x)) } else { 0.0 }
             if old is .Some(o) { if x == from { beat = o.at }; if y == at_y { v = o.v } }
             let points = [p for p in rest if p.at != beat]
@@ -203,6 +208,8 @@ fn App.drag(mut s: App, x: f32, y: f32, alt: bool) {
             s.doc.song.tracks[p.0].clips[p.1].notes[n].length = std.num.max(0.25, s.step.to_f64() * 4.0 + (to * 16.0).round_ties_even() / 4.0 - start)
         } } }
         .Key { .. } => ()
+        .Source { from, .. } => { s.grab = .Source { from, x, y }; return }
+        .Steps => for p in s.face().pics { if p.0 is .Steps { s.drag_steps(x, y, p.1) } }
     }
     s.grab = grab
 }
@@ -213,6 +220,7 @@ fn App.let_loose(mut s: App) {
     match grab {
         .None => { return }
         .Key { id, pitch } => s.sound_note(id, pitch, false)
+        .Source { from, x, y } => { s.drop_source(from, x, y); return }
         .Phrase { .. } => { let (a, b) = s.chosen(); if b - a < 0.001 { s.phrase = .None } }
         .Move { clip, start, .. } => if s.at() is .Some(i) { if s.doc.song.tracks[i].clips[clip].start != start { s.warn_overlap(i, clip) } }
         .Edge { clip, old, .. } => if s.at() is .Some(i) { let c = s.doc.song.tracks[i].clips[clip]; if c.start != old.start || c.end() != old.end() { s.warn_overlap(i, clip) } }
@@ -302,6 +310,7 @@ fn App.context(mut s: App, x: f32, y: f32) {
             s.open_pop(.Note, x, y)
             return
         } } }
+        if s.dial_at(x, y) is .Some(d) { s.open_pop(.Dial { dial: d.clone() }, x, y); return }
         s.open_pop(.Editor, x, y)
         return
     } }

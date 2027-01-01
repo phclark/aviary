@@ -4,17 +4,20 @@ namespace starling
 @derive(Eq)
 enum Dial {
     Gain { id: str }, Pan { id: str }, Send { id: str }, Main, Room, Cue { id: str }
+    /// A control of the chosen track's instrument or of one of its effects, and the blend of an effect.
+    Ctl { id: str }, Gear { fx: str, id: str }, Mix { fx: str }
     Knob { name: str }, Amount, Wet, ClipGain, FadeIn, FadeOut, Velocity, Length
     Tail, Makeup, Finish, Level { slot: str }, Tick
 }
 
 /// The lowest, highest and usual value.
 priv fn App.reach(s: App, d: Dial) -> (f64, f64, f64) {
+    if s.control_of(d) is .Some(c) { return (c.low, c.high, c.usual) }
     match d {
         .Gain { .. } => (-60.0, 6.0, if s.tool == .Mix { 0.0 } else { -6.0 }), .Main => (-60.0, 6.0, 0.0), .Room => (-60.0, 6.0, 0.0)
         .Pan { .. } => (-100.0, 100.0, 0.0), .Send { .. } => (0.0, 100.0, 0.0), .Cue { .. } => (-60.0, 12.0, 0.0)
         .Knob { name } => (0.0, if name == "Root" { 127.0 } else { 100.0 }, s.usual_knob(name))
-        .Amount => (0.0, 100.0, 40.0), .Wet => (0.0, 100.0, 100.0), .ClipGain => (-48.0, 12.0, 0.0), .FadeIn => (0.0, 2000.0, 0.0), .FadeOut => (0.0, 2000.0, 0.0)
+        .Amount => (0.0, 100.0, 40.0), .Mix { fx } => (0.0, 100.0, s.usual_mix(fx)), .Ctl { .. } | .Gear { .. } => (0.0, 0.0, 0.0), .Wet => (0.0, 100.0, 100.0), .ClipGain => (-48.0, 12.0, 0.0), .FadeIn => (0.0, 2000.0, 0.0), .FadeOut => (0.0, 2000.0, 0.0)
         .Velocity => (1.0, 127.0, 96.0), .Length => (1.0, 64.0, 1.0), .Tail => (0.0, 15.0, 3.0), .Makeup => (-12.0, 12.0, 0.0), .Finish => (0.0, 100.0, 0.0)
         .Level { .. } => (-60.0, 0.0, -6.0), .Tick => (-60.0, 0.0, -15.0)
     }
@@ -28,6 +31,12 @@ priv fn App.usual_knob(s: App, name: str) -> f64 {
     knob(t.params, name) ?? 0.0
 }
 
+/// How much of an effect is usually heard.
+priv fn App.usual_mix(s: App, fx: str) -> f64 {
+    if s.at() is .Some(i) { for e in s.doc.song.tracks[i].effects { if e.id == fx { if gear_about(e.gear) is .Some(a) { return a.wet } } } }
+    100.0
+}
+
 fn App.dial_value(s: App, d: Dial) -> f64 {
     let song = s.doc.song
     let i = s.at() ?? 0
@@ -38,6 +47,9 @@ fn App.dial_value(s: App, d: Dial) -> f64 {
         .Send { id } => if song.find(id) is .Some(k) { song.tracks[k].send } else { 0.0 }
         .Main => song.master, .Room => song.room, .Cue { id } => knob(song.cue, id) ?? 0.0
         .Knob { name } => if s.ready() { knob(song.tracks[i].params, name) ?? 0.0 } else { 0.0 }
+        .Ctl { id } => if s.ready() { knob(song.tracks[i].params, id) ?? (if s.control_of(d) is .Some(c) { c.usual } else { 0.0 }) } else { 0.0 }
+        .Gear { fx: which, id } => { if s.ready() { for e in song.tracks[i].effects { if e.id == which { if knob(e.params, id) is .Some(v) { return v } } } }; if s.control_of(d) is .Some(c) { c.usual } else { 0.0 } }
+        .Mix { fx: which } => { if s.ready() { for e in song.tracks[i].effects { if e.id == which { return e.wet } } }; 0.0 }
         .Amount => if fx { song.tracks[i].effects[s.step].amount } else { 0.0 }
         .Wet => if fx { song.tracks[i].effects[s.step].wet } else { 0.0 }
         .ClipGain => if s.spot() is .Some(p) { song.tracks[p.0].clips[p.1].gain } else { 0.0 }
@@ -56,6 +68,7 @@ fn App.chosen_note(s: App) -> Option<Note> {
 }
 
 fn App.dial(s: App, d: Dial) -> (shell.Range, i64) {
+    if s.control_of(d) is .Some(c) { return (shell.Range { low: 0, high: notches(c), value: notch_of(c, s.dial_value(d)) }, notch_of(c, c.usual)) }
     let (low, high, usual) = s.reach(d)
     (shell.Range { low: low.to_i64(), high: high.to_i64(), value: s.dial_value(d).round().to_i64() }, usual.round().to_i64())
 }
@@ -70,6 +83,9 @@ fn App.set_dial(mut s: App, d: Dial, v: f64) {
         .Room => s.doc.song.room = v
         .Cue { id } => set_knob(mut s.doc.song.cue, id, v)
         .Knob { name } => if s.ready() { set_knob(mut s.doc.song.tracks[i].params, name, v) }
+        .Ctl { id } => if s.ready() { set_knob(mut s.doc.song.tracks[i].params, id, v) }
+        .Gear { fx, id } => if s.ready() { for e in mut s.doc.song.tracks[i].effects { if e.id == fx { set_knob(mut e.params, id, v) } } }
+        .Mix { fx } => if s.ready() { for e in mut s.doc.song.tracks[i].effects { if e.id == fx { e.wet = v } } }
         .Amount => if s.ready() && s.step < s.doc.song.tracks[i].effects.len() { s.doc.song.tracks[i].effects[s.step].amount = v }
         .Wet => if s.ready() && s.step < s.doc.song.tracks[i].effects.len() { s.doc.song.tracks[i].effects[s.step].wet = v }
         .ClipGain => if s.spot() is .Some(p) { s.doc.song.tracks[p.0].clips[p.1].gain = v }
@@ -87,6 +103,7 @@ fn App.set_dial(mut s: App, d: Dial, v: f64) {
 }
 
 fn App.turn(mut s: App, d: Dial, slide: shell.Slide) {
+    if s.control_of(d) is .Some(c) { s.turn_control(d, c, slide); return }
     let (low, high, usual) = s.reach(d)
     match slide {
         .Begin { n } => { s.begin(); s.set_dial(d, n.to_f64()) }
@@ -94,5 +111,26 @@ fn App.turn(mut s: App, d: Dial, slide: shell.Slide) {
         .End => s.finish()
         .Step { by } => { s.begin(); s.set_dial(d, std.num.clamp(s.dial_value(d) + by.to_f64(), low, high)); s.finish() }
         .Reset => { s.begin(); s.set_dial(d, usual); s.finish() }
+    }
+}
+
+/// The same for a control with a scale of its own. Its slider counts stops.
+priv fn App.turn_control(mut s: App, d: Dial, c: tone.Control, slide: shell.Slide) {
+    match slide {
+        .Begin { n } => { s.begin(); s.set_dial(d, at_notch(c, n)) }
+        .Move { n } => s.set_dial(d, at_notch(c, n))
+        .End => s.finish()
+        .Step { by } => {
+            s.begin()
+            let most = notches(c)
+            let now = notch_of(c, s.dial_value(d))
+            let to = std.num.clamp(now + by * (if most == 1000 { 10 } else { 1 }), 0, most)
+            // At the bottom of some sliders a stop is less than a number shows, so it goes on to one that differs.
+            let was = s.dial_value(d)
+            while to > 0 && to < most && by != 0 && at_notch(c, to) == was { to += if by > 0 { 1 } else { -1 } }
+            s.set_dial(d, if to == now { was } else { at_notch(c, to) })
+            s.finish()
+        }
+        .Reset => { s.begin(); s.set_dial(d, c.usual); s.finish() }
     }
 }

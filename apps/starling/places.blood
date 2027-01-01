@@ -62,7 +62,8 @@ fn App.side_width(s: App) -> f32 { if s.details && !s.quiet && s.tool == .Song {
 
 fn App.beside(s: App) -> bool { let p = s.plan(); let k = s.kind(); p.right - p.x >= 1080.0 && (k == "Synth" || k == "Kit" || k == "Sampler") }
 fn App.drawer_height(s: App) -> f32 {
-    if s.edit != .Instrument { return if s.edit == .Notes { 362.0 } else { 300.0 } }
+    if s.edit != .Instrument { return if s.edit == .Notes || s.edit == .Steps && s.kind() == "Instrument" { 362.0 } else { 300.0 } }
+    if s.kind() == "Instrument" { return 398.0 }
     (if s.beside() { 214.0f32 } else { 296.0 }) + (if s.kind() == "Sampler" { 30.0 } else { 0.0 })
 }
 
@@ -106,6 +107,7 @@ fn App.pad(s: App) -> Option<shell.Area> {
         .Audio => .Some(area(a.x, a.y + 44.0, a.w, a.h - 94.0))
         .Takes => .Some(area(a.x, a.y + 50.0, a.w, a.h - 54.0))
         .Instrument => {
+            if s.kind() == "Instrument" { return .Some(area(a.x, b - 50.0, a.w, 50.0)) }
             if s.beside() { let y = a.y + 44.0; return .Some(area(a.x + a.w / 2.0, y, a.w / 2.0, std.num.min(b, y + 112.0) - y)) }
             let y = a.y + (if s.kind() == "Sampler" { 164.0 } else { 135.0 })
             .Some(area(a.x, y, a.w, std.num.min(b, y + 110.0) - y))
@@ -117,8 +119,7 @@ fn App.pad(s: App) -> Option<shell.Area> {
 /// The two octaves of piano keys: where each is, its pitch, and whether it is black. White ones come first.
 fn App.piano(s: App) -> Vec<(shell.Area, i64, bool)> {
     let out: Vec<(shell.Area, i64, bool)> = []
-    let kind = s.kind()
-    if s.edit != .Instrument || kind == "Kit" || controls_of(kind).len() == 0 { return out }
+    if s.edit != .Instrument || !(if s.at() is .Some(i) { s.doc.song.tracks[i].plays() && !s.doc.song.tracks[i].drums() } else { false }) { return out }
     let a = match s.pad() { .Some(a) => a, .None => { return out } }
     for black in [false, true] {
         let count: f32 = 0.0
@@ -176,6 +177,7 @@ fn App.panel_box(s: App) -> Option<shell.Area> {
     match p {
         .Exported | .Update => { w = 460.0; h = 196.0 }
         .Examples => { w = std.num.min(w, 496.0); h = std.num.min(h, 340.0) }
+        .Library | .Effects => { w = std.num.min(s.info.w - 60.0, 860.0); h = std.num.min(s.info.h - top - 26.0, 600.0) }
         .Add => h = std.num.min(h, 394.0)
         .Devices => { w = if kind == "External" { 630.0 } else { 548.0 }; h = std.num.min(h, if kind == "" || kind == "Bus" { 303.0 } else if kind != "External" { 400.0 } else { h }) }
         _ => ()

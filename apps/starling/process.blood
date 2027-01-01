@@ -450,10 +450,10 @@ priv fn Engine.follow_route(mut e: Engine, x: Exchange, r: Route, t: Strike, val
     for i in 0..e.racks[0].ears.len() {
         if e.racks[0].ears[i].key != r.track { continue }
         if e.racks[0].ears[i].passing {
-            if r.does != LEVEL { let _ = x.tape.try_send(.Turn { track: r.track, control: r.does, v, at }) }
+            if r.does != LEVEL && r.does < OTHERS { let _ = x.tape.try_send(.Turn { track: r.track, control: r.does, v, at }) }
             if r.kind == 0xB0u8 { let _ = x.tape.try_send(.Raw { track: r.track, bytes: t.bytes, at }) }
         }
-        if r.does == LEVEL { e.racks[0].score.turn_up(i, v * 0.6 - 54.0) } else { e.racks[0].score.turn(i, r.does, v) }
+        if r.does == LEVEL { e.racks[0].score.turn_up(i, v * 0.6 - 54.0) } else if r.does < OTHERS { e.racks[0].score.turn(i, r.does, v) }
         let _ = x.words.try_send(.Turned { track: r.track, control: r.does, v: if r.does == LEVEL { v * 0.6 - 54.0 } else { v } })
     }
 }

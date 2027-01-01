@@ -142,7 +142,7 @@ fn write_midi(s: Song) -> Vec<u8> {
     for c in [0u8, 255u8, 81u8, 3u8, (us >> 16 & 255).to_u8(), (us >> 8 & 255).to_u8(), (us & 255).to_u8(), 0u8, 255u8, 47u8, 0u8] { tempo.push_byte(c) }
     parts.push(move tempo)
     for t in s.tracks {
-        let channel = if t.kind == "Kit" { 9u8 } else { std.num.clamp(t.channel - 1, 0, 15).to_u8() }
+        let channel = if t.drums() { 9u8 } else { std.num.clamp(t.channel - 1, 0, 15).to_u8() }
         let due: Vec<Due> = []
         for c in t.clips {
             if c.muted { continue }

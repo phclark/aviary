@@ -1,0 +1,234 @@
+/// Trying and choosing what the browser of sounds and effects shows.
+namespace starling
+
+const FX_SHELVES: [str; 13] = ["All", "Favorites", "Tone", "Dynamics", "Drive", "Space", "Movement", "Pitch and stereo", "Ready-made chains", "My chains", "Plug-ins", "From 0.1", "From 0.1, chains"]
+const MY_CHAINS: str = "My chains"
+
+/// Every effect and every chain there is to choose, in order.
+fn App.all_effects(s: App) -> Vec<Found> {
+    let out: Vec<Found> = [Found { key: sound_key("fx", a.id), shelf: a.group.clone(), group: a.group.clone(), name: a.name.clone(), hint: a.hint.clone() } for a in gears()]
+    for c in effects.chains() { out.push(Found { key: sound_key("chain", c.name), shelf: "Ready-made chains", group: c.group.clone(), name: c.name.clone(), hint: c.hint.clone() }) }
+    for p in s.packs { out.push(Found { key: sound_key("pack", p), shelf: MY_CHAINS, group: MY_CHAINS, name: stem(p), hint: "A chain that you saved" }) }
+    out.push(Found { key: "plugin", shelf: "Plug-ins", group: "VST3", name: "Choose a plug-in…", hint: "An effect installed on this computer" })
+    for n in EFFECTS { out.push(Found { key: sound_key("old", n), shelf: "From 0.1", group: "From 0.1", name: n.clone(), hint: "As in Starling 0.1, with one control" }) }
+    for k in PACKS { out.push(Found { key: sound_key("old pack", k.0), shelf: "From 0.1, chains", group: "From 0.1, chains", name: k.0.clone(), hint: "As in Starling 0.1" }) }
+    move out
+}
+
+fn effects_foot(mut v: ui.View<Msg>, s: App, a: shell.Area, y: f32) {
+    let end = a.x + a.w
+    let some = s.fx.at != ""
+    let many = s.fx.at.starts_with("chain|") || s.fx.at.starts_with("pack|") || s.fx.at.starts_with("old pack|")
+    text(mut v, "effects foot", a.x, y, if s.at() is .Some(i) { "Goes to the end of the effects of ${s.doc.song.tracks[i].name}" } else { "" }, 12.0, DIM, .Left, a.w - 250.0)
+    button(mut v, s, "Cancel effect", end - 222.0, y, 84.0, "Cancel", "", Look { h: 30.0 }, .Dismiss)
+    button(mut v, s, "Add this effect", end - 130.0, y, 130.0, if many { "Add chain" } else { "Add effect" }, "", Look { go: true, h: 30.0, off: !some, tip: if many { "Add all effects of this chain" } else { "Add this effect" } }, .Look { step: .Use })
+}
+
+/// Gets a browser ready: what the track has now is chosen and in view.
+fn App.open_browser(mut s: App, sounds: bool) {
+    for a in instruments() { s.atlas.learn(a.id) }
+    for a in gears() { s.atlas.learn(a.id) }
+    let d = if sounds { s.sounds.clone() } else { s.fx.clone() }
+    d.find = ""
+    if sounds {
+        d.at = if s.at() is .Some(i) && s.doc.song.tracks[i].plays() { s.doc.song.tracks[i].sound_at() } else { "" }
+        let all = s.all_sounds()
+        let list = d.pick(all, s.deck.stars)
+        // It opens where the track's own sound is.
+        if !(list.any { f => f.key == d.at }) { for f in all { if f.key == d.at && !f.also { d.shelf = f.shelf.clone(); d.group = ""; d.low = 0 } }; list = d.pick(all, s.deck.stars) }
+        d.top = 0
+        for i in 0..list.len() { if list[i].key == d.at { d.top = if i >= 4 { i - 4 } else { 0 }; break } }
+        s.sounds = move d
+    } else { d.at = ""; s.fx = move d }
+}
+
+/// Whether the effects are just what the sound came with, so that another sound may bring its own.
+fn Track.as_suggested(t: Track) -> bool {
+    let steps = if t.kind == "Instrument" { suited(t.instrument, t.sound) } else { [] }
+    if steps.len() != t.effects.len() { return false }
+    for i in 0..steps.len() {
+        let e = t.effects[i]
+        let was = geared(steps[i], e.id)
+        if e != was { return false }
+    }
+    !(t.automation.any { l => l.points.len() > 0 && lane_parts(l.name) is .Some(_) })
+}
+
+priv fn counted(s: str) -> bool { for i in 0..s.len() { if s.byte(i) < 48u8 || s.byte(i) > 57u8 { return false } }; s.len() > 0 }
+
+/// A name for a track that no other one has.
+fn App.free_name(s: App, name: str, but: u64 = NOWHERE) -> str {
+    let out = name.clone()
+    let n: u64 = 2
+    loop {
+        let taken = false
+        for i in 0..s.doc.song.tracks.len() { if i != but && s.doc.song.tracks[i].name == out { taken = true } }
+        if !taken { return out }
+        out = "$name $n"
+        n += 1
+    }
+}
+
+/// Gives a track another sound. Curves of controls that it no longer has go, and so do effects that only
+/// came with the old sound.
+fn App.wear(mut s: App, i: u64, key: str) {
+    let (of, preset) = key_parts(key)
+    let old = s.doc.song.tracks[i].clone()
+    let t = old.clone()
+    if of.starts_with("old ") {
+        t.kind = of.replace("old ", "")
+        t.instrument = ""
+        t.preset(preset)
+    } else {
+        let b = match s.atlas.find(of) { .Some(b) => b, .None => { return } }
+        for p in b.presets { if p.name == preset { t.params = knobs_of(b.controls, p) } }
+        t.kind = "Instrument"
+        t.instrument = of.clone()
+        t.sound = preset.clone()
+    }
+    if t.kind != "Sampler" { t.sample = "" }
+    let other = t.kind != old.kind || t.instrument != old.instrument
+    if other { t.automation.retain { l => l.name == "Level" || l.name == "Pan" || l.name == "Room" || lane_parts(l.name) is .Some(_) } }
+    if old.as_suggested() {
+        t.effects.clear()
+        if t.kind == "Instrument" { for step in suited(t.instrument, t.sound) { t.effects.push(geared(step, s.ids.next())) } }
+        t.automation.retain { l => lane_parts(l.name) is .None }
+    }
+    // A track that got no name of its own is called after what it plays.
+    let called = old.usual_name()
+    if old.name == called || old.name.starts_with("$called ") && counted(old.name[called.len() + 1..old.name.len()].clone()) { t.name = s.free_name(t.usual_name(), i) }
+    s.doc.song.tracks[i] = move t
+    if other { s.suit_octave() }
+}
+
+/// Puts the two octaves of keys where the instrument is at home.
+fn App.suit_octave(mut s: App) {
+    let t = match s.at() { .Some(i) => s.doc.song.tracks[i], .None => { return } }
+    if t.kind != "Instrument" { return }
+    for a in instruments() { if a.id == t.instrument { s.octave = std.num.clamp(((a.low + a.high) / 2 - 12 + 6) / 12 - 1, 0, 7) } }
+}
+
+/// Plays with another sound without keeping it yet.
+fn App.try_entry(mut s: App, key: str) {
+    if s.deck.recording { s.tell("Finish recording first"); return }
+    s.stop_trying()
+    let i = match s.at() { .Some(i) => i, .None => { return } }
+    let t = s.doc.song.tracks[i]
+    if !key.contains("|") || key.starts_with("mine|") || !t.plays() || t.sound_at() == key { return }
+    let old = t.clone()
+    s.wear(i, key)
+    s.trying = .Some(move old)
+}
+
+/// Takes a sound: the chosen track plays it from now on, or a new one does.
+fn App.use_entry(mut s: App, key: str) {
+    if key == "" { return }
+    s.stop_tune()
+    s.stop_trying()
+    let (of, name) = key_parts(key)
+    match of {
+        "sampler" => { s.add("Sampler"); return }
+        "plugin" => { s.dismiss(); s.plug_in(.NewTrack); return }
+        "mine" => { s.dismiss(); s.jobs.push(.UsePreset { path: name }); return }
+        _ => ()
+    }
+    s.dismiss()
+    if s.at() is .Some(i) && s.doc.song.tracks[i].plays() {
+        if s.doc.song.tracks[i].sound_at() == key { return }
+        s.begin()
+        s.wear(i, key)
+        s.end()
+        s.settle(false)
+    } else { s.add_sound(key) }
+}
+
+/// A new track that plays a sound of the browser.
+fn App.add_sound(mut s: App, key: str) {
+    let (of, name) = key_parts(key)
+    s.atlas.learn(of)
+    let t = Track { name: name.clone(), kind: "Instrument", instrument: of.clone(), sound: "", id: s.ids.next() }
+    if of.starts_with("old ") { t.kind = of.replace("old ", ""); t.instrument = ""; t.preset(name) }
+    else {
+        if s.atlas.find(of) is .Some(b) { for p in b.presets { if p.name == name { t.params = knobs_of(b.controls, p) } } }
+        t.sound = name.clone()
+        for step in suited(of, name) { t.effects.push(geared(step, s.ids.next())) }
+    }
+    t.name = t.usual_name()
+    s.place(move t)
+    s.suit_octave()
+}
+
+/// The next or the previous sound of the same instrument, as a step of its own.
+fn App.next_sound(mut s: App, by: i64) {
+    let i = match s.at() { .Some(i) => i, .None => { return } }
+    let t = s.doc.song.tracks[i]
+    let names = if t.kind == "Instrument" { if s.atlas.find(t.instrument) is .Some(b) { [p.name.clone() for p in b.presets] } else { [] } } else { presets_of(t.kind) }
+    if names.len() == 0 { return }
+    let n = names.len().to_i64()
+    let now: i64 = if by > 0 { -1 } else { 0 }
+    for k in 0..names.len() { if names[k] == t.sound { now = k.to_i64() } }
+    let to = ((now + by + n) % n).to_u64()
+    let key = sound_key(if t.kind == "Instrument" { t.instrument } else { "old ${t.kind}" }, names[to])
+    s.begin()
+    s.wear(i, key)
+    s.end()
+}
+
+/// Adds an effect or a whole chain after the effects of the chosen track.
+fn App.use_effect(mut s: App, key: str) {
+    if key == "" || s.at() is .None { return }
+    let (of, name) = key_parts(key)
+    match of {
+        "plugin" => { s.dismiss(); let track = s.selected.clone(); s.plug_in(.NewEffect { track }); return }
+        "pack" => { s.dismiss(); s.jobs.push(.LoadPack { path: name }); return }
+        "old" => { s.dismiss(); s.add_effect(name); return }
+        "old pack" => { s.add_pack(name); return }
+        _ => ()
+    }
+    let steps: Vec<tone.Step> = []
+    if of == "fx" { if gear_about(name) is .Some(a) { steps.push(tone.Step { effect: name.clone(), values: [], wet: a.wet }) } }
+    for c in effects.chains() { if of == "chain" && c.name == name { steps = c.steps.clone() } }
+    if steps.len() == 0 { return }
+    s.dismiss()
+    let some: Vec<Effect> = []
+    for step in steps { some.push(geared(step, s.ids.next())) }
+    let n = if s.at() is .Some(i) { s.doc.song.tracks[i].effects.len() } else { 0 }
+    s.wire { mut t => for e in some { t.effects.push(e.clone()) } }
+    s.last_effect()
+    s.step = n
+    if of == "chain" { s.tell("${name}  ·  ${steps.len()} effects") }
+}
+
+test "another sound brings its own effects, but never in place of what the person set up" {
+    let s = App {}
+    s.add_sound(sound_key(SYNTH, synth.presets()[0].name))
+    s.open_browser(true)
+    let with = ""
+    for p in synth.presets() { if with == "" && synth.chain(p.name).len() > 1 { with = p.name.clone() } }
+    s.show(.Library)
+    s.use_entry(sound_key(SYNTH, with))
+    let t = s.doc.song.tracks[0].clone()
+    assert t.sound == with && t.name == with && t.effects.len() == synth.chain(with).len() && t.as_suggested() && s.panel is .None
+    // One step back gives the sound and its effects back together.
+    s.act(.Undo)
+    assert s.doc.song.tracks[0].sound == synth.presets()[0].name
+    s.act(.Redo)
+    s.doc.song.tracks[0].effects[0].bypass = true
+    s.use_entry("strings/violin|${strings.presets("violin")[0].name}")
+    assert s.doc.song.tracks[0].instrument == "strings/violin" && s.doc.song.tracks[0].effects.len() == t.effects.len() && s.octave == 4
+}
+
+test "a sound that is only tried leaves no trace, and its curves and effects come back" {
+    let s = App {}
+    s.add_sound(sound_key("strings/violin", strings.presets("violin")[0].name))
+    s.doc.song.tracks[0].automation.push(Lane { name: "vibrato", points: [Point { at: 1.0, v: 20.0 }] })
+    let was = s.doc.song.clone()
+    s.show(.Library)
+    s.act(.Look { step: .Pick { key: "old Synth|Brass" } })
+    assert s.doc.song.tracks[0].kind == "Synth" && s.doc.song.tracks[0].automation.len() == 0 && s.sounding() == s.doc.song
+    s.act(.Compare { on: true })
+    assert s.sounding().tracks[0].kind == "Instrument"
+    s.act(.Look { step: .Next { by: 1 } })
+    s.act(.Dismiss)
+    assert s.doc.song == was && s.doc.past.len() == 1
+}

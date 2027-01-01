@@ -525,6 +525,7 @@ fn run(k: Desks, o: Launch, home: str, folder: str, rooms: str, mut u: update.Up
         loop { if k.knocks.try_recv() is .Ok(x) { s.open_to(mut d, k, move x); changed = true } else { break } }
         let i: u64 = 0
         while i < s.taps.len() { if s.now < s.taps[i].0 { i += 1; continue }; let t = s.taps.try_remove(i) ?? (0, "", 0); s.sound_note(t.1, t.2, false) }
+        s.keep_tune()
         s.feed(mut d, k)
         s.keep_listening(mut d, k, false)
         let size = (s.info.w, s.info.h, s.info.scale)
@@ -566,7 +567,7 @@ fn run(k: Desks, o: Launch, home: str, folder: str, rooms: str, mut u: update.Up
             if move leased is .Some(w) { let (t, drawn) = s.tips.watch(w.session.scene, s.now, || s.menus()); s.tips = move t; if drawn { changed = true }; r.restore_slot(at, move w) }
         }
         if changed || waking { r.invalidate(id) }
-        r.set_idle_wait_ms(if d.timing.left > 0 { 0 } else if s.deck.playing || s.deck.settling || waking { 4 } else if s.deck.live.len() > 0 || s.held.len() > 0 || s.taps.len() > 0 { 12 } else if s.busy is .Some(_) || !settled { 8 } else { 40 })
+        r.set_idle_wait_ms(if d.timing.left > 0 { 0 } else if s.deck.playing || s.deck.settling || waking || s.tune.len() > 0 { 4 } else if s.deck.live.len() > 0 || s.held.len() > 0 || s.taps.len() > 0 { 12 } else if s.busy is .Some(_) || !settled { 8 } else { 40 })
         if d.leaving && s.busy is .None { r.request_quit() }
         // Checks wait until everything asked for has finished and been drawn.
         if hold > 0 { if s.now < hold { continue }; hold = 0 }
@@ -628,7 +629,13 @@ fn App.named_step(s: App, name: str) -> Vec<Msg> {
         "Arm" => if part.len() == 2 && i >= 1 && i <= s.doc.song.tracks.len() { return [Msg.Arm { id: s.doc.song.tracks[i - 1].id.clone() }] }
         "Example" => if i >= 1 && i <= EXAMPLES.len { return [Msg.Example { i: i - 1 }] }
         "Seek" => return [Msg.Seek { beat: n }]
-        "Add" => if part.len() == 2 && own_icon(part[1]) is .Some(_) { return [Msg.Add { kind: part[1].clone() }] }
+        "Use" => return [Msg.Look { step: .Pick { key: name[4..name.len()].clone() } }, Msg.Look { step: .Use }]
+        "Try" => return [Msg.Look { step: .Pick { key: name[4..name.len()].clone() } }]
+        "Look" => return [Msg.Look { step: .Find { text: name[5..name.len()].clone() } }]
+        "Shelf" => return [Msg.Look { step: .Shelf { name: name[6..name.len()].clone() } }]
+        "Tab" => return [Msg.Tab { name: name[4..name.len()].clone(), part: 0 }]
+        "Part" => return [Msg.Tab { name: s.tab.clone(), part: i }]
+        "Add" => if name == "Add Instrument" || name == "Add New kit" { return [Msg.Add { kind: name[4..name.len()].clone() }] } else if part.len() == 2 && own_icon(part[1]) is .Some(_) { return [Msg.Add { kind: part[1].clone() }] }
         "Lane" => if part.len() == 2 { return [Msg.Lane { name: part[1].clone() }] }
         "Output" => if part.len() == 3 { return [Msg.Assign { slot: part[1].clone(), id: part[2].clone() }] }
         "PlugIn" => if part.len() > 1 { return [Msg.TryPlugIn { goal: .NewEffect { track: s.selected.clone() }, path: name[7..name.len()].clone() }] }
@@ -651,7 +658,7 @@ fn App.named_step(s: App, name: str) -> Vec<Msg> {
         "Key" => if part.len() == 2 { return [Msg.KeyDown { ch: part[1].byte(0).to_u32(), again: false }] }
         _ => ()
     }
-    for p in [Panel.Examples, .Shortcuts, .Add, .Devices, .Outputs, .LiveInputs, .Tracks, .Record, .Library, .Recover, .Chords, .Export, .Mastering, .Update] { if name == "Panel ${p.title()}" { return [Msg.Panel { panel: p }] } }
+    for p in [Panel.Examples, .Shortcuts, .Add, .Devices, .Outputs, .LiveInputs, .Tracks, .Record, .Library, .Effects, .Recover, .Chords, .Export, .Mastering, .Update] { if name == "Panel ${p.title()}" { return [Msg.Panel { panel: p }] } }
     for m in s.menus() { for it in m.items { if it.label.replace("…", "") == name { if it.msg is .Some(g) { return [g.clone()] } } } }
     if name == "Octave up" { return [Msg.Octave { by: 1 }] }
     if name == "Octave down" { return [Msg.Octave { by: -1 }] }

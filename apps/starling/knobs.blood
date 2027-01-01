@@ -1,0 +1,238 @@
+/// Draws the panel of an instrument or an effect from the description of its controls.
+namespace starling
+
+/// The soft teal of everything that moves by itself.
+const MOVING: u32 = SOLO
+
+/// The short names of the pads under the drum kit.
+const KIT_PADS: [(i64, str); 14] = [(36, "Kick"), (38, "Snare"), (37, "Stick"), (39, "Clap"), (42, "Hat"), (46, "Open"), (41, "Low"), (45, "Mid"), (48, "High"), (49, "Crash"), (51, "Ride"), (54, "Tamb"), (70, "Shaker"), (56, "Bell")]
+
+/// One control: its name, its value, and a line or a choice. `k` is its place in the table.
+fn knob_cell(mut v: ui.View<Msg>, s: App, t: Track, b: Table, values: [f64], a: shell.Area, k: u64) {
+    let c = b.controls[k]
+    let d = s.dial_of(c.id)
+    let (lane_name, scope) = if d is .Gear { fx, .. } { (gear_lane(fx, c.id), "fx") } else { (c.id.clone(), "in") }
+    let key = "$scope ${c.id}"
+    let name = if c.group == "Matrix" { "by" } else { control_title(t, c) }
+    let (ny, ly) = (a.y + std.num.min(13.0, a.h * 0.34), a.y + std.num.min(31.0, a.h * 0.34 + 16.0))
+    let bent = match lane(t.automation, lane_name) { .Some(l) => l.points.len() > 0, .None => false }
+    let value = if bent { if lane(t.automation, lane_name) is .Some(l) { curve(l.points, s.deck.beat) } else { 0.0 } } else { values[k] }
+    let said = spoken(c, value)
+    let words_w = std.num.min(a.w * 0.62, v.measure_text(said, shell.type_face(12.0, .Semi)) + 4.0)
+    let choice = c.choices.len() > 1
+    // A source that is being dragged shows where it can go.
+    if s.grab is .Source { x, y, .. } { if b.id == SYNTH && b.aim(k) != 0 { box(mut v, "$key aim", area(a.x - 5.0, a.y + 1.0, a.w + 10.0, a.h - 2.0), MOVING, 8.0, .Some(MOVING), if a.contains(x, y) { 0.3 } else { 0.07 }) } }
+    if choice && !bent {
+        let st = ui.Style { radius: 8.0, bg: .Some(shell.veil(0xffffff, 0.06)), hover_bg: .Some(shell.veil(0xffffff, 0.13)), pressed_bg: .Some(shell.veil(0xffffff, 0.2)) }
+        let style = v.style(st)
+        let r = area(a.x - 3.0, a.y + (a.h - std.num.min(a.h - 4.0, 32.0)) / 2.0, a.w + 6.0, std.num.min(a.h - 4.0, 32.0))
+        let msg = if c.choices.len() == 2 { Msg.Choice { dial: d.clone(), v: 1.0 - value.round() } } else { Msg.Pop { pop: .Choice { dial: d.clone() }, x: r.x, y: r.y + r.h + 2.0 } }
+        v.stack(key, shell.at(r)) { mut v =>
+            v.button_box("press", "", shell.pt(r.w), shell.pt(r.h), style, move msg)
+            v.describe_label("$name, $said")
+            shell.hint(mut v, c.hint)
+        }
+        let y = r.y + r.h / 2.0
+        let more = c.choices.len() > 2
+        let label = v.measure_text(name, shell.type_face(12.0, .Semi)) + 12.0
+        if more { icon(mut v, s, "$key arrow", "chevron-down", r.x + r.w - 11.0, y, 13.0, VIOLET) }
+        text(mut v, "$key name", r.x + 7.0, y, name, 12.0, DIM, .Left, r.w * 0.5)
+        text(mut v, "$key value", r.x + r.w - (if more { 20.0 } else { 8.0 }), y, said, 12.0, VIOLET, .Right, r.w - std.num.min(label, r.w * 0.5) - (if more { 26.0 } else { 14.0 }))
+        return
+    }
+    text(mut v, "$key name", a.x, ny, name, 12.0, TEXT, .Left, a.w - words_w - 4.0)
+    text(mut v, "$key value", a.x + a.w, ny, said, 12.0, if bent { MOVING } else { VIOLET }, .Right, words_w)
+    let (r, _) = s.dial(d)
+    let w = a.w
+    if b.id == SYNTH && scope == "in" {
+        let m = synth.reach(values, b.aims, k)
+        if m.up > 0.0 || m.down > 0.0 {
+            let at = c.share(value)
+            let (from, to) = (std.num.max(0.0, at - m.down).to_f32(), std.num.min(1.0, at + m.up).to_f32())
+            box(mut v, "$key reach", area(a.x + from * w, ly - 5.0, std.num.max(3.0, (to - from) * w), 2.5), MOVING, 1.0)
+        }
+    }
+    if bent {
+        let at = a.x + w * c.share(value).to_f32()
+        box(mut v, "$key bent", area(a.x, ly - 1.5, w, 3.0), MOVING, 1.5, .None, 0.35)
+        box(mut v, "$key now", area(at - 4.0, ly - 4.0, 8.0, 8.0), MOVING, 4.0)
+        let style = v.style(ui.Style { radius: 8.0, bg: .Some(ui.Color.clear()), hover_bg: .Some(shell.veil(0xffffff, 0.08)) })
+        let r = area(a.x - 3.0, a.y + 1.0, a.w + 6.0, a.h - 2.0)
+        v.stack(key, shell.at(r)) { mut v =>
+            v.button_box("press", "", shell.pt(r.w), shell.pt(r.h), style, .Pop { pop: .Control { id: t.id.clone(), name: lane_name.clone() }, x: r.x, y: r.y + r.h })
+            v.describe_label("$name, $said, follows a curve")
+            shell.hint(mut v, "Follows a curve. Edit it or switch to manual")
+        }
+        return
+    }
+    // One that goes both ways fills from its middle.
+    let line = if c.low < 0.0 && c.high > 0.0 && c.curve == .Even { shell.Range { low: -notch_of(c, 0.0), high: r.high - notch_of(c, 0.0), value: r.value - notch_of(c, 0.0) } } else { r }
+    track_line(mut v, key, a.x, ly, w, line)
+    slide(mut v, key, "$name, $said", area(a.x - 4.0, a.y + 1.0, a.w + 8.0, a.h - 2.0), 4.0, r, d, c.hint)
+}
+
+/// The picture's own dark ground with the picture on it, which `App.sync` painted.
+fn pic_view(mut v: ui.View<Msg>, s: App, i: u64, pic: Pic, a: shell.Area) {
+    box(mut v, "pic back $i", a, 0x000000, 7.0, .None, 0.28)
+    if pic is .Envelope { .. } | .Response { .. } | .Filter { .. } { hline(mut v, "pic line $i", a.x + 6.0, if pic is .Envelope { .. } { a.y + a.h - 5.0 } else if pic is .Response { a.y + a.h / 2.0 } else { a.y + a.h * 18.0 / 54.0 }, a.x + a.w - 6.0, 0x3a3c45) }
+    if i < s.shown.pics.len() { shell.picture(mut v, "pic $i", a, s.shown.pics[i].id) }
+    // A wave on the first page leads to everything its oscillator has.
+    if pic is .Wave { which } { if s.tab == "" || s.tab == MAIN_PAGE {
+        let style = v.style(ui.Style { radius: 7.0, bg: .Some(ui.Color.clear()), hover_bg: .Some(shell.veil(0xffffff, 0.1)) })
+        v.stack("pic press $i", shell.at(a)) { mut v => v.button_box("press", "", shell.pt(a.w), shell.pt(a.h), style, .Tab { name: "Oscillators", part: which }); v.describe_label("Open oscillator ${["A", "B", "C", "sub"][which]}"); shell.hint(mut v, "Open oscillator ${["A", "B", "C", "sub"][which]}") }
+    } }
+}
+
+/// The sixteen heights of the steps. A drag over them draws.
+fn steps_view(mut v: ui.View<Msg>, values: [f64], a: shell.Area) {
+    box(mut v, "steps back", a, 0x000000, 7.0, .None, 0.28)
+    let n = std.num.clamp(values[synth.STEP - 3].to_u64(), 1, 16)
+    let (w, mid) = (a.w / 16.0, a.y + a.h / 2.0)
+    for i in 0..16u64 {
+        let h = (values[synth.STEP + i] / 100.0).to_f32() * (a.h / 2.0 - 6.0)
+        let x = a.x + i.to_f32() * w + 3.0
+        box(mut v, "step ground $i", area(x, a.y + 4.0, w - 6.0, a.h - 8.0), 0xffffff, 4.0, .None, if i % 4 == 0 { 0.07 } else { 0.04 })
+        box(mut v, "step $i", area(x, std.num.min(mid, mid - h) - 1.0, w - 6.0, h.abs() + 2.0), if i < n { VIOLET } else { OFF }, 2.0)
+    }
+}
+
+/// The instrument of an Instrument track: tabs, controls, what moves what, and something to play on.
+fn panel_of(mut v: ui.View<Msg>, s: App, t: Track, a: shell.Area) {
+    let b = match s.panel_table() { .Some(b) => b, .None => { return } }
+    let f = s.face()
+    let values = values_of(b.controls, t.params)
+    let tab = b.pages[b.page(s.tab)].name.clone()
+    for (name, r) in f.tabs { button(mut v, s, "Page $name", r.x, r.y + r.h / 2.0, r.w - 4.0, name, "", Look { on: name == tab, line: .Some(name == tab), h: r.h, size: 12.0 }, .Tab { name: name.clone(), part: 0 }) }
+    button(mut v, s, "Keyboard performance", a.x + a.w - 126.0, a.y + 9.0, 126.0, if s.keys { "Keys on · Esc" } else { "Play keys · K" }, "", Look { on: s.keys, h: 26.0, size: 12.0, tip: "Play with A W S E D F T G Y H U J K" }, .Keys)
+    face_view(mut v, s, t, b, f, values)
+    if f.moves is .Some(r) { moves_view(mut v, s, t, b, r) }
+    for (from, r) in f.from {
+        let held = s.grab is .Source { from: g, .. } && g == from
+        let used = moves_of(t).any { m => m.from == from && m.to != 0 }
+        let name = handle_name(from)
+        box(mut v, "source $from", r, if held || used { MOVING } else { 0xffffff }, 7.0, if used || held { .Some(MOVING) } else { .None }, if held { 0.34 } else if used { 0.12 } else { 0.07 })
+        text(mut v, "source name $from", r.x + r.w / 2.0, r.y + r.h / 2.0, name, 11.0, if used || held { MOVING } else { TEXT }, .Mid, r.w - 6.0)
+        shell.hint_at(mut v, "source note $from", r, "Drag $name onto a control to move it", "")
+    }
+    if f.foot is .Some(r) { text(mut v, "hands", r.x, r.y + r.h / 2.0, s.hands_words(t), 11.5, DIM, .Left, r.w) }
+    if t.instrument == KIT { if s.pad() is .Some(p) {
+        let w = p.w / KIT_PADS.len.to_f32()
+        for i in 0..KIT_PADS.len { button(mut v, s, "Pad ${KIT_PADS[i].1}", p.x + i.to_f32() * w + 1.5, p.y + p.h / 2.0, w - 3.0, KIT_PADS[i].1, "", Look { h: p.h, size: 11.0 }, .TapPad { pitch: KIT_PADS[i].0 }) }
+    } } else { piano(mut v, s, t) }
+    if s.grab is .Source { from, x, y } {
+        let r = area(x + 8.0, y - 24.0, 74.0, 22.0)
+        box(mut v, "source held", r, 0x12211f, 7.0, .Some(MOVING))
+        text(mut v, "source held name", r.x + r.w / 2.0, r.y + 11.0, handle_name(from), 11.0, MOVING, .Mid, r.w - 6.0)
+    }
+}
+fn handle_name(from: u64) -> str { for h in HANDLES { if h.0 == from { return h.1.clone() } }; "" }
+
+/// Everything of a page but its tabs.
+fn face_view(mut v: ui.View<Msg>, s: App, t: Track, b: Table, f: Face, values: [f64]) {
+    for (name, r) in f.heads { text(mut v, "head $name", r.x, r.y + 7.0, name, 11.5, DIM, .Left, r.w) }
+    for i in 0..f.parts.len() { let (name, r) = f.parts[i]; let on = i == std.num.min(s.part, f.parts.len() - 1); button(mut v, s, "Part $name", r.x, r.y + r.h / 2.0, r.w, name, "", Look { on, line: .Some(on), h: r.h, size: 12.0, left: true }, .Tab { name: s.tab.clone(), part: i }) }
+    for i in 0..f.pics.len() { if f.pics[i].0 is .Steps { steps_view(mut v, values, f.pics[i].1) } else { pic_view(mut v, s, i, f.pics[i].0, f.pics[i].1) } }
+    for c in f.cells { knob_cell(mut v, s, t, b, values, c.area, c.control) }
+}
+
+/// The modulation page: a sentence for each row, whose words can be changed.
+priv fn moves_view(mut v: ui.View<Msg>, s: App, t: Track, b: Table, a: shell.Area) {
+    let all = moves_of(t)
+    let h: f32 = 31.0
+    let fit = std.num.max(1, ((a.h - 30.0) / h).to_i64()).to_u64()
+    let from = std.num.min(s.moves_at.to_u64(), if all.len() > fit { all.len() - fit } else { 0 })
+    if all.len() == 0 { text(mut v, "no moves", a.x, a.y + 22.0, "Nothing moves by itself yet.", 14.0, TEXT, .Left); text(mut v, "no moves hint", a.x, a.y + 46.0, "Drag a source from the row below onto a control on any page, or add one here.", 12.0, DIM, .Left, a.w) }
+    let (w1, w2, w3) = (std.num.min(150.0, a.w * 0.19), std.num.min(190.0, a.w * 0.24), std.num.min(170.0, a.w * 0.2))
+    for i in from..std.num.min(all.len(), from + fit) {
+        let m = all[i]
+        let y = a.y + h * ((i - from).to_f32() + 0.5)
+        let words = m.words(b.aims)
+        button(mut v, s, "Move from ${m.slot}", a.x, y, w1, if m.from == 0 { "Choose…" } else { synth.SOURCES[m.from].clone() }, "", Look { menu: true, h: 26.0, size: 12.0, tip: words.clone() }, .Pop { pop: .MoveFrom { slot: m.slot }, x: a.x, y: y + 14.0 })
+        text(mut v, "moves ${m.slot}", a.x + w1 + 24.0, y, "moves", 12.0, DIM, .Mid)
+        button(mut v, s, "Move to ${m.slot}", a.x + w1 + 48.0, y, w2, if m.to == 0 || m.to >= b.aims.len() { "Choose…" } else { b.aims[m.to].name.clone() }, "", Look { menu: true, h: 26.0, size: 12.0, tip: words }, .Pop { pop: .MoveTo { slot: m.slot, group: "" }, x: a.x + w1 + 48.0, y: y + 14.0 })
+        let x = a.x + w1 + w2 + 64.0
+        let end = a.x + a.w
+        if place_of_control(b.controls, "m${m.slot + 1}_amount") is .Some(k) { knob_cell(mut v, s, t, Table { id: "", controls: b.controls.clone() }, values_of(b.controls, t.params), area(x, y - h / 2.0, end - w3 - 50.0 - x, h), k) }
+        button(mut v, s, "Move via ${m.slot}", end - w3 - 34.0, y, w3, if m.via == 0 { "always" } else { "with ${synth.SOURCES[m.via]}" }, "", Look { menu: true, h: 26.0, size: 12.0, tip: "What decides how much of it is heard" }, .Pop { pop: .MoveVia { slot: m.slot }, x: end - w3 - 34.0, y: y + 14.0 })
+        button(mut v, s, "Remove move ${m.slot}", end - 26.0, y, 26.0, "", "x", Look { h: 26.0, tip: "Remove" }, .MoveDrop { slot: m.slot })
+    }
+    button(mut v, s, "Add move", a.x, a.y + a.h - 14.0, 132.0, "Add a row", "plus", Look { h: 26.0, size: 12.0, tip: "Add a row" }, .MoveAdd { from: 4, to: 0 })
+    if all.len() > fit {
+        button(mut v, s, "Rows before", a.x + 142.0, a.y + a.h - 14.0, 26.0, "", "chevron-left", Look { h: 26.0, line: .Some(true), off: from == 0 }, .MoveRoll { by: -1.0 })
+        button(mut v, s, "Rows after", a.x + 172.0, a.y + a.h - 14.0, 26.0, "", "chevron-right", Look { h: 26.0, line: .Some(true), off: from + fit >= all.len() }, .MoveRoll { by: 1.0 })
+        text(mut v, "rows", a.x + 208.0, a.y + a.h - 14.0, "${from + 1}–${std.num.min(all.len(), from + fit)} of ${all.len()}", 12.0, DIM, .Left)
+    }
+}
+
+/// What a picture is made from, so that it is painted again only when that changed.
+fn App.pic_key(s: App, pic: Pic, a: shell.Area, id: str, values: [f64]) -> str {
+    let h = SEED
+    for v in values { stamp_f(mut h, v) }
+    for v in [a.x, a.y, a.w, a.h, s.info.scale] { stamp_f(mut h, v.to_f64()) }
+    let (kind, which): (u64, u64) = match pic { .None => (0, 0), .Wave { which } => (1, which), .Filter { which } => (2, which), .Envelope { which } => (3, which), .Lfo { which } => (4, which), .Steps => (5, 0), .Response => (6, 0) }
+    stamp(mut h, kind * 16 + which)
+    "$id $h"
+}
+
+/// Paints one picture: a line from left to right.
+fn App.pic_picture(s: App, pic: Pic, a: shell.Area, id: str, values: [f64]) -> shell.Pixels {
+    let b = Board { p: shell.Pixels.new(std.num.max(1.0, a.w * s.info.scale).round().to_u64(), std.num.max(1.0, a.h * s.info.scale).round().to_u64()), x: a.x, y: a.y, scale: s.info.scale }
+    let in_ = a.inset(5.0)
+    let n = std.num.max(8, (in_.w / 1.5).to_i64()).to_u64()
+    let span: (f64, f64) = if pic is .Envelope { which } { envelope_span(values, which) } else { (0.0, 0.0) }
+    let (px, py) = (0.0f32, 0.0f32)
+    for i in 0..n + 1 {
+        let u = i.to_f64() / n.to_f64()
+        let hz = 20.0 * std.f64.pow(1000.0, u)
+        // 0 is the bottom of the picture and 1 its top.
+        let y = match pic {
+            .Wave { which } => 0.5 + synth.wave(values, which, u) * 0.46
+            .Lfo { which } => 0.5 + synth.lfo(values, which, u * 2.0) * 0.46
+            .Filter { which } => ((if which == 2 { synth.response(values, hz) } else { synth.filter_response(values, which, hz) }) + 36.0) / 54.0
+            .Envelope { which } => synth.envelope(values, which, u * span.1, span.0) * 0.96
+            .Response => ((effects.response(id, values, hz) ?? 0.0) + 24.0) / 48.0
+            _ => 0.0
+        }
+        let (x, yy) = (in_.x + in_.w * u.to_f32(), in_.y + in_.h * (1.0 - std.num.clamp(y, -0.05, 1.05)).to_f32())
+        if i > 0 { b.line(px, py, x, yy, 1.7, VIOLET) }
+        px = x
+        py = yy
+    }
+    b.clear()
+    move b.p
+}
+/// How long a key is held in the picture of an envelope, and how long the picture is.
+priv fn envelope_span(values: [f64], which: u64) -> (f64, f64) {
+    let at = synth.ENV + which * synth.ENV_N
+    let rise = values[at] + values[at + 1] + values[at + 2] + values[at + 3]
+    let held = rise + std.num.max(60.0, (rise + values[at + 5]) * 0.25)
+    (held, held + std.num.max(30.0, values[at + 5]) * 1.1)
+}
+
+/// A press on the panel where no button is in the way: a source to drag, or the steps to draw on.
+fn App.press_face(mut s: App, x: f32, y: f32) -> bool {
+    if s.edit != .Instrument || s.kind() != "Instrument" { return false }
+    let f = s.face()
+    for (from, a) in f.from { if a.contains(x, y) { s.hush_take(); s.grab = .Source { from, x, y }; return true } }
+    for p in f.pics { if p.0 is .Steps && p.1.contains(x, y) { s.hush_take(); s.doc.begin(); s.grab = .Steps; s.drag_steps(x, y, p.1); return true } }
+    false
+}
+fn App.drag_steps(mut s: App, x: f32, y: f32, a: shell.Area) {
+    let i = std.num.clamp(((x - a.x) / a.w * 16.0).to_i64(), 0, 15)
+    let n = std.num.clamp((a.y + a.h / 2.0 - y) / (a.h / 2.0 - 6.0), -1.0, 1.0).to_f64() * 100.0
+    let v = if n.abs() < 4.0 { 0.0 } else { n.round() }
+    s.set_dial(.Ctl { id: "step_${i + 1}" }, v)
+}
+/// The source was let go: what it lies on moves from now on.
+fn App.drop_source(mut s: App, from: u64, x: f32, y: f32) {
+    let f = s.face()
+    let to: Option<u64> = .None
+    let name = ""
+    if s.synth_table() is .Some(b) { for c in f.cells { if c.area.contains(x, y) { to = .Some(b.aim(c.control)); name = b.controls[c.control].name.clone() } } }
+    if to is .Some(k) { if k == 0 { s.tell("$name can't be moved by a source") } else { s.add_move(from, k) } }
+}
+/// The dial under a place on the open panel.
+fn App.dial_at(s: App, x: f32, y: f32) -> Option<Dial> {
+    if s.panel_table() is .Some(b) { for c in s.face().cells { if c.area.contains(x, y) { return .Some(s.dial_of(b.controls[c.control].id)) } } }
+    .None
+}

@@ -1,7 +1,8 @@
 /// Edits to the song. Each one is a single step for Undo.
 namespace starling
 
-fn App.begin(mut s: App) { s.hush_take(); s.doc.begin() }
+/// A sound that is only being tried is no part of any edit.
+fn App.begin(mut s: App) { s.hush_take(); if s.trying is .Some(_) { s.stop_trying() }; s.doc.begin() }
 
 /// Closes an edit. One that would make a loop of connections is taken back.
 fn App.end(mut s: App) {
@@ -64,7 +65,7 @@ fn App.new_clip(mut s: App, at: f64) {
     if before > at { s.tell("Choose empty space for a new clip"); return }
     let start = (at / 4.0).floor() * 4.0
     if before > start { start = std.num.max(before, at.floor()) }
-    let length = std.num.min(after - start, if kind == "Kit" { 4.0 } else { 8.0 })
+    let length = std.num.min(after - start, if s.doc.song.tracks[i].drums() { 4.0 } else { 8.0 })
     if length < 0.0625 { s.tell("Choose a longer gap for a new clip"); return }
     s.begin()
     s.doc.song.tracks[i].clips.push(Clip { start, length, id: s.ids.next() })
@@ -165,6 +166,9 @@ fn App.add(mut s: App, kind: str) {
         "File" => { s.dismiss(); s.jobs.push(.Browse); return }
         "Sampler" => { s.dismiss(); s.jobs.push(.Sample); return }
         "Plugin" => { s.plug_in(.NewTrack); return }
+        // The browser opens over its panel, to choose another sound right away.
+        "Instrument" => { s.dismiss(); let first = "Felt Keys"; for p in synth.presets() { if p.group == "Keys" { first = p.name.clone(); break } }; s.add_sound(sound_key(SYNTH, first)); s.show(.Library); return }
+        "New kit" => { s.dismiss(); s.add_sound(sound_key(KIT, drummer.presets()[0].name)); return }
         _ => ()
     }
     s.dismiss()
@@ -184,7 +188,7 @@ fn App.add_voice(mut s: App, kind: str) {
 fn App.place(mut s: App, move t: Track) {
     let name = t.name.clone()
     let kind = t.kind.clone()
-    if (s.doc.song.tracks.any { o => o.name == name }) { t.name = "${name} ${s.doc.song.tracks.len() + 1}" }
+    if kind == "Instrument" { t.name = s.free_name(name) } else if (s.doc.song.tracks.any { o => o.name == name }) { t.name = "${name} ${s.doc.song.tracks.len() + 1}" }
     s.append(move t)
     s.tool = .Song
     s.edit = .None
@@ -260,34 +264,13 @@ fn App.remove_effect(mut s: App) {
     if s.at() is .Some(i) { s.step = std.num.min(s.step, std.num.max(1, s.doc.song.tracks[i].effects.len()) - 1) }
 }
 
-/// Plays a sound on the track without keeping it yet.
-fn App.try_sound(mut s: App, name: str) {
-    let i = match s.at() { .Some(i) => i, .None => { return } }
-    if s.trying is .None { s.trying = .Some(s.doc.song.tracks[i].clone()) }
-    s.doc.song.tracks[i].preset(name)
-    s.tap(if s.kind() == "Kit" { 36 } else { 60 })
-}
-
 /// Gives the track its own sound back.
 fn App.stop_trying(mut s: App) {
     s.study = .None
     if s.deck.trial is .Some(_) { s.deck.trial = .None; s.deck.touched = true }
     s.comparing = false
     let old = match std.mem.replace(mut s.trying, Option<Track>.None) { .Some(t) => move t, .None => { return } }
-    if s.doc.song.find(old.id) is .Some(i) {
-        s.doc.song.tracks[i].sound = old.sound.clone()
-        s.doc.song.tracks[i].params = old.params.clone()
-    }
-}
-
-fn App.keep_sound(mut s: App) {
-    if s.trying is .Some(_) {
-        let i = s.at() ?? 0
-        let name = s.doc.song.tracks[i].sound.clone()
-        s.stop_trying()
-        s.wire { mut t => t.preset(name) }
-    }
-    s.dismiss()
+    if s.doc.song.find(old.id) is .Some(i) { s.doc.song.tracks[i] = move old; s.deck.touched = true; s.suit_octave() }
 }
 
 fn App.keep_master(mut s: App) {
@@ -327,14 +310,16 @@ fn App.manual(mut s: App, id: str, name: str) {
     let i = match s.begin_on(id) { .Some(i) => i, .None => { return } }
     let v = if lane(s.doc.song.tracks[i].automation, name) is .Some(l) { curve(l.points, s.deck.beat) } else { return }
     s.doc.song.tracks[i].automation.retain { l => l.name != name }
-    match name { "Level" => s.doc.song.tracks[i].gain = v, "Pan" => s.doc.song.tracks[i].pan = v, "Room" => s.doc.song.tracks[i].send = v, _ => set_knob(mut s.doc.song.tracks[i].params, name, v) }
+    match name { "Level" => s.doc.song.tracks[i].gain = v, "Pan" => s.doc.song.tracks[i].pan = v, "Room" => s.doc.song.tracks[i].send = v, _ => s.set_named(i, name, v) }
     s.end()
-    s.tell("${name} is manual · Undo restores automation")
+    s.tell("${s.lane_title(s.doc.song.tracks[i], name)} is manual · Undo restores automation")
 }
 
 /// The value a lane stands for, and where that is between the lane's bottom and top.
 fn lane_range(name: str) -> (f64, f64) { match name { "Level" => (-60.0, 6.0), "Pan" => (-100.0, 100.0), _ => (0.0, 100.0) } }
-fn lane_share(name: str, v: f64) -> f64 { let (low, high) = lane_range(name); (v - low) / (high - low) }
 
-/// What a control is set to when nothing automates it.
-fn resting(t: Track, name: str) -> f64 { match name { "Level" => t.gain, "Pan" => t.pan, "Room" => t.send, _ => knob(t.params, name) ?? 0.0 } }
+/// Sets a control by the name of its lane.
+fn App.set_named(mut s: App, i: u64, name: str, v: f64) {
+    if lane_parts(name) is .Some(p) { for e in mut s.doc.song.tracks[i].effects { if e.id == p.0 { if p.1 == "mix" { e.wet = v } else { set_knob(mut e.params, p.1, v) } } }; return }
+    set_knob(mut s.doc.song.tracks[i].params, name, v)
+}
