@@ -1,0 +1,52 @@
+/// Whether this copy can be updated where it is. An app that runs from its disk image, or from a folder that
+/// belongs to someone else, can't replace itself, so it never offers what it can't do.
+namespace update
+
+/// Asks the system whether this account may add entries to `folder`. It writes nothing and prompts nobody.
+/// An answer that says anything else than "no" leaves the folder to the update itself.
+fn can_change(folder: str) -> bool needs { WinStart, MacStart } {
+    if std.os.target() is .MacOs {
+        provide { std.mem.Arena } {
+            // 2 asks for the right to write. A read-only disk says no as well.
+            return MacStart.allowed(std.ffi.CStr.from_str(folder) ?? c"", 2i32) == 0i32
+        }
+    }
+    if !(std.os.target() is .Windows) { return true }
+    // Opens the folder itself with the rights to add files and folders, next to anyone else who has it open.
+    let h = WinStart.open_folder(wide(folder), 0x6u32, 7u32, 0, 3u32, 0x02000000u32, 0)
+    if h != std.u64.MAX { let _ = WinStart.close_folder(h); return true }
+    // No right, or a disk that can't be written. Any other trouble may pass.
+    let why = WinStart.why()
+    why != 5u32 && why != 19u32
+}
+
+priv fn wide(s: str) -> Vec<u16> {
+    let out: Vec<u16> = []
+    for c in s.chars() {
+        if c < 0x10000u32 { out.push(c.to_u16()) } else {
+            let v = c - 0x10000u32
+            out.push((0xD800u32 + (v >> 10u32)).to_u16())
+            out.push((0xDC00u32 + (v & 1023u32)).to_u16())
+        }
+    }
+    out.push(0u16)
+    move out
+}
+
+/// True for the hidden read-only copy from which macOS runs a downloaded app until the person moves it.
+fn moved_aside(home: str) -> bool { home.contains("/AppTranslocation/") }
+
+/// What the person can do about it. `base` is the folder that holds the app, or nothing when macOS hides it.
+fn way_out(me: Release, base: str) -> str {
+    if me.system.starts_with("macos") && !base.ends_with("/Applications") { "Move ${me.name} to Applications to get updates" }
+    else { "This folder can't be changed. Move ${me.name} to another one to get updates" }
+}
+
+test "the advice fits the system and the folder" {
+    let me = Release { app: "wren", name: "Wren", version: "1.0.0", system: "macos-arm64" }
+    for base in ["", "/Volumes/Wren", "~/Downloads"] { assert way_out(me, base) == "Move Wren to Applications to get updates" }
+    // It is there already, and this account may not change that folder.
+    assert way_out(me, "/Applications") == "This folder can't be changed. Move Wren to another one to get updates"
+    me.system = "windows-x64"
+    assert way_out(me, "C:/Program Files/Wren") == "This folder can't be changed. Move Wren to another one to get updates"
+}

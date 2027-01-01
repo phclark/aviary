@@ -32,6 +32,8 @@ namespace update
 @derive(Copy, Eq, Show) pub enum Look {
     /// This copy has no place to put an update, such as a program built for development.
     Off
+    /// The folder of this copy can't be changed, so there is nothing to look for.
+    Stuck
     /// Not asked since the app started.
     Rest
     Asking
@@ -94,14 +96,15 @@ fn data_folder(app: str) -> str needs { std.sys.Env } {
 /// Clears up after an earlier update and starts today's check when one is due. `notes` is a folder for
 /// the time of the last check, for an app that has a place of its own for such things. With `quiet` it only
 /// clears up.
-pub fn Updater.open(home: str, notes: str = "", quiet: bool = false) -> Updater needs { std.sys.Fs, std.sys.Process, std.sys.Env, std.sys.Clock } {
+pub fn Updater.open(home: str, notes: str = "", quiet: bool = false) -> Updater needs { WinStart, MacStart, std.sys.Fs, std.sys.Process, std.sys.Env, std.sys.Clock } {
     let none = Release { app: "", name: "", version: "0.0.0", system: "" }
     // A swap cut short can have taken the release note away, so undoing it cannot depend on one.
     if std.os.target() is .Windows { if there("${windows_place(home, "").side}/swap") { settle(windows_place(home, "")) } }
     let me = release(home) ?? none
     let where = if me.app == "" { Option<Place>.None } else { place(home, me) }
     let u = Updater { me: move me, place: Place { base: "", side: "", main: "", start: "" }, found: blank(""), hash: std.crypto.Sha256.new(), zip: zip.Archive.new() }
-    if move where is .Some(p) { u.place = move p } else { return u }
+    if move where is .Some(p) { u.place = move p } else { if u.me.app != "" && moved_aside(home) { u.looked = .Stuck }; return u }
+    if !can_change(u.place.base) { u.looked = .Stuck; return u }
     u.home = home.clone()
     u.data = if notes != "" { notes.clone() } else { data_folder(u.me.app) }
     if u.data != "" { u.look_back() }
@@ -148,7 +151,7 @@ priv fn Updater.ask(mut u: Updater) needs { std.sys.Fs, std.sys.Process, std.sys
 }
 
 /// True when `look` would ask now.
-pub fn Updater.can_look(u: Updater) -> bool { !(u.looked is .Off | .Waits) && u.stage is .Idle && u.state is .Quiet | .Failed(_) | .Back(_) }
+pub fn Updater.can_look(u: Updater) -> bool { !(u.looked is .Off | .Stuck | .Waits) && u.stage is .Idle && u.state is .Quiet | .Failed(_) | .Back(_) }
 
 /// The person wants to know now, whatever the time of the last check.
 pub fn Updater.look(mut u: Updater) needs { std.sys.Fs, std.sys.Process, std.sys.Env, std.sys.Clock } {
@@ -425,6 +428,7 @@ pub fn Updater.news(u: Updater) -> str {
     if w != "" { return move w }
     match u.looked {
         .Off => "This copy doesn't look for updates"
+        .Stuck => way_out(u.me, u.place.base)
         .Rest => "Looks for a newer version daily"
         .Asking => "Looking for a newer version…"
         .Latest => "You have the newest version"

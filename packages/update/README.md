@@ -53,7 +53,9 @@ The files in the side folder say how far things are, so every later start can go
 
 Starling keeps everything but its programs in `_internal`, because its first version, written in Python, accepts no other names in a download. When `home` ends in `_internal/`, the entries of that folder are replaced one by one, since Windows won't move a folder while a library in it is in use. A helper program that still runs is moved out of the way, and a later start deletes it.
 
-On Windows, a second window of the old version can hold files that have to move. Then nothing is replaced, and the version is fetched again another day. If the person has no right to change the folder, the app says so and names the page with the download.
+On Windows, a second window of the old version can hold files that have to move. Then nothing is replaced, and the version is fetched again another day.
+
+A copy whose folder can't be changed never looks for a release, because it could not put one in: an app that runs from its disk image or from the hidden copy macOS makes of a download, and one in a folder this account may not change. `news()` then says what helps, and `can_look()` is false. The check in `room.blood` asks the system for the right and writes nothing.
 
 A copy from the Windows installer has a list of its files in `Aviary/setup/<app>`. When that list names this copy, the updater starts the uninstaller beside it with `--refresh` after an update. That keeps the version in Windows Settings right and lets uninstalling remove new files. See [tools/setup](../../tools/setup/README.md).
 

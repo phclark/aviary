@@ -20,10 +20,18 @@ priv const ORDER: str = "--take-over"
 priv const PATIENCE: u64 = 600_000_000_000
 
 @target(os: "windows")
-pub extern service WinStart { fn share_front(pid: u32) -> i32 = "AllowSetForegroundWindow" }
+pub extern service WinStart {
+    fn share_front(pid: u32) -> i32 = "AllowSetForegroundWindow"
+    fn open_folder(@ptr name: [u16], access: u32, share: u32, safety: u64, how: u32, flags: u32, like: u64) -> u64 = "CreateFileW"
+    fn close_folder(handle: u64) -> i32 = "CloseHandle"
+    fn why() -> u32 = "GetLastError"
+}
 
 @target(os: "macos")
-pub extern service MacStart { fn become(path: std.ffi.CStr, @ptr args: [u64]) -> i32 = "execv" }
+pub extern service MacStart {
+    fn become(path: std.ffi.CStr, @ptr args: [u64]) -> i32 = "execv"
+    fn allowed(path: std.ffi.CStr, how: i32) -> i32 = "access"
+}
 
 /// Call this first in `main`, before anything else, and leave at once when it is true. It carries out the
 /// updater's errands, and puts in a version that waits for this start. With `hold` that version waits on.

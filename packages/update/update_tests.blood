@@ -57,7 +57,7 @@ fn settle_down(mut u: Updater, mut s: Shelf, on: std.os.Fd, turns: u64) needs { 
 }
 
 /// Runs one update against `s` and returns what the person saw and what is installed afterwards.
-fn journey(move zip_: Vec<u8>, sum: str, cut: str) -> (str, str) needs { WinStart, std.sys.Fs, std.sys.Process, std.sys.Env, std.sys.Env.TestControl, std.sys.Clock, std.sys.Net } fails { std.sys.IoError } {
+fn journey(move zip_: Vec<u8>, sum: str, cut: str) -> (str, str) needs { WinStart, MacStart, std.sys.Fs, std.sys.Process, std.sys.Env, std.sys.Env.TestControl, std.sys.Clock, std.sys.Net } fails { std.sys.IoError } {
     let t = std.r#test.TempDir.with_prefix("aviary-trip")?
     defer { let _ = try std.r#test.TempDir.close(move t) }
     let at = "${t.path().replace("\\", "/")}/Wren"
@@ -94,7 +94,7 @@ fn good() -> Vec<u8> fails { zip.Error } { packed([("Wren/Wren.exe", "two"), ("W
 
 @target(os: "windows")
 test "a good release is offered, fetched, checked and installed" {
-    provide { std.sys.Host } { let temp = std.sys.Env.var("TEMP") ?? "/tmp"; provide { std.Unsafe } { provide { WinStart } { provide { std.sys.Env.Test } {
+    provide { std.sys.Host } { let temp = std.sys.Env.var("TEMP") ?? "/tmp"; provide { std.Unsafe } { provide { WinStart, MacStart } { provide { std.sys.Env.Test } {
         std.sys.Env.Test.set("TEMP", temp)
         let (saw, now) = journey(good()?, "", "")?
         assert saw == "Wren 2.0.0 is available | Wren 2.0.0 is ready. It starts the next time you open Wren"
@@ -104,7 +104,7 @@ test "a good release is offered, fetched, checked and installed" {
 
 @target(os: "windows")
 test "a release that is damaged or not this app is refused" {
-    provide { std.sys.Host } { let temp = std.sys.Env.var("TEMP") ?? "/tmp"; provide { std.Unsafe } { provide { WinStart } { provide { std.sys.Env.Test } {
+    provide { std.sys.Host } { let temp = std.sys.Env.var("TEMP") ?? "/tmp"; provide { std.Unsafe } { provide { WinStart, MacStart } { provide { std.sys.Env.Test } {
         std.sys.Env.Test.set("TEMP", temp)
         let zero = "0000000000000000000000000000000000000000000000000000000000000000"
         let odd = packed([("Wren/Wren.exe", "two"), ("Wren/assets/release.json", note("lark", "2.0.0"))])?
@@ -119,7 +119,7 @@ test "a release that is damaged or not this app is refused" {
 
 @target(os: "windows")
 test "an app can keep the day's note in its own folder and give up a version that is ready" {
-    provide { std.sys.Host } { provide { std.Unsafe } { provide { WinStart } { provide { std.sys.Env.Test } {
+    provide { std.sys.Host } { provide { std.Unsafe } { provide { WinStart, MacStart } { provide { std.sys.Env.Test } {
         let t = std.r#test.TempDir.with_prefix("aviary-own")?
         defer { let _ = try std.r#test.TempDir.close(move t) }
         let at = t.path().replace("\\", "/")
@@ -137,7 +137,7 @@ test "an app can keep the day's note in its own folder and give up a version tha
 }
 
 test "a program built for development never checks" {
-    provide { std.sys.Host } { let temp = std.sys.Env.var("TEMP") ?? "/tmp"; provide { std.Unsafe } { provide { WinStart } { provide { std.sys.Env.Test } {
+    provide { std.sys.Host } { let temp = std.sys.Env.var("TEMP") ?? "/tmp"; provide { std.Unsafe } { provide { WinStart, MacStart } { provide { std.sys.Env.Test } {
         std.sys.Env.Test.set("TEMP", temp)
         let t = std.r#test.TempDir.with_prefix("aviary-dev")?
         defer { let _ = try std.r#test.TempDir.close(move t) }
@@ -153,7 +153,7 @@ test "a program built for development never checks" {
 
 @target(os: "windows")
 test "with no connection nothing is shown, and the next start on the same day does not ask" {
-    provide { std.sys.Host } { let temp = std.sys.Env.var("TEMP") ?? "/tmp"; provide { std.Unsafe } { provide { WinStart } { provide { std.sys.Env.Test } {
+    provide { std.sys.Host } { let temp = std.sys.Env.var("TEMP") ?? "/tmp"; provide { std.Unsafe } { provide { WinStart, MacStart } { provide { std.sys.Env.Test } {
         std.sys.Env.Test.set("TEMP", temp)
         let t = std.r#test.TempDir.with_prefix("aviary-off")?
         defer { let _ = try std.r#test.TempDir.close(move t) }
@@ -176,7 +176,7 @@ test "with no connection nothing is shown, and the next start on the same day do
 
 @target(os: "windows")
 test "a start after a crash puts back even the note that names the app" {
-    provide { std.sys.Host } { provide { std.Unsafe } { provide { WinStart } { provide { std.sys.Env.Test } {
+    provide { std.sys.Host } { provide { std.Unsafe } { provide { WinStart, MacStart } { provide { std.sys.Env.Test } {
         let t = std.r#test.TempDir.with_prefix("aviary-lost")?
         defer { let _ = try std.r#test.TempDir.close(move t) }
         let at = t.path().replace("\\", "/")
@@ -197,7 +197,7 @@ fn looked_up(mut u: Updater, mut s: Shelf, on: std.os.Fd) needs { std.sys.Fs, st
 
 @target(os: "windows")
 test "a person can look for a newer version at any time and hears what came of it" {
-    provide { std.sys.Host } { let temp = std.sys.Env.var("TEMP") ?? "/tmp"; provide { std.Unsafe } { provide { WinStart } { provide { std.sys.Env.Test } {
+    provide { std.sys.Host } { let temp = std.sys.Env.var("TEMP") ?? "/tmp"; provide { std.Unsafe } { provide { WinStart, MacStart } { provide { std.sys.Env.Test } {
         std.sys.Env.Test.set("TEMP", temp)
         let t = std.r#test.TempDir.with_prefix("aviary-look")?
         defer { let _ = try std.r#test.TempDir.close(move t) }
@@ -246,5 +246,54 @@ test "a person can look for a newer version at any time and hears what came of i
         assert !w.can_look() && w.stage is .Idle && w.news() == "Wren 2.0.0 is ready. It starts the next time you open Wren"
         let _ = w.close(false)
         assert there("${at}/Wren/.update/ready")
+    } } } }
+}
+
+/// Runs a program of the system and waits for it.
+fn did(program: str, args: [str]) -> bool needs { std.sys.Process } fails { std.sys.IoError } {
+    let c = std.sys.command(program)
+    for a in args { std.sys.arg(mut c, a) }
+    let k = std.sys.spawn_io(c, std.sys.SpawnOptions { stdin: .Null, stdout: .Null, stderr: .Null, own_group: false, reset_sigpipe: true })?
+    std.sys.IoChild.wait(move k)? == std.sys.Exit.Code { code: 0u8 }
+}
+
+/// Takes the right to add anything to `folder` away from everyone, or gives it back.
+fn lock(folder: str, on: bool) -> bool needs { std.sys.Process } fails { std.sys.IoError } {
+    if std.os.target() is .Windows { did("C:/Windows/System32/icacls.exe", if on { [folder.replace("/", "\\"), "/deny", "*S-1-1-0:(WD,AD)"] } else { [folder.replace("/", "\\"), "/remove:d", "*S-1-1-0"] })? }
+    else { did("/bin/chmod", [if on { "555" } else { "755" }, folder.clone()])? }
+}
+
+test "a copy in a folder that can't be changed offers nothing and says what helps" {
+    provide { std.sys.Host } { let temp = std.sys.Env.var("TEMP") ?? "/tmp"; provide { std.Unsafe } { provide { WinStart, MacStart } { provide { std.sys.Env.Test } {
+        std.sys.Env.Test.set("TEMP", temp)
+        let t = std.r#test.TempDir.with_prefix("aviary-stuck")?
+        defer { let _ = try std.r#test.TempDir.close(move t) }
+        let at = t.path().replace("\\", "/")
+        let mac = std.os.target() is .MacOs
+        let base = "${at}/disk é"
+        let home = if mac { "${base}/Wren.app/Contents/Resources/" } else { "${base}/" }
+        put("${home}assets/release.json", note("wren", "1.0.0").replace("windows-x64", if mac { "macos-arm64" } else { "windows-x64" }))?
+        std.sys.Env.Test.set("SystemRoot", "C:/Windows")
+        std.sys.Env.Test.set("AVIARY_UPDATE_URL", "http://127.0.0.1:9/list")
+        assert lock(base, true)?
+        let u = Updater.open(home, "${at}/mine")
+        let held = [e.name.clone() for e in std.sys.Fs.list(base)?]
+        assert lock(base, false)?
+        assert u.looked == .Stuck && u.stage is .Idle && !u.can_look() && u.words() == ""
+        assert u.news() == if mac { "Move Wren to Applications to get updates" } else { "This folder can't be changed. Move Wren to another one to get updates" }
+        // Neither asking nor accepting starts anything, and no file is left in the folder or the notes.
+        u.look()
+        u.accept()
+        assert !u.step() && u.stage is .Idle && u.state is .Quiet && !u.close(true)
+        assert held.len() == 1 && std.sys.Fs.list(base)?.len() == 1 && !there("${at}/mine")
+        // The same copy gets updates once the folder can be changed, and looking leaves nothing there either.
+        assert can_change(base) && std.sys.Fs.list(base)?.len() == 1
+        let free = Updater.open(home, "${at}/mine", true)
+        assert free.looked == .Rest && free.can_look()
+        // macOS runs an app that was never moved from a hidden copy.
+        let hidden = "${at}/AppTranslocation/1-2/d/Wren.app/Contents/Resources/"
+        put("${hidden}assets/release.json", note("wren", "1.0.0").replace("windows-x64", "macos-arm64"))?
+        let h = Updater.open(hidden, "${at}/mine")
+        assert h.looked == .Stuck && !h.can_look() && h.news() == "Move Wren to Applications to get updates" && !there("${at}/mine")
     } } } }
 }

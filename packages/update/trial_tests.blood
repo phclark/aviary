@@ -129,7 +129,7 @@ test "a version that waits goes in at the next start, unless that start is a che
 
 @target(os: "windows")
 test "a version that went back is told once and never offered again, but a later one is" {
-    provide { std.sys.Host } { let temp = std.sys.Env.var("TEMP") ?? "/tmp"; provide { std.Unsafe } { provide { WinStart } { provide { std.sys.Env.Test } {
+    provide { std.sys.Host } { let temp = std.sys.Env.var("TEMP") ?? "/tmp"; provide { std.Unsafe } { provide { WinStart, MacStart } { provide { std.sys.Env.Test } {
         std.sys.Env.Test.set("TEMP", temp)
         let t = std.r#test.TempDir.with_prefix("aviary-told")?
         defer { let _ = try std.r#test.TempDir.close(move t) }

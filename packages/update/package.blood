@@ -3,5 +3,5 @@ Package {
     name: "update"
     version: "0.1.0"
     deps: [Dep { name: "zip", source: .Blood }]
-    ffi: Ffi { symbols: ["AllowSetForegroundWindow", "execv"], windows: Link { libs: ["user32"] } }
+    ffi: Ffi { symbols: ["AllowSetForegroundWindow", "CreateFileW", "CloseHandle", "GetLastError", "execv", "access"], windows: Link { libs: ["user32"] } }
 }
