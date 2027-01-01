@@ -1,0 +1,148 @@
+/// The engine against numbers the Python version made, and what playing live depends on.
+/// proof/README.md says how the numbers were made.
+namespace starling
+
+const PROOF: str = "apps/starling/proof"
+
+/// Every 97th sample of a stretch, left and right, as 32-bit floats.
+priv fn numbers(name: str) -> Vec<f32> needs { std.sys.Fs } fails { Trouble } {
+    let b = read_file("${PROOF}/${name}")?
+    [std.f32.from_bits(b[i * 4].to_u32() | b[i * 4 + 1].to_u32() << 8 | b[i * 4 + 2].to_u32() << 16 | b[i * 4 + 3].to_u32() << 24) for i in 0..b.len() / 4]
+}
+
+/// The largest difference between every 97th sample of `pcm` and `want`.
+priv fn apart(pcm: [f32], want: [f32]) -> f64 {
+    let most = 0.0
+    for i in 0..want.len / 2 { for c in 0..2u64 { most = std.num.max(most, (pcm[i * 97 * 2 + c] - want[i * 2 + c]).to_f64().abs()) } }
+    most
+}
+
+/// Plays `blocks` of 256 samples into the main mix and the headphones.
+priv fn played(s: Score, bank: Bank, from: i64, blocks: u64) -> (Vec<f32>, Vec<f32>) {
+    let g = Graph.new(s)
+    let (a, b) = (Vec.filled<f32>(blocks * 512, 0.0), Vec.filled<f32>(blocks * 512, 0.0))
+    g.render(s, bank, from, true, .None, mut a.items.slice_mut(0, blocks * 512), mut b.items.slice_mut(0, blocks * 512))
+    (move a, move b)
+}
+
+/// 32-bit floats near full scale are 6e-8 apart, and a mix adds up many rounded results. 2e-6 is
+/// 114 dB below full scale, so nobody hears it.
+const NEAR: f64 = 2.0e-6
+
+test "a Python project with every track kind and effect sounds the same" {
+    provide { std.sys.Host } {
+        let (s, bank) = open_project("${PROOF}/everything.starling")?
+        let (main, phones) = played(Score.new(s, bank, Cue { custom: true })?, bank, 0, 470)
+        assert apart(main, numbers("everything.main")?) < NEAR
+        assert apart(phones, numbers("everything.phones")?) < NEAR
+    }
+}
+
+test "the example songs sound as they did in Python" {
+    provide { std.sys.Host } {
+        for i in 0..3u64 {
+            let (s, bank) = example(i, Ids.fixed(i))
+            let from = samples(32.0, s.spb()) / 256 * 256
+            let (main, _) = played(Score.new(s, bank, Cue {})?, bank, from, 190)
+            assert apart(main, numbers("example${i + 1}.main")?) < NEAR
+        }
+    }
+}
+
+test "the size of a device's blocks changes nothing" {
+    provide { std.sys.Host } {
+        let (s, bank) = open_project("${PROOF}/everything.starling")?
+        let score = Score.new(s, bank, Cue {})?
+        let (whole, _) = played(score, bank, 0, 100)
+        let g = Graph.new(score)
+        let at: u64 = 0
+        let none: [f32; 0] = []
+        for n in [1u64, 480, 77, 512, 1000, 3, 441, 2048, 999] {
+            let part = Vec.filled<f32>(n * 2, 0.0)
+            g.render(score, bank, at.to_i64(), true, .None, mut part.items.slice_mut(0, n * 2), mut none)
+            for i in 0..n * 2 { assert part[i] == whole[at * 2 + i] }
+            at += n
+        }
+    }
+}
+
+test "playing asks for no memory" {
+    provide { std.sys.Host } {
+        let (s, bank) = open_project("${PROOF}/everything.starling")?
+        let score = Score.new(s, bank, Cue { custom: true, alone: [s.tracks[0].id.clone()] })?
+        let g = Graph.new(score)
+        let (a, b) = (Vec.filled<f32>(960, 0.0), Vec.filled<f32>(960, 0.0))
+        for l in mut g.lines { l.live = true }
+        let (allocs, copies) = (std.perf.heap_allocs(), std.perf.buffer_copies())
+        for k in 0..200i64 { g.render(score, bank, k * 480, true, .Some(Trial { amount: 20.0, gain: 1.0, trim: 0.9 }), mut a.items.slice_mut(0, 960), mut b.items.slice_mut(0, 960)) }
+        assert std.perf.heap_allocs() == allocs
+        assert std.perf.buffer_copies() == copies
+    }
+}
+
+priv fn live(mut s: Song, cue: Cue, blocks: u64) -> (Vec<f32>, Vec<f32>, Graph) fails { Trouble } {
+    let bank = Bank {}
+    let score = Score.new(s, bank, cue)?
+    let g = Graph.new(score)
+    let at = if score.parts[0].id == "a" { 0u64 } else { 1u64 }
+    g.lines[at].live = true
+    for i in 0..512u64 { g.lines[at].input[i] = 0.1 }
+    let n = blocks * 512
+    let (a, b) = (Vec.filled<f32>(n, 0.0), Vec.filled<f32>(n, 0.0))
+    g.render(score, bank, 0, true, .None, mut a.items.slice_mut(0, n), mut b.items.slice_mut(0, n))
+    (move a, move b, move g)
+}
+
+test "an input goes through its bus, and a private one reaches only the headphones" {
+    let s = Song { tracks: [Track { name: "B", kind: "Bus", id: "b", gain: 0.0 }, Track { name: "A", kind: "Audio", id: "a", gain: 0.0, bus: "b" }] }
+    let (main, phones, _) = live(mut s, Cue {}, 1)?
+    assert (!main.any({ v => (v - 0.1f32).abs() > 1.0e-7 })) && main == phones
+    s.tracks[1].detector = "b"
+    assert (try s.order()) is .Err(_)
+    s.tracks[1].detector = ""
+    s.tracks[1].bus = ""
+    s.tracks[1].send = 100.0
+    s.tracks[1].effects = pack("Clean amp", mut Ids.fixed(1))
+    s.cue = [Knob { name: "a", v: -6.0 }]
+    let (quiet_, heard_, g) = live(mut s, Cue { custom: true, alone: ["a"] }, 1)?
+    assert loudest(quiet_) == 0.0 && loudest(heard_) > 0.0 && g.room_peak == 0.0
+}
+
+test "a held track plays no clips but still takes input" {
+    provide { std.sys.Host } {
+        let (s, bank) = open_project("${PROOF}/everything.starling")?
+        for t in mut s.tracks { t.solo = t.kind == "Kit" }
+        let score = Score.new(s, bank, Cue {})?
+        let g = Graph.new(score)
+        for l in mut g.lines { l.held = true }
+        let a = Vec.filled<f32>(1024, 0.0)
+        let none: [f32; 0] = []
+        g.render(score, bank, 0, true, .None, mut a.items.slice_mut(0, 1024), mut none)
+        assert loudest(a) == 0.0
+        for l in mut g.lines { l.held = false }
+        g.render(score, bank, 512, true, .None, mut a.items.slice_mut(0, 1024), mut none)
+        assert loudest(a) > 0.0
+    }
+}
+
+test "mastering suggests what Python did" {
+    provide { std.sys.Host } {
+        let (s, bank) = open_project("${PROOF}/everything.starling")?
+        let m = Study.new(s, bank)?
+        assert (m.peak - 0.2765286862850189).abs() < 1.0e-4 && (m.before - 0.056998644072587375).abs() < 1.0e-4
+        assert m.gain == 6.0 && m.suggested == 0.0
+        let (a, b) = (m.compare(60.0, true, 6.0), m.compare(60.0, false, 6.0))
+        assert (m.before * a.trim - m.rms(60.0, 6.0) * b.trim).abs() < 1.0e-12
+    }
+}
+
+test "a loop export is as long as the loop and refuses a song without clips" {
+    provide { std.sys.Host } {
+        let (s, bank) = open_project("${PROOF}/everything.starling")?
+        let r = Render.new(s, bank, .Loop, Cue {}, mut Ids.fixed(2))?
+        while r.step(bank)? {}
+        assert r.pcm.len() == 96000 && r.peak > 0.0 && r.part() == 1.0
+        for t in mut s.tracks { t.clips.clear() }
+        assert (try Render.new(s, bank, .Whole, Cue {}, mut Ids.fixed(2))) is .Err(_)
+    }
+}

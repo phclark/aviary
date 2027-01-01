@@ -1,0 +1,97 @@
+/// Turning a song into a file, and measuring its mix for mastering.
+namespace starling
+
+/// Refuses what an export could not reproduce.
+fn exportable(s: Song) fails { Trouble } {
+    if !s.tracks.any({ t => t.clips.len() > 0 }) { fail Trouble { why: "Add a clip before exporting." } }
+    if s.tracks.any({ t => t.kind == "External" && t.clips.len() > 0 && !t.mute }) { fail Trouble { why: "Capture the external return to audio and mute the hardware track before exporting." } }
+    for t in s.tracks { if t.plugin != "" || t.effects.any({ e => e.plugin != "" && !e.bypass }) { fail Trouble { why: "Reconnect the plug-in on ${t.name} before export." } } }
+}
+
+/// Which part of the song to render: all of it with three seconds for the last notes to fade, or the loop.
+@derive(Copy, Eq) pub enum Range { Whole, Loop }
+
+/// A render that works its way through a song a piece at a time, so the caller can show progress or stop.
+pub struct Render { priv score: Score, priv graph: Graph, priv at: i64, priv from: i64, priv to: i64, peak: f32 = 0.0, pcm: Vec<f32> = [], priv phones: bool }
+
+fn Render.new(s: Song, bank: Bank, range: Range, cue: Cue, mut ids: Ids) -> Render fails { Trouble } {
+    exportable(s)?
+    let song = s.clone()
+    let (from, to) = (0i64, samples(s.end(), s.spb()) + RATE.to_i64() * 3)
+    if range is .Loop {
+        from = samples(s.loop_in, s.spb())
+        to = samples(s.loop_out, s.spb())
+        for t in mut song.tracks { let all = std.mem.take(mut t.clips); for c in all { if c.slice(s.loop_in, s.loop_out, mut ids) is .Some(p) { t.clips.push(p.clone()) } } }
+    }
+    let score = Score.new(song, bank, cue)?
+    let graph = Graph.new(score)
+    Render { score: move score, graph: move graph, at: from, from, to, phones: cue.custom }
+}
+
+/// Adds the next stretch to `pcm`. False once the end is reached.
+fn Render.step(mut r: Render, bank: Bank) -> bool fails { Trouble } {
+    if r.at >= r.to { return false }
+    let n = std.num.min(r.to - r.at, 8192).to_u64()
+    let at = r.pcm.len()
+    for _ in 0..n * 2 { r.pcm.push(0.0) }
+    let other = Vec.filled<f32>(n * 2, 0.0)
+    if r.phones { r.graph.render(r.score, bank, r.at, true, .None, mut other, mut r.pcm.items.slice_mut(at, at + n * 2)) }
+    else { r.graph.render(r.score, bank, r.at, true, .None, mut r.pcm.items.slice_mut(at, at + n * 2), mut other.items.slice_mut(0, 0)) }
+    for v in r.pcm.view_of()[at..at + n * 2] { if !v.is_finite() { fail Trouble { why: "Non-finite signal. Check track effects." } } }
+    r.peak = std.num.max(r.peak, loudest(r.pcm.view_of()[at..at + n * 2]))
+    r.at += n.to_i64()
+    r.at < r.to
+}
+
+fn Render.part(r: Render) -> f64 { if r.to == r.from { 1.0 } else { (r.at - r.from).to_f64() / (r.to - r.from).to_f64() } }
+
+/// The whole mix measured once. Counting how often each level comes up makes every later answer quick.
+pub struct Study { peak: f64 = 0.0, gain: f64 = 0.0, suggested: f64 = 0.0, before: f64 = 0.0, priv levels: Vec<(f64, f64)> = [] }
+
+fn Study.new(s: Song, bank: Bank) -> Study fails { Trouble } {
+    let song = s.clone()
+    song.finish = 0.0
+    song.finish_gain = 0.0
+    exportable(song)?
+    let score = Score.new(song, bank, Cue {})?
+    let graph = Graph.new(score)
+    let counts = Vec.filled<u64>(65537, 0)
+    let out = Study {}
+    let block = Vec.filled<f32>(16384, 0.0)
+    let none: [f32; 0] = []
+    let at: i64 = 0
+    while at < score.end {
+        let n = std.num.min(score.end - at, 8192).to_u64() * 2
+        graph.render(score, bank, at, true, .None, mut block.items.slice_mut(0, n), mut none)
+        let top = loudest(block.view_of()[0..n]).to_f64()
+        if !top.is_finite() { fail Trouble { why: "Check the levels on the master bus." } }
+        out.peak = std.num.max(out.peak, top)
+        if top > 0.001 { for v in block.view_of()[0..n] { let i = (std.num.min(v.abs(), 4.0) * 16384.0).round_ties_even().to_u64(); counts[i] = counts[i] + 1 } }
+        at += 8192
+    }
+    let total: u64 = 0
+    for c in counts { total += c }
+    if total == 0 { fail Trouble { why: "No audible signal on Main. Check mute and solo." } }
+    for i in 0..counts.len() { if counts[i] > 0 { out.levels.push((i.to_f64() / 16384.0, counts[i].to_f64() / total.to_f64())) } }
+    out.before = out.rms(0.0, 0.0)
+    // Clean gain first, rounded down so it never asks for more than there is room for.
+    out.gain = std.num.clamp((-18.0 - 20.0 * out.before.log10()).floor(), -12.0, 9.0)
+    let crest = out.peak * db(out.gain)
+    out.suggested = 100.0
+    for i in 0..101u64 { if saturate(crest, i.to_f64()) <= db(-1.0) { out.suggested = i.to_f64(); break } }
+    move out
+}
+
+fn Study.rms(m: Study, amount: f64, gain: f64) -> f64 {
+    let sum = 0.0
+    let g = db(gain)
+    for (v, share) in m.levels { let x = saturate(v * g, amount); sum += x * x * share }
+    sum.sqrt()
+}
+
+/// What to play to compare the finish with the plain mix at the same loudness.
+fn Study.compare(m: Study, amount: f64, original: bool, gain: f64) -> Trial {
+    let after = m.rms(amount, gain)
+    let goal = std.num.min(m.before, after)
+    if original { Trial { amount: 0.0, gain: 0.0, trim: goal / m.before } } else { Trial { amount, gain, trim: goal / after } }
+}

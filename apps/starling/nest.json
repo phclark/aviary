@@ -1,20 +1,13 @@
 {
   "name": "Starling",
   "bundle": "studio.hobby.starling",
-  "max_lines": 1600,
+  "category": "public.app-category.music",
   "commands": {
-    "setup": [["{python}", "-m", "pip", "install", "--quiet", "--disable-pip-version-check", "-r", "starling/requirements.txt", "-r", "starling/requirements-agent.txt", "-r", "starling/requirements-dev.txt"]],
-    "check": [
-      ["{python}", "-m", "ruff", "check", "."],
-      ["{python}", "-m", "ruff", "format", "--check", "."]
-    ],
-    "build": [["{python}", "-m", "starling.build"]],
-    "test": [
-      ["{python}", "-m", "starling.build", "--test"],
-      ["{python}", "-m", "pytest", "-q", "starling/tests"]
-    ],
-    "run": [["{python}", "-m", "starling"]],
-    "verify": [["{python}", "-m", "starling", "--self-test", "{proof}"]],
-    "package": [["{python}", "-m", "starling.build", "--archive", "{zip}"]]
+    "verify": [
+      ["{exe}", "--example", "1", "--save", "{proof}/night-relay.starling", "--midi", "{proof}/night-relay.mid", "--export", "{proof}/night-relay.wav"],
+      ["{exe}", "{proof}/night-relay.starling", "--loop", "--export", "{proof}/loop.wav"],
+      ["{exe}", "{proof}/night-relay.mid", "--export", "{proof}/notes.wav"],
+      ["{exe}", "{app}/proof/everything.starling", "--master", "--export", "{proof}/everything.wav"]
+    ]
   }
 }

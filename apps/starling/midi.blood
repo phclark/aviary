@@ -1,0 +1,190 @@
+/// MIDI files: notes and controllers in and out.
+namespace starling
+
+/// The controller messages a clip may hold: key pressure, controllers, channel pressure and pitch.
+fn is_expression(bytes: [u8]) -> bool {
+    if bytes.len < 2 { return false }
+    let kind = bytes[0] >> 4u8
+    let size: u64 = if kind == 13u8 { 2 } else { 3 }
+    if bytes.len != size || !(kind == 10u8 || kind == 11u8 || kind == 13u8 || kind == 14u8) { return false }
+    for i in 1..size { if bytes[i] > 127u8 { return false } }
+    true
+}
+
+priv const BROKEN: str = "This MIDI file is damaged."
+
+/// Reads big-endian numbers and never past the end.
+priv struct Scan { at: u64 = 0, to: u64 = 0 }
+priv fn Scan.byte(mut s: Scan, b: [u8]) -> u8 fails { Trouble } { if s.at >= s.to { fail Trouble { why: BROKEN } }; s.at += 1; b[s.at - 1] }
+priv fn Scan.big(mut s: Scan, b: [u8], n: u64) -> u64 fails { Trouble } { let v: u64 = 0; for _ in 0..n { v = v << 8 | s.byte(b)?.to_u64() }; v }
+priv fn Scan.length(mut s: Scan, b: [u8]) -> u64 fails { Trouble } {
+    let v: u64 = 0
+    for _ in 0..4u64 { let c = s.byte(b)?; v = v << 7 | (c & 127u8).to_u64(); if c < 128u8 { return v } }
+    fail Trouble { why: BROKEN }
+}
+
+/// Older files hold names in Latin letters, newer ones in UTF-8.
+priv fn title(b: [u8]) -> str {
+    if (try std.text.from_utf8_slice(b)) is .Ok(s) { return s.clone() }
+    let out = ""
+    for c in b { std.text.push_char(mut out, std.text.Char(c.to_u32())) }
+    out
+}
+
+priv struct Heard { channel: u8, notes: Vec<Note> = [], played: Vec<Played> = [] }
+priv struct Down { channel: u8, pitch: u8, at: f64, velocity: u8 }
+
+priv fn of_channel(mut list: Vec<Heard>, channel: u8) -> u64 {
+    for i in 0..list.len() { if list[i].channel == channel { return i } }
+    list.push(Heard { channel })
+    list.len() - 1
+}
+
+/// Makes a track for every channel that plays notes.
+fn read_midi(b: [u8], mut ids: Ids) -> Vec<Track> fails { Trouble } {
+    let s = Scan { to: b.len }
+    if s.big(b, 4)? != 0x4d546864 { fail Trouble { why: "This isn't a MIDI file." } }
+    let skip = s.big(b, 4)?
+    let _ = s.big(b, 2)?
+    let count = s.big(b, 2)?
+    let ticks = s.big(b, 2)?
+    if ticks == 0 || ticks >= 0x8000 { fail Trouble { why: "Starling can't read MIDI files that are timed in video frames." } }
+    s.at = 8 + skip
+    let out: Vec<Track> = []
+    for _ in 0..count {
+        if s.at >= b.len { break }
+        let name = s.big(b, 4)?
+        let size = s.big(b, 4)?
+        let part = Scan { at: s.at, to: std.num.min(s.at + size, b.len) }
+        s.at += size
+        if name != 0x4d54726b { continue }
+        read_part(b, move part, ticks.to_f64(), mut out, mut ids)?
+    }
+    if out.len() == 0 { fail Trouble { why: "No notes in MIDI file." } }
+    move out
+}
+
+priv fn read_part(b: [u8], move s: Scan, ticks: f64, mut out: Vec<Track>, mut ids: Ids) fails { Trouble } {
+    let s = move s
+    let now: u64 = 0
+    let status: u8 = 0
+    let name = ""
+    let heard: Vec<Heard> = []
+    let down: Vec<Down> = []
+    // Channels come in the order in which they finish their first note.
+    let first: Vec<u8> = []
+    while s.at < s.to {
+        now += s.length(b)?
+        let c = s.byte(b)?
+        if c == 255u8 {
+            let kind = s.byte(b)?
+            let n = s.length(b)?
+            if s.at + n > s.to { fail Trouble { why: BROKEN } }
+            if kind == 3u8 && name == "" { name = title(b[s.at..s.at + n]) }
+            s.at += n
+            continue
+        }
+        if c == 240u8 || c == 247u8 { let n = s.length(b)?; s.at += n; continue }
+        let one: u8 = 0
+        if c >= 128u8 { status = c; one = s.byte(b)? } else { one = c }
+        if status < 128u8 || status > 239u8 { fail Trouble { why: BROKEN } }
+        let kind = status >> 4u8
+        let channel = status & 15u8
+        let two: u8 = if kind == 12u8 || kind == 13u8 { 0u8 } else { s.byte(b)? }
+        if one > 127u8 || two > 127u8 { fail Trouble { why: BROKEN } }
+        let beat = now.to_f64() / ticks
+        if kind == 9u8 && two > 0u8 {
+            down.retain { d => !(d.channel == channel && d.pitch == one) }
+            down.push(Down { channel, pitch: one, at: beat, velocity: two })
+        } else if kind == 8u8 || kind == 9u8 {
+            for i in 0..down.len() {
+                if down[i].channel != channel || down[i].pitch != one { continue }
+                let note = Note { start: down[i].at, pitch: one.to_i64(), length: std.num.max(beat - down[i].at, 0.01), velocity: down[i].velocity.to_i64() }
+                let k = of_channel(mut heard, channel)
+                heard[k].notes.push(note)
+                if !first.contains(channel) { first.push(channel) }
+                let _ = down.try_remove(i)
+                break
+            }
+        } else if kind != 12u8 {
+            let bytes: Vec<u8> = if kind == 13u8 { [status, one] } else { [status, one, two] }
+            let k = of_channel(mut heard, channel)
+            heard[k].played.push(Played { at: beat, bytes: move bytes })
+        }
+    }
+    for channel in first {
+        let h = heard[of_channel(mut heard, channel)].clone()
+        let length = 0.0
+        for n in h.notes { length = std.num.max(length, n.start + n.length) }
+        h.notes.sort_by { (x: Note, y: Note) -> Ordering => by_number(x.start, y.start) }
+        let t = Track { name: if name != "" { name.clone() } else { "Channel ${channel + 1u8}" }, kind: if channel == 9u8 { "Kit" } else { "Synth" }, id: ids.next() }
+        t.preset(if channel == 9u8 { "Studio kit" } else { "Soft keys" })
+        t.clips.push(Clip { length, notes: h.notes.clone(), midi: h.played.clone(), id: ids.next() })
+        out.push(move t)
+    }
+}
+
+priv fn put_length(mut out: std.bytes.Bytes, n: u64) {
+    for shift in [21u64, 14u64, 7u64] { if n >> shift > 0 { out.push_byte((n >> shift & 127).to_u8() | 128u8) } }
+    out.push_byte((n & 127).to_u8())
+}
+
+priv fn put_part(mut out: std.bytes.Bytes, part: std.bytes.Bytes) { out.push_str("MTrk"); out.push_u32_be(part.len().to_u32()); out.push_bytes(part.view_of()) }
+
+/// One message and when it is due. Notes end before others begin, and controllers come before notes.
+priv struct Due { tick: i64, rank: i64, bytes: Vec<u8> }
+
+/// The whole song as a MIDI file, a track for each track with notes.
+fn write_midi(s: Song) -> Vec<u8> {
+    let parts: Vec<std.bytes.Bytes> = []
+    let tempo = std.bytes.Bytes.new()
+    let us = (60_000_000.0 / s.bpm).round_ties_even().to_u64()
+    for c in [0u8, 255u8, 81u8, 3u8, (us >> 16 & 255).to_u8(), (us >> 8 & 255).to_u8(), (us & 255).to_u8(), 0u8, 255u8, 47u8, 0u8] { tempo.push_byte(c) }
+    parts.push(move tempo)
+    for t in s.tracks {
+        let channel = if t.kind == "Kit" { 9u8 } else { std.num.clamp(t.channel - 1, 0, 15).to_u8() }
+        let due: Vec<Due> = []
+        for c in t.clips {
+            if c.muted { continue }
+            for m in c.midi {
+                if !(0.0 <= m.at && m.at < c.length) { continue }
+                let bytes = m.bytes.clone()
+                bytes[0] = (bytes[0] & 240u8) | channel
+                due.push(Due { tick: ((c.start + m.at) * 480.0).round_ties_even().to_i64(), rank: 1, bytes: move bytes })
+            }
+            for n in c.notes {
+                if !(0.0 <= n.start && n.start < c.length) { continue }
+                let from = ((c.start + n.start) * 480.0).round_ties_even().to_i64()
+                let to = std.num.max(from + 1, (std.num.min(c.end(), c.start + n.start + n.length) * 480.0).round_ties_even().to_i64())
+                due.push(Due { tick: from, rank: 2, bytes: [144u8 | channel, n.pitch.to_u8(), n.velocity.to_u8()] })
+                due.push(Due { tick: to, rank: 0, bytes: [128u8 | channel, n.pitch.to_u8(), 0u8] })
+            }
+        }
+        if due.len() == 0 { continue }
+        due.sort_by { (x: Due, y: Due) -> Ordering => if x.tick != y.tick { x.tick.cmp(y.tick) } else { x.rank.cmp(y.rank) } }
+        let out = std.bytes.Bytes.new()
+        out.push_byte(0u8)
+        out.push_byte(255u8)
+        out.push_byte(3u8)
+        put_length(mut out, t.name.len())
+        out.push_str(t.name)
+        let now: i64 = 0
+        let status: u8 = 0
+        for d in due {
+            put_length(mut out, (d.tick - now).to_u64())
+            now = d.tick
+            out.push_bytes(if d.bytes[0] == status { d.bytes.view_of()[1..d.bytes.len()] } else { d.bytes.view_of() })
+            status = d.bytes[0]
+        }
+        for c in [0u8, 255u8, 47u8, 0u8] { out.push_byte(c) }
+        parts.push(move out)
+    }
+    let all = std.bytes.Bytes.new()
+    all.push_str("MThd")
+    all.push_u32_be(6u32)
+    all.push_u16_be(1u16)
+    all.push_u16_be(parts.len().to_u16())
+    all.push_u16_be(480u16)
+    for p in parts { put_part(mut all, p) }
+    all.into_vec()
+}

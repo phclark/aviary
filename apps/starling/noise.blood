@@ -1,0 +1,125 @@
+/// The random numbers behind the drum and wind sounds: PCG64, seeded the way NumPy seeds it. Songs made
+/// before version 1 were written with that generator, so the same seed has to give the same noise.
+namespace starling
+
+@derive(Copy) priv struct Wide { hi: u64, lo: u64 }
+
+@overflow(wrap)
+priv fn times(a: u64, b: u64) -> Wide {
+    let m: u64 = 0xffffffff
+    let (al, ah, bl, bh) = (a & m, a >> 32, b & m, b >> 32)
+    let mid = ah * bl + ((al * bl) >> 32)
+    let low = al * bh + (mid & m)
+    Wide { hi: ah * bh + (mid >> 32) + (low >> 32), lo: a * b }
+}
+
+const STEP: Wide = Wide { hi: 0x2360ed051fc65da4, lo: 0x4385df649fccf645 }
+
+@derive(Copy) pub struct Dice { priv s: Wide, priv add: Wide }
+
+@overflow(wrap)
+priv fn Dice.turn(mut d: Dice) {
+    let p = times(d.s.lo, STEP.lo)
+    let hi = p.hi + d.s.hi * STEP.lo + d.s.lo * STEP.hi
+    let lo = p.lo + d.add.lo
+    d.s = Wide { hi: hi + d.add.hi + (if lo < p.lo { 1u64 } else { 0u64 }), lo }
+}
+
+/// Spreads a small seed over the generator's state.
+@overflow(wrap)
+fn Dice.new(seed: u32) -> Dice {
+    let pool: [u32; 4] = [0u32; 4]
+    let h: u32 = 0x43b0d7e5u32
+    let blend = [seed, 0u32, 0u32, 0u32]
+    for i in 0..4u64 { pool[i] = hashed(blend[i], mut h) }
+    for from in 0..4u64 { for to in 0..4u64 { if from != to {
+        let y = hashed(pool[from], mut h)
+        let r = 0xca01f9ddu32 * pool[to] - 0x4973f715u32 * y
+        pool[to] = r ^ (r >> 16u32)
+    } } }
+    let words: [u32; 8] = [0u32; 8]
+    let g: u32 = 0x8b51f9ddu32
+    for i in 0..8u64 {
+        let v = pool[i % 4] ^ g
+        g = g * 0x58f38dedu32
+        v = v * g
+        words[i] = v ^ (v >> 16u32)
+    }
+    let w: [u64; 4] = [0u64; 4]
+    for i in 0..4u64 { w[i] = words[i * 2].to_u64() | words[i * 2 + 1].to_u64() << 32 }
+    let (a, b, c, e) = (w[0], w[1], w[2], w[3])
+    let d = Dice { s: Wide { hi: 0, lo: 0 }, add: Wide { hi: c << 1 | e >> 63, lo: e << 1 | 1 } }
+    d.turn()
+    let lo = d.s.lo + b
+    d.s = Wide { hi: d.s.hi + a + (if lo < b { 1u64 } else { 0u64 }), lo }
+    d.turn()
+    d
+}
+
+@overflow(wrap)
+priv fn hashed(v: u32, mut h: u32) -> u32 {
+    let x = v ^ h
+    h = h * 0x931e8875u32
+    x = x * h
+    x ^ (x >> 16u32)
+}
+
+@overflow(wrap)
+fn Dice.next(mut d: Dice) -> u64 {
+    d.turn()
+    let x = d.s.hi ^ d.s.lo
+    let r = d.s.hi >> 58
+    x >> r | x << ((64 - r) & 63)
+}
+
+/// From 0 up to 1.
+fn Dice.unit(mut d: Dice) -> f64 { (d.next() >> 11).to_f64() / 9007199254740992.0 }
+
+/// The layers of the ziggurat, a quick way to draw from the bell curve.
+pub struct Bell { priv k: Vec<u64>, priv w: Vec<f64>, priv f: Vec<f64> }
+
+const TAIL: f64 = 3.6541528853610087963519472518
+const AREA: f64 = 0.00492867323399
+
+fn Bell.new() -> Bell {
+    let m = 4503599627370496.0
+    let b = Bell { k: Vec.filled<u64>(256, 0), w: Vec.filled<f64>(256, 0.0), f: Vec.filled<f64>(256, 0.0) }
+    let x = TAIL
+    let last = TAIL
+    let q = AREA / (-0.5 * x * x).exp()
+    b.k[0] = (x / q * m).to_u64()
+    b.w[0] = q / m
+    b.w[255] = x / m
+    b.f[0] = 1.0
+    b.f[255] = (-0.5 * x * x).exp()
+    for n in 1..255u64 {
+        let i = 255 - n
+        x = (-2.0 * (AREA / x + (-0.5 * x * x).exp()).ln()).sqrt()
+        b.k[i + 1] = (x / last * m).to_u64()
+        last = x
+        b.f[i] = (-0.5 * x * x).exp()
+        b.w[i] = x / m
+    }
+    move b
+}
+
+fn Bell.draw(b: Bell, mut d: Dice) -> f64 {
+    while true {
+        let r = d.next()
+        let i = r & 255
+        let sign = r >> 8 & 1
+        let n = r >> 9 & 0xfffffffffffff
+        let x = n.to_f64() * b.w[i]
+        if sign == 1 { x = -x }
+        if n < b.k[i] { return x }
+        if i == 0 {
+            while true {
+                let a = -std.f64.log1p(-d.unit()) / TAIL
+                let y = -std.f64.log1p(-d.unit())
+                if y + y > a * a { return if (n >> 8 & 1) == 1 { -(TAIL + a) } else { TAIL + a } }
+            }
+        } else if (b.f[i - 1] - b.f[i]) * d.unit() + b.f[i] < (-0.5 * x * x).exp() { return x }
+    }
+    0.0
+}
+

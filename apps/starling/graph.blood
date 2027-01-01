@@ -1,0 +1,430 @@
+/// The sound engine. `Score` is the song worked out for playing and never changes. `Graph` holds what
+/// sounds on from one block to the next. `Graph.render` is what the speaker, the headphones and an export
+/// all hear. It asks for no memory, waits for nothing and touches no file.
+namespace starling
+
+/// Curves that don't say a value for every sample are read this often.
+const CHUNK: u64 = 256
+
+/// A recording: left and right samples in turn, and the file it came from.
+pub struct Sound { pcm: Vec<f32> = [], original: Vec<u8> = [] }
+/// Every recording of a project. Sounds are only ever added, so a place in the list stays the same.
+pub struct Bank { names: Vec<str> = [], sounds: Vec<Sound> = [] }
+
+fn Bank.find(b: Bank, name: str) -> Option<u64> { for i in 0..b.names.len() { if b.names[i] == name { return .Some(i) } }; .None }
+fn Bank.add(mut b: Bank, name: str, move s: Sound) { b.names.push(name.clone()); b.sounds.push(move s) }
+fn Sound.frames(s: Sound) -> u64 { s.pcm.len() / 2 }
+
+@derive(Copy, Eq) pub enum Kind { Synth, Kit, Sampler, Audio, Bus, External, Plugin }
+fn kind_of(name: str) -> Kind { match name { "Synth" => .Synth, "Kit" => .Kit, "Sampler" => .Sampler, "Audio" => .Audio, "Bus" => .Bus, "External" => .External, _ => .Plugin } }
+
+priv struct Bend { control: u64, points: Vec<Point> }
+/// One clip: its place in samples and either notes or a stretch of a recording.
+priv struct Phrase {
+    from: i64, to: i64, hits: Vec<Hit> = [], longest: i64 = 0
+    sound: u64 = 0, recorded: bool = false, skip: i64 = 0, level: f64 = 1.0, fade_in: f64 = 0.0, fade_out: f64 = 0.0
+    glow: Vec<Point> = [], bends: Vec<Bend> = []
+}
+priv enum Branch { None, A, B }
+/// An effect in a chain. `unit` is its place among the graph's units.
+priv struct Insert { id: str, name: str, amount: f64, wet: f32, branch: Branch, unit: u64, cue: u64 = NOWHERE, alone: u64 = NOWHERE }
+priv const NOWHERE: u64 = 0xffffffffffffffff
+
+pub struct Part {
+    id: str, kind: Kind
+    priv phrases: Vec<Phrase> = [], priv tone: [f64; 11], priv bends: Vec<Bend> = [], priv glow: Vec<Point> = []
+    priv release: i64, priv whole: bool = false, priv sound: u64 = NOWHERE
+    priv pan: Vec<Point> = [], priv level: Vec<Point> = [], priv room: Vec<Point> = []
+    priv flat: (f64, f64, f64)
+    priv inserts: Vec<Insert> = [], priv blend: f32 = 0.5
+    priv silent: bool = false, priv bus: u64 = NOWHERE, priv detector: u64 = NOWHERE, priv detects: bool = false
+    priv trim: f32 = 1.0, priv alone: bool = false
+}
+
+/// How the headphones differ from the main mix. `alone` lists live tracks heard only there.
+pub struct Cue { custom: bool = false, alone: Vec<str> = [] }
+
+pub struct Score {
+    parts: Vec<Part> = []
+    spb: f64, end: i64
+    priv gain: f64, priv makeup: f64, priv finish: f64, priv room: f32, priv room_trim: f32, priv custom: bool
+    priv units: u64 = 0, priv drums: Vec<f32> = []
+}
+
+priv fn points(list: [Lane], name: str) -> Vec<Point> { match lane(list, name) { .Some(l) => l.points.clone(), .None => [] } }
+
+priv fn bends(list: [Lane], t: Track) -> Vec<Bend> {
+    let out: Vec<Bend> = []
+    for l in list {
+        if l.points.len() == 0 || knob(t.params, l.name) is .None { continue }
+        if control(l.name) is .Some(c) { out.push(Bend { control: c, points: l.points.clone() }) }
+    }
+    move out
+}
+
+/// The tracks that are heard when some are soloed: those, what feeds them and what they feed.
+priv fn heard(s: Song, order: [u64]) -> Vec<bool> {
+    let any = s.tracks.any { t => t.solo }
+    let out = [!any || t.solo for t in s.tracks]
+    if !any { return out }
+    for i in order { let t = s.tracks[i]; if out[i] && t.bus != "" { if s.find(t.bus) is .Some(b) { out[b] = true } } }
+    for k in 0..order.len {
+        let i = order[order.len - 1 - k]
+        if s.tracks[i].bus != "" { if s.find(s.tracks[i].bus) is .Some(b) { if s.tracks[b].solo { out[i] = true } } }
+    }
+    move out
+}
+
+/// Works a song out for playing.
+fn Score.new(s: Song, bank: Bank, cue: Cue) -> Score fails { Trouble } {
+    let order = s.order()?
+    let sounding = heard(s, order)
+    let spb = s.spb()
+    let rank = Vec.filled<u64>(s.tracks.len(), 0)
+    for i in 0..order.len() { rank[order[i]] = i }
+    let out = Score {
+        spb, end: samples(s.end(), spb), gain: db(s.master), makeup: s.finish_gain, finish: s.finish, room: db(s.room).to_f32()
+        room_trim: if cue.custom { db(knob(s.cue, "room") ?? 0.0).to_f32() } else { 1.0 }, custom: cue.custom, drums: drums()
+    }
+    // The room is unit 0 and comes before every track's own.
+    let units: u64 = 1
+    for i in order {
+        let t = s.tracks[i]
+        let kind = kind_of(t.kind)
+        let tone = usual(t.kind)
+        for k in t.params { if control(k.name) is .Some(c) { tone[c] = k.v } }
+        let p = Part { id: t.id.clone(), kind, tone, release: release_of(t.kind, tone[RELEASE]), bends: bends(t.automation, t), glow: points(t.automation, "Brightness"), flat: (t.pan / 100.0, db(t.gain), t.send / 100.0) }
+        p.pan = points(t.automation, "Pan")
+        p.level = points(t.automation, "Level")
+        p.room = points(t.automation, "Room")
+        p.blend = (t.blend / 100.0).to_f32()
+        p.silent = t.mute || !sounding[i]
+        if t.sample != "" { p.sound = bank.find(t.sample) ?? NOWHERE }
+        p.whole = kind is .Sampler && t.sound == "One shot" && tone[LOOP] < 50.0
+        if t.bus != "" { p.bus = rank[s.find(t.bus) ?? 0] }
+        if t.detector != "" { p.detector = rank[s.find(t.detector) ?? 0] }
+        p.detects = s.tracks.any { o => o.detector == t.id }
+        if cue.custom { p.trim = db(knob(s.cue, t.id) ?? 0.0).to_f32() }
+        p.alone = cue.alone.contains(t.id)
+        if (t.effects.any { e => e.plugin != "" }) {
+            if p.alone { fail Trouble { why: "Private input monitoring requires built-in instruments and effects." } }
+            if kind is .Bus { fail Trouble { why: "Use plug-ins on individual tracks before the monitor split." } }
+        }
+        if p.alone && kind is .Bus | .External | .Plugin { fail Trouble { why: "Private input monitoring requires built-in instruments and effects." } }
+        for e in t.effects {
+            // One that does nothing still counts: without a branch it joins the split before it.
+            let it = Insert { id: e.id.clone(), name: e.name.clone(), amount: e.amount, wet: (e.wet / 100.0).to_f32(), branch: match e.branch { "A" => Branch.A, "B" => Branch.B, _ => Branch.None }, unit: NOWHERE }
+            if e.bypass || e.plugin != "" { if it.branch is .None { p.inserts.push(move it) }; continue }
+            it.unit = units
+            units += 1
+            if cue.custom && kind is .Bus { it.cue = units; units += 1 }
+            if p.alone { it.alone = units; units += 1 }
+            p.inserts.push(move it)
+        }
+        for c in t.clips { if phrase(c, t, p, bank, spb) is .Some(f) { p.phrases.push(move f) } }
+        out.parts.push(move p)
+    }
+    out.units = units
+    move out
+}
+
+priv fn phrase(c: Clip, t: Track, p: Part, bank: Bank, spb: f64) -> Option<Phrase> {
+    if c.muted { return .None }
+    let (a, b) = (samples(c.start, spb), samples(c.end(), spb))
+    let f = Phrase { from: a, to: b, level: db(c.gain), fade_in: c.fade_in * HZ, fade_out: c.fade_out * HZ, glow: c.expression.clone(), bends: bends(c.controls, t) }
+    if c.audio != "" {
+        f.recorded = true
+        f.sound = bank.find(c.audio) ?? NOWHERE
+        f.skip = samples(c.offset, spb)
+        return if f.sound == NOWHERE { .None } else { .Some(move f) }
+    }
+    if !(p.kind is .Synth | .Kit | .Sampler) || (p.kind is .Sampler && p.sound == NOWHERE) { return .None }
+    for n in c.notes {
+        if !(0.0 <= n.start && n.start < c.length) { continue }
+        let at = a + samples(n.start, spb)
+        let hold = std.num.max(1, std.num.min(samples(n.length, spb), b - at))
+        let last = if p.whole { shot_length(bank.sounds[p.sound].frames(), p.tone, n.pitch) } else { hold + p.release }
+        f.longest = std.num.max(f.longest, last)
+        f.hits.push(Hit { at, stop: at + last, hold, pitch: n.pitch, level: n.velocity.to_f64() / 127.0 * f.level })
+    }
+    f.hits.sort_by { (x: Hit, y: Hit) -> Ordering => x.at.cmp(y.at) }
+    .Some(move f)
+}
+
+/// What one track keeps while playing, with the room to work it out in.
+pub struct Line {
+    /// Samples a live instrument or input adds in this chunk, used while `live`. `held` mutes the clips.
+    input: Vec<f32>, live: bool = false, held: bool = false
+    /// The loudest sample since the meters were last read, and how far the detector turns the track down.
+    peak: f32 = 0.0, down: f32 = 0.0
+    priv dry: Vec<f32>, priv bus: Vec<f32>, priv cue: Vec<f32>, priv key: Vec<f32>, priv env: f64 = 0.0
+}
+
+pub struct Graph {
+    lines: Vec<Line> = [], room_peak: f32 = 0.0, main_peak: f32 = 0.0
+    priv units: Vec<Unit> = [], priv names: Vec<(str, str, u64)> = []
+    priv main: Vec<f32>, priv cue: Vec<f32>, priv room: Vec<f32>, priv a: Vec<f32>, priv b: Vec<f32>, priv wet: Vec<f32>, priv fader: Vec<f32>, priv curve: Vec<f64>
+}
+
+priv fn quiet(n: u64) -> Vec<f32> { Vec.filled<f32>(n, 0.0) }
+
+/// Sets aside everything that playing `s` needs.
+fn Graph.new(s: Score) -> Graph {
+    let two = CHUNK * 2
+    let g = Graph { main: quiet(two), cue: quiet(two), room: quiet(two), a: quiet(two), b: quiet(two), wet: quiet(two), fader: quiet(two), curve: Vec.filled<f64>(CHUNK, 0.0) }
+    for _ in 0..s.parts.len() { g.lines.push(Line { input: quiet(two), dry: quiet(two), bus: quiet(two), cue: quiet(two), key: quiet(CHUNK) }) }
+    g.units.push(Unit.new("Reverb", 68.0))
+    g.names.push(("room", "", 0))
+    for p in s.parts {
+        for e in p.inserts {
+            for (slot, at) in [(0u64, e.unit), (1u64, e.cue), (2u64, e.alone)] {
+                if at != NOWHERE { g.units.push(Unit.new(e.name, e.amount)); g.names.push((p.id.clone(), e.id.clone(), slot)) }
+            }
+        }
+    }
+    move g
+}
+
+/// Reads a curve for each sample from `start` on.
+priv fn trace(points: [Point], start: i64, origin: i64, spb: f64, n: u64, mut out: [f64]) {
+    let next: u64 = 0
+    let first = (start - origin).to_f64() / spb
+    while next < points.len && points[next].at <= first { next += 1 }
+    for i in 0..n {
+        let at = (start - origin + i.to_i64()).to_f64() / spb
+        while next < points.len && points[next].at <= at { next += 1 }
+        out[i] = if next == 0 { points[0].v } else if next == points.len { points[next - 1].v } else {
+            let (a, b) = (points[next - 1], points[next])
+            (b.v - a.v) / (b.at - a.at) * (at - a.at) + a.v
+        }
+    }
+}
+
+/// Adds what the track's clips play in this chunk. With `kicks` only the kick drum sounds.
+priv fn sing(p: Part, s: Score, bank: Bank, tone: [f64; 11], start: i64, n: u64, kicks: bool, mut curve_: [f64], mut out: [f32]) {
+    let end = start + n.to_i64()
+    for f in p.phrases {
+        if end <= f.from || start >= f.to + f.longest { continue }
+        if f.recorded {
+            if kicks { continue }
+            let data = bank.sounds[f.sound].pcm.view_of()
+            let left = std.num.max(start, f.from)
+            let at = f.skip + left - f.from
+            let m = std.num.min(std.num.min(end - left, f.to - left), (data.len / 2).to_i64() - at)
+            let level = f.level.to_f32()
+            for i in 0..std.num.max(m, 0).to_u64() {
+                let pos = left + i.to_i64()
+                let g = 1.0
+                if f.fade_in > 0.0 { g = std.num.min(1.0, (pos - f.from).to_f64() / f.fade_in) }
+                if f.fade_out > 0.0 { g *= std.num.min(1.0, (f.to - 1 - pos).to_f64() / f.fade_out) }
+                let to = ((left - start).to_u64() + i) * 2
+                let k = (at.to_u64() + i) * 2
+                let h = g.to_f32()
+                out[to] = out[to] + data[k] * level * h
+                out[to + 1] = out[to + 1] + data[k + 1] * level * h
+            }
+            continue
+        }
+        // Notes are in order of their start, and none lasts longer than `longest`.
+        let (lo, hi): (u64, u64) = (0, f.hits.len())
+        while lo < hi { let m = (lo + hi) / 2; if f.hits[m].at + f.longest <= start { lo = m + 1 } else { hi = m } }
+        for k in lo..f.hits.len() {
+            let h = f.hits[k]
+            if h.at >= end { break }
+            if kicks && h.pitch != KICK { continue }
+            let left = std.num.max(start, h.at)
+            let stop = std.num.min(end, h.stop)
+            if left >= stop { continue }
+            let t = tone
+            let read = std.num.max(start - start % CHUNK.to_i64(), h.at) - f.from
+            for b in f.bends { t[b.control] = curve(b.points, read.to_f64() / s.spb) }
+            let (i, j) = ((left - start).to_u64() * 2, (stop - start).to_u64() * 2)
+            match p.kind {
+                .Synth => {
+                    let m: u64 = 0
+                    if f.glow.len() > 0 || p.glow.len() > 0 {
+                        m = (stop - left).to_u64()
+                        if f.glow.len() > 0 { trace(f.glow, left, f.from, s.spb, m, mut curve_) } else { trace(p.glow, left, 0, s.spb, m, mut curve_) }
+                    }
+                    play_synth(h, t, p.release, left, curve_[0..m], mut out[i..j])
+                }
+                .Kit => play_drum(h, t, left, s.drums, mut out[i..j])
+                .Sampler => play_sample(h, t, p.release, p.whole, left, bank.sounds[p.sound].pcm, mut out[i..j])
+                _ => ()
+            }
+        }
+    }
+}
+
+priv fn blank(mut b: [f32], n: u64) { for i in 0..n { b[i] = 0.0 } }
+priv fn copy_to(from: [f32], mut to: [f32], n: u64) { for i in 0..n { to[i] = from[i] } }
+priv fn add_to(from: [f32], mut to: [f32], n: u64) { for i in 0..n { to[i] = to[i] + from[i] } }
+priv fn add_scaled(from: [f32], g: f32, mut to: [f32], n: u64) { for i in 0..n { to[i] = to[i] + from[i] * g } }
+priv fn multiply(mut b: [f32], by: [f32], n: u64) { for i in 0..n { b[i] = b[i] * by[i] } }
+fn loudest(b: [f32]) -> f32 { let m: f32 = 0.0; for v in b { let a = v.abs(); if a > m || a != a { m = a } }; m }
+
+/// Blends one effect into `pcm`.
+priv fn insert(mut u: Unit, e: Insert, mut pcm: [f32], mut wet: [f32], n: u64) {
+    u.set(e.amount)
+    copy_to(pcm, mut wet, n)
+    u.run(mut wet[0..n])
+    let dry = 1.0 - e.wet
+    for i in 0..n { pcm[i] = dry * pcm[i] + e.wet * wet[i] }
+}
+
+/// Runs a track's chain. Neighbouring effects on A and B share one split, and the next plain one joins it.
+priv fn Graph.chain(mut g: Graph, p: Part, slot: u64, mut pcm: [f32], n: u64) {
+    let split = false
+    for e in p.inserts {
+        let at = if slot == 0 { e.unit } else if slot == 1 { e.cue } else { e.alone }
+        match e.branch {
+            .None => {
+                if split { join(mut pcm, g.a, g.b, p.blend, n); split = false }
+                if at == NOWHERE { continue }
+                insert(mut g.units[at], e, mut pcm, mut g.wet, n)
+            }
+            _ => {
+                if !split { copy_to(pcm, mut g.a, n); copy_to(pcm, mut g.b, n); split = true }
+                if e.branch is .A { insert(mut g.units[at], e, mut g.a, mut g.wet, n) } else { insert(mut g.units[at], e, mut g.b, mut g.wet, n) }
+            }
+        }
+    }
+    if split { join(mut pcm, g.a, g.b, p.blend, n) }
+}
+priv fn join(mut to: [f32], a: [f32], b: [f32], blend: f32, n: u64) { for i in 0..n { to[i] = a[i] * (1.0 - blend) + b[i] * blend } }
+
+/// Another finish to listen to instead of the song's: its amount, a gain before it and a trim after.
+@derive(Copy) pub struct Trial { amount: f64, gain: f64, trim: f64 }
+
+/// Works out the next samples from `start` on, for the main mix and the headphones. Both are as long.
+/// With `running` off the clips are silent and only live parts sound.
+fn Graph.render(mut g: Graph, s: Score, bank: Bank, start: i64, running: bool, trial: Option<Trial>, mut main: [f32], mut cue: [f32]) {
+    let at: u64 = 0
+    while at < main.len / 2 {
+        let from = start + at.to_i64()
+        // Chunks always begin at the same places in the song, whatever the device asks for.
+        let n = std.num.min(CHUNK - (from % CHUNK.to_i64()).to_u64(), main.len / 2 - at)
+        g.chunk(s, bank, from, n, running, trial)
+        copy_to(g.main, mut main[at * 2..(at + n) * 2], n * 2)
+        if cue.len > 0 { copy_to(g.cue, mut cue[at * 2..(at + n) * 2], n * 2) }
+        at += n
+    }
+}
+
+/// How far the detector lets a track drop, and how long it takes to come back.
+priv const DIP: f64 = 15.0
+priv const RECOVER: f64 = 0.18
+/// One decibel as a natural logarithm: ln 10 / 20.
+priv const DECIBEL: f64 = 0.11512925464970228
+
+priv fn Graph.chunk(mut g: Graph, s: Score, bank: Bank, start: i64, n: u64, running: bool, trial: Option<Trial>) {
+    let m = n * 2
+    // A chunk cut short by the device still reads its curves where the whole chunk begins.
+    let beat = (start - start % CHUNK.to_i64()).to_f64() / s.spb
+    blank(mut g.main, m)
+    blank(mut g.cue, m)
+    blank(mut g.room, m)
+    for l in mut g.lines { blank(mut l.bus, m); blank(mut l.cue, m) }
+    let easing = (-1.0 / (HZ * RECOVER)).exp()
+    for i in 0..s.parts.len() {
+        let p = s.parts[i]
+        let tone = p.tone
+        for b in p.bends { tone[b.control] = curve(b.points, beat) }
+        let dry = std.mem.take(mut g.lines[i].dry)
+        defer g.lines[i].dry = move dry
+        let on = running && !g.lines[i].held
+        let live = g.lines[i].live
+        blank(mut dry, m)
+        if p.detects && p.kind is .Kit && on {
+            sing(p, s, bank, tone, start, n, true, mut g.curve, mut dry)
+            peaks(dry, mut g.lines[i].key, n)
+            blank(mut dry, m)
+        }
+        if on { sing(p, s, bank, tone, start, n, false, mut g.curve, mut dry) }
+        if p.kind is .Bus { add_to(g.lines[i].bus, mut dry, m) }
+        if live && !p.alone { add_to(g.lines[i].input, mut dry, m) }
+        if p.detects && !(p.kind is .Kit && on) { peaks(dry, mut g.lines[i].key, n) }
+        g.fade(p, s.spb, start, n)
+        g.chain(p, 0, mut dry, m)
+        multiply(mut dry, g.fader, m)
+        let apart = s.custom && p.kind is .Bus
+        let other = std.mem.take(mut g.lines[i].cue)
+        defer g.lines[i].cue = move other
+        if apart { g.chain(p, 1, mut other, m); multiply(mut other, g.fader, m) }
+        if p.detector != NOWHERE {
+            let env = g.lines[i].env
+            let low = 0.0
+            for k in 0..n {
+                env = std.num.max(g.lines[p.detector].key[k].to_f64(), env * easing)
+                low = std.num.min(DIP, env * 32.0)
+                let gain = (-low * (DECIBEL)).exp().to_f32()
+                dry[k * 2] = dry[k * 2] * gain
+                dry[k * 2 + 1] = dry[k * 2 + 1] * gain
+                if apart { other[k * 2] = other[k * 2] * gain; other[k * 2 + 1] = other[k * 2 + 1] * gain }
+            }
+            g.lines[i].env = if env < 1.0e-30 { 0.0 } else { env }
+            g.lines[i].down = low.to_f32()
+        }
+        if p.silent { continue }
+        if p.room.len() > 0 {
+            trace(p.room, start, 0, s.spb, n, mut g.curve)
+            for k in 0..n { let v = (g.curve[k] / 100.0).to_f32(); g.room[k * 2] = g.room[k * 2] + dry[k * 2] * v; g.room[k * 2 + 1] = g.room[k * 2 + 1] + dry[k * 2 + 1] * v }
+        } else if p.flat.2 != 0.0 { add_scaled(dry, p.flat.2.to_f32(), mut g.room, m) }
+        if p.bus != NOWHERE {
+            add_to(dry, mut g.lines[p.bus].bus, m)
+            if s.custom { if apart { add_scaled(other, p.trim, mut g.lines[p.bus].cue, m) } else { add_scaled(dry, p.trim, mut g.lines[p.bus].cue, m) } }
+        } else {
+            add_to(dry, mut g.main, m)
+            if apart { add_scaled(other, p.trim, mut g.cue, m) } else { add_scaled(dry, p.trim, mut g.cue, m) }
+        }
+        let top = loudest(dry[0..m])
+        if p.alone {
+            if !live { blank(mut g.lines[i].input, m) }
+            let own = std.mem.take(mut g.lines[i].input)
+            g.chain(p, 2, mut own, m)
+            multiply(mut own, g.fader, m)
+            add_scaled(own, p.trim, mut g.cue, m)
+            for k in 0..m { top = std.num.max(top, (dry[k] + own[k]).abs()) }
+            g.lines[i].input = move own
+        }
+        g.lines[i].peak = std.num.max(g.lines[i].peak, top)
+    }
+    g.units[0].run(mut g.room[0..m])
+    for k in 0..m { g.room[k] = g.room[k] * s.room }
+    add_to(g.room, mut g.main, m)
+    add_scaled(g.room, s.room_trim, mut g.cue, m)
+    g.room_peak = std.num.max(g.room_peak, loudest(g.room[0..m]))
+    let t = trial ?? Trial { amount: s.finish, gain: s.makeup, trim: 1.0 }
+    let gain = (s.gain * db(t.gain)).to_f32()
+    finish(mut g.main[0..m], gain, t.amount, t.trim.to_f32())
+    finish(mut g.cue[0..m], gain, t.amount, t.trim.to_f32())
+    g.main_peak = std.num.max(g.main_peak, loudest(g.main[0..m]))
+}
+
+priv fn peaks(from: [f32], mut to: [f32], n: u64) { for i in 0..n { to[i] = std.num.max(from[i * 2].abs(), from[i * 2 + 1].abs()) } }
+
+/// The mastering curve: louder parts bend, and nothing passes one over the drive.
+fn saturate(v: f64, amount: f64) -> f64 { if amount == 0.0 { v } else { let d = amount * 0.02; std.f64.tanh(v * d) / d } }
+
+priv fn finish(mut pcm: [f32], gain: f32, amount: f64, trim: f32) {
+    for i in 0..pcm.len { pcm[i] = pcm[i] * gain }
+    if amount != 0.0 { let d = (amount * 0.02).to_f32(); for i in 0..pcm.len { pcm[i] = std.f64.tanh((pcm[i] * d).to_f64()).to_f32() / d } }
+    if trim != 1.0 { for i in 0..pcm.len { pcm[i] = pcm[i] * trim } }
+}
+
+/// Works out the track's level on each side for every sample.
+priv fn Graph.fade(mut g: Graph, p: Part, spb: f64, start: i64, n: u64) {
+    let (pan, level, _) = p.flat
+    if p.pan.len() == 0 && p.level.len() == 0 {
+        let l = (std.num.min(1.0, 1.0 - pan) * level).to_f32()
+        let r = (std.num.min(1.0, 1.0 + pan) * level).to_f32()
+        for i in 0..n { g.fader[i * 2] = l; g.fader[i * 2 + 1] = r }
+        return
+    }
+    if p.pan.len() > 0 {
+        trace(p.pan, start, 0, spb, n, mut g.curve)
+        for i in 0..n { let v = g.curve[i] / 100.0; g.fader[i * 2] = std.num.min(1.0, 1.0 - v).to_f32(); g.fader[i * 2 + 1] = std.num.min(1.0, 1.0 + v).to_f32() }
+    } else { for i in 0..n { g.fader[i * 2] = std.num.min(1.0, 1.0 - pan).to_f32(); g.fader[i * 2 + 1] = std.num.min(1.0, 1.0 + pan).to_f32() } }
+    if p.level.len() > 0 { trace(p.level, start, 0, spb, n, mut g.curve) }
+    for i in 0..n { let v = (if p.level.len() > 0 { db(g.curve[i]) } else { level }).to_f32(); g.fader[i * 2] = g.fader[i * 2] * v; g.fader[i * 2 + 1] = g.fader[i * 2 + 1] * v }
+}

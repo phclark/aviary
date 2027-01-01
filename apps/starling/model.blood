@@ -1,0 +1,354 @@
+/// The song: its tracks, clips and notes, and the edits that keep them whole. Times are in beats, which
+/// are quarter notes. The names match the project files of every version, which must keep opening.
+namespace starling
+
+const RATE: u64 = 48000
+const HZ: f64 = 48000.0
+
+/// Why something could not be done, in words for the person.
+@derive(Show) pub struct Trouble { why: str }
+
+/// A curve's corner: a beat and a value there.
+@derive(Copy, Eq) pub struct Point { at: f64, v: f64 }
+@derive(Eq) pub struct Lane { name: str, points: Vec<Point> = [] }
+@derive(Eq) pub struct Knob { name: str, v: f64 }
+
+@derive(Copy, Eq) pub struct Note { start: f64, pitch: i64, length: f64 = 0.25, velocity: i64 = 96 }
+/// A controller message as it was played.
+@derive(Eq) pub struct Played { at: f64, bytes: Vec<u8> }
+
+@derive(Eq)
+pub struct Clip {
+    start: f64 = 0.0, length: f64 = 4.0
+    notes: Vec<Note> = []
+    /// The recording's name in the bank. Empty for notes.
+    audio: str = ""
+    offset: f64 = 0.0, gain: f64 = 0.0, fade_in: f64 = 0.0, fade_out: f64 = 0.0
+    muted: bool = false
+    /// Brightness, 0 to 100, moving with the phrase.
+    expression: Vec<Point> = []
+    /// Where the recording began. Pieces of one take share it, so a new tempo keeps them together.
+    anchor: Option<f64> = .None
+    controls: Vec<Lane> = []
+    midi: Vec<Played> = []
+    id: str = ""
+}
+
+@derive(Eq)
+pub struct Effect { name: str, amount: f64 = 40.0, wet: f64 = 100.0, bypass: bool = false, branch: str = "", plugin: str = "", state: str = "", id: str = "" }
+
+@derive(Eq)
+pub struct Track {
+    name: str
+    /// Synth, Kit, Sampler, Audio, Bus, External or Plugin.
+    kind: str = "Synth"
+    id: str = ""
+    clips: Vec<Clip> = [], takes: Vec<Clip> = []
+    gain: f64 = -6.0, pan: f64 = 0.0, send: f64 = 0.0
+    mute: bool = false, solo: bool = false
+    sound: str = "Soft keys"
+    params: Vec<Knob> = []
+    sample: str = ""
+    effects: Vec<Effect> = []
+    detector: str = "", blend: f64 = 50.0, bus: str = ""
+    automation: Vec<Lane> = []
+    source: str = "", midi_source: str = "", channel: i64 = 0, midi_out: str = "", return_channel: i64 = 0
+    plugin: str = "", state: str = ""
+}
+
+@derive(Eq) pub struct Section { at: f64, name: str }
+/// A key, pad or knob given a job. The first four say which one it is.
+@derive(Eq) pub struct Mapping { port: str, channel: i64, kind: str, number: i64, control: str, target: str }
+
+@derive(Eq)
+pub struct Song {
+    title: str = "Untitled"
+    bpm: f64 = 96.0
+    tracks: Vec<Track> = []
+    /// `loop` in project files.
+    looping: bool = false
+    loop_in: f64 = 0.0, loop_out: f64 = 16.0
+    sections: Vec<Section> = []
+    master: f64 = 0.0, finish: f64 = 0.0, finish_gain: f64 = 0.0, room: f64 = -6.0
+    mappings: Vec<Mapping> = []
+    cue: Vec<Knob> = []
+    key: i64 = 0, minor: bool = false
+}
+
+/// Makes names that no other item in any song has.
+pub struct Ids { priv a: u64, priv b: u64 }
+fn Ids.open() -> Ids needs { std.sys.Random } {
+    // Without the system's random bytes, the clock still tells two runs apart.
+    let now = std.perf.now_ns()
+    let b = std.sys.Random.bytes(16) ?? [(now >> k * 8 % 64).to_u8() for k in 0..16u64]
+    let i = Ids { a: 0, b: 0 }
+    for k in 0..8u64 { i.a = i.a << 8 | b[k].to_u64(); i.b = i.b << 8 | b[k + 8].to_u64() }
+    move i
+}
+fn Ids.fixed(seed: u64) -> Ids { Ids { a: seed, b: ~seed } }
+
+@overflow(wrap)
+priv fn stir(mut s: u64) -> u64 {
+    s = s + 0x9e3779b97f4a7c15
+    let z = (s ^ (s >> 30)) * 0xbf58476d1ce4e5b9
+    let y = (z ^ (z >> 27)) * 0x94d049bb133111eb
+    y ^ (y >> 31)
+}
+
+fn Ids.next(mut i: Ids) -> str {
+    let out: Vec<u8> = []
+    for word in [stir(mut i.a), stir(mut i.b)] { for k in 0..16u64 { let d = (word >> (60 - k * 4)).to_u8() & 15u8; out.push(if d < 10u8 { 48u8 + d } else { 87u8 + d }) } }
+    std.text.from_utf8(out) ?? ""
+}
+
+/// The curve's value at a beat. It holds its first and last values outside.
+fn curve(points: [Point], beat: f64) -> f64 {
+    let (lo, hi): (u64, u64) = (0, points.len)
+    while lo < hi { let m = (lo + hi) / 2; if points[m].at <= beat { lo = m + 1 } else { hi = m } }
+    if lo == 0 { return points[0].v }
+    if lo == points.len { return points[lo - 1].v }
+    let (a, b) = (points[lo - 1], points[lo])
+    (b.v - a.v) / (b.at - a.at) * (beat - a.at) + a.v
+}
+
+fn knob(list: [Knob], name: str) -> Option<f64> { for k in list { if k.name == name { return .Some(k.v) } }; .None }
+fn set_knob(mut list: Vec<Knob>, name: str, v: f64) {
+    for k in mut list { if k.name == name { k.v = v; return } }
+    list.push(Knob { name: name.clone(), v })
+}
+fn lane(list: [Lane], name: str) -> Option<view Lane> from { list } { for l in list { if l.name == name { return .Some(l) } }; .None }
+
+fn samples(beats: f64, spb: f64) -> i64 { (beats * spb).round_ties_even().to_i64() }
+
+fn Clip.end(c: Clip) -> f64 { c.start + c.length }
+
+/// What a curve looks like between two beats of its clip, starting at the first.
+priv fn cut(points: Vec<Point>, skip: f64, length: f64) -> Vec<Point> {
+    let out: Vec<Point> = []
+    if skip != 0.0 && points.len() > 0 && points[0].at < skip { out.push(Point { at: 0.0, v: curve(points, skip) }) }
+    for p in points { if skip <= p.at && p.at < skip + length { out.push(Point { at: p.at - skip, v: p.v }) } }
+    move out
+}
+
+/// The part between two beats of the song, or nothing when they miss the clip.
+fn Clip.slice(c: Clip, left: f64, right: f64, mut ids: Ids) -> Option<Clip> {
+    let a = std.num.max(c.start, left)
+    let b = std.num.min(c.end(), right)
+    if b <= a { return .None }
+    let skip = a - c.start
+    let out = Clip { start: a, length: b - a, notes: [], expression: [], controls: [], midi: [], id: ids.next(), ..c.clone() }
+    if c.audio != "" {
+        if c.anchor is .None { out.anchor = .Some(c.start) }
+        out.offset += skip
+        if skip != 0.0 { out.fade_in = 0.0 }
+        if b < c.end() { out.fade_out = 0.0 }
+    }
+    for n in c.notes {
+        if !(0.0 <= n.start && n.start < c.length) { continue }
+        let t = std.num.max(n.start, skip)
+        let length = std.num.min(n.start + n.length, skip + out.length) - t
+        if length > 0.0 { out.notes.push(Note { start: t - skip, length, ..n }) }
+    }
+    out.expression = cut(c.expression, skip, out.length)
+    for l in c.controls { out.controls.push(Lane { name: l.name.clone(), points: cut(l.points, skip, out.length) }) }
+    for m in c.midi { if skip <= m.at && m.at < skip + out.length { out.midi.push(Played { at: m.at - skip, bytes: m.bytes.clone() }) } }
+    .Some(move out)
+}
+
+/// Moves one end of `old` by some beats. Notes and samples outside stay, so the other way brings them back.
+/// `frames` is the recording's length.
+fn Clip.resize(mut c: Clip, old: Clip, right: bool, by: f64, spb: f64, frames: u64) {
+    let least = std.num.min(old.length, 0.0625)
+    if right {
+        let end = old.length + by
+        if c.audio != "" { end = std.num.min(end, frames.to_f64() / spb - old.offset) }
+        c.length = std.num.max(least, end)
+        return
+    }
+    let d = std.num.min(old.length - least, std.num.max(-old.start, by))
+    if c.audio != "" {
+        d = std.num.max(-old.offset, d)
+        c.offset = old.offset + d
+        c.anchor = .Some(old.anchor ?? old.start)
+    } else {
+        c.notes = [Note { start: n.start - d, ..n } for n in old.notes]
+        c.expression = [Point { at: p.at - d, v: p.v } for p in old.expression]
+        c.controls = [Lane { name: l.name.clone(), points: [Point { at: p.at - d, v: p.v } for p in l.points] } for l in old.controls]
+        c.midi = [Played { at: m.at - d, bytes: m.bytes.clone() } for m in old.midi]
+    }
+    c.start = old.start + d
+    c.length = old.length - d
+}
+
+fn by_number(a: f64, b: f64) -> Ordering { if a < b { .Less } else if a > b { .Greater } else { .Equal } }
+
+fn sort_clips(mut list: Vec<Clip>) { list.sort_by { (a: Clip, b: Clip) -> Ordering => by_number(a.start, b.start) } }
+
+/// Puts part of a take into the song, in place of what was there.
+fn Track.paste_take(mut t: Track, take: Clip, left: f64, right: f64, mut ids: Ids) {
+    let a = std.num.max(left, take.start)
+    let b = std.num.min(right, take.end())
+    let part = match take.slice(a, b, mut ids) { .Some(p) => move p, .None => { return } }
+    let out: Vec<Clip> = []
+    for c in t.clips {
+        if c.end() <= a || c.start >= b { out.push(c.clone()); continue }
+        if c.slice(c.start, a, mut ids) is .Some(p) { out.push(p.clone()) }
+        if c.slice(b, c.end(), mut ids) is .Some(p) { out.push(p.clone()) }
+    }
+    out.push(move part)
+    sort_clips(mut out)
+    t.clips = move out
+}
+
+/// Cuts the clip at a beat in two. False when no clip is there.
+fn Track.split(mut t: Track, beat: f64, mut ids: Ids) -> bool {
+    for i in 0..t.clips.len() {
+        let c = t.clips[i].clone()
+        if !(c.start < beat && beat < c.end()) { continue }
+        match (c.slice(c.start, beat, mut ids), c.slice(beat, c.end(), mut ids)) {
+            (.Some(a), .Some(b)) => {
+                let first = a.clone()
+                first.id = c.id.clone()
+                t.clips[i] = move first
+                t.clips.insert(i + 1, b.clone()) ?? ()
+                return true
+            }
+            _ => { return false }
+        }
+    }
+    false
+}
+
+/// The interface channel an audio track or a hardware return listens to.
+fn Track.audio_channel(t: Track) -> i64 { if t.kind == "External" { t.return_channel } else { t.channel } }
+
+/// Samples in a beat.
+fn Song.spb(s: Song) -> f64 { HZ * 60.0 / s.bpm }
+
+fn Song.end(s: Song) -> f64 {
+    let out = 0.0
+    for t in s.tracks { for c in t.clips { out = std.num.max(out, c.end()) } }
+    out
+}
+
+fn Song.find(s: Song, id: str) -> Option<u64> { for i in 0..s.tracks.len() { if s.tracks[i].id == id { return .Some(i) } }; .None }
+
+/// Where one recording goes at a new tempo.
+@derive(Copy) priv struct Shift { track: u64, take: bool, i: u64, anchor: f64, start: f64 }
+
+/// Changes the tempo. Notes follow the beats. Recordings keep their speed, and the pieces of one take
+/// stay together.
+fn Song.tempo(mut s: Song, bpm: f64) fails { Trouble } {
+    let ratio = bpm / s.bpm
+    let moved: Vec<Shift> = []
+    for k in 0..s.tracks.len() {
+        let t = s.tracks[k]
+        let order = [i for i in 0..t.clips.len() if t.clips[i].audio != ""]
+        order.sort_by { (a: u64, b: u64) -> Ordering => by_number(t.clips[a].start, t.clips[b].start) }
+        let first = moved.len()
+        let anchor = 0.0
+        let end: Option<f64> = .None
+        let last = 0.0
+        for i in order {
+            let c = t.clips[i]
+            let apart = match end { .Some(e) => (c.start - e).abs() > 1.0e-8, .None => true }
+            if apart { anchor = c.anchor ?? c.start }
+            let start = anchor + (c.start - anchor) * ratio
+            if end is .Some(e) { if c.start >= e && start < last - 1.0e-8 { fail Trouble { why: "This tempo would overlap recordings. Move the later clip first." } } }
+            moved.push(Shift { track: k, take: false, i, anchor, start })
+            last = start + c.length * ratio
+            end = .Some(c.end())
+        }
+        let placed = moved.len()
+        for i in 0..t.takes.len() {
+            let c = t.takes[i]
+            if c.audio == "" { continue }
+            let origin = c.anchor ?? c.start
+            for m in first..placed { let on = t.clips[moved[m].i]; if on.start <= c.start && c.start < on.end() { origin = moved[m].anchor; break } }
+            moved.push(Shift { track: k, take: true, i, anchor: origin, start: origin + (c.start - origin) * ratio })
+        }
+    }
+    for m in moved {
+        if m.take { s.tracks[m.track].takes[m.i].anchor = .Some(m.anchor); s.tracks[m.track].takes[m.i].start = m.start }
+        else { s.tracks[m.track].clips[m.i].anchor = .Some(m.anchor); s.tracks[m.track].clips[m.i].start = m.start }
+    }
+    for t in mut s.tracks {
+        for c in mut t.clips { if c.audio != "" { c.length *= ratio; c.offset *= ratio } }
+        for c in mut t.takes { if c.audio != "" { c.length *= ratio; c.offset *= ratio } }
+    }
+    s.bpm = bpm
+}
+
+/// The tracks in the order they have to sound: each before the bus it feeds and the tracks it ducks.
+fn Song.order(s: Song) -> Vec<u64> fails { Trouble } {
+    let n = s.tracks.len()
+    let waits = Vec.filled<Vec<u64>>(n, [])
+    for i in 0..n {
+        let t = s.tracks[i]
+        for k in 0..i { if s.tracks[k].id == t.id { fail Trouble { why: "Duplicate track" } } }
+        if t.detector != "" { match s.find(t.detector) { .Some(d) => waits[i].push(d), .None => fail Trouble { why: "This connection loops back or has a missing source." } } }
+        if t.bus != "" {
+            let b = s.find(t.bus) ?? n
+            if b == n || s.tracks[b].kind != "Bus" { fail Trouble { why: "Choose an existing bus" } }
+            waits[b].push(i)
+        }
+    }
+    let out: Vec<u64> = []
+    let done = Vec.filled<bool>(n, false)
+    while out.len() < n {
+        let ready = [i for i in 0..n if !done[i] && !waits[i].any { w => !done[w] }]
+        if ready.len() == 0 { fail Trouble { why: "This connection loops back or has a missing source." } }
+        for i in ready { done[i] = true; out.push(i) }
+    }
+    move out
+}
+
+/// The names of the recordings in use, sorted.
+fn Song.assets(s: Song) -> Vec<str> {
+    let all: Set<str> = Set.new()
+    for t in s.tracks {
+        let _ = all.insert(t.sample.clone())
+        for c in t.clips { let _ = all.insert(c.audio.clone()) }
+        for c in t.takes { let _ = all.insert(c.audio.clone()) }
+    }
+    let out = [k.clone() for k in all.items_view() if k != ""]
+    out.sort()
+    move out
+}
+
+fn Song.remove(mut s: Song, i: u64) {
+    let id = s.tracks[i].id.clone()
+    let _ = s.tracks.try_remove(i)
+    for t in mut s.tracks { if t.bus == id { t.bus = "" }; if t.detector == id { t.detector = "" } }
+    s.cue.retain { k => k.name != id }
+    s.mappings.retain { m => m.target != id }
+}
+
+/// Undo and redo. One gesture makes one step.
+pub struct History { song: Song = Song {}, past: Vec<Song> = [], future: Vec<Song> = [], priv pending: Option<Song> = .None, revision: u64 = 0 }
+
+fn History.begin(mut h: History) { if h.pending is .None { h.pending = .Some(h.song.clone()) } }
+
+/// Closes the gesture. False when it changed nothing.
+fn History.commit(mut h: History) -> bool {
+    match std.mem.replace(mut h.pending, Option<Song>.None) {
+        .None => { return false }
+        .Some(before) => {
+            if before == h.song { return false }
+            h.past.push(move before)
+            if h.past.len() > 60 { let _ = h.past.try_remove(0) }
+        }
+    }
+    h.future.clear()
+    h.revision += 1
+    true
+}
+
+fn History.step(mut h: History, undo: bool) -> bool {
+    let _ = h.commit()
+    let other = match if undo { h.past.try_pop() } else { h.future.try_pop() } { .Some(s) => move s, .None => { return false } }
+    let now = std.mem.replace(mut h.song, move other)
+    if undo { h.future.push(move now) } else { h.past.push(move now) }
+    h.revision += 1
+    true
+}

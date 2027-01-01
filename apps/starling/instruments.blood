@@ -1,0 +1,207 @@
+/// The instruments: their controls, presets, and how each one sounds. A voice is worked out from where
+/// it is in its note, so playing can begin anywhere and always gives the same sound.
+namespace starling
+
+/// Every control an instrument can have. The engine keeps them by their place in this list.
+const CONTROLS: [str; 11] = ["Brightness", "Motion", "Shape", "Attack", "Decay", "Release", "Tune", "Start", "End", "Root", "Loop"]
+const BRIGHTNESS: u64 = 0
+const MOTION: u64 = 1
+const SHAPE: u64 = 2
+const ATTACK: u64 = 3
+const DECAY: u64 = 4
+const RELEASE: u64 = 5
+const TUNE: u64 = 6
+const START: u64 = 7
+const END: u64 = 8
+const ROOT: u64 = 9
+const LOOP: u64 = 10
+
+fn control(name: str) -> Option<u64> { for i in 0..CONTROLS.len { if CONTROLS[i] == name { return .Some(i) } }; .None }
+
+/// What an instrument plays with when a project doesn't say.
+fn usual(kind: str) -> [f64; 11] { if kind == "Kit" { [45.0, 0.0, 40.0, 2.0, 55.0, 18.0, 50.0, 0.0, 100.0, 60.0, 0.0] } else { [45.0, 0.0, 40.0, 2.0, 15.0, 18.0, 50.0, 0.0, 100.0, 60.0, 0.0] } }
+
+/// The controls a kind of instrument shows, in order.
+fn controls_of(kind: str) -> Vec<str> {
+    match kind {
+        "Synth" => ["Brightness", "Motion", "Shape", "Attack", "Decay", "Release"]
+        "Kit" => ["Tune", "Decay"]
+        "Sampler" => ["Start", "End", "Root", "Loop", "Release"]
+        _ => []
+    }
+}
+
+const PRESETS: [(str, str, [f64; 6]); 11] = [
+    ("Synth", "Soft keys", [42.0, 4.0, 30.0, 1.0, 10.0, 23.0])
+    ("Synth", "Velvet sub", [26.0, 0.0, 72.0, 1.0, 2.0, 10.0])
+    ("Synth", "Northern air", [57.0, 48.0, 32.0, 44.0, 1.0, 89.0])
+    ("Synth", "Brass", [89.0, 8.0, 100.0, 8.0, 6.0, 32.0])
+    ("Synth", "Pure", [0.0, 0.0, 0.0, 0.0, 0.0, 14.0])
+    ("Kit", "Studio kit", [50.0, 58.0, 0.0, 0.0, 0.0, 0.0])
+    ("Kit", "Dry kit", [60.0, 20.0, 0.0, 0.0, 0.0, 0.0])
+    ("Kit", "Low kit", [35.0, 75.0, 0.0, 0.0, 0.0, 0.0])
+    ("Sampler", "One shot", [0.0, 100.0, 60.0, 0.0, 24.0, 0.0])
+    ("Sampler", "Gated", [0.0, 100.0, 60.0, 0.0, 24.0, 0.0])
+    ("Sampler", "Sustain", [0.0, 100.0, 60.0, 100.0, 45.0, 0.0])
+]
+
+fn presets_of(kind: str) -> Vec<str> { [p.1.clone() for p in PRESETS if p.0 == kind] }
+
+/// Gives a track one of its kind's sounds. An unknown name leaves it as it was.
+fn Track.preset(mut t: Track, name: str) {
+    for p in PRESETS {
+        if p.0 != t.kind || p.1 != name { continue }
+        let names = controls_of(t.kind)
+        t.params = [Knob { name: names[i].clone(), v: p.2[i] } for i in 0..names.len()]
+        t.sound = name.clone()
+    }
+}
+
+/// The kit's sounds by the key that plays them.
+const PADS: [(i64, str); 6] = [(36, "Kick"), (38, "Snare"), (42, "Closed hat"), (46, "Open hat"), (39, "Clap"), (45, "Tom")]
+const KICK: i64 = 36
+
+/// The six drums, a second each.
+fn drums() -> Vec<f32> {
+    let noise: Vec<f64> = []
+    let d = Dice.new(315u32)
+    for _ in 0..RATE { noise.push(-1.0 + 2.0 * d.unit()) }
+    let out = Vec.filled<f32>(RATE * 6, 0.0)
+    let tau = std.f64.TAU
+    for i in 0..RATE {
+        let x = i.to_f64() / HZ
+        let n = noise[i]
+        let edge = if i == 0 { n } else { n - noise[i - 1] }
+        out[i] = ((tau * (47.0 * x + 2.6 * (1.0 - (-x * 65.0).exp()))).sin() * (-x * 8.0).exp()).to_f32()
+        out[RATE + i] = ((0.8 * n + 0.4 * (tau * 188.0 * x).sin()) * (-x * 17.0).exp()).to_f32()
+        out[RATE * 2 + i] = (edge * (-x * 60.0).exp() * 0.43).to_f32()
+        out[RATE * 3 + i] = (edge * (-x * 11.0).exp() * 0.38).to_f32()
+        out[RATE * 4 + i] = (n * (-x * 23.0).exp() * (0.7 + 0.3 * (tau * 44.0 * x).sin())).to_f32()
+        out[RATE * 5 + i] = ((tau * (112.0 * x + 1.0 - (-x * 20.0).exp())).sin() * (-x * 9.0).exp()).to_f32()
+    }
+    move out
+}
+
+/// One note to sound. `at` is where it starts in the song, `stop` where its tail is over.
+@derive(Copy) pub struct Hit { at: i64, stop: i64, hold: i64, pitch: i64, level: f64 }
+
+/// How long a let-go note still sounds.
+fn release_of(kind: str, release: f64) -> i64 { if kind == "Kit" { RATE.to_i64() } else { (HZ * (0.015 + 0.007 * release)).round_ties_even().to_i64() } }
+
+/// A point that goes round a circle one step per sample: a sine without working one out each time.
+@derive(Copy) priv struct Spin { s: f64, c: f64, ds: f64, dc: f64 }
+priv fn Spin.new(from: f64, step: f64) -> Spin { let (s, c) = from.sin_cos(); let (ds, dc) = step.sin_cos(); Spin { s, c, ds, dc } }
+@inline(always) priv fn Spin.turn(mut p: Spin) { let s = p.s * p.dc + p.c * p.ds; p.c = p.c * p.dc - p.s * p.ds; p.s = s }
+
+/// Adds the part of a synth note from `from` on to `out`. `glow` is the brightness of each sample where a
+/// curve sets it, and empty otherwise.
+fn play_synth(h: Hit, p: [f64; 11], release: i64, from: i64, glow: [f64], mut out: [f32]) {
+    let n = out.len / 2
+    let first = (from - h.at).to_f64()
+    let hz = 440.0 * std.f64.pow(2.0, (h.pitch - 69).to_f64() / 12.0)
+    let turn = Spin.new(first / HZ * (std.f64.TAU * hz), std.f64.TAU * hz / HZ)
+    let wave = Spin.new(first * (std.f64.TAU * 4.0 / HZ), std.f64.TAU * 4.0 / HZ)
+    let sway = p[MOTION] * 0.005
+    let top: u64 = 1
+    while top < 8 && hz * (top + 1).to_f64() < HZ * 0.46 { top += 1 }
+    let shape = p[SHAPE] / 100.0
+    let weigh: [f64; 9] = [0.0f64, 1.0f64, shape / 2.0, 1.0f64 / 3.0, shape / 4.0, 0.2f64, shape / 6.0, 1.0f64 / 7.0, shape / 8.0]
+    let gains: [f64; 9] = [0.0f64; 9]
+    let even = glow.len == 0
+    if even { tint(p[BRIGHTNESS] / 100.0, top, weigh, mut gains) }
+    let attack = std.num.max(1.0, HZ * (0.002 + 0.006 * p[ATTACK]))
+    let tail = std.num.max(1.0, release.to_f64())
+    let over = (h.hold + release).to_f64()
+    let fall = -p[DECAY] * 0.07 / HZ
+    let fade = (first * fall).exp() * 0.27 * h.level
+    let less = fall.exp()
+    for i in 0..n {
+        let pos = first + i.to_f64()
+        let (s, c) = (turn.s, turn.c)
+        if sway != 0.0 {
+            let (a, b) = nudge(sway * wave.s)
+            let t = s * b + c * a
+            c = c * b - s * a
+            s = t
+            wave.turn()
+        }
+        if !even { tint(glow[i] / 100.0, top, weigh, mut gains) }
+        let sum = s
+        let older = 0.0
+        let old = s
+        for k in 2..(top + 1) { let now = 2.0 * c * old - older; sum += gains[k] * now; older = old; old = now }
+        let v = sum * std.num.min(1.0, (pos + 1.0) / attack) * std.num.clamp((over - pos) / tail, 0.0, 1.0) * fade
+        out[i * 2] = (out[i * 2].to_f64() + v).to_f32()
+        out[i * 2 + 1] = (out[i * 2 + 1].to_f64() + v).to_f32()
+        fade *= less
+        turn.turn()
+    }
+}
+
+/// The strength of each overtone.
+@inline priv fn tint(bright: f64, top: u64, weigh: [f64; 9], mut gains: [f64; 9]) {
+    let step = std.f64.pow(bright, 0.55)
+    let g = step
+    for k in 2..(top + 1) { g *= step; gains[k] = g * weigh[k] }
+}
+
+/// The sine and cosine of a small angle, up to half a radian.
+@inline(always) priv fn nudge(x: f64) -> (f64, f64) {
+    let y = x * x
+    (x * (1.0 - y / 6.0 * (1.0 - y / 20.0 * (1.0 - y / 42.0 * (1.0 - y / 72.0 * (1.0 - y / 110.0))))),
+        1.0 - y / 2.0 * (1.0 - y / 12.0 * (1.0 - y / 30.0 * (1.0 - y / 56.0 * (1.0 - y / 90.0 * (1.0 - y / 132.0))))))
+}
+
+fn play_drum(h: Hit, p: [f64; 11], from: i64, drums: [f32], mut out: [f32]) {
+    let which = (h.pitch % 6).to_u64()
+    for i in 0..PADS.len { if PADS[i].0 == h.pitch { which = i } }
+    let first = (from - h.at).to_f64()
+    let rate = std.f64.pow(2.0, (p[TUNE] - 50.0) / 100.0)
+    let fall = -std.num.max(0.0, 70.0 - p[DECAY]) * 0.45 / HZ
+    let fade = (first * fall).exp() * 0.57 * h.level
+    let less = fall.exp()
+    for i in 0..(out.len / 2) {
+        let at = std.num.min(((first + i.to_f64()) * rate).to_u64(), RATE - 1)
+        let v = drums[which * RATE + at].to_f64() * fade
+        out[i * 2] = (out[i * 2].to_f64() + v).to_f32()
+        out[i * 2 + 1] = (out[i * 2 + 1].to_f64() + v).to_f32()
+        fade *= less
+    }
+}
+
+/// The part of a recording that a sampler uses, as its first sample and the one after its last.
+fn span_of(frames: u64, p: [f64; 11]) -> (u64, u64) {
+    let n = frames.to_f64()
+    let a = std.num.min(frames - 1, (n * p[START] / 100.0).to_u64())
+    (a, std.num.max(a + 1, (n * p[END] / 100.0).to_u64()))
+}
+
+/// How long a whole sample lasts at a pitch.
+fn shot_length(frames: u64, p: [f64; 11], pitch: i64) -> i64 {
+    let (a, b) = span_of(frames, p)
+    ((b - a).to_f64() * std.f64.pow(2.0, (p[ROOT] - pitch.to_f64()) / 12.0)).ceil().to_i64()
+}
+
+fn play_sample(h: Hit, p: [f64; 11], release: i64, whole: bool, from: i64, data: [f32], mut out: [f32]) {
+    if data.len < 2 { return }
+    let (a, b) = span_of(data.len / 2, p)
+    let span = (b - a).to_f64()
+    let first = (from - h.at).to_f64()
+    let rate = std.f64.pow(2.0, (h.pitch.to_f64() - p[ROOT]) / 12.0)
+    let round = p[LOOP] > 49.0
+    let tail = std.num.max(1.0, release.to_f64())
+    let over = (h.hold + release).to_f64()
+    for i in 0..(out.len / 2) {
+        let pos = first + i.to_f64()
+        let x = pos * rate
+        if round { x = x % span } else if x >= span { return }
+        let k = std.num.min(x.to_u64() + a, b - 1)
+        let next = std.num.min(k + 1, b - 1)
+        let part = x - x.floor()
+        let env = std.num.min(1.0, (pos + 1.0) / 64.0) * (if whole { 1.0 } else { std.num.clamp((over - pos) / tail, 0.0, 1.0) }) * h.level
+        for c in 0..2u64 {
+            let v = ((1.0 - part) * data[k * 2 + c].to_f64() + part * data[next * 2 + c].to_f64()) * env
+            out[i * 2 + c] = (out[i * 2 + c].to_f64() + v).to_f32()
+        }
+    }
+}

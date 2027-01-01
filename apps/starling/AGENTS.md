@@ -1,6 +1,37 @@
 # Starling
 
-Starling is a Python app. A Blood version comes later. Run every command from this folder with Python 3.12, the packages in `starling/requirements*.txt` and Blood 0.0.26 on PATH. The [README](README.md#build-and-verify) has the setup.
+This folder holds two versions. The Blood one is being built and will replace the Python one, which stays here as the reference until both match.
+
+## The Blood version
+
+Run everything from the top folder through `./nest`. So far it is the engine and a command line, without a window.
+
+| To | Run |
+| --- | --- |
+| Check types and rules | `./nest check starling` |
+| Test | `./nest test starling` |
+| Export the examples and a Python project | `./nest verify starling` |
+| See the command line | `./nest run starling` |
+
+| File | Holds |
+| --- | --- |
+| `model.blood` | The song, its edits and undo |
+| `file.blood` | `.starling` projects, the same format as the Python version writes |
+| `midi.blood`, `wave.blood` | MIDI and WAV files, and other sample rates |
+| `graph.blood` | The engine: tracks, buses, sends, detectors, both mixes and the finish |
+| `instruments.blood`, `effects.blood`, `noise.blood` | What the tracks are made of |
+| `render.blood` | Export and the mastering measurements |
+| `examples.blood` | The three example songs |
+| `proof` | [Numbers from the Python version](proof/README.md) that the tests compare with |
+
+- `Graph.render` runs in the audio callback. It must not ask for memory, wait or touch a file. A test counts its allocations.
+- `Score` never changes. An edit makes a new one on another thread.
+- The engine works in blocks of 256 samples that start at the same places in the song, so a device's block size changes nothing.
+- A change in sound must be meant. `sound_tests.blood` fails when the mix moves by more than 2e-6 from Python's.
+
+## The Python version
+
+`./nest` no longer runs its tests here, because `nest.json` describes the Blood version. Run every command below from this folder with Python 3.12, the packages in `starling/requirements*.txt` and Blood 0.0.26 on PATH. The [README](README.md#build-and-verify) has the setup.
 
 | To | Run |
 | --- | --- |
@@ -13,13 +44,13 @@ Starling is a Python app. A Blood version comes later. Run every command from th
 
 To prove a change in the window, use the [verify-starling](../../.agents/skills/verify-starling/SKILL.md) skill.
 
-## What differs from Kestrel and Swift
+### What differs from Kestrel and Swift
 
 - The rule of Blood and the system only does not apply here. Pin each new package in `starling/requirements.txt`, and check its license: the package is GPLv3, so it must be compatible.
 - The Blood code in `starling/studio` and `hobby/media` is not in the root workspace. `starling.build --test` checks, tests and lints it in a temporary one. Without `--test` it only builds.
 - Starling draws with `hobby`, not `packages/shell`, and updates itself with `starling/update.py`, not `packages/update`. All three apps share the release names and tags.
 
-## Keep in mind
+### Keep in mind
 
 - Read [hobby/DESIGN.md](hobby/DESIGN.md) before UI work.
 - Tests never open a real audio device and never play a sound. Keep it that way.

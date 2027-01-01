@@ -1,0 +1,224 @@
+/// The effects. Each works in place on left and right samples in turn and keeps what it needs between
+/// blocks. `Unit.new` sets all memory aside, so running one never asks for more.
+namespace starling
+
+const EFFECTS: [str; 7] = ["Drive", "Tone", "Delay", "Reverb", "Chorus", "Compressor", "High pass"]
+
+/// Ready-made chains: each effect's name, amount and blend.
+const PACKS: [(str, [(str, f64, f64); 3], u64); 5] = [
+    ("Clean amp", [("Drive", 12.0, 48.0), ("Tone", 66.0, 100.0), ("", 0.0, 0.0)], 2)
+    ("Night Air", [("Tone", 75.0, 100.0), ("Delay", 45.0, 26.0), ("Reverb", 66.0, 21.0)], 3)
+    ("Small room", [("Reverb", 25.0, 23.0), ("", 0.0, 0.0), ("", 0.0, 0.0)], 1)
+    ("Warm tape", [("Drive", 27.0, 32.0), ("Chorus", 31.0, 18.0), ("", 0.0, 0.0)], 2)
+    ("Punch", [("Compressor", 52.0, 100.0), ("Drive", 21.0, 15.0), ("", 0.0, 0.0)], 2)
+]
+
+fn pack(name: str, mut ids: Ids) -> Vec<Effect> {
+    let out: Vec<Effect> = []
+    for p in PACKS { if p.0 == name { for i in 0..p.2 { let e = p.1[i]; out.push(Effect { name: e.0.clone(), amount: e.1, wet: e.2, id: ids.next() }) } } }
+    move out
+}
+
+fn db(v: f64) -> f64 { if v <= -60.0 { 0.0 } else { std.f64.pow(10.0, v / 20.0) } }
+
+/// Ends the long fade into numbers so small that processors slow down.
+@inline(always) priv fn rest(x: f32) -> f32 { (x + 0.1) - 0.1 }
+@inline(always) priv fn settle(x: f32) -> f32 { if x > -1.0e-8 && x < 1.0e-8 { 0.0 } else { x } }
+
+/// A loop of samples, one channel's or both channels' in turn.
+priv struct Ring { data: Vec<f32> = [], at: u64 = 0 }
+priv fn Ring.new(n: u64) -> Ring { Ring { data: Vec.filled<f32>(n, 0.0) } }
+
+/// One filter stage: y = b0 x + b1 x' - a1 y'.
+priv struct Slope { b0: f32 = 0.0, b1: f32 = 0.0, a1: f32 = 0.0, l: f32 = 0.0, r: f32 = 0.0 }
+
+priv fn Slope.run(mut s: Slope, mut pcm: [f32]) {
+    let (b0, b1, a1) = (s.b0, s.b1, s.a1)
+    let (l, r) = (s.l, s.r)
+    let i: u64 = 0
+    while i + 1 < pcm.len {
+        let (x, y) = (pcm[i], pcm[i + 1])
+        let (a, b) = (x * b0 + l, y * b0 + r)
+        l = x * b1 - a * a1
+        r = y * b1 - b * a1
+        pcm[i] = a
+        pcm[i + 1] = b
+        i += 2
+    }
+    s.l = settle(l)
+    s.r = settle(r)
+}
+
+/// How much later each channel's echoes arrive, in samples at 44.1 kHz.
+const COMBS: [u64; 8] = [1116, 1188, 1277, 1356, 1422, 1491, 1557, 1617]
+const PASSES: [u64; 4] = [556, 441, 341, 225]
+
+/// A room: eight loops side by side, then four that smear. Each channel has its own set.
+priv struct Hall { combs: Vec<Ring> = [], lows: [f32; 16] = [0.0f32; 16], passes: Vec<Ring> = [], back: f32 = 0.0, wet: f32 = 0.0, sum: Vec<f32> = [] }
+
+priv fn Hall.new() -> Hall {
+    let h = Hall { sum: Vec.filled<f32>(CHUNK, 0.0) }
+    for side in [0u64, 23u64] {
+        for n in COMBS { h.combs.push(Ring.new(RATE * (n + side) / 44100)) }
+        for n in PASSES { h.passes.push(Ring.new(RATE * (n + side) / 44100)) }
+    }
+    move h
+}
+
+priv const DAMP: f32 = 0.2
+
+priv fn comb(mut r: Ring, mut low: f32, back: f32, from: [f32], mut to: [f32], side: u64, n: u64) {
+    let at = r.at
+    let last = low
+    let size = r.data.len()
+    let d = r.data.view_of_mut()
+    for i in 0..n {
+        let out = d[at]
+        last = rest(out * (1.0 - DAMP) + last * DAMP)
+        d[at] = rest(from[i] + last * back)
+        at = if at + 1 == size { 0 } else { at + 1 }
+        to[i * 2 + side] = to[i * 2 + side] + out
+    }
+    low = last
+    r.at = at
+}
+
+priv fn smear(mut r: Ring, mut to: [f32], side: u64, n: u64) {
+    let at = r.at
+    let size = r.data.len()
+    let d = r.data.view_of_mut()
+    for i in 0..n {
+        let old = d[at]
+        let x = to[i * 2 + side]
+        d[at] = rest(x + old * 0.5)
+        to[i * 2 + side] = old - x
+        at = if at + 1 == size { 0 } else { at + 1 }
+    }
+    r.at = at
+}
+
+priv fn Hall.run(mut h: Hall, mut pcm: [f32]) {
+    let n = pcm.len / 2
+    for i in 0..n { h.sum[i] = (pcm[i * 2] + pcm[i * 2 + 1]) * 0.015; pcm[i * 2] = 0.0; pcm[i * 2 + 1] = 0.0 }
+    for side in 0..2u64 {
+        for k in 0..8u64 { comb(mut h.combs[side * 8 + k], mut h.lows[side * 8 + k], h.back, h.sum.view_of(), mut pcm, side, n) }
+        for k in 0..4u64 { smear(mut h.passes[side * 4 + k], mut pcm, side, n) }
+    }
+    for i in 0..pcm.len { pcm[i] = pcm[i] * h.wet }
+}
+
+/// A delay whose length sways.
+@derive(Copy) priv struct Sway { phase: f32 = 0.0, step: f32 = 0.0 }
+priv const SWAY: u64 = 1024
+
+priv fn Sway.run(mut s: Sway, mut ring: Ring, mut pcm: [f32]) {
+    for i in 0..(pcm.len / 2) {
+        let wave = std.f64.sin((s.phase - 3.1415927f32).to_f64()).to_f32()
+        s.phase += s.step
+        while s.phase >= 6.2831855f32 { s.phase -= 6.2831855f32 }
+        let ms = std.num.max(1.0f32, 20.0f32 * (wave * 0.125) + 7.0)
+        let delay = (ms.to_f64() * 48.0).to_f32()
+        let whole = delay.to_u64()
+        let part = delay - whole.to_f32()
+        let at = ring.at
+        ring.data[at * 2] = pcm[i * 2]
+        ring.data[at * 2 + 1] = pcm[i * 2 + 1]
+        let a = (at + SWAY - whole) % SWAY * 2
+        let b = (at + SWAY - whole - 1) % SWAY * 2
+        for c in 0..2u64 { let v = ring.data[a + c]; pcm[i * 2 + c] = v + part * (ring.data[b + c] - v) }
+        ring.at = (at + 1) % SWAY
+    }
+}
+
+/// Follows the loudness and turns down what passes the threshold, four to one.
+@derive(Copy) priv struct Squeeze { over: f32 = 1.0, rise: f32 = 0.0, fall: f32 = 0.0, l: f32 = 0.0, r: f32 = 0.0 }
+
+priv fn squeezed(x: f32, mut env: f32, s: Squeeze) -> f32 {
+    let a = x.abs()
+    let keep = if a > env { s.rise } else { s.fall }
+    env = a + keep * (env - a)
+    let h = env * s.over
+    if h < 1.0 { return x }
+    std.f64.pow(h.to_f64(), -0.75).to_f32() * x
+}
+
+@derive(Copy, Eq) priv enum Work { Pass, Drive, Filter, Echo, Hall, Sway, Squeeze }
+
+/// One effect with its memory. Only the parts its kind uses hold any.
+pub struct Unit {
+    name: str = "", amount: f64 = -1.0
+    priv work: Work = .Pass
+    /// Drive's gain, or how much of an echo comes back.
+    priv gain: f32 = 0.0
+    priv ring: Ring = Ring {}, priv slope: Slope = Slope {}, priv hall: Hall = Hall {}, priv sway: Sway = Sway {}, priv squeeze: Squeeze = Squeeze {}
+}
+
+/// The echo comes this many samples later: 285 ms.
+priv const ECHO: u64 = 13679
+
+fn Unit.new(name: str, amount: f64) -> Unit {
+    let u = Unit { name: name.clone() }
+    match name {
+        "Drive" => u.work = .Drive
+        "Tone" | "High pass" => u.work = .Filter
+        "Delay" => { u.work = .Echo; u.ring = Ring.new(ECHO * 2) }
+        "Chorus" => { u.work = .Sway; u.ring = Ring.new(SWAY * 2) }
+        "Reverb" => { u.work = .Hall; u.hall = Hall.new() }
+        "Compressor" => u.work = .Squeeze
+        _ => ()
+    }
+    u.set(amount)
+    move u
+}
+
+/// Changes the amount and keeps what is still sounding.
+fn Unit.set(mut u: Unit, amount: f64) {
+    if u.amount == amount { return }
+    u.amount = amount
+    let p = amount / 100.0
+    match u.work {
+        .Pass => ()
+        .Drive => u.gain = db(p * 28.0).to_f32()
+        .Filter => {
+            let high = u.name == "High pass"
+            let n = std.f64.tan(std.f64.PI * (if high { 35.0 * std.f64.pow(50.0, p) } else { 175.0 * std.f64.pow(100.0, p) }) / HZ)
+            u.slope.b0 = ((if high { 1.0 } else { n }) / (n + 1.0)).to_f32()
+            u.slope.b1 = if high { -u.slope.b0 } else { u.slope.b0 }
+            u.slope.a1 = ((n - 1.0) / (n + 1.0)).to_f32()
+        }
+        .Echo => u.gain = (p * 0.8).to_f32()
+        .Hall => { u.hall.back = p.to_f32() * 0.28 + 0.7; u.hall.wet = 0.55f32 * 3.0 }
+        .Sway => u.sway.step = (std.f64.TAU / HZ).to_f32() * (0.2 + p * 3.0).to_f32()
+        .Squeeze => {
+            u.squeeze.over = (1.0 / std.f64.pow(10.0, -36.0 * p / 20.0)).to_f32()
+            u.squeeze.rise = (-std.f64.TAU * 1000.0 / HZ / 5.0).exp().to_f32()
+            u.squeeze.fall = (-std.f64.TAU * 1000.0 / HZ / 135.0).exp().to_f32()
+        }
+    }
+}
+
+fn Unit.run(mut u: Unit, mut pcm: [f32]) {
+    match u.work {
+        .Pass => ()
+        .Drive => { let g = u.gain; for i in 0..pcm.len { pcm[i] = std.f64.tanh((pcm[i] * g).to_f64()).to_f32() } }
+        .Filter => u.slope.run(mut pcm)
+        .Echo => {
+            for i in 0..pcm.len {
+                let at = u.ring.at
+                let old = u.ring.data[at]
+                u.ring.data[at] = rest(pcm[i] + u.gain * old)
+                pcm[i] = old
+                u.ring.at = if at + 1 == ECHO * 2 { 0 } else { at + 1 }
+            }
+        }
+        .Hall => u.hall.run(mut pcm)
+        .Sway => u.sway.run(mut u.ring, mut pcm)
+        .Squeeze => {
+            let s = u.squeeze
+            let (l, r) = (s.l, s.r)
+            for i in 0..(pcm.len / 2) { pcm[i * 2] = squeezed(pcm[i * 2], mut l, s); pcm[i * 2 + 1] = squeezed(pcm[i * 2 + 1], mut r, s) }
+            u.squeeze.l = l
+            u.squeeze.r = r
+        }
+    }
+}

@@ -1,0 +1,143 @@
+/// WAV files: reading every usual kind, and writing the two kinds Starling makes. Sound inside Starling is
+/// 48 kHz stereo, so anything else is changed on the way in.
+namespace starling
+
+priv fn word16(b: [u8], i: u64) -> u64 { b[i].to_u64() | b[i + 1].to_u64() << 8 }
+priv fn word32(b: [u8], i: u64) -> u64 { word16(b, i) | word16(b, i + 2) << 16 }
+priv fn named(b: [u8], i: u64, name: str) -> bool { for k in 0..4u64 { if b[i + k] != name.byte(k) { return false } }; true }
+
+priv const DAMAGED: str = "This WAV file is damaged."
+
+/// A sound file's samples as they are: every channel in turn.
+pub struct Wave { rate: u64 = RATE, channels: u64 = 2, pcm: Vec<f32> = [] }
+
+fn read_wave(b: [u8]) -> Wave fails { Trouble } {
+    if b.len < 12 || !named(b, 0, "RIFF") || !named(b, 8, "WAVE") { fail Trouble { why: "This isn't a WAV file." } }
+    let w = Wave { channels: 0 }
+    let (tag, bits): (u64, u64) = (0, 0)
+    let at: u64 = 12
+    while at + 8 <= b.len {
+        let size = word32(b, at + 4)
+        let from = at + 8
+        let to = std.num.min(from + size, b.len)
+        if named(b, at, "fmt ") {
+            if to - from < 16 { fail Trouble { why: DAMAGED } }
+            tag = word16(b, from)
+            w.channels = word16(b, from + 2)
+            w.rate = word32(b, from + 4)
+            bits = word16(b, from + 14)
+            if tag == 0xfffe && to - from >= 26 { tag = word16(b, from + 24) }
+        } else if named(b, at, "data") {
+            if w.channels == 0 || w.rate == 0 { fail Trouble { why: DAMAGED } }
+            let step = bits / 8
+            if !((tag == 1 && step >= 1 && step <= 4) || (tag == 3 && (step == 4 || step == 8))) { fail Trouble { why: "Starling can't read this kind of WAV file. Save it as 16, 24 or 32 bit." } }
+            let n = (to - from) / (step * w.channels) * w.channels
+            w.pcm = Vec.with_capacity<f32>(n)
+            for i in 0..n { w.pcm.push(sample_at(b, from + i * step, tag, step)) }
+            return w
+        }
+        at = from + size + size % 2
+    }
+    fail Trouble { why: DAMAGED }
+}
+
+@inline priv fn sample_at(b: [u8], i: u64, tag: u64, step: u64) -> f32 {
+    if tag == 3 { return if step == 4 { std.f32.from_bits(word32(b, i).to_u32()) } else { std.f64.from_bits(word32(b, i) | word32(b, i + 4) << 32).to_f32() } }
+    match step {
+        1 => (b[i].to_i64() - 128).to_f32() / 128.0
+        2 => (word16(b, i).to_u16().to_i16()).to_f32() / 32768.0
+        3 => ((word16(b, i) << 8 | b[i + 2].to_u64() << 24).to_u32().to_i32() / 256i32).to_f32() / 8388608.0
+        _ => (word32(b, i).to_u32().to_i32().to_f64() / 2147483648.0).to_f32()
+    }
+}
+
+/// Any sound as 48 kHz stereo.
+fn Wave.stereo(w: Wave) -> Vec<f32> fails { Trouble } {
+    if w.channels > 2 { fail Trouble { why: "Choose a mono or stereo recording. Split multichannel files into pairs first." } }
+    if w.pcm.len() == 0 || w.channels == 0 { fail Trouble { why: "Empty or invalid audio." } }
+    for v in w.pcm { if !v.is_finite() { fail Trouble { why: "Empty or invalid audio." } } }
+    let out: Vec<f32> = []
+    if w.channels == 2 { out = w.pcm.clone() } else { out.reserve(w.pcm.len() * 2); for v in w.pcm { out.push(v); out.push(v) } }
+    if w.rate == RATE { return out }
+    resample(out, w.rate)
+}
+
+/// How many crossings of the sinc each new sample looks at on either side, and the table's fineness.
+priv const REACH: u64 = 32
+priv const FINE: u64 = 512
+
+priv fn bessel(x: f64) -> f64 { let (sum, term) = (1.0f64, 1.0f64); for k in 1..40u64 { let t = x / 2.0 / k.to_f64(); term *= t * t; sum += term }; sum }
+
+/// Stereo sound at another rate, as 48 kHz.
+fn resample(pcm: [f32], rate: u64) -> Vec<f32> {
+    let n = pcm.len / 2
+    let step = rate.to_f64() / HZ
+    let count = std.num.max(1, (n.to_f64() * HZ / rate.to_f64()).round_ties_even().to_u64())
+    // Going down in rate, everything above the new limit has to go.
+    let pass = std.num.min(1.0, 1.0 / step) * 0.96
+    let table: Vec<f64> = []
+    for i in 0..(REACH * FINE + 2) {
+        let x = i.to_f64() / FINE.to_f64()
+        let edge = x / REACH.to_f64()
+        let sinc = if i == 0 { 1.0 } else { (std.f64.PI * x).sin() / (std.f64.PI * x) }
+        table.push(if edge >= 1.0 { 0.0 } else { sinc * bessel(9.0 * (1.0 - edge * edge).sqrt()) / bessel(9.0) })
+    }
+    let wide = REACH.to_f64() / pass
+    let out = Vec.with_capacity<f32>(count * 2)
+    for i in 0..count {
+        let at = i.to_f64() * step
+        let first = std.num.max((at - wide).ceil(), 0.0).to_u64()
+        let last = std.num.min((at + wide).floor(), (n - 1).to_f64()).to_u64()
+        let (l, r) = (0.0f64, 0.0f64)
+        for k in first..(last + 1) {
+            let x = (k.to_f64() - at).abs() * pass * FINE.to_f64()
+            let j = std.num.min(x.to_u64(), REACH * FINE)
+            let g = table[j] + (table[j + 1] - table[j]) * (x - j.to_f64())
+            l += g * pcm[k * 2].to_f64()
+            r += g * pcm[k * 2 + 1].to_f64()
+        }
+        out.push((l * pass).to_f32())
+        out.push((r * pass).to_f32())
+    }
+    move out
+}
+
+priv fn header(mut out: std.bytes.Bytes, float: bool, pairs: u64) {
+    let wide: u64 = if float { 8 } else { 6 }
+    let extra: u64 = if float { 12 } else { 0 }
+    out.push_str("RIFF")
+    out.push_u32_le((36 + extra + pairs * wide).to_u32())
+    out.push_str("WAVEfmt ")
+    out.push_u32_le(16u32)
+    out.push_u16_le(if float { 3u16 } else { 1u16 })
+    out.push_u16_le(2u16)
+    out.push_u32_le(RATE.to_u32())
+    out.push_u32_le((RATE * wide).to_u32())
+    out.push_u16_le(wide.to_u16())
+    out.push_u16_le((wide * 4).to_u16())
+    if float { out.push_str("fact"); out.push_u32_le(4u32); out.push_u32_le(pairs.to_u32()) }
+    out.push_str("data")
+    out.push_u32_le((pairs * wide).to_u32())
+}
+
+/// 48 kHz stereo as a 32-bit float WAV file, which loses nothing. Projects keep recordings this way.
+fn float_wave(pcm: [f32]) -> Vec<u8> {
+    let out = std.bytes.Bytes.with_capacity(pcm.len * 4 + 64)
+    header(mut out, true, pcm.len / 2)
+    for v in pcm { out.push_u32_le(v.to_bits()) }
+    out.into_vec()
+}
+
+/// 48 kHz stereo as a 24-bit WAV file. Louder than full scale stays at full scale.
+fn fine_wave(pcm: [f32]) -> Vec<u8> {
+    let out = std.bytes.Bytes.with_capacity(pcm.len * 3 + 64)
+    header(mut out, false, pcm.len / 2)
+    for v in pcm {
+        let n = std.num.clamp(v.to_f64() * 2147483648.0, -2147483648.0, 2147483647.0).round_ties_even().to_i64()
+        let u = (n + 4294967296).to_u64()
+        out.push_byte((u >> 8 & 255).to_u8())
+        out.push_byte((u >> 16 & 255).to_u8())
+        out.push_byte((u >> 24 & 255).to_u8())
+    }
+    out.into_vec()
+}

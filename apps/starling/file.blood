@@ -1,0 +1,367 @@
+/// Project files. A `.starling` file is a ZIP archive with `project.json`, each recording as a 48 kHz float
+/// WAV file, and the file each recording came from. Version 1 is the format of every Starling so far, so
+/// older and newer versions open each other's projects.
+namespace starling
+
+priv const LIMITS: zip.Options = zip.Options { max_entries: 20_000, max_archive_bytes: 16_000_000_000, max_entry_bytes: 8_000_000_000, max_inflated_bytes: 16_000_000_000, max_inflate_bytes: 8_000_000_000 }
+
+/// Numbers are written the way people do: 40, not 40.0.
+priv fn put_number(mut o: std.bytes.Bytes, v: f64) { if v == v.trunc() && v.abs() < 1.0e15 { o.push_i64(v.to_i64()) } else { o.push_str("${v}") } }
+priv fn put_text(mut o: std.bytes.Bytes, s: str) { std.json.push_str_with(mut o, s, std.json.PutStrOptions {}) }
+priv fn put_bool(mut o: std.bytes.Bytes, v: bool) { o.push_str(if v { "true" } else { "false" }) }
+/// Writes a name and its colon, with a comma before all but the first.
+priv fn put_key(mut o: std.bytes.Bytes, mut first: bool, name: str) { if !first { o.push_byte(44u8) }; first = false; put_text(mut o, name); o.push_byte(58u8) }
+priv fn put_points(mut o: std.bytes.Bytes, list: [Point]) {
+    o.push_byte(91u8)
+    for i in 0..list.len { if i > 0 { o.push_byte(44u8) }; o.push_byte(91u8); put_number(mut o, list[i].at); o.push_byte(44u8); put_number(mut o, list[i].v); o.push_byte(93u8) }
+    o.push_byte(93u8)
+}
+priv fn put_lanes(mut o: std.bytes.Bytes, list: [Lane]) { o.push_byte(123u8); let first = true; for l in list { put_key(mut o, mut first, l.name); put_points(mut o, l.points) }; o.push_byte(125u8) }
+priv fn put_knobs(mut o: std.bytes.Bytes, list: [Knob]) { o.push_byte(123u8); let first = true; for k in list { put_key(mut o, mut first, k.name); put_number(mut o, k.v) }; o.push_byte(125u8) }
+
+/// Writes the fields of one object.
+priv struct Pen { first: bool = true }
+priv fn Pen.number(mut p: Pen, mut o: std.bytes.Bytes, name: str, v: f64) { put_key(mut o, mut p.first, name); put_number(mut o, v) }
+priv fn Pen.text(mut p: Pen, mut o: std.bytes.Bytes, name: str, v: str) { put_key(mut o, mut p.first, name); put_text(mut o, v) }
+priv fn Pen.yes(mut p: Pen, mut o: std.bytes.Bytes, name: str, v: bool) { put_key(mut o, mut p.first, name); put_bool(mut o, v) }
+
+priv fn put_clip(mut o: std.bytes.Bytes, c: Clip) {
+    let p = Pen {}
+    o.push_byte(123u8)
+    p.number(mut o, "start", c.start)
+    p.number(mut o, "length", c.length)
+    put_key(mut o, mut p.first, "notes")
+    o.push_byte(91u8)
+    for i in 0..c.notes.len() {
+        let n = c.notes[i]
+        if i > 0 { o.push_byte(44u8) }
+        let q = Pen {}
+        o.push_byte(123u8)
+        q.number(mut o, "start", n.start)
+        q.number(mut o, "pitch", n.pitch.to_f64())
+        q.number(mut o, "length", n.length)
+        q.number(mut o, "velocity", n.velocity.to_f64())
+        o.push_byte(125u8)
+    }
+    o.push_byte(93u8)
+    p.text(mut o, "audio", c.audio)
+    p.number(mut o, "offset", c.offset)
+    p.number(mut o, "gain", c.gain)
+    p.number(mut o, "fade_in", c.fade_in)
+    p.number(mut o, "fade_out", c.fade_out)
+    p.yes(mut o, "muted", c.muted)
+    put_key(mut o, mut p.first, "expression")
+    put_points(mut o, c.expression)
+    put_key(mut o, mut p.first, "anchor")
+    match c.anchor { .Some(a) => put_number(mut o, a), .None => o.push_str("null") }
+    put_key(mut o, mut p.first, "controls")
+    put_lanes(mut o, c.controls)
+    put_key(mut o, mut p.first, "midi")
+    o.push_byte(91u8)
+    for i in 0..c.midi.len() {
+        if i > 0 { o.push_byte(44u8) }
+        o.push_byte(91u8)
+        put_number(mut o, c.midi[i].at)
+        o.push_str(",[")
+        for k in 0..c.midi[i].bytes.len() { if k > 0 { o.push_byte(44u8) }; o.push_u64(c.midi[i].bytes[k].to_u64()) }
+        o.push_str("]]")
+    }
+    o.push_byte(93u8)
+    p.text(mut o, "id", c.id)
+    o.push_byte(125u8)
+}
+
+priv fn put_clips(mut o: std.bytes.Bytes, list: [Clip]) { o.push_byte(91u8); for i in 0..list.len { if i > 0 { o.push_byte(44u8) }; put_clip(mut o, list[i]) }; o.push_byte(93u8) }
+
+priv fn put_track(mut o: std.bytes.Bytes, t: Track) {
+    let p = Pen {}
+    o.push_byte(123u8)
+    p.text(mut o, "name", t.name)
+    p.text(mut o, "kind", t.kind)
+    p.text(mut o, "id", t.id)
+    put_key(mut o, mut p.first, "clips")
+    put_clips(mut o, t.clips)
+    put_key(mut o, mut p.first, "takes")
+    put_clips(mut o, t.takes)
+    p.number(mut o, "gain", t.gain)
+    p.number(mut o, "pan", t.pan)
+    p.number(mut o, "send", t.send)
+    p.yes(mut o, "mute", t.mute)
+    p.yes(mut o, "solo", t.solo)
+    p.text(mut o, "sound", t.sound)
+    put_key(mut o, mut p.first, "params")
+    put_knobs(mut o, t.params)
+    p.text(mut o, "sample", t.sample)
+    put_key(mut o, mut p.first, "effects")
+    o.push_byte(91u8)
+    for i in 0..t.effects.len() {
+        let e = t.effects[i]
+        if i > 0 { o.push_byte(44u8) }
+        let q = Pen {}
+        o.push_byte(123u8)
+        q.text(mut o, "name", e.name)
+        q.number(mut o, "amount", e.amount)
+        q.number(mut o, "wet", e.wet)
+        q.yes(mut o, "bypass", e.bypass)
+        q.text(mut o, "branch", e.branch)
+        q.text(mut o, "plugin", e.plugin)
+        q.text(mut o, "state", e.state)
+        q.text(mut o, "id", e.id)
+        o.push_byte(125u8)
+    }
+    o.push_byte(93u8)
+    p.text(mut o, "detector", t.detector)
+    p.number(mut o, "blend", t.blend)
+    p.text(mut o, "bus", t.bus)
+    put_key(mut o, mut p.first, "automation")
+    put_lanes(mut o, t.automation)
+    p.text(mut o, "source", t.source)
+    p.text(mut o, "midi_source", t.midi_source)
+    p.number(mut o, "channel", t.channel.to_f64())
+    p.text(mut o, "midi_out", t.midi_out)
+    p.number(mut o, "return_channel", t.return_channel.to_f64())
+    p.text(mut o, "plugin", t.plugin)
+    p.text(mut o, "state", t.state)
+    o.push_byte(125u8)
+}
+
+/// The song as `project.json`.
+fn encode(s: Song) -> Vec<u8> {
+    let o = std.bytes.Bytes.new()
+    let p = Pen {}
+    o.push_str("{\"version\":1,\"song\":{")
+    p.text(mut o, "title", s.title)
+    p.number(mut o, "bpm", s.bpm)
+    put_key(mut o, mut p.first, "tracks")
+    o.push_byte(91u8)
+    for i in 0..s.tracks.len() { if i > 0 { o.push_byte(44u8) }; put_track(mut o, s.tracks[i]) }
+    o.push_byte(93u8)
+    p.yes(mut o, "loop", s.looping)
+    p.number(mut o, "loop_in", s.loop_in)
+    p.number(mut o, "loop_out", s.loop_out)
+    put_key(mut o, mut p.first, "sections")
+    o.push_byte(91u8)
+    for i in 0..s.sections.len() { if i > 0 { o.push_byte(44u8) }; o.push_byte(91u8); put_number(mut o, s.sections[i].at); o.push_byte(44u8); put_text(mut o, s.sections[i].name); o.push_byte(93u8) }
+    o.push_byte(93u8)
+    p.number(mut o, "master", s.master)
+    p.number(mut o, "finish", s.finish)
+    p.number(mut o, "finish_gain", s.finish_gain)
+    p.number(mut o, "room", s.room)
+    put_key(mut o, mut p.first, "mappings")
+    o.push_byte(91u8)
+    for i in 0..s.mappings.len() {
+        let m = s.mappings[i]
+        if i > 0 { o.push_byte(44u8) }
+        o.push_str("{\"source\":[")
+        put_text(mut o, m.port)
+        o.push_str(",${m.channel},")
+        put_text(mut o, m.kind)
+        o.push_str(",${m.number}],\"control\":")
+        put_text(mut o, m.control)
+        o.push_str(",\"target\":")
+        put_text(mut o, m.target)
+        o.push_byte(125u8)
+    }
+    o.push_byte(93u8)
+    put_key(mut o, mut p.first, "cue")
+    put_knobs(mut o, s.cue)
+    p.number(mut o, "key", s.key.to_f64())
+    p.yes(mut o, "minor", s.minor)
+    o.push_str("}}")
+    o.into_vec()
+}
+
+// Reading. Fields that are missing keep their usual value, and unknown ones are passed over.
+
+priv fn whole(c: std.json.Cursor) -> i64 fails { std.json.Bad } { c.as_f64()?.round_ties_even().to_i64() }
+
+priv fn get_points(c: std.json.Cursor) -> Vec<Point> fails { std.json.Bad } {
+    let out: Vec<Point> = []
+    let c = c
+    while c.next_elem()? is .Some(e) { out.push(Point { at: e.index(0)?.as_f64()?, v: e.index(1)?.as_f64()? }) }
+    move out
+}
+priv fn get_lanes(c: std.json.Cursor) -> Vec<Lane> fails { std.json.Bad } { let out: Vec<Lane> = []; let c = c; while c.next_field()? is .Some(f) { out.push(Lane { name: f.key_str()?, points: get_points(f.value)? }) }; move out }
+priv fn get_knobs(c: std.json.Cursor) -> Vec<Knob> fails { std.json.Bad } { let out: Vec<Knob> = []; let c = c; while c.next_field()? is .Some(f) { out.push(Knob { name: f.key_str()?, v: f.value.as_f64()? }) }; move out }
+
+priv fn get_note(c: std.json.Cursor) -> Note fails { std.json.Bad } {
+    let n = Note { start: 0.0, pitch: 60 }
+    let c = c
+    while c.next_field()? is .Some(f) { match f.key_str()? {
+        "start" => n.start = f.value.as_f64()?
+        "pitch" => n.pitch = whole(f.value)?
+        "length" => n.length = f.value.as_f64()?
+        "velocity" => n.velocity = whole(f.value)?
+        _ => ()
+    } }
+    n
+}
+
+priv fn get_clip(c: std.json.Cursor) -> Clip fails { std.json.Bad } {
+    let o = Clip {}
+    let c = c
+    while c.next_field()? is .Some(f) { let v = f.value; match f.key_str()? {
+        "start" => o.start = v.as_f64()?
+        "length" => o.length = v.as_f64()?
+        "notes" => while v.next_elem()? is .Some(e) { o.notes.push(get_note(e)?) }
+        "audio" => o.audio = v.as_str()?
+        "offset" => o.offset = v.as_f64()?
+        "gain" => o.gain = v.as_f64()?
+        "fade_in" => o.fade_in = v.as_f64()?
+        "fade_out" => o.fade_out = v.as_f64()?
+        "muted" => o.muted = v.as_bool()?
+        "expression" => o.expression = get_points(v)?
+        "anchor" => o.anchor = if v.kind()? is .Null { Option<f64>.None } else { .Some(v.as_f64()?) }
+        "controls" => o.controls = get_lanes(v)?
+        "midi" => while v.next_elem()? is .Some(e) {
+            let bytes: Vec<u8> = []
+            let list = e.index(1)?
+            while list.next_elem()? is .Some(b) { bytes.push(std.num.clamp(whole(b)?, 0, 255).to_u8()) }
+            o.midi.push(Played { at: e.index(0)?.as_f64()?, bytes: move bytes })
+        }
+        "id" => o.id = v.as_str()?
+        _ => ()
+    } }
+    move o
+}
+
+priv fn get_effect(c: std.json.Cursor) -> Effect fails { std.json.Bad } {
+    let o = Effect { name: "" }
+    let c = c
+    while c.next_field()? is .Some(f) { let v = f.value; match f.key_str()? {
+        "name" => o.name = v.as_str()?
+        "amount" => o.amount = v.as_f64()?
+        "wet" => o.wet = v.as_f64()?
+        "bypass" => o.bypass = v.as_bool()?
+        "branch" => o.branch = v.as_str()?
+        "plugin" => o.plugin = v.as_str()?
+        "state" => o.state = v.as_str()?
+        "id" => o.id = v.as_str()?
+        _ => ()
+    } }
+    move o
+}
+
+priv fn get_track(c: std.json.Cursor) -> Track fails { std.json.Bad } {
+    let o = Track { name: "" }
+    let c = c
+    while c.next_field()? is .Some(f) { let v = f.value; match f.key_str()? {
+        "name" => o.name = v.as_str()?
+        "kind" => o.kind = v.as_str()?
+        "id" => o.id = v.as_str()?
+        "clips" => while v.next_elem()? is .Some(e) { o.clips.push(get_clip(e)?) }
+        "takes" => while v.next_elem()? is .Some(e) { o.takes.push(get_clip(e)?) }
+        "gain" => o.gain = v.as_f64()?
+        "pan" => o.pan = v.as_f64()?
+        "send" => o.send = v.as_f64()?
+        "mute" => o.mute = v.as_bool()?
+        "solo" => o.solo = v.as_bool()?
+        "sound" => o.sound = v.as_str()?
+        "params" => o.params = get_knobs(v)?
+        "sample" => o.sample = v.as_str()?
+        "effects" => while v.next_elem()? is .Some(e) { o.effects.push(get_effect(e)?) }
+        "detector" => o.detector = v.as_str()?
+        "blend" => o.blend = v.as_f64()?
+        "bus" => o.bus = v.as_str()?
+        "automation" => o.automation = get_lanes(v)?
+        "source" => o.source = v.as_str()?
+        "midi_source" => o.midi_source = v.as_str()?
+        "channel" => o.channel = whole(v)?
+        "midi_out" => o.midi_out = v.as_str()?
+        "return_channel" => o.return_channel = whole(v)?
+        "plugin" => o.plugin = v.as_str()?
+        "state" => o.state = v.as_str()?
+        _ => ()
+    } }
+    move o
+}
+
+priv fn get_song(c: std.json.Cursor) -> Song fails { std.json.Bad } {
+    let o = Song {}
+    let c = c
+    while c.next_field()? is .Some(f) { let v = f.value; match f.key_str()? {
+        "title" => o.title = v.as_str()?
+        "bpm" => o.bpm = v.as_f64()?
+        "tracks" => while v.next_elem()? is .Some(e) { o.tracks.push(get_track(e)?) }
+        "loop" => o.looping = v.as_bool()?
+        "loop_in" => o.loop_in = v.as_f64()?
+        "loop_out" => o.loop_out = v.as_f64()?
+        "sections" => while v.next_elem()? is .Some(e) { o.sections.push(Section { at: e.index(0)?.as_f64()?, name: e.index(1)?.as_str()? }) }
+        "master" => o.master = v.as_f64()?
+        "finish" => o.finish = v.as_f64()?
+        "finish_gain" => o.finish_gain = v.as_f64()?
+        "room" => o.room = v.as_f64()?
+        "mappings" => while v.next_elem()? is .Some(e) {
+            let s = e.field("source")?
+            o.mappings.push(Mapping { port: s.index(0)?.as_str()?, channel: whole(s.index(1)?)?, kind: s.index(2)?.as_str()?, number: whole(s.index(3)?)?, control: e.field("control")?.as_str()?, target: e.field("target")?.as_str()? })
+        }
+        "cue" => o.cue = get_knobs(v)?
+        "key" => o.key = whole(v)?
+        "minor" => o.minor = v.as_bool()?
+        _ => ()
+    } }
+    move o
+}
+
+/// Refuses a song that the engine could not play.
+fn Song.check(s: Song) fails { Trouble } {
+    if !(s.bpm >= 30.0 && s.bpm <= 300.0) || !(s.loop_in >= 0.0 && s.loop_in < s.loop_out) || s.loop_out - s.loop_in < 0.01 { fail Trouble { why: "Invalid tempo or loop" } }
+    for t in s.tracks { for list in [t.clips.view_of(), t.takes.view_of()] { for c in list {
+        if !(c.length > 0.0) || !(std.num.min(c.start, c.offset) >= 0.0) { fail Trouble { why: "Invalid clip" } }
+        for m in c.midi { if !is_expression(m.bytes) { fail Trouble { why: "Unexpected MIDI event" } } }
+        for n in c.notes { if !(n.pitch >= 0 && n.pitch <= 127 && n.velocity >= 0 && n.velocity <= 127 && n.length > 0.0) { fail Trouble { why: "Invalid note" } } }
+    } } }
+    let _ = s.order()?
+}
+
+fn decode(text: [u8]) -> Song fails { Trouble } {
+    let s = try {
+        let c = std.json.Cursor.new(text)
+        if c.field("version")?.as_f64()? != 1.0 { fail Trouble { why: "Unknown Starling project version." } }
+        get_song(c.field("song")?)?
+    } catch { std.json.Bad { .. } => fail Trouble { why: "This project's contents can't be read." }, Trouble { why } => fail Trouble { why } }
+    s.check()?
+    move s
+}
+
+/// A project and its recordings as the bytes of a `.starling` file.
+fn pack_project(s: Song, bank: Bank) -> Vec<u8> fails { Trouble } {
+    try {
+        let z = zip.Archive.new()
+        z.put("project.json", encode(s), .Stored)?
+        for name in s.assets() {
+            let i = bank.find(name) ?? std.u64.MAX
+            if i == std.u64.MAX { fail Trouble { why: "A recording is missing from this song." } }
+            let sound = bank.sounds[i]
+            z.put("audio/${name}.wav", float_wave(sound.pcm), .Stored)?
+            if sound.original.len() > 0 { z.put("original/${name}", sound.original, .Stored)? }
+        }
+        z.to_bytes()
+    } catch { Trouble { why } => fail Trouble { why }, _ => fail Trouble { why: "The project could not be packed." } }
+}
+
+/// Opens the bytes of a `.starling` file.
+fn unpack_project(data: [u8]) -> (Song, Bank) fails { Trouble } {
+    try {
+        let z = zip.Archive.from_bytes_with(data, LIMITS)?
+        let s = decode(z.bytes("project.json", LIMITS)?)?
+        let bank = Bank {}
+        for name in s.assets() {
+            let sound = Sound { pcm: read_wave(z.bytes("audio/${name}.wav", LIMITS)?)?.stereo()? }
+            if z.find("original/${name}") is .Some(_) { sound.original = z.bytes("original/${name}", LIMITS)? }
+            bank.add(name, move sound)
+        }
+        (move s, move bank)
+    } catch { Trouble { why } => fail Trouble { why }, _ => fail Trouble { why: "This isn't a Starling project, or it is damaged." } }
+}
+
+fn save_project(path: str, s: Song, bank: Bank) needs { std.sys.Fs } fails { Trouble } { write_file(path, pack_project(s, bank)?)? }
+fn open_project(path: str) -> (Song, Bank) needs { std.sys.Fs } fails { Trouble } { unpack_project(read_file(path)?)? }
+
+/// Writes beside the old file first, so a failure leaves that one whole.
+fn write_file(path: str, data: [u8]) needs { std.sys.Fs } fails { Trouble } {
+    try { std.sys.Fs.write_atomic(path, data)? } catch { std.sys.IoError { kind, .. } => fail Trouble { why: "${path} can't be written: ${kind.message()}" } }
+}
+fn read_file(path: str) -> Vec<u8> needs { std.sys.Fs } fails { Trouble } {
+    try { std.sys.Fs.read(path)? } catch { std.sys.IoError { kind, .. } => fail Trouble { why: "${path} can't be read: ${kind.message()}" } }
+}

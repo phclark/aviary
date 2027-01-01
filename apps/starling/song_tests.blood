@@ -1,0 +1,121 @@
+/// Songs, their edits and their files.
+namespace starling
+
+priv fn clip(audio: str, start: f64, length: f64) -> Clip { Clip { audio: audio.clone(), start, length } }
+priv fn refused<T>(r: Result<T, Trouble>) -> bool { r is .Err(_) }
+
+test "a take is pasted over a stretch, undone and cut" {
+    let ids = Ids.fixed(1)
+    let h = History { song: Song { tracks: [Track { name: "Take", kind: "Audio", clips: [clip("a", 0.0, 8.0)] }] } }
+    h.begin()
+    h.song.tracks[0].paste_take(clip("b", 0.0, 8.0), 3.0, 5.0, mut ids)
+    assert [c.offset for c in h.song.tracks[0].clips] == [0.0, 3.0, 5.0]
+    assert h.commit()
+    assert h.step(true) && h.song.tracks[0].clips.len() == 1
+    assert h.step(false) && h.song.tracks[0].clips.len() == 3
+    assert h.song.tracks[0].split(6.0, mut ids)
+    assert h.song.tracks[0].clips[3].offset == 6.0
+    assert !h.song.tracks[0].split(9.0, mut ids)
+}
+
+test "a gesture that changes nothing leaves no step, and sixty steps are kept" {
+    let h = History {}
+    h.begin()
+    assert !h.commit() && !h.step(true)
+    for i in 1..71u64 { h.begin(); h.song.bpm = 60.0 + i.to_f64(); assert h.commit() }
+    let n: u64 = 0
+    while h.step(true) { n += 1 }
+    assert n == 60 && h.song.bpm == 70.0
+}
+
+test "a slice keeps its notes and starts its curves where they were" {
+    let c = Clip { start: 4.0, length: 4.0, notes: [Note { start: 0.0, pitch: 60, length: 4.0 }, Note { start: 2.5, pitch: 62 }], expression: [Point { at: 0.0, v: 0.0 }, Point { at: 4.0, v: 100.0 }] }
+    match c.slice(6.0, 7.0, mut Ids.fixed(1)) {
+        .Some(p) => {
+            assert p.start == 6.0 && p.length == 1.0
+            assert p.notes.any({ n => n.pitch == 62 && n.start == 0.5 })
+            assert curve(p.expression, 0.0) == 50.0
+        }
+        .None => assert false
+    }
+    assert c.slice(8.0, 9.0, mut Ids.fixed(1)) is .None
+}
+
+test "a new tempo keeps recordings at their speed and refuses an overlap" {
+    let s = Song { bpm: 120.0, tracks: [Track { name: "A", kind: "Audio", clips: [clip("a", 0.0, 4.0), clip("a", 4.0, 2.0), clip("b", 8.0, 4.0)] }] }
+    s.tracks[0].clips[1].offset = 4.0
+    s.tempo(60.0)?
+    let c = s.tracks[0].clips
+    assert c[0].length == 2.0 && c[1].start == 2.0 && c[1].offset == 2.0 && c[2].start == 8.0
+    // Twice as fast, the first two need 8 beats and the third starts at 8. Faster still, they collide.
+    s.tempo(120.0)?
+    assert s.tracks[0].clips[1].start == 4.0
+    assert refused((try s.tempo(200.0)))
+    assert s.bpm == 120.0 && s.tracks[0].clips[1].start == 4.0
+}
+
+test "a removed track leaves no connection behind" {
+    let s = Song { tracks: [Track { name: "A", id: "a", bus: "b", detector: "b" }, Track { name: "B", kind: "Bus", id: "b" }], cue: [Knob { name: "b", v: 1.0 }] }
+    s.remove(1)
+    assert s.tracks.len() == 1 && s.tracks[0].bus == "" && s.tracks[0].detector == "" && s.cue.is_empty()
+}
+
+test "a Python project opens whole and saves back the same" {
+    provide { std.sys.Host } {
+        let (s, bank) = open_project("${PROOF}/everything.starling")?
+        assert s.title == "Everything" && s.tracks.len() == 6 && s.sections[1].name == "Ünder \"b\"" && s.minor
+        assert s.assets() == ["pluck", "tone"] && bank.sounds[bank.find("tone") ?? 9].frames() == 12000
+        let (again, other) = unpack_project(pack_project(s, bank)?)?
+        assert again == s
+        for i in 0..bank.names.len() {
+            let k = other.find(bank.names[i]) ?? 9
+            assert other.sounds[k].pcm == bank.sounds[i].pcm && other.sounds[k].original == bank.sounds[i].original
+        }
+        assert write_midi(s) == read_file("${PROOF}/everything.mid")?
+    }
+}
+
+test "a damaged or foreign project is refused" {
+    provide { std.sys.Host } {
+        let b = read_file("${PROOF}/everything.starling")?
+        assert refused((try unpack_project(b.view_of()[0..b.len() / 2])))
+        assert refused((try unpack_project(b.view_of()[0..0])))
+        for text in ["", "[]", "{", "{\"version\": 99}", "{\"version\": 1, \"tracks\": 4}"] { assert refused((try decode(std.bytes.of_str(text)))) }
+    }
+}
+
+test "notes survive a MIDI file" {
+    let t = Track { name: "Lead", id: "t", clips: [Clip { start: 2.0, length: 4.0, notes: [Note { start: 0.0, pitch: 60, length: 1.0, velocity: 90 }, Note { start: 1.5, pitch: 64, length: 2.0, velocity: 33 }] }] }
+    let b = write_midi(Song { bpm: 120.0, tracks: [move t] })
+    let back = read_midi(b, mut Ids.fixed(1))?
+    assert back.len() == 1 && back[0].name == "Lead"
+    let notes = [(back[0].clips[0].start + n.start, n.pitch, n.length, n.velocity) for n in back[0].clips[0].notes]
+    assert notes == [(2.0, 60i64, 1.0, 90i64), (3.5, 64i64, 2.0, 33i64)]
+    for n in 0..b.len() { let _ = try read_midi(b.view_of()[0..n], mut Ids.fixed(1)) }
+    assert refused((try read_midi(std.bytes.of_str("not midi"), mut Ids.fixed(1))))
+}
+
+test "waves keep their samples" {
+    let pcm: [f32; 6] = [0.0, 0.5, -0.25, 1.0, -1.0, 0.125]
+    let w = read_wave(float_wave(pcm))?
+    assert w.rate == RATE && w.channels == 2 && w.pcm == [v for v in pcm]
+    let f = read_wave(fine_wave(pcm))?
+    for i in 0..6u64 { assert (f.pcm[i] - pcm[i]).abs() < 2.0e-7 }
+    let b = fine_wave(pcm)
+    for n in 0..40u64 { assert refused((try read_wave(b.view_of()[0..n]))) }
+}
+
+/// 4410 stereo samples of a sine.
+priv fn tone(hz: f64, rate: f64) -> Vec<f32> {
+    let v: Vec<f32> = []
+    for i in 0..4410u64 { let s = (i.to_f64() * hz * 2.0 * std.f64.PI / rate).sin().to_f32() * 0.5; v.push(s); v.push(s) }
+    move v
+}
+
+test "another sample rate keeps pitch and level, and drops what 48 kHz cannot hold" {
+    let up = resample(tone(1000.0, 44100.0), 44100)
+    assert up.len() / 2 == 4800
+    for i in 200..4600u64 { assert (up[i * 2].to_f64() - (i.to_f64() * 1000.0 * 2.0 * std.f64.PI / 48000.0).sin() * 0.5).abs() < 1.0e-4 }
+    let down = resample(tone(30000.0, 96000.0), 96000)
+    for i in 200..2000u64 { assert down[i * 2].abs() < 1.0e-3 }
+}

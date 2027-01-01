@@ -1,1 +1,1 @@
-Workspace { members: ["packages/shell", "packages/desk", "packages/drop", "packages/update", "packages/reel", "tools/reel-proof", "apps/kestrel", "apps/swift"] }
+Workspace { members: ["packages/shell", "packages/desk", "packages/drop", "packages/update", "packages/reel", "tools/reel-proof", "apps/kestrel", "apps/swift", "apps/starling"] }

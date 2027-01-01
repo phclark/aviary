@@ -1,0 +1,76 @@
+/// The program. Until the window exists it opens, makes, renders and converts songs from the command line.
+namespace starling
+
+const USAGE: str = "starling SONG.starling --export OUT.wav [--loop] | --midi OUT.mid | --save OUT.starling | --master\nstarling --example 1|2|3 ... makes an example song instead of opening a file\nstarling NOTES.mid ... makes a song from a MIDI file, and SOUND.wav one from a recording\n"
+
+/// What was asked for on the command line.
+struct Launch { file: str = "", example: u64 = 0, export: str = "", raw: str = "", midi: str = "", save: str = "", looped: bool = false, phones: bool = false, master: bool = false }
+
+fn launch(args: [str]) -> Launch {
+    let o = Launch {}
+    let i: u64 = 0
+    while i < args.len {
+        let next = if i + 1 < args.len { args[i + 1].clone() } else { "" }
+        let used: u64 = 2
+        match args[i] {
+            "--example" => o.example = next.parse_u64() ?? 0
+            "--export" => o.export = move next
+            "--raw" => o.raw = move next
+            "--midi" => o.midi = move next
+            "--save" => o.save = move next
+            "--loop" => { o.looped = true; used = 1 }
+            "--phones" => { o.phones = true; used = 1 }
+            "--master" => { o.master = true; used = 1 }
+            _ => { o.file = args[i].clone(); used = 1 }
+        }
+        i += used
+    }
+    move o
+}
+
+test "command-line options are read in any order" {
+    let o = launch(["--loop", "a b.starling", "--export", "x.wav"])
+    assert o.file == "a b.starling" && o.export == "x.wav" && o.looped
+}
+
+fn obey(o: Launch) needs { std.sys.Fs, std.sys.Stdio, std.sys.Random } fails { Trouble, std.sys.IoError } {
+    let ids = Ids.open()
+    let (song, bank) = if o.example > 0 && o.example <= EXAMPLES.len { example(o.example - 1, Ids.open()) }
+        else if o.file.ends_with(".mid") || o.file.ends_with(".midi") { (Song { tracks: read_midi(read_file(o.file)?, mut ids)? }, Bank {}) }
+        else if o.file.ends_with(".wav") { recording(o.file, mut ids)? }
+        else if o.file != "" { open_project(o.file)? } else { std.sys.Stdio.write_out(USAGE)?; return }
+    if o.save != "" { save_project(o.save, song, bank)? }
+    if o.midi != "" { write_file(o.midi, write_midi(song))? }
+    if o.master {
+        let m = Study.new(song, bank)?
+        std.sys.Stdio.write_out("peak ${m.peak}  rms ${m.before}  gain ${m.gain}  finish ${m.suggested}\n")?
+    }
+    if o.export == "" && o.raw == "" { return }
+    let from = std.perf.now_ns()
+    let r = Render.new(song, bank, if o.looped { .Loop } else { .Whole }, Cue { custom: o.phones }, mut ids)?
+    while r.step(bank)? {}
+    let took = (std.perf.now_ns() - from).to_f64() / 1.0e9
+    if o.export != "" { write_file(o.export, fine_wave(r.pcm))? }
+    if o.raw != "" { write_file(o.raw, float_wave(r.pcm))? }
+    std.sys.Stdio.write_out("${song.title}: ${r.pcm.len() / 2} samples, peak ${r.peak}, ${took} s\n")?
+}
+
+/// A song that plays one recording.
+fn recording(path: str, mut ids: Ids) -> (Song, Bank) needs { std.sys.Fs } fails { Trouble } {
+    let raw = read_file(path)?
+    let s = Sound { pcm: read_wave(raw)?.stereo()?, original: move raw }
+    let song = Song { bpm: 60.0 }
+    song.tracks.push(Track { name: "Audio", kind: "Audio", id: ids.next(), gain: 0.0, clips: [Clip { start: 0.0, length: s.frames().to_f64() / HZ, audio: "a", id: ids.next() }] })
+    let bank = Bank {}
+    bank.add("a", move s)
+    (move song, move bank)
+}
+
+pub fn main() -> u8 {
+    provide { std.sys.Host } {
+        try { obey(launch(std.os.args()))?; 0u8 } catch {
+            Trouble { why } => { std.sys.Stdio.eprintln(why); 1u8 }
+            std.sys.IoError { .. } => 1u8
+        }
+    }
+}

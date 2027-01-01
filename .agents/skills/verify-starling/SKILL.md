@@ -5,6 +5,8 @@ description: Drive the real Starling window (apps/starling, the music editor) th
 
 # Verify Starling
 
+For the Blood version, which has no window yet, run `./nest verify starling` from the top folder. It exports an example, its loop, its MIDI file and a project made by the Python version into `.work/proof/starling`. Each line must show a peak between 0 and 1. Then open `night-relay.starling` with the steps below to see that the Python version still reads it. Everything below is about the Python version.
+
 Starling is a desktop app for Windows and Apple Silicon Macs. Run every command from `apps/starling` with its Python environment active and Blood 0.0.26 on PATH. The [README](../../../apps/starling/README.md#build-and-verify) has the setup.
 
 Pick what to prove from the [feature map](features/README.md). Tests alone are not proof of a change that people see.
