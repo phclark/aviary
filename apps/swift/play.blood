@@ -66,7 +66,7 @@ fn watch(inbox: std.sync.Channel<See>, stills: std.sync.Channel<Shot>, shots: st
         }
         match ask {
             .Rest { close } => if close { shelf.clear() }
-            .Show { round, clip, t, size, original } => { let _ = stills.try_send(Shot { round, at: t, i: 0, picture: shelf.frame(clip, size, t, original, false) }) }
+            .Show { round, clip, t, size, original } => { let _ = stills.try_send(Shot { round, at: t, i: 0, picture: shelf.frame(if original { clip.original() } else { clip.clone() }, size, t, false) }) }
             .Play { round, project, from, size } => roll(mut shelf, round, project, from, size, inbox, shots, clock)
         }
     }
@@ -90,7 +90,7 @@ priv fn roll(mut shelf: Shelf, round: u64, p: Project, from: f64, z: Size, inbox
         let level = c.level(local)
         if c.photo() && same.0 == i && same.1 == level { continue }
         same = (if c.photo() { i } else { std.u64.MAX }, level)
-        let picture = shelf.frame(c, z, local, false, false)
+        let picture = shelf.frame(c, z, local, false)
         while shots.len() >= QUEUE { if called(inbox) { return }; pause_ms(3) }
         let _ = shots.try_send(Shot { round, at: t, i, picture: move picture })
         made += 1

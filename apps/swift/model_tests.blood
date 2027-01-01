@@ -48,6 +48,35 @@ test "turning follows what is on screen, even when flipped" {
     assert p.clips[0].rotation == 3 && p.clips[0].mirror
 }
 
+test "a crop stays on the same things while the picture turns and flips" {
+    let c = Clip { retouch: Retouch { x: 0.1, y: 0.2, w: 0.3, h: 0.4, tilt: 5.0 } }
+    c.turn(1)
+    let r = c.retouch.clone()
+    assert (r.x - 0.4).abs() < 0.0001 && r.y == 0.1 && r.w == 0.4 && r.h == 0.3 && r.tilt == 5.0
+    c.flip()
+    assert (c.retouch.x - 0.2).abs() < 0.0001 && c.retouch.tilt == -5.0
+    c.turn(3)
+    c.flip()
+    c.turn(2)
+    assert c.rotation == 0 && !c.mirror && (c.retouch.x - 0.1).abs() < 0.0001 && (c.retouch.y - 0.2).abs() < 0.0001 && c.retouch.w == 0.3
+}
+
+test "a project with new edits can't be opened by version 2.0, and one without stays as it was" {
+    let p = pair()
+    p.clips[0].look = "Warm"
+    assert !p.newer() && std.json.decode<Project>(p.written())? == p
+    assert read_movie(p.written()) == .Some(p.clone())
+    let e = darkroom.Edit { values: (darkroom.Adjust {}).with(.Exposure, 110).with(.Vignette, 30), look: .Honey, strength: 60 }
+    p.clips[1].retouch.take(e)
+    p.clips[1].zoom = 0.5
+    assert p.newer() && read_movie(p.written()) == .Some(p.clone()) && p.clips[1].retouch.edit() == e
+    // What version 2.0 does first with any project file.
+    assert try { let _ = std.json.decode<Project>(p.written())?; false } catch { _ => true }
+    // Names and values no one knows are left out, and an old file never shows less than before.
+    let odd = read_movie(r##"{"clips":[{"path":"a","zoom":0.5,"retouch":{"values":{"Contrast":900,"Glow":3},"look":"Lava","w":7.0}}]}"##) ?? Project {}
+    assert odd.clips[0].zoom == 1.0 && odd.clips[0].retouch.edit() == (darkroom.Edit { values: (darkroom.Adjust {}).with(.Contrast, 100) }) && odd.clips[0].retouch.w == 1.0
+}
+
 test "projects from earlier versions open, and odd values are brought into range" {
     let text = r##"{"clips":[{"path":"C:\\a.mp4","kind":"video","audio":false,"length":8.0,"begin":0,"end":8,"rate":9,"volume":1,"rotation":6,"mirror":false,"fill":true,"zoom":1,"x":0.5,"y":0.5,"fade":0.5,"title":"Hi","size":7,"position":75,"color":"#ffffff","look":"Warm","offset":0}],"tracks":[],"shape":"Portrait"}"##
     let p = std.json.decode<Project>(text)?

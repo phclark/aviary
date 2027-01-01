@@ -61,7 +61,7 @@ struct Photo { path: str = "", still: Still = Still {}, used: u64 = 0 }
 struct Shelf {
     readers: Vec<Reader> = [], photos: Vec<Photo> = []
     face: Option<Typeface> = .None
-    layer: Layer = Layer {}, words: str = ""
+    layer: Layer = Layer {}, words: str = "", lab: Lab = Lab {}
     count: u64 = 0
 }
 
@@ -102,24 +102,25 @@ fn open_photo(path: str) -> Option<Still> needs { std.sys.Fs, desk.Wic, desk.Ima
     let k = std.num.min(1.0, LARGEST_PHOTO.to_f64() / long.to_f64())
     let (w, h) = (std.num.max(1, (still.photo.w.to_f64() * k).round().to_u64()), std.num.max(1, (still.photo.h.to_f64() * k).round().to_u64()))
     let z = if c.rotation % 2 == 1 { Size { w: h, h: w } } else { Size { w, h } }
-    .Some(Still { photo: compose(still, c, z, 0.0, false, true, Layer {}) })
+    let lab = Lab {}
+    .Some(Still { photo: compose(still, c, z, 0.0, true, Layer {}, mut lab) })
 }
 
 /// The finished frame `t` seconds into a clip. Black where the file can't be read.
-fn Shelf.frame(mut s: Shelf, c: Clip, z: Size, t: f64, original: bool, fine: bool) -> shell.Pixels needs { reel.Win, reel.Mac, std.Unsafe, std.sys.Fs, desk.Wic, desk.ImageIO, std.tasks.Tasks } {
+fn Shelf.frame(mut s: Shelf, c: Clip, z: Size, t: f64, fine: bool) -> shell.Pixels needs { reel.Win, reel.Mac, std.Unsafe, std.sys.Fs, desk.Wic, desk.ImageIO, std.tasks.Tasks } {
     s.count += 1
-    if !original && c.title.trim().len() > 0 {
+    if c.title.trim().len() > 0 {
         let words = "${z.w} ${z.h} ${c.size} ${c.position} ${c.color} ${c.title}"
         if words != s.words { s.layer = if s.face is .Some(f) { f.title(c, z) } else { Layer {} }; s.words = move words }
     } else { s.words = ""; s.layer = Layer {} }
     if c.photo() {
         let i = s.photo(c.path)
         s.photos[i].used = s.count
-        return compose(s.photos[i].still, c, z, t, original, fine, s.layer)
+        return compose(s.photos[i].still, c, z, t, fine, s.layer, mut s.lab)
     }
     let i = s.reader(c.path)
     s.readers[i].used = s.count
-    if s.readers[i].go(c.source(t)) { compose(s.readers[i].now, c, z, t, original, fine, s.layer) } else { compose(Still {}, c, z, t, original, fine, s.layer) }
+    if s.readers[i].go(c.source(t)) { compose(s.readers[i].now, c, z, t, fine, s.layer, mut s.lab) } else { compose(Still {}, c, z, t, fine, s.layer, mut s.lab) }
 }
 
 priv fn Shelf.photo(mut s: Shelf, path: str) -> u64 needs { std.Unsafe, std.sys.Fs, desk.Wic, desk.ImageIO, std.tasks.Tasks } {

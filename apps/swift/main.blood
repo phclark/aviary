@@ -128,14 +128,12 @@ fn draft_path(home: str) -> Option<str> needs { std.sys.Fs } {
 fn read_project(path: str) -> Option<Project> needs { std.sys.Fs } {
     try {
         let text = read_file(path)?.to_str()?
-        let p = std.json.decode<Project>(text)?
-        p.settle()
-        .Some(move p)
+        read_movie(text)
     } catch { _ => .None }
 }
 
 fn write_project(path: str, p: Project) -> bool needs { std.sys.Fs } {
-    try { std.sys.Fs.write_atomic(path, std.bytes.of_str(std.json.encode(p)).view_of())?; true } catch { _ => false }
+    try { std.sys.Fs.write_atomic(path, std.bytes.of_str(p.written()).view_of())?; true } catch { _ => false }
 }
 
 fn is_absolute(p: str) -> bool { p.starts_with("/") || p.starts_with("\\\\") || (p.len() > 2 && p.byte(1) == 58u8) }

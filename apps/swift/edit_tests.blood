@@ -1,0 +1,107 @@
+/// Crop, straighten, adjustments and looks, as they end up in the finished picture.
+namespace swift
+
+priv fn finest(s: Still, c: Clip, w: u64, h: u64) -> shell.Pixels needs { std.tasks.Tasks } { let lab = Lab {}; compose(s, c, Size { w, h }, 0.0, true, Layer {}, mut lab) }
+
+/// A photo full of edges, with every color somewhere.
+priv fn busy(w: u64, h: u64) -> shell.Pixels {
+    let p = shell.Pixels.new(w, h)
+    for y in 0..h { for x in 0..w {
+        let i = (y * w + x) * 4
+        p.rgba[i] = (x * 255 / w).to_u8()
+        p.rgba[i + 1] = (y * 255 / h).to_u8()
+        p.rgba[i + 2] = if (x / 7 + y / 5) % 2 == 0 { 230u8 } else { ((x * 31 + y * 17) % 97).to_u8() }
+        p.rgba[i + 3] = 255u8
+    } }
+    move p
+}
+priv fn picked(e: darkroom.Edit) -> Clip { let c = Clip { kind: "photo" }; c.retouch.take(e); move c }
+
+/// How far down the light in one column lies, in a picture 200 high and wide.
+priv fn heart(p: shell.Pixels, x: u64) -> f64 {
+    let (sum, at) = (0.0f64, 0.0f64)
+    for y in 0..200u64 { let v = p.rgba[(y * 200 + x) * 4].to_f64(); sum += v; at += v * (y.to_f64() + 0.5) }
+    at / sum
+}
+/// How much brighter the right half is than the left, in a picture 64 wide.
+priv fn gap(p: shell.Pixels) -> i64 { p.rgba[(32 * 64 + 56) * 4].to_i64() - p.rgba[(32 * 64 + 8) * 4].to_i64() }
+
+test "a photo at its own size comes out as Kestrel makes it, byte for byte" { provide { std.tasks.PoolTasks } {
+    let (w, h) = (1620u64, 1080u64)
+    let photo = busy(w, h)
+    let all = (darkroom.Adjust {}).with(.Exposure, 60).with(.Contrast, 18).with(.Warmth, -22).with(.Vibrance, 40).with(.Shadows, 30).with(.Sharpness, 35).with(.Clarity, 40).with(.Denoise, 50).with(.Vignette, 60)
+    for e in [
+        darkroom.Edit { look: .Honey }
+        darkroom.Edit { values: (darkroom.Adjust {}).with(.Brightness, 25).with(.Sharpness, 80), look: .Dusk, strength: 45 }
+        darkroom.Edit { values: (darkroom.Adjust {}).with(.Denoise, 100) }
+        darkroom.Edit { values: all }
+    ] {
+        let want = shell.Pixels { w, h, rgba: photo.rgba.clone() }
+        darkroom.develop(mut want, e.result())
+        let got = finest(Still { photo: shell.Pixels { w, h, rgba: photo.rgba.clone() } }, picked(e), w, h)
+        assert got.rgba == want.rgba
+    }
+} }
+
+test "a crop shows the same pixels as the whole picture, however it is turned" { provide { std.tasks.PoolTasks } {
+    let (w, h) = (90u64, 60u64)
+    let s = Still { photo: busy(w, h) }
+    for rotation in 0..4u64 { for mirror in [false, true] {
+        let c = Clip { kind: "photo", rotation, mirror }
+        let z = c.turned(Size { w, h })
+        let all = finest(s, c, z.w, z.h)
+        c.retouch = Retouch { x: 10.0 / z.w.to_f64(), y: 20.0 / z.h.to_f64(), w: 30.0 / z.w.to_f64(), h: 24.0 / z.h.to_f64() }
+        let some = finest(s, c, 30, 24)
+        for y in 0..24u64 { for x in 0..30u64 { for k in 0..3u64 { assert some.rgba[(y * 30 + x) * 4 + k] == all.rgba[((y + 20) * z.w + x + 10) * 4 + k] } } }
+    } }
+} }
+
+test "straightening turns clockwise around the middle and leaves no empty corners" { provide { std.tasks.PoolTasks } {
+    let white = shell.Pixels { w: 160, h: 90, rgba: Vec.filled<u8>(160 * 90 * 4, 255u8) }
+    for tilt in [-45.0f64, -3.5, 0.1, 20.0, 45.0] {
+        let p = finest(Still { photo: shell.Pixels { w: 160, h: 90, rgba: white.rgba.clone() } }, Clip { kind: "photo", retouch: Retouch { tilt } }, 320, 180)
+        for v in p.rgba { assert v >= 254u8 }
+    }
+    // A line across the middle. After a clockwise turn it is lower on the right.
+    let line = shell.Pixels.new(200, 200)
+    for y in 0..200u64 { for x in 0..200u64 { for k in 0..3u64 { line.rgba[(y * 200 + x) * 4 + k] = if y >= 98 && y < 102 { 255u8 } else { 0u8 } } } }
+    let p = finest(Still { photo: move line }, Clip { kind: "photo", retouch: Retouch { tilt: 10.0 } }, 200, 200)
+    assert (heart(p, 100) - 100.1).abs() < 0.3
+    assert (heart(p, 180) - heart(p, 20) - 160.0 * (10.0f64 * std.f64.PI / 180.0).tan()).abs() < 0.5
+} }
+
+test "almost no straightening changes almost nothing, cropped, turned or from video" { provide { std.tasks.PoolTasks } {
+    let y = Vec.filled<u8>(128 * 64, 0u8)
+    for r in 0..64u64 { for x in 0..128u64 { y[r * 128 + x] = (30 + x + r).to_u8() } }
+    let uv = Vec.filled<u8>(128 * 32, 120u8)
+    for turn in 0..4u64 { for mirror in [false, true] {
+        let s = Still { frame: reel.Frame { w: 128, h: 64, y: y.clone(), uv: uv.clone(), turn } }
+        let c = Clip { rotation: 1, mirror, retouch: Retouch { x: 0.25, y: 0.125, w: 0.5, h: 0.75 } }
+        let level = finest(s, c, 96, 96)
+        c.retouch.tilt = 0.0001
+        let near = finest(s, c, 96, 96)
+        for i in 0..level.rgba.len() { assert (level.rgba[i].to_i64() - near.rgba[i].to_i64()).abs() <= 1 }
+    } }
+} }
+
+test "video above white comes back when the exposure goes down, also with noise reduction" { provide { std.tasks.PoolTasks } {
+    let y = Vec.filled<u8>(64 * 64, 235u8)
+    for r in 0..64u64 { for x in 32..64u64 { y[r * 64 + x] = 250u8 } }
+    let s = Still { frame: reel.Frame { w: 64, h: 64, y: move y, uv: Vec.filled<u8>(64 * 32, 128u8) } }
+    assert gap(finest(s, Clip {}, 64, 64)) == 0
+    let down = (darkroom.Adjust {}).with(.Exposure, -110)
+    let plain = gap(finest(s, picked(darkroom.Edit { values: down }), 64, 64))
+    assert plain > 8 && (gap(finest(s, picked(darkroom.Edit { values: down.with(.Denoise, 20) }), 64, 64)) - plain).abs() <= 1
+} }
+
+test "a smaller picture can sit anywhere in the frame" { provide { std.tasks.PoolTasks } {
+    let s = Still { photo: shell.Pixels { w: 32, h: 32, rgba: Vec.filled<u8>(32 * 32 * 4, 255u8) } }
+    let c = Clip { kind: "photo", zoom: 0.5, x: 0.0, y: 1.0 }
+    let p = finest(s, c, 64, 64)
+    assert p.rgba[(40 * 64 + 4) * 4] == 255u8 && p.rgba[(40 * 64 + 40) * 4] == 0u8 && p.rgba[(4 * 64 + 4) * 4] == 0u8
+    // At 100% a picture with bars stays in the middle, wherever the sliders are.
+    c.zoom = 1.0
+    c.x = 0.0
+    let wide = finest(s, c, 128, 64)
+    assert wide.rgba[(32 * 128 + 10) * 4] == 0u8 && wide.rgba[(32 * 128 + 64) * 4] == 255u8
+} }

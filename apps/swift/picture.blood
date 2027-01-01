@@ -114,16 +114,19 @@ priv fn high(t: Taps) -> u64 { let v: u64 = 0; for i in t.first { v = std.num.ma
 @derive(Copy)
 pub struct Placed { x: f64, y: f64, w: f64, h: f64 }
 
-fn placed_in(pic: Size, z: Size, c: Clip, original: bool) -> Placed {
+/// `pic` is the part of the picture that shows. `x` and `y` choose which part of a picture too large
+/// for the frame is seen, and where a smaller one sits. That second use comes in between 100% and 90%,
+/// so that at 100% a picture with bars stays in the middle, as it did in version 2.0.
+fn placed_in(pic: Size, z: Size, c: Clip) -> Placed {
     let (pw, ph) = (pic.w.to_f64(), pic.h.to_f64())
     let (w, h) = (z.w.to_f64(), z.h.to_f64())
-    let k = if c.fill && !original { std.num.max(w / pw, h / ph) } else { std.num.min(w / pw, h / ph) }
-    if !original { k = k * c.zoom }
+    let k = (if c.fill { std.num.max(w / pw, h / ph) } else { std.num.min(w / pw, h / ph) }) * c.zoom
     let a = std.num.max(1.0, (pw * k).round())
     let b = std.num.max(1.0, (ph * k).round())
+    let loose = std.num.clamp((1.0 - c.zoom) * 10.0, 0.0, 1.0)
     Placed {
-        x: ((w - a) * (if a <= w || original { 0.5 } else { c.x })).round()
-        y: ((h - b) * (if b <= h || original { 0.5 } else { c.y })).round()
+        x: ((w - a) * (if a <= w { 0.5 + (c.x - 0.5) * loose } else { c.x })).round()
+        y: ((h - b) * (if b <= h { 0.5 + (c.y - 0.5) * loose } else { c.y })).round()
         w: a, h: b
     }
 }
@@ -131,70 +134,250 @@ fn placed_in(pic: Size, z: Size, c: Clip, original: bool) -> Placed {
 /// How many rows each parallel job takes.
 fn share(h: u64) -> u64 { std.num.max(8, h / 32 + 1) }
 
-/// The finished frame at `t` seconds into the clip. `original` leaves out every edit.
-fn compose(s: Still, c: Clip, z: Size, t: f64, original: bool, fine: bool, title: Layer) -> shell.Pixels needs { std.tasks.Tasks } {
+/// The size of a clip's picture after turning it.
+fn Clip.turned(c: Clip, upright: Size) -> Size { if c.rotation % 2 == 1 { Size { w: upright.h, h: upright.w } } else { upright } }
+
+/// The part of the turned picture that shows, in its own pixels.
+fn Retouch.box(r: Retouch, pic: Size) -> darkroom.Rect {
+    let (w, h) = (pic.w.to_f64(), pic.h.to_f64())
+    let x = std.num.min((r.x * w).round().to_u64(), pic.w - 1)
+    let y = std.num.min((r.y * h).round().to_u64(), pic.h - 1)
+    darkroom.Rect { x, y, right: std.num.clamp(((r.x + r.w) * w).round().to_u64(), x + 1, pic.w), bottom: std.num.clamp(((r.y + r.h) * h).round().to_u64(), y + 1, pic.h) }
+}
+
+/// What pictures made one after another share. Each thread keeps its own.
+pub struct Lab {
+    colors: darkroom.Adjust = darkroom.Adjust {}, tint: darkroom.Tint = darkroom.Tint {}
+    room: darkroom.Scratch = darkroom.Scratch {}
+    part: shell.Pixels = shell.Pixels { w: 0, h: 0, rgba: [] }, flat: Vec<f32> = []
+}
+
+/// Where one stretch of output samples begins, its length, and how it measures the source.
+@derive(Copy)
+priv struct Run { from: u64, to: u64, start: f64, step: f64 }
+
+/// Reads rows of color out of a decoded picture, already turned by quarters.
+priv struct Lens {
+    photo: bool, main: u64, wide: u64, stride: u64, stride_c: u64
+    across: Taps, down: Taps, across_c: Taps, down_c: Taps, from: u64, from_c: u64, span: u64, span_c: u64
+    floor: f32, luma: f32, chroma: f32, rv: f32, gu: f32, gv: f32, bu: f32
+}
+/// What one worker needs to read rows.
+priv struct Rows { mid: Vec<f32>, mid_c: Vec<f32>, line: Vec<f32>, line_c: Vec<f32> }
+
+priv fn Lens.new(f: reel.Frame, photo: bool, pic: Size, swap: bool, flip_x: bool, flip_y: bool, x: Run, y: Run, fine: bool) -> Lens {
+    let main = if photo { 4u64 } else { 1u64 }
+    let across = taps(x.from, x.to, x.start, x.step, pic.w, flip_x, 0.0, fine)
+    let down = taps(y.from, y.to, y.start, y.step, pic.h, flip_y, 0.0, fine)
+    // Color samples sit level with the left one of each pair of brightness samples.
+    let (site_x, site_y) = if swap { (0.0f64, 0.25f64) } else { (0.25f64, 0.0f64) }
+    let across_c = taps(x.from, x.to, x.start, x.step / 2.0, std.num.max(1, pic.w / 2), flip_x, site_x, false)
+    let down_c = taps(y.from, y.to, y.start, y.step / 2.0, std.num.max(1, pic.h / 2), flip_y, site_y, false)
+    let from = low(across)
+    let from_c = low(across_c)
+    let (floor, luma, chroma) = if f.wide { (0.0f32, 1.0f32, 1.0f32) } else { (16.0f32, 255.0f32 / 219.0, 255.0f32 / 224.0) }
+    let (rv, gu, gv, bu) = if f.hd { (1.5748f32, 0.1873f32, 0.4681f32, 1.8556f32) } else { (1.402f32, 0.3441f32, 0.7141f32, 1.772f32) }
+    Lens {
+        photo, main, wide: x.to - x.from, stride: pic.w * main, stride_c: pic.w / 2 * 2
+        span: high(across) - from, span_c: high(across_c) - from_c, across, down, across_c, down_c, from, from_c
+        floor, luma, chroma, rv, gu, gv, bu
+    }
+}
+
+priv fn Lens.rows(l: Lens) -> Rows {
+    Rows {
+        mid: Vec.filled<f32>(l.span * l.main, 0.0), mid_c: Vec.filled<f32>(l.span_c * 2, 0.0)
+        line: Vec.filled<f32>(l.wide * (if l.photo { 3 } else { 1 }), 0.0), line_c: Vec.filled<f32>(l.wide * 2, 0.0)
+    }
+}
+
+/// Row `r` in red, green and blue. Video may hold more than white and less than black, and keeps it here.
+priv fn Lens.read(l: Lens, src: [u8], uv: [u8], r: u64, mut m: Rows, mut rgb: [f32]) {
+    scan(src, l.stride, l.main, r, l.down, l.across, l.from, mut m.mid.items.slice_mut(0, l.span * l.main), mut m.line.items.slice_mut(0, m.line.len()))
+    if l.photo { for i in 0..(l.wide * 3) { rgb[i] = m.line[i] }; return }
+    scan(uv, l.stride_c, 2, r, l.down_c, l.across_c, l.from_c, mut m.mid_c.items.slice_mut(0, l.span_c * 2), mut m.line_c.items.slice_mut(0, l.wide * 2))
+    for x in 0..l.wide {
+        let y = (m.line[x] - l.floor) * l.luma
+        let u = (m.line_c[x * 2] - 128.0) * l.chroma
+        let v = (m.line_c[x * 2 + 1] - 128.0) * l.chroma
+        rgb[x * 3] = y + l.rv * v
+        rgb[x * 3 + 1] = y - l.gu * u - l.gv * v
+        rgb[x * 3 + 2] = y + l.bu * u
+    }
+}
+
+/// The way from a straightened picture back to the level one it is read from, `w` pixels wide.
+@derive(Copy)
+priv struct Lean { cos: f64, sin: f64, x: f64, y: f64, to_x: f64, to_y: f64, w: u64, h: u64 }
+
+/// Room around the level picture, for the curve that reads it.
+const MARGIN: f64 = 3.0
+
+/// `x` and `y` are where the picture's middle lands. The rest is the area to fill.
+priv fn Lean.new(degrees: f64, x: f64, y: f64, left: u64, top: u64, right: u64, bottom: u64) -> Lean {
+    let a = degrees * std.f64.PI / 180.0
+    let n = Lean { cos: a.cos(), sin: a.sin(), x, y, to_x: 0.0, to_y: 0.0, w: 0, h: 0 }
+    let (x0, y0, x1, y1) = (1.0e9f64, 1.0e9f64, -1.0e9f64, -1.0e9f64)
+    for (cx, cy) in [(left, top), (right, top), (left, bottom), (right, bottom)] {
+        let (bx, by) = n.back(cx.to_f64(), cy.to_f64())
+        x0 = std.num.min(x0, bx)
+        y0 = std.num.min(y0, by)
+        x1 = std.num.max(x1, bx)
+        y1 = std.num.max(y1, by)
+    }
+    n.to_x = MARGIN - x0
+    n.to_y = MARGIN - y0
+    n.w = (x1 - x0 + MARGIN * 2.0).ceil().to_u64()
+    n.h = (y1 - y0 + MARGIN * 2.0).ceil().to_u64()
+    n
+}
+priv fn Lean.back(n: Lean, x: f64, y: f64) -> (f64, f64) {
+    let (dx, dy) = (x - n.x, y - n.y)
+    (dx * n.cos + dy * n.sin + n.to_x, dy * n.cos - dx * n.sin + n.to_y)
+}
+
+/// How much each of four neighbors counts at `f` between the middle two.
+@inline(always)
+priv fn curve(f: f32) -> [f32; 4] {
+    [((-0.5 * f + 1.0) * f - 0.5) * f, (1.5 * f - 2.5) * f * f + 1.0, ((-1.5 * f + 2.0) * f + 0.5) * f, (0.5 * f - 0.5) * f * f]
+}
+
+/// One row of the straightened picture, from the level one. `flat` has four numbers for each pixel.
+priv fn Lean.read(n: Lean, flat: [f32], left: u64, y: u64, mut rgb: [f32]) {
+    let (sx, sy) = n.back(left.to_f64() + 0.5, y.to_f64() + 0.5)
+    for x in 0..(rgb.len / 3) {
+        let px = (sx + x.to_f64() * n.cos - 0.5).to_f32()
+        let py = (sy - x.to_f64() * n.sin - 0.5).to_f32()
+        let (ix, iy) = (px.to_u64(), py.to_u64())
+        let across = curve(px - ix.to_f32())
+        let down = curve(py - iy.to_f32())
+        let (a, b, c, d) = (std.simd.f32x4.splat(across[0]), std.simd.f32x4.splat(across[1]), std.simd.f32x4.splat(across[2]), std.simd.f32x4.splat(across[3]))
+        let sum = std.simd.f32x4.splat(0.0)
+        for k in 0..4u64 {
+            let at = ((iy + k - 1) * n.w + ix - 1) * 4
+            sum = sum + (std.simd.f32x4.load_slice(flat, at) * a + std.simd.f32x4.load_slice(flat, at + 4) * b + std.simd.f32x4.load_slice(flat, at + 8) * c + std.simd.f32x4.load_slice(flat, at + 12) * d) * std.simd.f32x4.splat(down[k])
+        }
+        let out = std.simd.f32x4.to_array(sum)
+        for k in 0..3u64 { rgb[x * 3 + k] = out[k] }
+    }
+}
+
+/// Noise reduction works on whole numbers. Video is squeezed to fit what lies above white and below black.
+const SQUEEZE: f32 = 0.875
+const LIFT: f32 = 8.0
+
+/// The finished frame at `t` seconds into the clip.
+fn compose(s: Still, c: Clip, z: Size, t: f64, fine: bool, title: Layer, mut lab: Lab) -> shell.Pixels needs { std.tasks.Tasks } {
     let out = shell.Pixels.new(z.w, z.h)
     if s.empty() || z.w == 0 || z.h == 0 { for i in 0..(z.w * z.h) { out.rgba[i * 4 + 3] = 255u8 }; return move out }
     let photo = s.photo.w > 0
-    let turn = ((if photo { 0 } else { s.frame.turn }) + (if original { 0 } else { c.rotation })) % 4
-    let upright = s.size()
-    let pic = if !original && c.rotation % 2 == 1 { Size { w: upright.h, h: upright.w } } else { upright }
+    let turn = ((if photo { 0 } else { s.frame.turn }) + c.rotation) % 4
+    let pic = c.turned(s.size())
     let swap = turn % 2 == 1
-    let flip_x = (turn == 1 || turn == 2) != (c.mirror && !original)
+    let flip_x = (turn == 1 || turn == 2) != c.mirror
     let flip_y = turn == 2 || turn == 3
-    let p = placed_in(pic, z, c, original)
+    let box = c.retouch.box(pic)
+    let seen = box.size()
+    let p = placed_in(Size { w: seen.w, h: seen.h }, z, c)
     let left = std.num.clamp(p.x, 0.0, (z.w - 1).to_f64()).to_u64()
     let right = std.num.clamp(p.x + p.w, 1.0, z.w.to_f64()).to_u64()
     let top = std.num.clamp(p.y, 0.0, (z.h - 1).to_f64()).to_u64()
     let bottom = std.num.clamp(p.y + p.h, 1.0, z.h.to_f64()).to_u64()
-    let sx = pic.w.to_f64() / p.w
-    let sy = pic.h.to_f64() / p.h
+    let sx = seen.w.to_f64() / p.w
+    let sy = seen.h.to_f64() / p.h
     let main = if photo { 4u64 } else { 1u64 }
-    let turned: Vec<u8> = if swap { crossed(if photo { s.photo.rgba.view_of() } else { s.frame.y.view_of() }, if photo { s.photo.w } else { s.frame.w }, if photo { s.photo.h } else { s.frame.h }, main) } else { [] }
-    let turned_uv: Vec<u8> = if swap && !photo { crossed(s.frame.uv.view_of(), s.frame.w / 2, s.frame.h / 2, 2) } else { [] }
-    let src = if swap { turned.view_of() } else if photo { s.photo.rgba.view_of() } else { s.frame.y.view_of() }
-    let uv = if swap { turned_uv.view_of() } else { s.frame.uv.view_of() }
-    let across = taps(left, right, p.x, sx, pic.w, flip_x, 0.0, fine)
-    let down = taps(top, bottom, p.y, sy, pic.h, flip_y, 0.0, fine)
-    // Color samples sit level with the left one of each pair of brightness samples.
-    let (site_x, site_y) = if swap { (0.0f64, 0.25f64) } else { (0.25f64, 0.0f64) }
-    let across_c = taps(left, right, p.x, sx / 2.0, std.num.max(1, pic.w / 2), flip_x, site_x, false)
-    let down_c = taps(top, bottom, p.y, sy / 2.0, std.num.max(1, pic.h / 2), flip_y, site_y, false)
-    let from = low(across)
-    let from_c = low(across_c)
-    let span = high(across) - from
-    let span_c = high(across_c) - from_c
+    let crossed_main: Vec<u8> = if swap { crossed(if photo { s.photo.rgba.view_of() } else { s.frame.y.view_of() }, if photo { s.photo.w } else { s.frame.w }, if photo { s.photo.h } else { s.frame.h }, main) } else { [] }
+    let crossed_uv: Vec<u8> = if swap && !photo { crossed(s.frame.uv.view_of(), s.frame.w / 2, s.frame.h / 2, 2) } else { [] }
+    let src = if swap { crossed_main.view_of() } else if photo { s.photo.rgba.view_of() } else { s.frame.y.view_of() }
+    let uv = if swap { crossed_uv.view_of() } else { s.frame.uv.view_of() }
     let wide = right - left
-    let (floor, luma, chroma) = if s.frame.wide { (0.0f32, 1.0f32, 1.0f32) } else { (16.0f32, 255.0f32 / 219.0, 255.0f32 / 224.0) }
-    let (rv, gu, gv, bu) = if s.frame.hd { (1.5748f32, 0.1873f32, 0.4681f32, 1.8556f32) } else { (1.402f32, 0.3441f32, 0.7141f32, 1.772f32) }
-    let level = if original { 1.0f32 } else { c.level(t).to_f32() }
-    let look = if original { "Natural" } else { c.look.clone() }
-    let mono = look == "Mono"
-    let (tint, tr, tg, tb) = match look {
+    let high = bottom - top
+    // Where the corner of the whole picture would be, cropped or not.
+    let (px, py) = (p.x - box.x.to_f64() / sx, p.y - box.y.to_f64() / sy)
+    let (pw, ph) = (pic.w.to_f64(), pic.h.to_f64())
+    let tilted = c.retouch.tilt != 0.0
+    let lean = Lean.new(c.retouch.tilt, px + pw / sx / 2.0, py + ph / sy / 2.0, left, top, right, bottom)
+    // Grown just enough to leave no empty corners.
+    let grow = lean.cos + lean.sin.abs() * std.num.max(pw / ph, ph / pw)
+    let (gx, gy) = (sx / grow, sy / grow)
+    let lens = if tilted { Lens.new(s.frame, photo, pic, swap, flip_x, flip_y, Run { from: 0, to: lean.w, start: lean.to_x - pw / gx / 2.0, step: gx }, Run { from: 0, to: lean.h, start: lean.to_y - ph / gy / 2.0, step: gy }, fine) }
+        else { Lens.new(s.frame, photo, pic, swap, flip_x, flip_y, Run { from: left, to: right, start: px, step: sx }, Run { from: top, to: bottom, start: py, step: sy }, fine) }
+    let flat = std.mem.replace(mut lab.flat, [])
+    if tilted {
+        let n = lean.w * lean.h * 4
+        if flat.len() < n { flat = Vec.filled<f32>(n, 0.0) }
+        let rows = share(lean.h)
+        std.tasks.par_for_chunks_mut(mut flat.items.slice_mut(0, n), rows * lean.w * 4) { chunk, mut to =>
+            let m = lens.rows()
+            let rgb = Vec.filled<f32>(lean.w * 3, 0.0)
+            for r in 0..(to.len / (lean.w * 4)) {
+                lens.read(src, uv, chunk * rows + r, mut m, mut rgb.items.slice_mut(0, lean.w * 3))
+                for x in 0..lean.w { for k in 0..3u64 { to[(r * lean.w + x) * 4 + k] = rgb[x * 3 + k] } }
+            }
+        }
+    }
+    let a = c.retouch.edit().result()
+    let colors = a.colors()
+    let colored = colors != (darkroom.Adjust {})
+    if colored && lab.colors != colors { lab.tint = darkroom.Tint.of(colors); lab.colors = colors }
+    let detailed = a.detailed()
+    let part = std.mem.replace(mut lab.part, shell.Pixels { w: 0, h: 0, rgba: [] })
+    if detailed {
+        if part.w != wide || part.h != high { part = shell.Pixels.new(wide, high) }
+        let small = std.num.min(z.w, z.h).to_f32() / 1080.0
+        let soft = a.noise() > 0.0
+        let (by, add) = if soft && !photo { (SQUEEZE, LIFT) } else { (1.0f32, 0.0f32) }
+        let rows = share(high)
+        std.tasks.par_for_chunks_mut(mut part.rgba.items.slice_mut(0, wide * high * 4), rows * wide * 4) { chunk, mut to =>
+            let m = lens.rows()
+            let line = Vec.filled<f32>(wide * 3, 0.0)
+            for r in 0..(to.len / (wide * 4)) {
+                let y = chunk * rows + r
+                if tilted { lean.read(flat.view_of(), left, top + y, mut line.items.slice_mut(0, wide * 3)) } else { lens.read(src, uv, y, mut m, mut line.items.slice_mut(0, wide * 3)) }
+                if colored && !soft { lab.tint.apply(mut line.items.slice_mut(0, wide * 3)) }
+                for x in 0..wide {
+                    for k in 0..3u64 { to[(r * wide + x) * 4 + k] = std.num.clamp(line[x * 3 + k] * by + add + 0.5, 0.0, 255.0).to_u8() }
+                    to[(r * wide + x) * 4 + 3] = 255u8
+                }
+            }
+        }
+        if soft {
+            darkroom.soften(mut part, a.noise() * small, mut lab.room)
+            if colored || by != 1.0 {
+                std.tasks.par_for_chunks_mut(mut part.rgba.items.slice_mut(0, wide * high * 4), rows * wide * 4) { _, mut to =>
+                    let line = Vec.filled<f32>(wide * 3, 0.0)
+                    for r in 0..(to.len / (wide * 4)) {
+                        for x in 0..wide { for k in 0..3u64 { line[x * 3 + k] = (to[(r * wide + x) * 4 + k].to_f32() - add) / by } }
+                        if colored { lab.tint.apply(mut line.items.slice_mut(0, wide * 3)) }
+                        for x in 0..wide { for k in 0..3u64 { to[(r * wide + x) * 4 + k] = std.num.clamp(line[x * 3 + k] + 0.5, 0.0, 255.0).to_u8() } }
+                    }
+                }
+            }
+        }
+        // The vignette follows the part of the picture that is seen, as it follows the crop in Kestrel.
+        darkroom.finish(mut part, a, darkroom.Place { x: 0.0, y: 0.0, w: wide.to_f32(), h: high.to_f32(), fine: small }, mut lab.room)
+    }
+    let level = c.level(t).to_f32()
+    let mono = c.look == "Mono"
+    let (tint, tr, tg, tb) = match c.look {
         "Warm" => (0.14f32, 255.0f32, 165.0f32, 0.0f32), "Cool" => (0.10f32, 0.0f32, 0.0f32, 255.0f32), "Soft" => (0.13f32, 255.0f32, 255.0f32, 255.0f32), _ => (0.0f32, 0.0f32, 0.0f32, 0.0f32)
     }
-    let words = !original && title.w > 0
+    let words = title.w > 0
     let rows = share(z.h)
     std.tasks.par_for_chunks_mut(mut out.rgba.items.slice_mut(0, z.w * z.h * 4), rows * z.w * 4) { chunk, mut to =>
-        let mid = Vec.filled<f32>(span * main, 0.0)
-        let mid_c = Vec.filled<f32>(span_c * 2, 0.0)
-        let line = Vec.filled<f32>(wide * (if photo { 3 } else { 1 }), 0.0)
-        let line_c = Vec.filled<f32>(wide * 2, 0.0)
+        let m = lens.rows()
         let rgb = Vec.filled<f32>(z.w * 3, 0.0)
         for r in 0..(to.len / (z.w * 4)) {
             let y = chunk * rows + r
             for i in 0..rgb.len() { rgb[i] = 0.0 }
             if y >= top && y < bottom {
-                scan(src, pic.w * main, main, y - top, down, across, from, mut mid.items.slice_mut(0, span * main), mut line.items.slice_mut(0, line.len()))
-                if !photo { scan(uv, pic.w / 2 * 2, 2, y - top, down_c, across_c, from_c, mut mid_c.items.slice_mut(0, span_c * 2), mut line_c.items.slice_mut(0, wide * 2)) }
-                for x in 0..wide {
-                    let o = (left + x) * 3
-                    let (rr, gg, bb) = if photo { (line[x * 3], line[x * 3 + 1], line[x * 3 + 2]) } else {
-                        let l = (line[x] - floor) * luma
-                        let u = (line_c[x * 2] - 128.0) * chroma
-                        let v = (line_c[x * 2 + 1] - 128.0) * chroma
-                        (l + rv * v, l - gu * u - gv * v, l + bu * u)
-                    }
+                if detailed { let at = (y - top) * wide * 4; for x in 0..wide { for k in 0..3u64 { rgb[(left + x) * 3 + k] = part.rgba[at + x * 4 + k].to_f32() } } }
+                else if tilted { lean.read(flat.view_of(), left, y, mut rgb.items.slice_mut(left * 3, right * 3)) }
+                else { lens.read(src, uv, y - top, mut m, mut rgb.items.slice_mut(left * 3, right * 3)) }
+                if colored && !detailed { lab.tint.apply(mut rgb.items.slice_mut(left * 3, right * 3)) }
+                if mono || tint > 0.0 { for x in left..right {
+                    let o = x * 3
+                    let (rr, gg, bb) = (rgb[o], rgb[o + 1], rgb[o + 2])
                     if mono { let l = std.num.clamp(rr * 0.299 + gg * 0.587 + bb * 0.114, 0.0, 255.0); rr = l; gg = l; bb = l }
                     if tint > 0.0 {
                         rr = std.num.clamp(rr, 0.0, 255.0) * (1.0 - tint) + tr * tint
@@ -204,7 +387,7 @@ fn compose(s: Still, c: Clip, z: Size, t: f64, original: bool, fine: bool, title
                     rgb[o] = rr
                     rgb[o + 1] = gg
                     rgb[o + 2] = bb
-                }
+                } }
             }
             if words && y >= title.y && y < title.y + title.h {
                 for x in 0..std.num.min(title.w, z.w - title.x) {
@@ -224,6 +407,8 @@ fn compose(s: Still, c: Clip, z: Size, t: f64, original: bool, fine: bool, title
             }
         }
     }
+    lab.flat = move flat
+    lab.part = move part
     move out
 }
 
@@ -267,5 +452,6 @@ fn thumbnail(s: Still, w: u64, h: u64) -> shell.Pixels needs { std.tasks.Tasks }
     if z.w == 0 { return shell.Pixels.new(0, 0) }
     let k = std.num.min(1.0, std.num.min(w.to_f64() / z.w.to_f64(), h.to_f64() / z.h.to_f64()))
     let to = Size { w: std.num.max(1, (z.w.to_f64() * k).round().to_u64()), h: std.num.max(1, (z.h.to_f64() * k).round().to_u64()) }
-    compose(s, Clip {}, to, 0.0, true, false, Layer {})
+    let lab = Lab {}
+    compose(s, Clip {}, to, 0.0, false, Layer {}, mut lab)
 }

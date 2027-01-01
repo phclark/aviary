@@ -2,6 +2,22 @@
 /// The names match the project files of earlier versions, which must keep opening.
 namespace swift
 
+/// What the person did to a clip's picture. Kestrel's sliders are kept by name and only when they are
+/// not at zero, so that their order may change.
+@derive(std.Json, Eq)
+pub struct Retouch {
+    values: Map<str, i64> = Map.new()
+    look: str = "Original"
+    strength: i64 = 100
+    /// Degrees clockwise. The picture grows just enough to leave no empty corners.
+    tilt: f64 = 0.0
+    /// The part that shows, in shares of the turned and straightened picture.
+    x: f64 = 0.0
+    y: f64 = 0.0
+    w: f64 = 1.0
+    h: f64 = 1.0
+}
+
 @derive(std.Json, Eq)
 pub struct Clip {
     path: str = ""
@@ -24,7 +40,9 @@ pub struct Clip {
     size: u64 = 7
     position: u64 = 75
     color: str = "#ffffff"
+    /// The looks of version 2.0. Choosing one of Kestrel's puts this back to Natural.
     look: str = "Natural"
+    retouch: Retouch = Retouch {}
     /// Where a sound track starts in the movie.
     offset: f64 = 0.0
 }
@@ -50,12 +68,88 @@ fn Clip.settle(mut c: Clip) {
     c.offset = std.num.clamp(c.offset, 0.0, LONGEST)
     c.volume = std.num.clamp(c.volume, 0.0, 2.0)
     c.rotation = c.rotation % 4
-    c.zoom = std.num.clamp(c.zoom, 1.0, 4.0)
+    c.zoom = std.num.clamp(c.zoom, 0.1, 4.0)
     c.x = std.num.clamp(c.x, 0.0, 1.0)
     c.y = std.num.clamp(c.y, 0.0, 1.0)
     c.size = std.num.clamp(c.size, 2, 20)
     c.position = std.num.min(c.position, 95)
     c.fade = std.num.clamp(c.fade, 0.0, c.seconds() / 2.0)
+    let r = c.retouch.clone()
+    r.take(c.retouch.edit())
+    r.tilt = std.num.clamp(r.tilt, -45.0, 45.0)
+    r.w = std.num.clamp(r.w, 0.0, 1.0)
+    r.h = std.num.clamp(r.h, 0.0, 1.0)
+    r.x = std.num.clamp(r.x, 0.0, 1.0 - r.w)
+    r.y = std.num.clamp(r.y, 0.0, 1.0 - r.h)
+    c.retouch = move r
+}
+
+fn look_named(name: str) -> darkroom.Look { for l in darkroom.LOOKS { if l.name() == name { return l } }; .Original }
+
+/// The sliders and the look, as Kestrel's color math takes them.
+fn Retouch.edit(r: Retouch) -> darkroom.Edit {
+    let values = darkroom.Adjust {}
+    for k in darkroom.KEYS { values = values.with(k, r.values.get(k.name()) ?? 0) }
+    darkroom.Edit { values, look: look_named(r.look), strength: std.num.clamp(r.strength, 0, 100) }
+}
+fn Retouch.take(mut r: Retouch, e: darkroom.Edit) {
+    r.values = Map.new()
+    for k in darkroom.KEYS { if e.values.get(k) != 0 { r.values.insert(k.name(), e.values.get(k)) } }
+    r.look = e.look.name()
+    r.strength = e.strength
+}
+fn Retouch.cut(r: Retouch) -> bool { r.w < 1.0 || r.h < 1.0 || r.tilt != 0.0 }
+
+/// Quarter turns clockwise, as seen on screen. The crop stays on the same things.
+fn Clip.turn(mut c: Clip, by: u64) {
+    c.rotation = (c.rotation + (if c.mirror { 4 - by % 4 } else { by })) % 4
+    for _ in 0..(by % 4) {
+        let r = c.retouch.clone()
+        c.retouch.x = 1.0 - r.y - r.h
+        c.retouch.y = r.x
+        c.retouch.w = r.h
+        c.retouch.h = r.w
+    }
+}
+fn Clip.flip(mut c: Clip) {
+    c.mirror = !c.mirror
+    c.retouch.x = 1.0 - c.retouch.x - c.retouch.w
+    c.retouch.tilt = 0.0 - c.retouch.tilt
+}
+
+/// The clip in the same place and shape with its own light and color, and nothing written on it.
+fn Clip.original(c: Clip) -> Clip {
+    let out = c.clone()
+    out.retouch.take(darkroom.Edit {})
+    out.look = "Natural"
+    out.title = ""
+    out.fade = 0.0
+    move out
+}
+
+/// Whether version 2.0 would lose some of this work.
+fn Clip.newer(c: Clip) -> bool { c.retouch != (Retouch {}) || c.zoom < 1.0 }
+fn Project.newer(p: Project) -> bool { for c in p.clips { if c.newer() { return true } }; false }
+
+/// A project with edits that version 2.0 does not know. That version reads `clips` first and then
+/// says that it can't open the file. Otherwise it would open it, and drop those edits when it saves.
+@derive(std.Json)
+struct Sealed { clips: str = "This project needs a newer Swift", version: u64 = 3, movie: Project }
+
+fn Project.written(p: Project) -> str { if p.newer() { std.json.encode(Sealed { movie: p.clone() }) } else { std.json.encode(p) } }
+
+fn read_movie(text: str) -> Option<Project> {
+    let p = try { std.json.decode<Project>(text)? } catch { _ => {
+        let s = try { std.json.decode<Sealed>(text)? } catch { _ => { return .None } }
+        if s.version != 3 { return .None }
+        let p = s.movie.clone()
+        p.settle()
+        return .Some(move p)
+    } }
+    // Version 2.0 never showed less than the whole frame, whatever the file said.
+    for c in mut p.clips { c.zoom = std.num.max(c.zoom, 1.0) }
+    p.settle()
+    .Some(move p)
 }
 
 fn Project.settle(mut p: Project) {
@@ -96,7 +190,6 @@ pub enum Act {
     Delete
     Move { to: u64 }
     Update { item: Clip }
-    /// Quarter turns clockwise, as seen on screen.
     Turn { by: u64 }
     Duplicate
     /// Seconds after the start of the clip.
@@ -123,7 +216,7 @@ fn Project.edit(mut p: Project, track: bool, i: u64, move act: Act) -> Option<u6
             items = placed(items, to, move it)
         }
         .Update { item } => items[i] = move item
-        .Turn { by } => items[i].rotation = (items[i].rotation + (if items[i].mirror { 4 - by % 4 } else { by })) % 4
+        .Turn { by } => items[i].turn(by)
         .Duplicate => {
             let twin = items[i].clone()
             if track { twin.offset += twin.seconds() }

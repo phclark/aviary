@@ -27,6 +27,9 @@ pub fn Adjust.noise(a: Adjust) -> f32 { a.get(.Denoise).to_f32() * 0.018 }
 /// Whether anything has to look at a pixel's neighbors or its place.
 pub fn Adjust.detailed(a: Adjust) -> bool { a.get(.Denoise) + a.get(.Clarity) + a.get(.Sharpness) + a.get(.Vignette) > 0 }
 
+/// Only what changes each pixel by itself, which is the part a `Tint` holds.
+pub fn Adjust.colors(a: Adjust) -> Adjust { a.with(.Denoise, 0).with(.Clarity, 0).with(.Sharpness, 0).with(.Vignette, 0) }
+
 /// What comes after the color: clarity, sharpness and the vignette.
 pub fn finish(mut p: shell.Pixels, a: Adjust, at: Place, mut room: Scratch) needs { std.tasks.Tasks } {
     if p.w == 0 { return }
