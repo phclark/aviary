@@ -6,7 +6,7 @@ One command for checking, testing, building and releasing everything in this rep
 
 - `check` runs the repository rules and `blood check`. Given files, it checks the targets they belong to and everything built on those. `--only` leaves out what is built on them.
 - `test` checks and tests what your changes affect. The check comes first because `blood test` does not look at code that no test reaches. `--all` runs everything. `--deep` adds the packages a named app is built from.
-- `build` puts a program that starts in `out/<name>`. `package` makes the zip people download, in `dist`.
+- `build` puts a program that starts in `out/<name>`. `package` makes the zip and the installer people download, in `dist`.
 - `verify` builds the app, runs its `verify` commands and leaves the pictures in `.work/proof/<name>`. Look at them. A command that succeeds does not prove that a picture is right.
 - `affected` prints names as JSON for the workflows.
 
@@ -29,9 +29,10 @@ It also needs `.agents/skills/verify-<name>/SKILL.md`.
 | In `nest.json` | Means |
 | --- | --- |
 | `name` | The name people see. The program, the Mac app and the zip have it too |
+| `accent` | The color of the main button in the Windows installer, such as `ffc052`. Use the app's own accent |
 | `bundle` | The Mac bundle identifier. Never change it after a release |
 | `category` | The Mac App Store category, such as `public.app-category.photography` |
-| `documents` | Files the app opens on a Mac: `[{"name": "Photo", "endings": ["jpg"], "role": "Editor"}]` |
+| `documents` | Files the app opens on a Mac, and offers to open on Windows once installed: `[{"name": "Photo", "endings": ["jpg"], "role": "Editor"}]` |
 | `asks` | What macOS tells the person when the app wants something: `{"NSMicrophoneUsageDescription": "..."}` |
 | `max_lines` | The longest file allowed in a Python app |
 | `commands` | A list of commands for a step. Each command is a list of words, run in the app's folder without a shell |
@@ -45,6 +46,8 @@ For a Python app, make `apps/<name>/.venv` with Python 3.12 and run `./nest prep
 ## What is in a package
 
 Windows: `<Name>/` with `<Name>.exe`, `assets`, `licenses`, `LICENSE`, and `hobby_drop.dll` when the app uses `packages/desk`. Mac: `<Name>.app`, signed ad hoc. Both hold `assets/release.json` with the app, its version and its system. [packages/update](../../packages/update/README.md) reads it. A program made with `build` has none, so it never looks for updates.
+
+The installer holds that same zip. On Windows it is a program made from [tools/setup](../setup/README.md), on a Mac a disk image with the app and a link to Applications. Installed apps update themselves from the zip, so its name and what is in it must not change.
 
 ## The rules
 

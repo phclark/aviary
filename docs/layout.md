@@ -10,6 +10,7 @@
 | `packages/update` | Finds, checks and installs new releases |
 | `assets` | Fonts and icons every app ships |
 | `tools/nest` | The task runner: checks, tests, builds and packages. Start it with `./nest` |
+| `tools/setup` | The Windows installer and uninstaller of every app |
 | `tools/hooks` | Git hooks |
 | `docs` | This page and the [design](design.md) |
 | `.agents` | Skills for coding agents. `./nest setup` links them into `.claude` |

@@ -2,8 +2,8 @@
 
 Starling is a native multitrack editor for recorded audio, MIDI performances and drawn notes. Drop a song, audio file or MIDI file on the window to open it.
 
-- On Apple Silicon, open `Starling.app` or double-click a `.starling` project in Finder. The app is ad hoc signed and has no Apple notarization.
-- On Windows, run `Starling.exe`. Keep `StarlingMCP.exe` and the `_internal` folder next to it, and save your songs somewhere else.
+- On Apple Silicon, open the `.dmg` file and drag Starling to Applications, or unpack the zip. Then open `Starling.app` or double-click a `.starling` project in Finder. The app is ad hoc signed and has no Apple notarization.
+- On Windows, open the `-setup.exe` file to install Starling for your account, or unpack the zip and run `Starling.exe`. Keep `StarlingMCP.exe` and the `_internal` folder next to it, and save your songs somewhere else.
 
 In **Computer keys**, the piano labels the mapped keys and highlights held notes. Press Escape or switch away from the app to release them.
 

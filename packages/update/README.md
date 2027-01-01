@@ -41,6 +41,8 @@ Starling keeps everything but its programs in `_internal`, because its first ver
 
 Two cases need a new start of the app: after a crash in the middle of a swap, the first start puts the old version back and the second can update again. If the person has no right to change the folder, the app says so and names the page with the download.
 
+A copy from the Windows installer has a list of its files in `Aviary/setup/<app>`. When that list names this copy, the updater starts the uninstaller beside it with `--refresh` after an update. That keeps the version in Windows Settings right and lets uninstalling remove new files. See [tools/setup](../../tools/setup/README.md).
+
 ## Try it
 
 `AVIARY_UPDATE_URL` replaces the address of the release list. It has to be the full address. With it set, plain HTTP to this computer is allowed too and the once-a-day limit is off. The tests start a small server of their own: `./nest test update`.

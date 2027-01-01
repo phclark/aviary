@@ -11,6 +11,12 @@ A collection of small, yet powerful desktop apps for Windows and Apple Silicon M
 Downloads are under [Releases](https://github.com/phclark/aviary/releases). 
 Each app automatically updates on startup.
 
+- Windows: open the `-setup.exe` file. It installs the app for your account.
+- Mac: open the `.dmg` file and drag the app to Applications.
+- The zips hold the same apps without an installer.
+
+The files are not signed with a paid certificate, so both systems warn the first time. On Windows, choose **More info**, then **Run anyway**. On a Mac, open **System Settings → Privacy & Security** and choose **Open Anyway**.
+
 ## License
 
 The source is here for anyone who wants it, under the [MIT License](LICENSE). Use it however you like. The apps are provided as they are: there is no support, no roadmap and no promise of updates.
