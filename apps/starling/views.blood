@@ -143,7 +143,8 @@ fn App.dismiss(mut s: App) {
 }
 
 fn App.escape(mut s: App) {
-    if s.ask is .Some(_) { s.answer(.Cancel) }
+    if s.about.open { s.about.go(.Close) }
+    else if s.ask is .Some(_) { s.answer(.Cancel) }
     else if s.busy is .Some(_) { s.stop_work = true }
     else if s.holding() { s.drop_grab() }
     else if s.panel is .Some(_) { s.dismiss() }
@@ -318,6 +319,7 @@ fn App.loudest(s: App, sound: u64, from: i64, to: i64) -> f32 {
 
 /// Asks about unsaved work first, and then goes on.
 fn App.leave(mut s: App, move next: Next) {
+    s.about.go(.Close)
     if s.deck.recording { s.halt() }
     // The take belongs to what may have to be saved.
     if s.deck.settling { s.after = .Some(next); return }

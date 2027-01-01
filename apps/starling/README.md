@@ -82,7 +82,7 @@ The apps are not signed by a registered developer, so Windows SmartScreen and ma
 
 ## License
 
-Starling is under the [MIT License](../../LICENSE). Choose **View → About Starling** to read it and the licenses of Blood, the font and the icons, which the download also carries.
+Starling is under the [MIT License](../../LICENSE). Choose **File → About Starling**, then **Licenses and notices**, to read it and the licenses of Blood, the font and the icons, which the download also carries.
 
 ## Build
 

@@ -36,7 +36,7 @@ fn App.version(s: App) -> str { "${s.session.id}.${s.doc.revision}" }
 
 /// The person is doing something that an edit would disturb.
 fn App.hands_on(s: App) -> bool {
-    s.busy is .Some(_) || s.jobs.len() > 0 || s.panel is .Some(_) || s.ask is .Some(_) || s.pop is .Some(_) || s.menu.open is .Some(_) || s.doc.open() || s.holding() || s.held.len() > 0 || s.taps.len() > 0
+    s.busy is .Some(_) || s.jobs.len() > 0 || s.panel is .Some(_) || s.about.open || s.ask is .Some(_) || s.pop is .Some(_) || s.menu.open is .Some(_) || s.doc.open() || s.holding() || s.held.len() > 0 || s.taps.len() > 0
         || s.trying is .Some(_) || s.comparing || s.listening is .Some(_) || s.after is .Some(_) || s.deck.asking is .Some(_) || s.deck.playing || s.deck.recording || s.deck.settling || s.deck.live.len() > 0
 }
 
