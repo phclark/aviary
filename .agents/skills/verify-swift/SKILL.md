@@ -37,7 +37,7 @@ $X --home $P/home --do "Try Sample;Seek 7;Split;Set Speed=150;Style Honey;Adjust
 
 | Word | Does |
 | --- | --- |
-| Any menu row, such as `Split`, `Rotate Right` or `Portrait Movie` | The row's action. `Play` is called `Pause` while the movie plays |
+| Any menu row, such as `Split`, `Rotate Right` or `Portrait Movie` | The row's action. A row with a check mark, such as `Clip Settings` or `Sidebar`, hides what already shows. `Play` is called `Pause` while the movie plays |
 | `Menu Clip` | Opens that menu, so the picture shows it |
 | `Seek 3.2` | Moves the playhead to that second and selects the clip there |
 | `Set Speed=150` | Moves a slider. In, Out, Start, Fade in and Fade out are in hundredths of a second, Duration in tenths. The others, in the numbers shown: Speed, Volume, Text size, Scale, Horizontal, Vertical, Hue, Strength, Brightness |
@@ -47,7 +47,7 @@ $X --home $P/home --do "Try Sample;Seek 7;Split;Set Speed=150;Style Honey;Adjust
 | `Add Text`, `Words Some words` | Adds a text at the playhead, and changes the words of the selected one |
 | `Font Georgia`, `Fonts`, `Align left`, `Color #73EEF7` | Changes the selected text. `Fonts` opens the list |
 | `Select Clip 1`, `Select Sound 0`, `Select Text 0` | Presses that item on the timeline, counted from 0 |
-| `Pull End=3.5`, `Pull Start=1`, `Pull Middle=6`, `Let Go` | Drags an edge or the middle of the selected item to that second and holds it there, until `Let Go` |
+| `Pull End=-1.5`, `Pull Start=1`, `Pull Middle=6`, `Let Go` | Drags an edge or the middle of the selected item by that many seconds and holds it there, until `Let Go` |
 | `Fold Light`, `Fold Color`, `Fold Detail` | Opens or closes that group in Adjust |
 | `Recent 0`, `Remove First` | On the first screen: opens that row, and presses the x of the first one |
 | `Scroll` | Scrolls the sidebar or the first screen's list down |

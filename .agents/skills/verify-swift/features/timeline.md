@@ -21,7 +21,7 @@ Put clips in order and cut them.
 
 - **Split and move.** `--do "Try Sample;Seek 7;Split;Move Later;State" --shot $P/moved.png`. Five clips, and the second half of the hills comes after the desert.
 - **Trim.** `--do "Try Sample;Seek 7;Set In=100;Set Out=300;State"`. That clip has `begin` 1 and `end` 3, and the movie is 4 seconds shorter.
-- **A photo's length.** `$X photo.jpg --do "Select Clip 0;Pull End=8" --shot $P/photo.png`. The label reads 8 s. With `;Let Go;State` the clip has `end` 8.
+- **A photo's length.** `$X photo.jpg --do "Select Clip 0;Pull End=3" --shot $P/photo.png`. The label reads 8 s. With `;Let Go;State` the clip has `end` 8.
 - **Texts.** `--do "Try Sample;Add Text;Seek 4;Add Text;State"`. Two bars in two rows.
 - **By mouse.** `./nest test swift` covers every press, drag and the wheel. On Windows, `drive.ps1` with `down`, `move` and `up` drags in the real window. Send several `move` steps.
 
