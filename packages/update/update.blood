@@ -88,7 +88,7 @@ pub fn Updater.open(home: str, notes: str = "", quiet: bool = false) -> Updater 
     let u = Updater { me: move me, place: Place { base: "", side: "", main: "", start: "" }, found: blank(""), hash: std.crypto.Sha256.new(), zip: zip.Archive.new() }
     if move where is .Some(p) { u.place = move p } else { return u }
     settle(u.place)
-    tell_installer(u.me.app, u.me.version, u.place.base, [])
+    tell_installer(u.me.app, u.me.version, u.place.base, brought(u.place))
     u.data = if notes != "" { notes.clone() } else { data_folder(u.me.app) }
     let other = std.sys.Env.var("AVIARY_UPDATE_URL") ?? ""
     u.local = other != ""

@@ -20,11 +20,24 @@ pub fn copy_in(folder: str, app: str, program: str) -> Option<str> needs { std.s
     if is_version(v) { .Some(v) } else { .None }
 }
 
-/// Undoes a change of the app in `folder` that was cut short and clears what is left of it. False while an
-/// app there is updating itself.
+/// Undoes a change of the app in `folder` that was cut short and clears what is left of it. A version that
+/// waits for the next start is dropped, and one that has not opened yet goes back to the one before. False
+/// while an app there is updating itself.
 pub fn mend(folder: str) -> bool needs { std.sys.Fs, std.sys.Process, std.sys.Clock } {
-    settle(windows_place("${folder}/", ""))
+    let p = windows_place("${folder}/", "")
+    if !busy(p) {
+        let _ = try std.sys.Fs.remove("${p.side}/ready")
+        if there("${p.side}/trial") { let _ = try std.sys.Fs.rename("${p.side}/trial", "${p.side}/swap") }
+    }
+    settle(p)
     !there("${folder}/.update")
+}
+
+/// The entries that the version on trial brought, or nothing when none is.
+fn brought(p: Place) -> Vec<str> needs { std.sys.Fs } {
+    let out: Vec<str> = []
+    for n in (std.sys.Fs.read_text("${p.side}/trial") ?? "").split("\n") { if n != "" { out.push(if n.starts_with("+") { n[1..n.len()].clone() } else { n.clone() }) } }
+    out
 }
 
 /// Keeps an app that starts now from clearing `.update` in `folder`. Lasts 90 seconds, so repeat it.
@@ -61,6 +74,25 @@ fn tell_installer(app: str, version: str, folder: str, parts: [str]) needs { std
     for p in parts { std.sys.arg(mut k, p) }
     let started = try { Option<std.sys.IoChild>.Some(std.sys.spawn_io(k, std.sys.SpawnOptions { stdin: .Null, stdout: .Null, stderr: .Null, own_group: false, reset_sigpipe: true, detached: true })?) } catch { std.sys.IoError { .. } => Option<std.sys.IoChild>.None }
     if move started is .Some(c) { match move std.sys.IoChild.detach(move c) { .Ok(_) => (), .Err(e) => { let std.sys.IoDetachError { child, .. } = move e; std.sys.IoChild.abort(move child) } } }
+}
+
+@target(os: "windows")
+test "setup drops a version that waits and takes one back that never opened" {
+    provide { std.sys.Host } {
+        let t = std.r#test.TempDir.with_prefix("aviary-mend")?
+        defer { let _ = try std.r#test.TempDir.close(move t) }
+        let at = t.path().replace("\\", "/")
+        let side = "${at}/.update"
+        for (f, text) in [("new/Wren.exe", "2"), ("ready", "2.0.0")] { std.sys.Fs.make_dir_all("${side}/new")?; std.sys.Fs.write_atomic("${side}/${f}", text)? }
+        std.sys.Fs.write_atomic("${at}/Wren.exe", "1")?
+        assert mend(at) && !there(side) && std.sys.Fs.read_text("${at}/Wren.exe")? == "1"
+        std.sys.Fs.make_dir_all("${side}/old")?
+        std.sys.Fs.make_dir_all("${side}/new")?
+        std.sys.Fs.rename("${at}/Wren.exe", "${side}/old/Wren.exe")?
+        for (f, text) in [("Wren.exe", "2"), ("extra.dll", "2"), (".update/trial", "+extra.dll\nWren.exe")] { std.sys.Fs.write_atomic("${at}/${f}", text)? }
+        assert brought(windows_place("${at}/", "")) == ["extra.dll", "Wren.exe"]
+        assert mend(at) && !there(side) && !there("${at}/extra.dll") && std.sys.Fs.read_text("${at}/Wren.exe")? == "1"
+    }
 }
 
 test "paths are the same folder whatever their slashes and case" {
