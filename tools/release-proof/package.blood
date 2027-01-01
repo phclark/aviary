@@ -1,0 +1,7 @@
+/// A small web server that offers a packaged app as a newer release, to prove an update before it is out.
+Package {
+    name: "releaseproof"
+    version: "0.1.0"
+    entry: "releaseproof.main"
+    ffi: Ffi {}
+}

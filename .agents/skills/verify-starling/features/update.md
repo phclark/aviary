@@ -4,29 +4,33 @@ The packaged app offers a newer release, downloads it when asked and restarts in
 
 ## Sub-features
 
-- `update-offer` shows the new version once a day at most.
+- `update-offer` shows the new version, and never downloads by itself.
 - `update-install` downloads, checks, swaps and restarts.
-- `update-checksum` refuses a download that does not match.
-- `update-return` goes back to the old version when the new one cannot start.
-- `update-interrupted` repairs a change that stopped halfway.
-- `update-quiet` never looks for releases from source or in tests.
+- `update-refused` keeps this version when a download is damaged or cut short.
+- `update-waits` needs a saved song, no recording and no other window.
+- `update-first` is the step from version 0.1.0, which has an updater of its own.
 
 ## How to get to it (user POV)
 
-- Start the packaged app when a newer release exists. The **Update** panel opens by itself, or a message points to **More**.
-- Choose **More → Update to Starling …**.
+- Start a downloaded Starling when a newer release exists. The **Update** panel opens, or a message points to **View** if the person is busy.
 
-## Driving it with release_check
+## Driving it with a local release
 
-Preconditions: Windows, and a fresh package from `python -m starling.build --archive`.
+1. `./nest package starling`, and unpack the ZIP from `dist` into a new folder under `$P`.
+2. `./nest version starling 9.9.9`, package again, and set the old number back the same way.
+3. `blood run tools/release-proof -- dist/Starling-9.9.9-windows-x64.zip`, or the `macos-arm64` file on a Mac. It prints a setting and keeps running.
+4. Start the unpacked copy with that setting, `STARLING_TEST_PROFILE` set to a new folder, and a saved song as its argument. The panel appears.
+5. Press **Download update**, then **Restart to update**. The steps `Download` and `Restart` of `--do` do the same: `--sim --do "Wait 4000;Download;Wait 8000;Restart"`.
+6. The window closes and opens again with the same song, and `assets/release.json` holds the higher number. After the next start no `.update` folder is left.
 
-- **Everything.** `python -m starling.tests.release_check dist/native/Starling .work/verify/proof/update` takes about 25 seconds and prints one line for each of the five cases. None says `FAILED`.
-- **Proof.** Look at `success-offer.png`, `wrong_checksum-refused.png` and `broken_version-returned.png` in `.work/verify/proof/update`. They show the offer, the refusal and the explanation.
-- **The rules behind it.** `python -m pytest -q starling/tests/test_update.py`.
+Repeat it with `--wrong-sum` and with `--cut` in step 3. The panel says why, and this version stays.
+
+For the step from 0.1.0, take its ZIP from the releases page instead of step 1. It must also clear away `Starling (previous)` and `.starling-update-…` within a minute.
+
+The rules behind it are tested by `./nest test update starling`.
 
 ## Gotchas
 
-- The check clicks where the panel draws its main button. If you move that button in `starling/updating.py`, change `click_main_button` too.
-- `AVIARY_UPDATE_URL` only accepts an address on this computer. It cannot point a real copy at another server.
-- A new version that shows an error box goes back to the old one only after someone closes the box.
-- The Mac path uses `open`, `codesign` and links inside the app. Only a Mac can prove it.
+- A covered window may show an old picture on Windows. Take the picture with the step `Shot`.
+- Close the helper's clients on a Mac before you look for leftovers. On Windows a helper that still runs is moved aside, and the next start deletes it.
+- Only a Mac can prove the Mac's way of swapping an app.

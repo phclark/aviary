@@ -6,7 +6,7 @@ Three small desktop apps for Windows and Apple Silicon Macs.
 | --- | --- | --- |
 | [Kestrel](apps/kestrel) | Edits photos | Blood |
 | [Swift](apps/swift) | Edits video | Blood |
-| [Starling](apps/starling) | Records and arranges music | Python, with a Blood version to come |
+| [Starling](apps/starling) | Records and arranges music | Blood |
 
 Downloads are under [Releases](https://github.com/phclark/aviary/releases). Each app looks for a newer release by itself.
 
@@ -19,7 +19,6 @@ Some parts come from others and keep their own licenses:
 - The [Manrope](assets/fonts/Manrope-LICENSE.txt) font, under the SIL Open Font License.
 - The [icons](assets/icons/LICENSE), from Lucide, under the ISC License.
 - The coding agent skills in `.agents`, except `verify-*`, under the [MIT License](.agents/LICENSE-pstack) of their author.
-- The packaged Starling includes GPLv3 components, so that download as a whole is under the [GPLv3](apps/starling/licenses). Its own source stays MIT.
 
 ## Work on it
 

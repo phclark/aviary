@@ -7,23 +7,14 @@ Every change to a song is one step that a person can undo and redo.
 - `edit-track` adds an instrument track.
 - `edit-undo` takes the change back and clears the mark in the title.
 - `edit-redo` brings it back.
+- `edit-gesture` makes one step of a whole drag.
 
 ## How to get to it (user POV)
 
-- Click **Add track** under the tracks, or **Play an instrument** on the empty workspace.
-- Click the undo and redo arrows at the top right, or press Ctrl+Z and Ctrl+Shift+Z.
+- Click **Add track**, or **Play an instrument** on the empty workspace.
+- Click the undo and redo arrows, choose them in **Edit**, or press Ctrl+Z and Ctrl+Shift+Z.
 
-## Driving it with drive
+## Driving it
 
-Preconditions: a new window with the title `Untitled  ·  Starling`.
-
-- **Add.** `drive press "Play an instrument"`, then `drive press "Add Synthesizer"`, prints `Untitled *  ·  Starling`. `drive names` lists `Undo`.
-- **Undo.** `drive press Undo` prints `Untitled  ·  Starling`. `drive names` lists `Redo` and `Play an instrument` again.
-- **Redo.** `drive press Redo` prints `Untitled *  ·  Starling`.
-- **Proof.** Take a picture after each step. The track appears, goes and returns.
-- **Leave it clean.** `drive press Undo` before `drive close`.
-
-## Gotchas
-
-- `Undo` and `Redo` are only in the list while they can do something.
-- The keyboard ways in need an unlocked screen and a real key press. The driver does not cover them. `starling/tests/test_editor.py` covers the keys inside the app.
+- **All three.** `$S --do "Example 1;Add Synth;Shot $P/added.png;Undo;Shot $P/undone.png;Redo" --shot $P/redone.png`. The ninth track appears, goes and returns, and the title has its `*` only while it is there.
+- **Gestures.** `./nest test starling`. `pointer_tests.blood` drags clips, notes, curves and faders and counts the steps.

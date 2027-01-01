@@ -5,24 +5,21 @@ Starling comes with three songs. Each opens as a fresh copy that a person can ch
 ## Sub-features
 
 - `example-start` opens a song from the empty workspace.
-- `example-menu` opens a song from the menu while another song is open.
+- `example-menu` opens a song while another one is open.
 - `example-silent` opens a song without starting playback.
 
 ## How to get to it (user POV)
 
 - Click **Night Relay**, **Apricot Sky** or **Low Tide** on the empty workspace.
-- Choose **More → Example songs**, then a song.
+- Choose **File → Example Songs…**, then a song.
 
-## Driving it with drive
+## Driving it
 
-Preconditions: a new window with the title `Untitled  ·  Starling`.
-
-- **From the start.** `drive press "Open Night Relay"` prints `Night Relay  ·  Starling`. `drive names` now lists `Mix`, `Patch` and `Edit clip`.
-- **From the menu.** `drive menu More "Example songs"`, then `drive press "Open Low Tide"`, prints `Low Tide  ·  Starling`.
-- **Silent.** `drive names` lists `Play`, not `Pause`.
-- **Proof.** `drive shot .work/verify/proof/example.png` shows eight or fewer named tracks with clips and the tempo of that song: 132, 105 or 84 BPM.
+- **From the start.** `$S --do "Shot $P/empty.png;Example 1" --shot $P/night.png`. The first picture shows the three songs. The second shows eight tracks with clips and 132 BPM.
+- **From the menu.** `$S --do "Example 1;Example Songs;Shot $P/choose.png;Close;Example 3" --shot $P/tide.png` ends with Low Tide at 84 BPM.
+- **Silent.** The play button in both pictures shows a triangle, not a square.
 
 ## Gotchas
 
-- With unsaved changes Starling asks about them first. The driver cannot answer that question, so undo the changes before you open a song.
+- With unsaved changes Starling asks about them first. Answer with the step `No`.
 - The title has no `*`. A `*` right after opening means that the copy counts as changed, which is a bug.

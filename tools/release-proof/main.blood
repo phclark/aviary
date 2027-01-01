@@ -1,0 +1,82 @@
+/// `blood run tools/release-proof -- dist/Starling-9.9.9-windows-x64.zip` offers that file the way GitHub
+/// offers a release, only on this computer, and prints the setting that makes a packaged app ask here.
+/// With `--wrong-sum` the published checksum is another one. With `--cut` the download stops halfway. Each
+/// request is printed. Ctrl+C ends it.
+namespace releaseproof
+
+const PAGE: str = "phclark/aviary/releases"
+
+struct Offer { file: str, tag: str, data: Vec<u8>, sums: str, cut: bool, port: u16 }
+
+/// The release that a file's name stands for: `Starling-9.9.9-windows-x64.zip` is `starling-v9.9.9`.
+fn tag_of(file: str) -> Option<str> {
+    let part = file.split("-")
+    if part.len() != 4 || !file.ends_with(".zip") || part[1].split(".").len() != 3 { return .None }
+    .Some("${part[0].lower()}-v${part[1]}")
+}
+
+fn Offer.list(o: Offer) -> str {
+    let at = "http://127.0.0.1:${o.port}/${PAGE}/download/${o.tag}"
+    let rows = ["{\"name\":\"${n.0}\",\"size\":${n.1},\"browser_download_url\":\"${at}/${n.0}\"}" for n in [(o.file.clone(), o.data.len()), ("SHA256SUMS.txt", o.sums.len())]]
+    "[{\"tag_name\":\"${o.tag}\",\"draft\":false,\"prerelease\":false,\"assets\":[${std.text.join(rows, ",")}]}]"
+}
+
+/// What is at an address. None if nothing is.
+fn Offer.at(o: Offer, path: str) -> Option<Vec<u8>> {
+    if path.starts_with("/repos/${PAGE}") { return .Some(std.bytes.of_str(o.list())) }
+    if path == "/${PAGE}/download/${o.tag}/SHA256SUMS.txt" { return .Some(std.bytes.of_str(o.sums)) }
+    if path == "/${PAGE}/download/${o.tag}/${o.file}" { return .Some(o.data.clone()) }
+    .None
+}
+
+fn Offer.answer(o: Offer, c: std.os.Fd) needs { std.sys.Net, std.sys.Stdio } fails { std.sys.IoError } {
+    let req = std.bytes.Bytes.new()
+    while !(req.to_str() ?? "").contains("\r\n\r\n") { if req.len() > 16384 || std.sys.Net.recv_upto(c, mut req, 4096)? == 0 { return } }
+    let words = (req.to_str() ?? "").split(" ")
+    let path = if words.len() > 1 { words[1].clone() } else { "" }
+    match o.at(path) {
+        .None => { say("404 ${path}"); std.sys.Net.send(c, "HTTP/1.1 404 Not Found\r\nContent-Length: 0\r\nConnection: close\r\n\r\n")? }
+        .Some(data) => {
+            let n = if o.cut && path.ends_with(o.file) { data.len() / 2 } else { data.len() }
+            say("200 ${path}${if n < data.len() { ", stopped halfway" } else { "" }}")
+            std.sys.Net.send(c, "HTTP/1.1 200 OK\r\nContent-Length: ${data.len()}\r\nConnection: close\r\n\r\n")?
+            std.sys.Net.send(c, data[0..n])?
+        }
+    }
+}
+
+fn say(s: str) needs { std.sys.Stdio } { try { std.sys.Stdio.write_out("${s}\n")? } catch { _ => () } }
+
+fn serve(path: str, wrong: bool, cut: bool) needs { std.sys.Fs, std.sys.Net, std.sys.Stdio } fails { std.sys.IoError } {
+    let parts = path.replace("\\", "/").split("/")
+    let file = parts[parts.len() - 1].clone()
+    let tag = match tag_of(file) { .Some(t) => t.clone(), .None => { say("Name a zip from `nest package`, such as dist/Starling-9.9.9-windows-x64.zip."); return } }
+    let data = std.sys.Fs.read(path)?
+    let sum = if wrong { "0000000000000000000000000000000000000000000000000000000000000000" } else { std.enc.hex_str(std.crypto.sha256(data)) }
+    let on = std.sys.Net.listen(.V4 { ip: std.sys.Ipv4Addr { addr: 0x7f00_0001u32 }, port: 0u16 }, std.sys.ListenOptions {})?
+    defer { let _ = try std.sys.Net.close(move on) }
+    let o = Offer { sums: "${sum}  ${file}\n", file, tag, data: move data, cut, port: std.sys.Net.local_port(on)? }
+    say("Offering ${o.tag}, ${o.data.len()} bytes. Start the packaged app with this setting:\nAVIARY_UPDATE_URL=http://127.0.0.1:${o.port}/repos/${PAGE}?per_page=30")
+    loop {
+        let c = std.sys.Net.accept(on)?
+        // An app that hangs up in the middle is no reason to stop.
+        let _ = try o.answer(c)
+        let _ = try std.sys.Net.close(move c)
+    }
+}
+
+pub fn main() -> u8 {
+    provide { std.sys.Host } {
+        let (path, wrong, cut) = ("", false, false)
+        for a in std.os.args() { match a { "--wrong-sum" => wrong = true, "--cut" => cut = true, _ => path = a.clone() } }
+        try { serve(path, wrong, cut)?; 0u8 } catch { std.sys.IoError { kind, .. } => { say("${path}: ${kind.message()}"); 1u8 } }
+    }
+}
+
+test "an offer looks like a release on GitHub" {
+    assert tag_of("Starling-9.9.9-windows-x64.zip") == .Some("starling-v9.9.9") && tag_of("notes.zip") is .None && tag_of("Starling-9-windows-x64.zip") is .None
+    let o = Offer { file: "Wren-2.0.0-macos-arm64.zip", tag: "wren-v2.0.0", data: [1u8, 2u8], sums: "ab  Wren-2.0.0-macos-arm64.zip\n", cut: false, port: 80u16 }
+    let d = std.json.Doc.parse(o.list())?
+    assert o.at("/repos/phclark/aviary/releases?per_page=30") is .Some(_) && o.at("/phclark/aviary/releases/download/wren-v2.0.0/Wren-2.0.0-macos-arm64.zip") == .Some([1u8, 2u8]) && o.at("/x") is .None
+    let _ = d
+}

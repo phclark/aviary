@@ -13,8 +13,10 @@
 | `assets` | Fonts and icons every app ships |
 | `tools/nest` | The task runner: checks, tests, builds and packages. Start it with `./nest` |
 | `tools/hooks` | Git hooks |
+| `tools/release-proof` | Offers a packaged app as a newer release on this computer, to prove an update before it is out |
+| `tools/jack-proof`, `tools/reel-proof` | Small programs that show what sound devices and movie files do on this computer |
 | `docs` | This page and the [design](design.md) |
 | `.agents` | Skills for coding agents. `./nest setup` links them into `.claude` |
 | `.github/workflows` | Builds after every change on `main`, and releases |
 
-Code used by two apps belongs in `packages`. Kestrel and Swift use only Blood, its first-party packages and what the system provides. Starling still runs on Python until its Blood version matches it.
+Code used by two apps belongs in `packages`. Everything uses only Blood, its first-party packages and what the system provides.

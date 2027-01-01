@@ -1,106 +1,79 @@
 ---
 name: verify-starling
-description: Drive the real Starling window (apps/starling, the music editor) the way a person does and capture proof. Use after a change to Starling's window, songs, export, agent connection, packaging or updater, or when asked to check, prove or screenshot Starling.
+description: Drive the real Starling window (apps/starling, the music editor) and capture proof. Use after a change to Starling's window, songs, sound, export, agent connection, packaging or updates, or when asked to check, prove or screenshot Starling.
 ---
 
 # Verify Starling
 
-There are two versions. Use the first part for a change to the `.blood` files in `apps/starling`, and the second for the Python version.
-
-## The Blood version
-
-Run `./nest verify starling` from the top folder. It exports an example, its loop, its MIDI file and a project made by the Python version, times the engine, records a take from a simulated input, and photographs the window in three sizes, all into `.work/proof/starling`. Each export line must show a peak between 0 and 1. Look at every picture.
-
-To show one change, build once with `./nest build starling` and drive the program it names:
-
-```sh
-out/starling/Starling/Starling.exe --sim --home .work/home --size 1024x700 --do "Example 1;Track 4;Open Notes;Octave up" --shot .work/after.png
-```
-
-- `--sim` uses devices that do not exist, so nothing is heard and no microphone opens. Always give it.
-- `--home` keeps presets and recovery copies out of the person's own folder. Always give it.
-- `--size` is the window's size in points. 780x500 is the smallest.
-- `--do` is a list of steps with `;` between them: any row of the menu bar by its words, `Track 2`, `Open Notes` (also `Steps`, `Audio`, `Takes`, `Instrument`, `Chain`, `None`), `Panel Devices`, `Bar 1` (opens the second menu), `Add Synth`, `Seek 32`, `Output Main s1`, `Click 400 300`, `Menu 400 300` (the other button), `Wait 500`, `Shot file.png`. Each step waits until the one before has been drawn. An unknown step says so and ends the program.
-- `Record`, `Arm 8`, `Live 8` and `Output Input m1` record from a soft tone that is not there. `Blocks` says how long the engine took. `Restore 1` opens the first recovery copy.
-- `Time` draws 400 times and prints how long that took. `Drag 450 342` does the same while it drags what is there. Most frames must stay under 16 ms.
-
-After an idle moment the graphics card itself can take 0.1 to 0.45 s to wake. On Windows, tell that apart with `BLOOD_UI_FORCE_WARP=1`, which draws without the card.
-
-`pointer_tests.blood` presses and drags through the same path as a real mouse, so add a case there when a control changes. Sound on real devices, and everything on a Mac, needs a person.
-
-## The Python version
-
-Starling is a desktop app for Windows and Apple Silicon Macs. Run every command from `apps/starling` with its Python environment active and Blood 0.0.26 on PATH. The [README](../../../apps/starling/README.md#build-and-verify) has the setup.
-
-Pick what to prove from the [feature map](features/README.md). Tests alone are not proof of a change that people see.
+Starling is a desktop app for Windows and Apple Silicon Macs. Run every command from the top folder of the repository. Pick what to prove from the [feature map](features/README.md). Tests alone are not proof of a change that people see or hear.
 
 ## Launch
 
 ```sh
-python -m starling.build
-python -m starling.tests.drive launch .work/verify/profile
+./nest build starling
 ```
 
-The second command prints `Ready: Untitled  ·  Starling (process …)` once the window has drawn. It works from an empty folder. Settings, recovery files and the agent connection stay in `.work/verify/profile`, so several runs with different folders can share one computer, and the person's own Starling stays untouched. Add a `.starling` file at the end to open a song.
+The program is `out/starling/Starling/Starling.exe` on Windows and `out/starling/Starling.app/Contents/MacOS/Starling` on a Mac. Below it is `$S`.
 
-The driver is for Windows. It works behind a locked screen. On a Mac use the self-test and the agent probe below, then check the window by hand.
+Give every window these two, without exception:
+
+- `--sim` uses devices that do not exist. Nothing is heard and no microphone opens.
+- `--home .work/home` keeps presets, settings, recovery copies and the agent connection out of the person's own folder. Use one folder for each run that goes on at the same time.
+
+Each drive below starts its own window, does its steps, saves its proof and quits by itself. It works behind a locked screen on Windows. On a Mac someone must be logged in. Started like this, Starling never looks for updates.
 
 ## Doctor
 
 ```sh
-python -m starling.tests.drive doctor .work/verify/profile
+$S --sim --home .work/home --example 1 --shot .work/proof/starling/doctor.png
 ```
 
-It prints the process, the window title and anything the app wrote as an error. Expect `Errors: none`. Run it first when something looks wrong. If it says that Starling is not running, launch again.
+It must end within ten seconds with code 0 and write a picture of Night Relay with eight tracks. A window without icons means that `assets` is missing beside the program: build again.
 
 ## Drive
 
-```sh
-python -m starling.tests.drive names .work/verify/profile
-python -m starling.tests.drive press .work/verify/profile "Open Night Relay"
-python -m starling.tests.drive menu .work/verify/profile More "Keyboard shortcuts"
-python -m starling.tests.drive save .work/verify/profile .work/verify/proof/song.starling
-```
-
-`names` lists the controls that are visible and enabled now. `press` clicks one by its exact name. `menu` clicks a menu button and chooses the item that starts with the given words. `save` goes through **More → Save as** and the system's file dialog. The clicks are ordinary window messages, so they take the same path as a real mouse. Names that hold a long code belong to one track. List them again after each step, because the window changes.
-
-Check the song itself, without the window:
+`--do` runs steps one after another, separated by semicolons. Each waits until the one before has been drawn.
 
 ```sh
-python -c "from starling.project import load; s, _ = load('.work/verify/proof/song.starling'); print(s.title, s.bpm, [t.name for t in s.tracks])"
+$S --sim --home .work/home --size 1024x700 --do "Example 1;Track 4;Open Notes;Octave up" --shot .work/proof/starling/notes.png
 ```
 
-Other surfaces have their own checks, each with a new temporary profile:
+| Step | Does |
+| --- | --- |
+| Any row of the menus, such as `Split at Playhead` or `Export Song`, without its dots | The row's action |
+| `Example 1`, `Track 2`, `Add Synth`, `Seek 32` | Opens an example, picks or adds a track, moves the playhead to a beat |
+| `Open Notes`, also `Steps`, `Audio`, `Takes`, `Instrument`, `Chain`, `None` | Opens that editor, or closes it |
+| `Panel Devices`, also `Outputs`, `Library`, `Record`, `Recover`, `Mastering`, `Update`, `Export song` | Opens that panel. `Close` closes it |
+| `Bar 1` | Opens the second menu, so the picture shows it |
+| `Output Main s1`, `Output Input m1`, `Arm 8`, `Live 8`, `Record` | Connects a pretended device and records a soft tone that is not there |
+| `Restore 1` | Opens the first recovery copy |
+| `Click 400 300`, `Menu 400 300` | Presses on the song, notes or mixer at that point, or opens its menu |
+| `Yes`, `No`, `Escape` | Answers a question |
+| `Wait 500`, `Shot file.png` | Waits half a second, or takes a picture in between |
+| `Blocks`, `Time`, `Drag 450 342` | Prints how long the engine took, or how long 400 pictures took, the last one while it drags |
 
-```sh
-python -m starling --self-test .work/verify/proof/views
-python -m starling_mcp.probe
-python -m starling.build --archive
-python -m starling_mcp.windows dist/native/Starling
-python -m starling.tests.release_check dist/native/Starling .work/verify/proof/update
-```
+An unknown step says so and ends the program.
 
-They draw every view at four sizes, edit an open song through the agent connection, package the app, drive both packaged programs, and update the packaged app from a local server. The last two are for Windows.
+Without a window, `$S song.starling --export mix.wav`, `--midi notes.mid`, `--save copy.starling`, `--loop` and `--master` write files. `$S --example 1 --pace` times the engine, and `--heavy` does it with a song three times as full. Only the processor's own work counts there. The pauses that the system made are printed apart.
 
-Never press **Play**, **Record** or a **Live** button. They can open the person's speakers or microphone.
+`--do` skips the pointer. Presses, drags, the wheel and keys are proven by `./nest test starling`, whose `pointer_tests.blood` sends them through the drawn window. Add a case there when you change what a press does.
+
+`Open or Import…` and `Save As…` open the system's own dialogs and wait for a person. Leave the dialogs to them.
 
 ## Evidence
 
-```sh
-python -m starling.tests.drive shot .work/verify/profile .work/verify/proof/after.png
-```
+Keep proof in `.work/proof/starling`. Git ignores it.
 
-Keep proof in `.work/verify/proof`. Git ignores it.
-
-- Take a picture before and after the action, and look at both. `shot` fails on a blank picture, but it cannot tell a wrong one from a right one.
-- Check the side effect too: read the saved song, the exported file or the window title.
-- Go through the control that a person would use. Calling the Python method behind it proves less.
+- Take a picture before and after the action, and look at both.
+- Take one at 1376x862 and one at 780x500, the smallest window.
+- For sound, compare numbers. An export prints its length and peak, which must lie between 0 and 1. `./nest test starling` compares the mix with version 0.1.0.
+- Most of the 400 pictures that `Time` takes must stay under 16 ms. After an idle moment the graphics card itself can take 0.1 to 0.45 s to wake. On Windows, `BLOOD_UI_FORCE_WARP=1` draws without the card and tells the two apart.
 - Say which system you ran on.
+
+`./nest verify starling` exports, times the engine, records a simulated take and takes the standard pictures. Look at each.
+
+Sound on real devices, a real microphone and real MIDI ports need a person. `blood run tools/jack-proof` lists what there is and opens nothing. Anything else it offers is for a person to start.
 
 ## Clean up
 
-```sh
-python -m starling.tests.drive close .work/verify/profile
-```
-
-It closes only the window it started. Save or undo first: a changed song brings up a question, and `close` then reports a timeout. Answer it with a real click, or end that one process by the number from `doctor`. Never end Starling by its name, because the person may have it open. Then remove `.work/verify/profile`. Leave `.work/verify/proof` where it is.
+Nothing stays running after `--shot`, `--export` or `--pace`. If you started a window without them, end that one by its process number, never by name, because the person may have Starling open. Remove `.work/home`. Leave the proof where it is.
