@@ -115,7 +115,7 @@ fn App.text_setting(s: App, d: Dial) -> Option<Setting> {
     let half = std.num.max(1, (t.length * 50.0).to_i64())
     .Some(match d {
         .Start => Setting { low: 0, high: hundredth(std.num.max(std.num.max(s.length, t.start), 1.0)), value: hundredth(t.start), plain: 0, text: "${plain(hundredth(t.start))} s" }
-        .Duration => { let n = (t.length * 10.0).round().to_i64(); Setting { low: 1, high: std.num.max((s.length * 10.0).round().to_i64(), n), value: n, plain: 40, text: "${plain(n * 10)} s" } }
+        .Duration => { let n = (t.length * 10.0).round().to_i64(); Setting { low: 1, high: std.num.max((s.length * 10.0).round().to_i64(), n), value: n, plain: 40, text: "${plain(hundredth(t.length))} s" } }
         .FadeIn => Setting { low: 0, high: half, value: hundredth(t.fade_in), plain: 0, text: fade_text(t.fade_in) }
         .FadeOut => Setting { low: 0, high: half, value: hundredth(t.fade_out), plain: 0, text: fade_text(t.fade_out) }
         .Letters => Setting { low: SMALLEST, high: BIGGEST, value: t.size.to_i64(), plain: 7, text: "${t.size}%" }

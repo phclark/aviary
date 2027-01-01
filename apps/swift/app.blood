@@ -453,7 +453,7 @@ fn App.setting(s: App, d: Dial) -> Option<Setting> {
         .Begin => Setting { low: 0, high: most, value: hundredth(c.begin), plain: 0, text: clock(c.begin) }
         .End => Setting { low: 0, high: most, value: hundredth(c.end), plain: most, text: clock(c.end) }
         .Start => Setting { low: 0, high: hundredth(std.num.max(std.num.max(s.length, c.offset), 1.0)), value: hundredth(c.offset), plain: 0, text: "${plain(hundredth(c.offset))} s" }
-        .Duration => { let n = (c.seconds() * 10.0).round().to_i64(); Setting { low: 1, high: std.num.max(300, n), value: n, plain: 50, text: "${plain(n * 10)} s" } }
+        .Duration => { let n = (c.seconds() * 10.0).round().to_i64(); Setting { low: 1, high: std.num.max(300, n), value: n, plain: 50, text: "${plain(hundredth(c.seconds()))} s" } }
         .Speed => Setting { low: 50, high: 200, value: hundredth(c.rate), plain: 100, text: "${plain(hundredth(c.rate))}×" }
         .Volume => Setting { low: 0, high: 200, value: hundredth(c.volume), plain: 100, text: "${hundredth(c.volume)}%" }
         .FadeIn => Setting { low: 0, high: half, value: hundredth(c.fade_in), plain: 0, text: fade_text(c.fade_in) }

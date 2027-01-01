@@ -15,7 +15,7 @@ Write the finished movie.
 ## Driving it with the command line
 
 - **Window.** `--do "Try Sample;Export Video…" --shot $P/export.png`.
-- **File.** `--short 720 --do "Try Sample;Look Honey;Title Hello" --export $P/movie.mp4`. It prints `exported` with the path and ends with code 0.
+- **File.** `--short 720 --do "Try Sample;Style Honey;Seek 1;Add Text;Words Hello" --export $P/movie.mp4`. It prints `exported` with the path and ends with code 0.
 - **Look at the file.** Another program must read 1280 by 720, 30 frames per second, H.264, AAC at 48 kHz, and 24 seconds: 720 frames. Compare a frame with `Seek` to the same second and `--shot`.
 - **Through the dialog, Windows.** `drive.ps1`, click Export video, then **Export…**, then `dialog C:\full\movie.mp4`. A question says that the movie is saved.
 

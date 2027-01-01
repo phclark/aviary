@@ -15,7 +15,7 @@ Swift is a desktop app for Windows and Apple Silicon Macs. Run every command fro
 
 The program is `out/swift/Swift/Swift.exe` on Windows and `out/swift/Swift.app/Contents/MacOS/Swift` on a Mac. Below it is `$X`, and `$P` is the full path of `.work/proof/swift`.
 
-**Always pass `--home $P/home`.** Swift keeps its draft and its sample there. Without it, a check would write over the draft of the person's own movie. Drives with different homes can run side by side. Built this way, Swift never looks for updates.
+**Always pass `--home $P/home`.** Swift keeps its drafts, its list of recent projects and its sample there. Without it, a check would change the person's own. Drives with different homes can run side by side. Built this way, Swift never looks for updates.
 
 Each drive below starts its own window, waits until the pictures have settled, does its steps, saves its proof and quits by itself. It works behind a locked screen on Windows. On a Mac someone must be logged in.
 
@@ -32,7 +32,7 @@ The first run in a home paints the sample's films, which takes about ten seconds
 `--do` runs actions one after another, separated by semicolons. Each is the exact label of a menu row and takes the same path as a click on it. A step that isn't there ends the app with code 1 and no picture.
 
 ```sh
-$X --home $P/home --do "Try Sample;Seek 7;Split;Set Speed=150;Look Honey;Adjust Contrast=18" --shot $P/edit.png
+$X --home $P/home --do "Try Sample;Seek 7;Split;Set Speed=150;Style Honey;Adjust Contrast=18" --shot $P/edit.png
 ```
 
 | Word | Does |
@@ -40,13 +40,17 @@ $X --home $P/home --do "Try Sample;Seek 7;Split;Set Speed=150;Look Honey;Adjust 
 | Any menu row, such as `Split`, `Rotate Right` or `Portrait Movie` | The row's action. `Play` is called `Pause` while the movie plays |
 | `Menu Clip` | Opens that menu, so the picture shows it |
 | `Seek 3.2` | Moves the playhead to that second and selects the clip there |
-| `Set Speed=150` | Moves a slider. In, Out, Start, Duration, Fade in and Fade out are in hundredths of a second. The others, in the numbers shown: Speed, Volume, Text size, Position, Scale, Horizontal, Vertical, Hue, Strength, Brightness |
+| `Set Speed=150` | Moves a slider. In, Out, Start, Fade in and Fade out are in hundredths of a second, Duration in tenths. The others, in the numbers shown: Speed, Volume, Text size, Scale, Horizontal, Vertical, Hue, Strength, Brightness |
 | `Adjust Contrast=18` | Moves a slider in Adjust, by its name there. Exposure is in hundredths of a stop |
-| `Look Honey`, `Look Strength=50` | Chooses a look for the selected clip, and its strength |
+| `Style Honey`, `Style Strength=50` | Chooses a style for the selected clip, and its strength |
 | `Straighten=3.5`, `Ratio Square`, `Full Picture`, `Apply` | In the crop view, which `Crop` opens. Only `Apply` or `Enter` keeps the crop |
-| `Title Some words`, `Color #73EEF7` | Title of the selected clip |
-| `Fold Trim`, `Fold Playback`, `Fold Sound` | Opens or closes that group in Clip settings |
-| `Fold Light`, `Fold Color`, `Fold Detail` | The same in Adjust |
+| `Add Text`, `Words Some words` | Adds a text at the playhead, and changes the words of the selected one |
+| `Font Georgia`, `Fonts`, `Align left`, `Color #73EEF7` | Changes the selected text. `Fonts` opens the list |
+| `Select Clip 1`, `Select Sound 0`, `Select Text 0` | Presses that item on the timeline, counted from 0 |
+| `Pull End=3.5`, `Pull Start=1`, `Pull Middle=6`, `Let Go` | Drags an edge or the middle of the selected item to that second and holds it there, until `Let Go` |
+| `Fold Light`, `Fold Color`, `Fold Detail` | Opens or closes that group in Adjust |
+| `Recent 0`, `Remove First` | On the first screen: opens that row, and presses the x of the first one |
+| `Scroll` | Scrolls the sidebar or the first screen's list down |
 | `Tile 2`, `Add Selected` | On the All media board, counted from 0 |
 | `Enter`, `Escape`, `Save`, `Discard` | The key, or the answer to a question |
 | `Check Now` | Presses the button of that name in About. Set `AVIARY_UPDATE_URL=http://127.0.0.1:9/list` to see it without an answer |
