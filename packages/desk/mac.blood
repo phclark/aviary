@@ -115,7 +115,11 @@ pub extern service Mac {
     @objc("dateWithTimeIntervalSinceNow:") fn soon(cls: Cocoa, seconds: f64) -> Cocoa
     @objc("nextEventMatchingMask:untilDate:inMode:dequeue:") fn next(app: Cocoa, mask: u64, until: Cocoa, mode: Cocoa, take: bool) -> Option<Cocoa>
     @objc("retain") fn keep(thing: Cocoa) -> Cocoa
-    @c_symbol("hobby_title_press") fn title_press() -> std.ffi.CFn<fn(u64, u64) -> bool>
+    fn replace(cls: u64, name: u64, imp: u64, encoding: std.ffi.CStr) -> u64 = "class_replaceMethod"
+    @objc("isMovable") fn movable(window: Cocoa) -> bool
+    @objc("setMovable:") fn set_movable(window: Cocoa, on: bool)
+    @objc("hobbyMouseDown:") fn mouse_down(view: Cocoa, event: Cocoa)
+    @c_symbol("hobby_title_press") fn title_press() -> std.ffi.CFn<fn(u64, u64, u64)>
     @c_symbol("hobby_menu_pick") fn picked() -> std.ffi.CFn<fn(u64, u64, u64)>
 }
 
@@ -527,14 +531,30 @@ fn mac_drag_window(window: u64) needs { Mac } {
     if Mac.mouse_event(Mac.event_class(), LEFT_UP, Mac.event_place(e), 0, Mac.event_time(e), Mac.window_number(w), 0, 0, 1, 0.0f32) is .Some(up) { Mac.post(app, up, false) }
 }
 
-/// Keeps AppKit from moving the window by its top edge, where the apps have buttons. Blood's view leaves the
-/// question open, and then AppKit takes every press there for a title bar. Call it before the first window
-/// opens, because AppKit may ask only once. From then on only `drag_window` moves the window.
+/// Blood forwards mouseDown: to the title bar even over buttons. Keep the original handler
+/// on Blood's view under a second name. Leave AppKit's own views and windows alone.
 pub fn own_title_bar() -> bool needs { Mac, std.Unsafe } {
     if !(std.os.target() is .MacOs) { return false }
     let cls = Mac.view_class(c"UiMetalView")
-    cls != 0 && method(cls, c"mouseDownCanMoveWindow", Mac.title_press().raw(), c"B@:")
+    if cls == 0 { return false }
+    let down = Mac.selector(c"mouseDown:")
+    let original = Mac.implementation(cls, down)
+    let ours = Mac.title_press().raw()
+    if original == ours { return true }
+    if !Mac.install(cls, Mac.selector(c"hobbyMouseDown:"), original, c"v@:@") { return false }
+    let _ = Mac.replace(cls, down, ours, c"v@:@")
+    true
 }
 
+/// Disable the automatic drag only for this press. The window is movable again
+/// when the app tests for a drag on empty space, or macOS arranges windows.
 @c_fn("hobby_title_press")
-pub fn title_press(_view: u64, _cmd: u64) -> bool { false }
+pub fn title_press(view: u64, _cmd: u64, event: u64) needs { Mac } {
+    if !(std.os.target() is .MacOs) { return }
+    let v = Cocoa { raw: view }
+    if Mac.window(v) is .Some(w) && Mac.movable(w) {
+        Mac.set_movable(w, false)
+        defer Mac.set_movable(w, true)
+        Mac.mouse_down(v, Cocoa { raw: event })
+    } else { Mac.mouse_down(v, Cocoa { raw: event }) }
+}

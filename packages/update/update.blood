@@ -389,7 +389,7 @@ pub fn Updater.opened(mut u: Updater) needs { std.sys.Fs } {
 /// version waits for the next start. Stops a download that is still running. True when the version is
 /// in place or waits. `with` are the words the new start gets on its command line, such as the file that
 /// was open.
-pub fn Updater.close(mut u: Updater, restart: bool, with: [str] = []) -> bool needs { WinStart, std.sys.Fs, std.sys.Process, std.sys.Clock } {
+pub fn Updater.close(mut u: Updater, restart: bool, with: [str] = []) -> bool needs { WinStart, MacStart, std.sys.Fs, std.sys.Process, std.sys.Clock } {
     // Whoever quits at once has seen the window too.
     if u.turns > 0 { prove(u.place) }
     if u.pid != 0u32 && !(u.stage is .Idle) { let _ = try std.sys.Process.kill(u.pid.to_u64(), 9i32) }

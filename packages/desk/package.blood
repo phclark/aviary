@@ -36,6 +36,7 @@ Package {
             "NSUserDefaults", "standardUserDefaults", "stringForKey:", "currentEvent", "type", "locationInWindow"
             "timestamp", "NSEvent", "pressedMouseButtons", "postEvent:atStart:", "NSDate", "dateWithTimeIntervalSinceNow:"
             "nextEventMatchingMask:untilDate:inMode:dequeue:", "retain", "hobby_title_press"
+            "class_replaceMethod", "isMovable", "setMovable:", "hobbyMouseDown:"
             "mouseEventWithType:location:modifierFlags:timestamp:windowNumber:context:eventNumber:clickCount:pressure:"
             "@indirect"
         ]

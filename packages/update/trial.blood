@@ -31,6 +31,9 @@ pub extern service WinStart {
 pub extern service MacStart {
     fn become(path: std.ffi.CStr, @ptr args: [u64]) -> i32 = "execv"
     fn allowed(path: std.ffi.CStr, how: i32) -> i32 = "access"
+    fn url(with: u64, @ptr path: [u8], n: i64, folder: bool) -> u64 = "CFURLCreateFromFileSystemRepresentation"
+    fn register(url: u64, update: bool) -> i32 = "LSRegisterURL"
+    fn release(url: u64) = "CFRelease"
 }
 
 /// Call this first in `main`, before anything else, and leave at once when it is true. It carries out the
@@ -114,15 +117,23 @@ priv fn let_go(move k: Option<std.sys.IoChild>) -> bool needs { std.sys.Process 
 
 /// Starts the app that is in place, the way the person would. On a Mac the child is a program that ends
 /// together with the app, or at once when macOS refuses to open it.
-priv fn begun(p: Place, words: [str]) -> Option<std.sys.IoChild> needs { std.sys.Process } {
+priv fn begun(p: Place, words: [str]) -> Option<std.sys.IoChild> needs { MacStart, std.sys.Process } {
     if std.os.target() is .Windows { return launched(p.start, words, p.base) }
+    // The bundle at this path just changed. Without a refresh Launch Services can
+    // still ask macOS to start the old executable, and macOS refuses the launch.
+    let path = std.bytes.of_str(p.start)
+    let url = MacStart.url(0, path, path.len().to_i64(), true)
+    if url != 0 {
+        let _ = MacStart.register(url, true)
+        MacStart.release(url)
+    }
     let all: Vec<str> = ["-n", "-W", p.start.clone()]
     if words.len > 0 { all.push("--args") }
     for w in words { all.push(w.clone()) }
     launched("/usr/bin/open", all.view_of(), "")
 }
 
-fn start(p: Place, words: [str]) -> bool needs { std.sys.Process } { let_go(begun(p, words)) }
+fn start(p: Place, words: [str]) -> bool needs { MacStart, std.sys.Process } { let_go(begun(p, words)) }
 
 /// Starts the replaced program on an errand. It waits for this process to end.
 fn send(p: Place, order: str, home: str, words: [str]) -> bool needs { WinStart, std.sys.Process } {
@@ -210,7 +221,7 @@ fn retreat(p: Place, word: str) -> bool needs { std.sys.Fs, std.sys.Clock } {
 
 /// What the replaced program does for the new one. `other` is the process that sent it, or, to follow, the
 /// new program itself.
-fn errand(order: str, home: str, other: u64, words: [str]) needs { std.sys.Fs, std.sys.Process, std.sys.Clock } {
+fn errand(order: str, home: str, other: u64, words: [str]) needs { MacStart, std.sys.Fs, std.sys.Process, std.sys.Clock } {
     let p = if spot(home) is .Some(p) { p } else { return }
     if !mark_busy(p) { return }
     let from = std.sys.Clock.now()
@@ -226,7 +237,7 @@ fn errand(order: str, home: str, other: u64, words: [str]) needs { std.sys.Fs, s
 
 /// True once the new version has opened its window. False when it ended before that, however it came to
 /// that, or runs on and on without one.
-priv fn watch(p: Place, words: [str]) -> bool needs { std.sys.Fs, std.sys.Process, std.sys.Clock } {
+priv fn watch(p: Place, words: [str]) -> bool needs { MacStart, std.sys.Fs, std.sys.Process, std.sys.Clock } {
     if move begun(p, words) is .Some(k) {
         let until = std.sys.Clock.now() + PATIENCE
         loop {
