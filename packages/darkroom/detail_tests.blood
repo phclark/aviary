@@ -15,10 +15,13 @@ test "softening keeps flat color and spreads a dot evenly" {
     provide { std.tasks.PoolTasks } {
         let p = shell.Pixels.new(41, 41)
         for i in 0..(41 * 41 * 4u64) { p.rgba[i] = 80u8 }
-        for v in soften(p, 3.0) { assert v == 80u8 }
+        let room = Scratch {}
+        soften(mut p, 3.0, mut room)
+        for v in p.rgba { assert v == 80u8 }
         let q = shell.Pixels.new(41, 41)
         q.rgba[(20 * 41 + 20) * 4] = 255u8
-        let s = soften(q, 1.5)
+        soften(mut q, 1.5, mut room)
+        let s = q.rgba.clone()
         assert s[(20 * 41 + 19) * 4] == s[(20 * 41 + 21) * 4]
         assert s[(19 * 41 + 20) * 4] == s[(21 * 41 + 20) * 4]
         assert s[(20 * 41 + 20) * 4] > 10u8 && s[(20 * 41 + 20) * 4] < 30u8
@@ -55,5 +58,86 @@ test "detail settings change pixels and leave opacity alone" {
             assert p.rgba != before
             for i in 0..(64 * 48u64) { assert p.rgba[i * 4 + 3] == 255u8 }
         }
+    }
+}
+
+/// The blur written as plain loops over the whole picture. One running-average pass along each row. `r` may be fractional.
+priv fn plain_rows(src: [u8], mut out: [u8], w: u64, h: u64, r: f32) needs { std.tasks.Tasks } {
+    let whole = r.to_u64()
+    let part = r - whole.to_f32()
+    let norm = 1.0 / (r * 2.0 + 1.0)
+    let last = w - 1
+    let rows = share(h)
+    std.tasks.par_for_chunks_mut(mut out, rows * w * 4) { chunk, mut to =>
+        for y in 0..(to.len / (w * 4)) {
+            let from = (chunk * rows + y) * w * 4
+            let start = y * w * 4
+            for c in 0..3u64 {
+                let o = from + c
+                let sum: u32 = src[o].to_u32() * (whole + 1).to_u32()
+                for i in 1..(whole + 1) { sum += src[o + std.num.min(last, i) * 4].to_u32() }
+                for i in 0..w {
+                    let before = if i > whole { i - whole } else { 0u64 }
+                    let left = src[o + (if before > 0 { before - 1 } else { 0u64 }) * 4].to_u32()
+                    let right = src[o + std.num.min(last, i + whole + 1) * 4].to_u32()
+                    to[start + c + i * 4] = ((sum.to_f32() + (left + right).to_f32() * part) * norm + 0.5).to_u8()
+                    sum = sum + right - src[o + before * 4].to_u32()
+                }
+            }
+        }
+    }
+}
+
+/// The same pass down each column, worked across whole rows so memory is read in order.
+priv fn plain_columns(src: [u8], mut out: [u8], w: u64, h: u64, r: f32) needs { std.tasks.Tasks } {
+    let whole = r.to_u64()
+    let part = r - whole.to_f32()
+    let norm = 1.0 / (r * 2.0 + 1.0)
+    let last = h - 1
+    let rows = share(h)
+    let line = w * 4
+    std.tasks.par_for_chunks_mut(mut out, rows * line) { chunk, mut to =>
+        let first = chunk * rows
+        let sums = Vec.filled<u32>(line, 0u32)
+        for k in 0..(whole * 2 + 1) {
+            let y = std.num.min(last, if first + k > whole { first + k - whole } else { 0u64 })
+            let row = src[(y * line)..((y + 1) * line)]
+            for i in 0..line { sums[i] = sums[i] + row[i].to_u32() }
+        }
+        for y in 0..(to.len / line) {
+            let at = first + y
+            let before = if at > whole { at - whole } else { 0u64 }
+            let up = if before > 0 { before - 1 } else { 0u64 }
+            let down = std.num.min(last, at + whole + 1)
+            let above = src[(up * line)..((up + 1) * line)]
+            let below = src[(down * line)..((down + 1) * line)]
+            let gone = src[(before * line)..((before + 1) * line)]
+            for i in 0..line {
+                let s = sums[i]
+                let right = below[i].to_u32()
+                to[y * line + i] = ((s.to_f32() + (above[i].to_u32() + right).to_f32() * part) * norm + 0.5).to_u8()
+                sums[i] = s + right - gone[i].to_u32()
+            }
+        }
+    }
+}
+
+priv fn plain_soft(p: shell.Pixels, r: f32) -> Vec<u8> needs { std.tasks.Tasks } {
+    let n = p.w * p.h * 4
+    let (a, b) = (p.rgba.clone(), p.rgba.clone())
+    for _ in 0..3u64 { plain_rows(a.view_of(), mut b.items.slice_mut(0, n), p.w, p.h, r); plain_columns(b.view_of(), mut a.items.slice_mut(0, n), p.w, p.h, r) }
+    move a
+}
+
+test "the quick blur gives the same bytes as plain loops, at any size and opacity" {
+    provide { std.tasks.PoolTasks } {
+        let room = Scratch {}
+        for (w, h) in [(1u64, 1u64), (3, 200), (8, 9), (61, 130), (200, 3), (333, 257)] { for sigma in [0.3f32, 1.25, 1.8, 9.7] {
+            let p = ramp(w, h)
+            for i in 0..(w * h) { p.rgba[i * 4 + 3] = (i * 5 % 256).to_u8() }
+            let want = plain_soft(p, spread(sigma))
+            soften(mut p, sigma, mut room)
+            assert p.rgba == want
+        } }
     }
 }
