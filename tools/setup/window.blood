@@ -1,0 +1,140 @@
+/// Runs the window. The work is done in small steps between two pictures, so nothing ever stands still.
+namespace setup
+
+/// Says that the file is not whole, when there is not even a name or a font to show.
+fn broken() -> u8 needs { Shell32 } {
+    let _ = Shell32.message(0, desk.wide("This file is not complete. Download it again.").view_of(), desk.wide("Aviary setup").view_of(), 0x30u32)
+    1u8
+}
+
+/// The fonts and pictures of the window in a folder of their own, because Windows wants a font as a file.
+priv fn face(b: Box) -> str needs { std.sys.Fs, std.sys.Env, std.sys.Process } {
+    let dir = "${(std.sys.Env.var_non_empty("TEMP") ?? ".").replace("\\", "/")}/aviary-setup-${std.sys.Process.pid()}"
+    try {
+        let z = zip.Archive.from_bytes_with(b.face.view_of(), LIMITS)?
+        std.sys.Fs.make_dir_all(dir)?
+        for i in 0..z.entries().len { let name = z.entries()[i].path.clone(); if !name.contains("/") && update.stays_in("face/${name}", "face") { std.sys.Fs.write("${dir}/${name}", z.bytes_at(i, LIMITS)?)? } }
+    } catch { _ => () }
+    dir
+}
+
+/// How large the person wants text, from Windows' accessibility settings.
+priv fn text_size() -> f32 needs { Reg } { (reg_get_number("Software\\Microsoft\\Accessibility", "TextScaleFactor") ?? 100u32).to_f32() / 100.0 }
+
+priv fn App.stock(mut s: App, mut sh: ui.Window, dir: str) needs { ui.WindowHost, std.sys.Fs } {
+    s.drawn = s.info.scale
+    let px = s.k * s.info.scale
+    let bird = shell.mark(std.sys.Fs.read("${dir}/bird.svg") ?? [], (56.0 * px).round().to_u64())
+    let tick = shell.icon(std.sys.Fs.read("${dir}/check.svg") ?? [], (12.0 * px).round().to_u64(), 0x17130a)
+    s.bird = sh.upload_image(bird.rgba.view_of(), bird.w, bird.h)
+    s.tick = sh.upload_image(tick.rgba.view_of(), tick.w, tick.h)
+}
+
+fn App.stopped(mut s: App, h: Halt) {
+    s.why = h.why.clone()
+    s.page = match h.stop { .Running => .Waiting, .Newer => .Newer, _ => .Failed }
+}
+
+/// Decides again what setup would do, as another program may have changed something meanwhile.
+priv fn App.look(mut s: App, p: Places, asked: str) needs { std.sys.Fs } {
+    try { let to = plan(s.goods, p, asked)?; s.folder = to.folder.clone(); s.had = to.had.clone(); s.ours = to.ours } catch { Halt { why, .. } => { s.page = .Failed; s.why = move why } }
+}
+
+/// Shows one page for a picture, without doing anything.
+priv fn App.pose(mut s: App, name: str) {
+    s.page = match name { "working" => .Working, "waiting" => .Waiting, "done" => .Done, "failed" => .Failed, "newer" => .Newer, "ask" => .Ask, "gone" => .Gone, _ => .Ready }
+    if name == "update" { s.had = "1.9.0"; s.ours = true }
+    if name == "again" { s.had = s.goods.version.clone(); s.ours = true }
+    if name == "ready" { s.had = ""; s.ours = false; s.desktop = true }
+    s.removing = name == "ask" || name == "gone"
+    s.percent = 42
+    if name == "failed" { s.why = no_room(s.goods, s.folder, "there is not enough space on the disk").why.clone() }
+    if name == "newer" { s.why = "${s.goods.title} 99.0.0 is installed, which is newer than ${s.goods.version}. Nothing was changed" }
+}
+
+fn window(all: [u8], b: Box, w: Wish, p: Places, own: bool) -> u8 needs { All, desk.Win, desk.Mac, desk.WinLaunch, desk.MacLaunch, ui.WindowHost } {
+    let s = App { page: .Ready, goods: goods(b.goods.note) ?? { return broken() }, desktop: w.desktop }
+    s.removing = w.remove || b.zip.len() == 0
+    s.k = std.num.clamp(if w.scale > 0.0 { w.scale } else { text_size() }, 1.0, 2.25)
+    if s.removing { s.page = .Ask } else { s.look(p, w.folder) }
+    let posing = w.show != ""
+    if posing { s.pose(w.show) }
+    let dir = face(b)
+    let code = 0u8
+    let job: Option<Job> = .None
+    let looked: u64 = 0
+    let calm: u64 = 0
+    let r = ui.app.Runner<ui.app.Main, Msg>.open()
+    r.set_quit_policy(.Ask)
+    r.font(16u8, "${dir}/Manrope-500.ttf", 0u8)
+    r.font(17u8, "${dir}/Manrope-600.ttf", 0u8)
+    r.font(18u8, "${dir}/Manrope-700.ttf", 0u8)
+    let id = ui.app.Main {}
+    let size = ui.Size.new((W * s.k).round(), (H * s.k).round())
+    let title = if s.removing { "Uninstall ${s.goods.title}" } else { "${s.goods.title} setup" }
+    while r.next(mut s, |_s, mut sh| {
+        sh.window_with(ui.app.Main {}, title, ui.app.WindowSpec { kind: .Standard { initial_size: size, min: .Some(size), close: .Ask }, capacity: 256 })
+        sh.on_close(Msg.Back)
+        sh.on_change(|info| Msg.Window { info })
+        sh.on_quit(Msg.Back)
+    }, draw, update_app) {
+        r.sample_clock()
+        let before = (s.page, s.percent)
+        if r.window(id) is .Some(info) { if info != s.info { s.info = info; r.invalidate(id) } } else { continue }
+        if s.drawn != s.info.scale { let _ = r.with_window(id) { mut sh => s.stock(mut sh, dir) }; r.invalidate(id) }
+        if posing {
+            calm += 1
+            if calm > 12 && w.shot != "" { let _ = r.with_window(id) { mut sh => let _ = sh.screenshot(w.shot) }; break }
+            if s.leave { break }
+            s.go = false; s.choose = false
+            r.set_idle_wait_ms(20)
+            continue
+        }
+        if s.choose {
+            s.choose = false
+            if desk.open_folder("Choose a folder for ${s.goods.title}") is .Some(path) { s.look(p, path) }
+            r.invalidate(id)
+        }
+        // While the app is open, look twice a second whether it has closed.
+        if s.page == .Waiting && r.now_ns() > looked + 500_000_000 { looked = r.now_ns(); if !runs_from(s.folder_of(p)) { s.go = true } }
+        if s.leave { break }
+        if s.go {
+            s.go = false
+            s.why = ""
+            if s.removing {
+                try { remove_app(s.goods, p, own)?; s.page = .Gone } catch { Halt { stop, why } => s.stopped(Halt { stop, why }) }
+            } else if job is .None {
+                // The app may have updated itself when it closed.
+                let asked = if s.had == "" { s.folder.clone() } else { "" }
+                if s.page == .Failed && s.folder == "" { s.look(p, asked) } else { s.had = update.copy_in(s.folder, s.goods.key, s.goods.program) ?? "" }
+                try { let j = begin(b, s.folder, s.had)?; s.percent = 0; s.page = .Working; job = .Some(move j) } catch { Halt { stop, why } => s.stopped(Halt { stop, why }) }
+            } else { s.page = .Working }
+        }
+        if s.page == .Working && !s.removing {
+            let now = std.mem.replace(mut job, .None)
+            if move now is .Some(j) {
+                let j = move j
+                try {
+                    if j.unpack()? {
+                        let rec = j.put(p.notes)?
+                        s.why = register(mut rec, s.goods, p, s.desktop, helper(all, b).view_of())
+                        s.folder = rec.folder.clone()
+                        s.percent = 100
+                        s.page = .Done
+                    } else { s.percent = j.percent(); job = .Some(move j) }
+                } catch { Halt { stop, why } => { j.drop_it(); s.stopped(Halt { stop, why }) } }
+            }
+        }
+        if (s.page, s.percent) != before { r.invalidate(id) }
+        r.set_idle_wait_ms(if s.page == .Working { 1 } else { 60 })
+    }
+    if job is .Some(j) { j.drop_it() }
+    r.close()
+    if s.page == .Failed || s.page == .Newer || s.page == .Waiting { code = match s.page { .Newer => 4u8, .Waiting => 3u8, _ => 1u8 } }
+    let _ = try std.sys.Fs.remove_tree(dir)
+    if s.open { let _ = desk.launch("${s.folder}/${s.goods.program}.exe") }
+    code
+}
+
+/// The folder of the app this run is about.
+priv fn App.folder_of(s: App, p: Places) -> str needs { std.sys.Fs } { if s.removing { if record(p.notes) is .Some(r) { r.folder.clone() } else { "" } } else { s.folder.clone() } }

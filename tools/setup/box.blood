@@ -1,0 +1,94 @@
+/// What nest puts at the end of the program: pictures and fonts for the window, the app's zip, and a note
+/// that names the app. An uninstaller has the same without the zip.
+///
+/// The last 40 bytes are three lengths, 8 bytes each and low byte first, then `aviary setup 01\n`.
+namespace setup
+
+/// Files of one kind that the app opens.
+pub struct Kind { name: str, endings: Vec<str> }
+
+/// The app this program installs or removes.
+pub struct Goods {
+    /// Names the app in the registry and in folders, such as `kestrel`.
+    key: str
+    /// The name people see.
+    title: str
+    /// The program without `.exe`, which is also the folder inside the zip.
+    program: str
+    version: str
+    accent: u32 = 0xffc052
+    kinds: Vec<Kind> = []
+    /// The note as it was written, to pass on to the uninstaller.
+    note: str = ""
+}
+
+/// `bare` is where the program itself ends.
+pub struct Box { goods: Goods, face: Vec<u8>, zip: Vec<u8>, bare: u64 }
+
+const MARK: str = "aviary setup 01\n"
+const TAIL: u64 = 40
+
+fn simple(name: str) -> bool {
+    if name == "" || name.starts_with(" ") || name.ends_with(" ") { return false }
+    for i in 0..name.len() { let c = name.byte(i); if !(c >= 'a' && c <= 'z' || c >= 'A' && c <= 'Z' || c >= '0' && c <= '9' || c == ' ') { return false } }
+    true
+}
+
+/// Reads the note. Nothing in it reaches a path or the registry unless it is plain letters and digits.
+fn goods(note: str) -> Option<Goods> {
+    try {
+        let c = std.json.Cursor.new(note)
+        let g = Goods { key: c.str_or("key", "")?, title: c.str_or("title", "")?, program: c.str_or("program", "")?, version: c.str_or("version", "")?, note: note.clone() }
+        let accent = c.str_or("accent", "")?
+        if accent != "" { g.accent = hex(accent) ?? g.accent }
+        if c.opt_field("kinds")? is .Some(found) {
+            let all = found
+            while all.next_elem()? is .Some(k) {
+                let kind = Kind { name: k.str_or("name", "")?, endings: [] }
+                if k.opt_field("endings")? is .Some(list) { let list = list; while list.next_elem()? is .Some(e) { let e = e.as_str()?; if simple(e) { kind.endings.push(move e) } } }
+                if kind.name != "" && kind.endings.len() > 0 { g.kinds.push(move kind) }
+            }
+        }
+        if !simple(g.key) || g.key.contains(" ") || !simple(g.title) || !simple(g.program) || !update.is_version(g.version) { return .None }
+        .Some(move g)
+    } catch { std.json.Bad { .. } => .None }
+}
+
+fn hex(text: str) -> Option<u32> {
+    if text.len() != 6 { return .None }
+    let n = 0u32
+    for i in 0..6u64 {
+        let c = text.byte(i)
+        let d = if c >= '0' && c <= '9' { c - '0' } else if c >= 'a' && c <= 'f' { c - 'a' + 10u8 } else { return .None }
+        n = n * 16u32 + d.to_u32()
+    }
+    .Some(n)
+}
+
+fn number_at(data: [u8], at: u64) -> u64 {
+    let n: u64 = 0
+    for i in 0..8u64 { n = n * 256 + data[at + 7 - i].to_u64() % 256 }
+    n
+}
+
+/// Takes the program apart. Nothing when the end is missing, as after a download that stopped early.
+fn open_box(data: [u8]) -> Option<Box> {
+    if data.len < TAIL { return .None }
+    let at = data.len - TAIL
+    if data[at + 24..data.len] != std.bytes.of_str(MARK).view_of() { return .None }
+    let (face, zip_, note) = (number_at(data, at), number_at(data, at + 8), number_at(data, at + 16))
+    // Each on its own first, because their sum could pass the largest number.
+    if face > at || zip_ > at || note > at || face + zip_ + note > at { return .None }
+    let bare = at - note - zip_ - face
+    let text = std.text.from_utf8_slice(data[at - note..at]) ?? ""
+    let g = goods(text) ?? { return .None }
+    .Some(Box { goods: move g, face: data[bare..bare + face].to_vec(), zip: data[bare + face..bare + face + zip_].to_vec(), bare })
+}
+
+fn sealed(program: [u8], face: [u8], zip_: [u8], note: str) -> Vec<u8> {
+    let out = std.bytes.Bytes.with_capacity(program.len + face.len + zip_.len + note.len() + TAIL)
+    out.push_bytes(program); out.push_bytes(face); out.push_bytes(zip_); out.push_str(note)
+    for n in [face.len, zip_.len, note.len()] { out.push_u64_le(n) }
+    out.push_str(MARK)
+    std.bytes.Bytes.into_vec(move out)
+}

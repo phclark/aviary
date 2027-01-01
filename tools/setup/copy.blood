@@ -1,0 +1,263 @@
+/// Installing and uninstalling, one small step at a time so that the window keeps moving.
+///
+/// A new version is unpacked in `.update` inside the app's folder and swapped in by the updater's own code.
+/// The app that is there keeps working until the last step, and starting it or setup again undoes a swap that
+/// was cut short.
+namespace setup
+
+/// What setup put where. Kept beside the uninstaller, and brought up to date after the app updated itself.
+@derive(std.Json)
+pub struct Record {
+    folder: str = "", version: str = ""
+    /// Versions that were here, so going back to one is not taken for an unknown update.
+    seen: Vec<str> = []
+    files: Vec<str> = []
+    start: str = "", desktop: str = ""
+    /// Registry keys for file endings that did not exist before.
+    made: Vec<str> = []
+}
+
+/// Why setup stopped. The number is also what a quiet run ends with.
+@derive(Copy, Eq, Show) pub enum Stop { Failed, Running, Newer, Words }
+
+fn Stop.code(s: Stop) -> u8 { match s { .Failed => 1u8, .Words => 2u8, .Running => 3u8, .Newer => 4u8 } }
+
+pub struct Halt { stop: Stop, why: str }
+
+fn there(path: str) -> bool needs { std.sys.Fs } { std.sys.Fs.exists(path) ?? false }
+
+fn above(path: str) -> str { let at = std.text.rfind(path, "/") ?? 0; path[0..at].clone() }
+
+fn leaf(path: str) -> str { let p = path.split("/"); p[p.len() - 1].clone() }
+
+fn record(notes: str) -> Option<Record> needs { std.sys.Fs } {
+    let text = std.sys.Fs.read_text("${notes}/record.json") ?? ""
+    let r = try { std.json.decode<Record>(text)? } catch { std.json.Bad { .. } => { return .None } }
+    if r.folder == "" { .None } else { .Some(move r) }
+}
+
+fn Record.keep(r: Record, notes: str) needs { std.sys.Fs } fails { std.sys.IoError } {
+    std.sys.Fs.make_dir_all(notes)?
+    std.sys.Fs.write_atomic("${notes}/record.json", std.json.encode(r))?
+}
+
+/// The copy that setup installed earlier and that is still there, with its version.
+fn current(notes: str, g: Goods) -> Option<(Record, str)> needs { std.sys.Fs } {
+    let r = record(notes) ?? { return .None }
+    let v = update.copy_in(r.folder, g.key, g.program) ?? { return .None }
+    .Some((move r, move v))
+}
+
+priv fn holds_nothing(folder: str) -> bool needs { std.sys.Fs } {
+    if !there(folder) { return true }
+    for e in std.sys.Fs.list(folder) ?? { return false } { if e.name != ".update" { return false } }
+    true
+}
+
+/// True for `C:/x` and `//server/share/x`, and not for a whole disk.
+fn full_path(path: str) -> bool {
+    if path.contains("/../") || path.ends_with("/..") { return false }
+    if path.starts_with("//") { return path.split("/").len() > 4 }
+    path.len() > 3 && path.byte(1) == ':' && path.byte(2) == '/'
+}
+
+/// Where the app goes when someone points at `asked`. A folder that holds other things is never used
+/// itself: the app gets its own folder inside. Nothing when even that is taken.
+fn settle_folder(asked: str, g: Goods) -> Option<str> needs { std.sys.Fs } {
+    let at = asked.replace("\\", "/")
+    while at.ends_with("/") { at = at[0..at.len() - 1].clone() }
+    let tries: Vec<str> = if full_path(at) { [at.clone()] } else { [] }
+    if leaf(at) != g.title { tries.push("${at}/${g.title}") }
+    tries.push("${if leaf(at) == g.title { above(at) } else { at.clone() }}/${g.title} (Aviary)")
+    for t in tries { if full_path(t) && (holds_nothing(t) || update.copy_in(t, g.key, g.program) is .Some(_)) { return .Some(t.clone()) } }
+    .None
+}
+
+/// What setup would do, decided again right before it starts.
+pub struct Plan { folder: str, had: str = "", ours: bool = false }
+
+fn plan(g: Goods, p: Places, asked: str) -> Plan needs { std.sys.Fs } fails { Halt } {
+    let to = ""
+    let ours = false
+    if current(p.notes, g) is .Some((r, _)) {
+        if asked != "" && !update.same_folder(asked, r.folder) { fail Halt { stop: .Failed, why: "${g.title} is already installed in ${back(r.folder)}. Uninstall it first to put it in another folder" } }
+        to = r.folder.clone(); ours = true
+    } else if move settle_folder(if asked == "" { "${p.programs}/${g.title}" } else { asked.clone() }, g) is .Some(f) { to = move f } else { fail Halt { stop: .Failed, why: "That folder holds other files. Choose another one" } }
+    let had = update.copy_in(to, g.key, g.program) ?? ""
+    Plan { folder: to, had, ours }
+}
+
+/// One installation from start to end.
+pub struct Job {
+    goods: Goods, folder: str, had: str = "", zip: zip.Archive, at: u64 = 0, total: u64 = 0, done: u64 = 0, files: Vec<str> = []
+    claimed: u64 = 0, swapped: bool = false
+}
+
+const LIMITS: zip.Options = zip.Options { max_entries: 50_000, max_archive_bytes: 2_000_000_000, max_entry_bytes: 1_000_000_000, max_inflated_bytes: 4_000_000_000, max_inflate_bytes: 1_000_000_000 }
+
+fn no_room(g: Goods, folder: str, kind: str) -> Halt { Halt { stop: .Failed, why: "${g.title} can't be written to ${back(folder)}: ${kind}. Nothing was changed" } }
+
+/// Opens the zip and refuses it when a file would land outside the app's folder.
+fn unpacked_names(z: zip.Archive, program: str) -> Option<Vec<str>> {
+    let files: Vec<str> = []
+    for e in z.entries() {
+        // 0xa in the top bits marks a link.
+        if (e.external_attrs >> 28u32) == 0xau32 || !update.stays_in(e.path, program) { return .None }
+        if !e.path.ends_with("/") { files.push(e.path[program.len() + 1..e.path.len()].clone()) }
+    }
+    if files.contains("${program}.exe") { .Some(move files) } else { .None }
+}
+
+/// Checks everything that can be checked before the first file is written.
+fn begin(b: Box, folder: str, had: str) -> Job needs { Os, std.sys.Fs, std.sys.Process, std.sys.Clock } fails { Halt } {
+    let g = goods(b.goods.note) ?? { fail Halt { stop: .Failed, why: "This file is damaged. Download it again" } }
+    if had != "" && update.is_newer(had, g.version) { fail Halt { stop: .Newer, why: "${g.title} ${had} is installed, which is newer than ${g.version}. Nothing was changed" } }
+    if runs_from(folder) { fail Halt { stop: .Running, why: "${g.title} is open. Save your work and close it" } }
+    let z = try { zip.Archive.from_bytes_with(b.zip.view_of(), LIMITS)? } catch { _ => fail Halt { stop: .Failed, why: "This file is damaged. Download it again" } }
+    let files = unpacked_names(z, g.program) ?? { fail Halt { stop: .Failed, why: "This file is damaged. Download it again" } }
+    if !update.mend(folder) { fail Halt { stop: .Running, why: "${g.title} is updating itself. Try again in a minute" } }
+    try { std.sys.Fs.make_dir_all("${folder}/.update/new")? } catch { std.sys.IoError { kind, .. } => fail no_room(g, folder, kind.message()) }
+    let total: u64 = 0
+    for e in z.entries() { total += e.uncompressed_size }
+    Job { goods: move g, folder: folder.clone(), had: had.clone(), zip: move z, total, files: move files }
+}
+
+/// Unpacks files for a few milliseconds. True once all are there.
+fn Job.unpack(mut j: Job) -> bool needs { std.sys.Fs, std.sys.Process, std.sys.Clock } fails { Halt } {
+    let now = std.sys.Clock.now()
+    if now > j.claimed { j.claimed = now + 20_000_000_000; let _ = update.claim(j.folder) }
+    while j.at < j.zip.entries().len {
+        let path = j.zip.entries()[j.at].path.clone()
+        let to = "${j.folder}/.update/new/${path[j.goods.program.len() + 1..path.len()]}"
+        try {
+            if path.ends_with("/") { std.sys.Fs.make_dir_all(to)? } else {
+                let data = j.zip.bytes_at(j.at, LIMITS)?
+                std.sys.Fs.make_dir_all(above(to))?
+                std.sys.Fs.write_atomic(to, data.view_of())?
+                j.done += data.len()
+            }
+        } catch {
+            std.sys.IoError { kind, .. } => { j.drop_it(); fail no_room(j.goods, j.folder, kind.message()) }
+            _ => { j.drop_it(); fail Halt { stop: .Failed, why: "This file is damaged. Download it again" } }
+        }
+        j.at += 1
+        if std.sys.Clock.now() - now > 12_000_000 { return false }
+    }
+    true
+}
+
+fn Job.percent(j: Job) -> u64 { if j.total == 0 { 0 } else { std.num.min(j.done * 95 / j.total, 95) } }
+
+/// Gives up before the swap. What was there before stays as it is.
+fn Job.drop_it(j: Job) needs { std.sys.Fs } {
+    // A swap that could not be undone is left for the next start, which has all the parts it needs.
+    if j.swapped || there("${j.folder}/.update/swap") { return }
+    let _ = try std.sys.Fs.remove_tree("${j.folder}/.update")
+}
+
+/// Swaps the new version in and writes down what belongs to it. The record comes first, so whatever happens
+/// afterwards, every file of the app is known.
+fn Job.put(mut j: Job, notes: str) -> Record needs { Os, std.sys.Fs, std.sys.Process, std.sys.Clock } fails { Halt } {
+    if runs_from(j.folder) { fail Halt { stop: .Running, why: "${j.goods.title} is open. Save your work and close it" } }
+    let _ = update.claim(j.folder)
+    let r = record(notes) ?? Record {}
+    if !update.same_folder(r.folder, j.folder) { r = Record {} }
+    // Only a list that fits the version in the folder tells the person's files from old ones of the app.
+    let known: Vec<str> = if r.version == j.had { r.files.clone() } else { [] }
+    r.folder = j.folder.clone()
+    r.version = j.goods.version.clone()
+    r.saw(j.goods.version)
+    r.add(j.files)
+    try { r.keep(notes)? } catch { std.sys.IoError { kind, .. } => { j.drop_it(); fail no_room(j.goods, notes, kind.message()) } }
+    if !update.swap_in(j.folder, j.goods.program) {
+        j.drop_it()
+        fail Halt { stop: .Failed, why: "Windows is still using a file of ${j.goods.title}. Close what uses it and try again. Nothing was changed" }
+    }
+    j.swapped = true
+    if known.len() > 0 { give_back(j.folder, known) }
+    let _ = try std.sys.Fs.remove_tree("${j.folder}/.update")
+    move r
+}
+
+/// Files of the person that lay in a folder of the app come back from the old version.
+priv fn give_back(folder: str, files: [str]) needs { Os, std.sys.Fs } {
+    let known: Set<str> = Set.new()
+    for f in files { let _ = known.insert(f.clone()) }
+    for e in std.sys.Fs.list("${folder}/.update/old") ?? [] {
+        for f in files_below("${folder}/.update/old", e.name) {
+            if known.contains(f) || there("${folder}/${f}") { continue }
+            let _ = try { std.sys.Fs.make_dir_all(above("${folder}/${f}"))?; std.sys.Fs.rename("${folder}/.update/old/${f}", "${folder}/${f}")? }
+        }
+    }
+}
+
+fn Record.saw(mut r: Record, version: str) { if !r.seen.contains(version) { r.seen.push(version.clone()) } }
+
+/// Adds files that are not in the list yet.
+fn Record.add(mut r: Record, files: [str]) {
+    let have: Set<str> = Set.new()
+    for f in r.files { let _ = have.insert(f.clone()) }
+    for f in files { if have.insert(f.clone()) { r.files.push(f.clone()) } }
+}
+
+/// Every file below `part` of the app's folder, without following links.
+fn files_below(folder: str, part: str) -> Vec<str> needs { Shell32, std.sys.Fs } {
+    let out: Vec<str> = []
+    let waiting: Vec<str> = [part.clone()]
+    while waiting.len() > 0 {
+        let at = waiting.pop() ?? ""
+        let full = "${folder}/${at}"
+        let kind = try { std.sys.Fs.stat(full)?.kind } catch { std.sys.IoError { .. } => { continue } }
+        if is_link(full) { continue }
+        if kind is .File { out.push(at) } else if kind is .Dir { for e in std.sys.Fs.list(full) ?? [] { waiting.push("${at}/${e.name}") } }
+    }
+    move out
+}
+
+/// Brings the record up to date after the app changed its own version. `parts` are the entries an update
+/// replaced, and everything in those came with it. Without them, an unknown version has replaced every entry
+/// it knew. A version that was here before has nothing new.
+fn Record.refresh(mut r: Record, version: str, parts: [str]) needs { Shell32, std.sys.Fs } {
+    let all = parts.to_vec()
+    if all.is_empty() && !r.seen.contains(version) { for f in r.files { let top = f.split("/")[0].clone(); if !all.contains(top) { all.push(top) } } }
+    for p in all { if update.stays_in("app/${p}", "app") { let found = files_below(r.folder, p); r.add(found) } }
+    r.version = version.clone()
+    r.saw(version)
+}
+
+/// How many kilobytes the app takes.
+fn Record.size(r: Record) -> u64 needs { std.sys.Fs } {
+    let n: u64 = 0
+    for f in r.files { n += try { std.sys.Fs.stat("${r.folder}/${f}")?.len } catch { std.sys.IoError { .. } => 0 } }
+    (n + 1023) / 1024
+}
+
+/// Removes the app's own files, then the folders that are empty after that. The program goes first: when
+/// it is in use nothing else is touched. Returns what could not be removed.
+fn Record.take_away(r: Record, program: str) -> Vec<str> needs { Shell32, std.sys.Fs } {
+    let left: Vec<str> = []
+    let exe = "${program}.exe"
+    let files: Vec<str> = [exe.clone()]
+    for f in r.files { if f != exe { files.push(f.clone()) } }
+    let dirs: Vec<str> = []
+    for f in files {
+        // The list is only text on a disk, so every line is checked before it names something to delete.
+        if !update.stays_in("app/${f}", "app") || crosses_link(r.folder, f) { continue }
+        let full = "${r.folder}/${f}"
+        let kind = try { std.sys.Fs.stat(full)?.kind } catch { std.sys.IoError { .. } => std.sys.FileKind.Other }
+        if kind is .File { if (try std.sys.Fs.remove(full)) is .Err(_) { left.push(f.clone()); if f == exe { return move left } } }
+        let d = above(f)
+        while d != "" { if !dirs.contains(d) { dirs.push(d.clone()) }; d = above(d) }
+    }
+    // The deepest first. Windows refuses to remove one that still holds something.
+    dirs.sort_by(|a, b| b.len().cmp(a.len()))
+    for d in dirs { let _ = drop_folder("${r.folder}/${d}") }
+    let _ = drop_folder(r.folder)
+    move left
+}
+
+priv fn crosses_link(folder: str, file: str) -> bool needs { Shell32 } {
+    let d = above(file)
+    while d != "" { if is_link("${folder}/${d}") { return true }; d = above(d) }
+    false
+}

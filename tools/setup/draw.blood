@@ -1,0 +1,124 @@
+/// The window: one short page at a time, 480 by 300 points at normal text size.
+namespace setup
+
+@derive(Copy, Eq) pub enum Page { Ready, Working, Waiting, Done, Failed, Newer, Ask, Gone }
+
+@derive(Copy, Eq) pub enum Msg { Choose, Desktop, Go, Back, Open, Window { info: ui.WindowInfo } }
+
+pub struct App {
+    page: Page, goods: Goods
+    /// This run takes the app away.
+    removing: bool = false
+    folder: str = "", had: str = "", ours: bool = false, desktop: bool = false
+    why: str = "", percent: u64 = 0
+    /// How large the person wants text in Windows, 1 for normal.
+    k: f32 = 1.0
+    info: ui.WindowInfo = ui.WindowInfo {}
+    bird: ui.ImageId = ui.ImageId.none(), tick: ui.ImageId = ui.ImageId.none(), drawn: f32 = 0.0
+    /// What the loop has to do next.
+    choose: bool = false, go: bool = false, leave: bool = false, open: bool = false
+}
+
+const W: f32 = 480.0
+const H: f32 = 300.0
+
+/// What a page says: its title, a line below it, and its buttons. The last button is the one Enter presses.
+struct Words { title: str, text: str, keys: Vec<(str, Msg)> }
+
+fn App.words(s: App) -> Words {
+    let g = s.goods
+    let t = g.title.clone()
+    let (title, text, keys): (str, str, Vec<(str, Msg)>) = match s.page {
+        .Ready => if s.had == "" { ("Install ${t} ${g.version}", "For your account on this computer", [("Cancel", Msg.Back), ("Install", Msg.Go)]) }
+            else if s.had == g.version { ("Install ${t} ${g.version} again", "This version is already installed. This puts back files that are missing or damaged", [("Cancel", Msg.Back), ("Install again", Msg.Go)]) }
+            else { ("Update ${t} to ${g.version}", "Version ${s.had} is installed", [("Cancel", Msg.Back), ("Update", Msg.Go)]) }
+        .Working => if s.removing { ("Uninstalling ${t}", "", []) } else { ("Installing ${t} ${g.version}", "", [("Cancel", Msg.Back)]) }
+        .Waiting => ("Close ${t} first", "${t} is open. Save your work and close it. ${if s.removing { "Uninstalling" } else { "Setup" }} then goes on by itself", [("Cancel", Msg.Back)])
+        .Done => ("${t} is installed", if s.why == "" { "It is in the Start menu" } else { s.why.clone() }, [("Close", Msg.Back), ("Open ${t}", Msg.Open)])
+        .Failed => (if s.removing { "${t} was not uninstalled" } else { "${t} was not installed" }, s.why.clone(), [("Close", Msg.Back), ("Try again", Msg.Go)])
+        .Newer => ("A newer ${t} is installed", "${s.why}. To go back to ${g.version}, uninstall ${t} first", [("Close", Msg.Back)])
+        .Ask => ("Uninstall ${t}?", "Your own files and settings stay on this computer", [("Cancel", Msg.Back), ("Uninstall", Msg.Go)])
+        .Gone => ("${t} is uninstalled", "Your own files and settings are still on this computer", [("Close", Msg.Back)])
+    }
+    Words { title, text, keys }
+}
+
+fn App.act(mut s: App, msg: Msg) {
+    match msg {
+        .Window { info } => s.info = info
+        .Choose => if s.page == .Ready && s.had == "" { s.choose = true }
+        .Desktop => if s.page == .Ready { s.desktop = !s.desktop }
+        .Go => if s.page == .Ready || s.page == .Ask || s.page == .Failed { s.go = true }
+        .Open => if s.page == .Done { s.open = true; s.leave = true }
+        .Back => if !(s.page == .Working && s.removing) { s.leave = true }
+    }
+}
+
+fn update_app(mut s: App, move msg: Msg, mut _cmds: ui.Cmds<Msg>) { s.act(msg) }
+
+fn App.at(s: App, x: f32, y: f32, w: f32, h: f32) -> shell.Area { shell.Area { x: (x * s.k).round(), y: (y * s.k).round(), w: (w * s.k).round(), h: (h * s.k).round() } }
+
+/// Text that goes on in the next line when it is too long.
+priv fn passage(mut v: ui.View<Msg>, key: str, a: shell.Area, text: str, size: f32, color: u32) {
+    if text == "" { return }
+    let style = v.style(ui.Style { font: shell.type_face(size, .Medium), color: .Some(shell.ink(color)) })
+    v.stack(key, shell.at(a)) { mut v => v.col("lines", ui.Box { w: shell.pt(a.w), h: shell.pt(a.h) }) { mut v => v.text_box("text", text, .Fill, .Hug, style) } }
+}
+
+fn draw(_id: ui.app.Main, s: App, mut v: ui.View<Msg>) {
+    let bg = v.style(ui.Style { bg: .Some(shell.ink(shell.DARK)), clip_children: true })
+    let k = s.k
+    let t = s.words()
+    v.stack("window", ui.Box { w: .Fill, h: .Fill, style: bg }) { mut v =>
+        v.key(.Escape, ui.Mods {}, .Back)
+        if t.keys.len() > 0 { v.key(.Enter, ui.Mods {}, t.keys[t.keys.len() - 1].1) }
+        shell.picture(mut v, "bird", s.at(28.0, 26.0, 56.0, 56.0), s.bird)
+        shell.words(mut v, "title", s.at(100.0, 26.0, 360.0, 28.0), t.title, 19.0 * k, .Bold, shell.ink(shell.TEXT), .Left)
+        v.describe_heading()
+        v.describe_live_polite()
+        passage(mut v, "text", s.at(100.0, 57.0, 352.0, 76.0), t.text, 13.5 * k, shell.MUTED)
+        if s.page == .Ready { choices(mut v, s) }
+        if s.page == .Working { progress(mut v, s) }
+        let x = W - 28.0
+        for i in 0..t.keys.len() {
+            let (label, msg) = t.keys[t.keys.len() - 1 - i]
+            let w = std.num.max(label.len().to_f32() * 7.6 + 36.0, 92.0)
+            x -= w
+            let main = i == 0 && !(s.page == .Waiting || s.page == .Working)
+            shell.press(mut v, "key ${label}", label, s.at(x, H - 58.0, w, 36.0), 13.5 * k, if main { shell.ink(s.goods.accent) } else { shell.veil(0xffffff, 0.1) }, if main { 0x17130a } else { shell.TEXT }, msg)
+            x -= 10.0
+        }
+    }
+}
+
+/// Where the app goes and the one choice there is.
+priv fn choices(mut v: ui.View<Msg>, s: App) {
+    let k = s.k
+    let fresh = s.had == ""
+    shell.words(mut v, "folder name", s.at(28.0, 112.0, 200.0, 20.0), "Folder", 12.5 * k, .Semi, shell.ink(shell.MUTED), .Left)
+    shell.fill(mut v, "folder back", s.at(28.0, 136.0, if fresh { 320.0 } else { 424.0 }, 36.0), ui.Style { radius: 9.0 * k, border_w: 1.0, bg: .Some(shell.veil(0xffffff, 0.06)), border: .Some(shell.veil(0xffffff, 0.14)) })
+    shell.words(mut v, "folder", s.at(40.0, 136.0, if fresh { 300.0 } else { 400.0 }, 36.0), shell.short(back(s.folder), if fresh { 42 } else { 56 }), 12.5 * k, .Medium, shell.ink(shell.TEXT), .Left)
+    v.describe_label("Folder: ${back(s.folder)}")
+    if fresh { shell.press(mut v, "choose", "Change…", s.at(358.0, 136.0, 94.0, 36.0), 13.0 * k, shell.veil(0xffffff, 0.1), shell.TEXT, .Choose) }
+    if s.ours { return }
+    let a = s.at(22.0, 186.0, 260.0, 32.0)
+    let style = v.style(ui.Style { radius: 8.0 * k, bg: .Some(ui.Color.clear()), hover_bg: .Some(shell.veil(0xffffff, 0.08)) })
+    v.stack("desktop", shell.at(a)) { mut v =>
+        v.button_box("press", "", shell.pt(a.w), shell.pt(a.h), style, .Desktop)
+        v.describe_label("Add a shortcut to the desktop")
+        v.describe_switch(s.desktop)
+    }
+    let box = s.at(28.0, 194.0, 16.0, 16.0)
+    shell.fill(mut v, "desktop box", box, ui.Style { radius: 5.0 * k, border_w: 1.0, bg: .Some(if s.desktop { shell.ink(s.goods.accent) } else { shell.veil(0xffffff, 0.08) }), border: .Some(if s.desktop { shell.ink(s.goods.accent) } else { shell.veil(0xffffff, 0.35) }) })
+    if s.desktop { shell.picture(mut v, "desktop tick", box.inset(2.0 * k), s.tick) }
+    shell.words(mut v, "desktop label", s.at(54.0, 186.0, 226.0, 32.0), "Add a shortcut to the desktop", 13.0 * k, .Semi, shell.ink(shell.TEXT), .Left)
+}
+
+priv fn progress(mut v: ui.View<Msg>, s: App) {
+    let a = s.at(28.0, 146.0, 424.0, 6.0)
+    shell.fill(mut v, "track", a, ui.Style { radius: 3.0 * s.k, bg: .Some(shell.veil(0xffffff, 0.16)) })
+    let w = a.w * s.percent.to_f32() / 100.0
+    if w >= 1.0 { shell.fill(mut v, "bar", shell.Area { x: a.x, y: a.y, w, h: a.h }, ui.Style { radius: 3.0 * s.k, bg: .Some(shell.ink(s.goods.accent)) }) }
+    shell.words(mut v, "percent", s.at(28.0, 160.0, 424.0, 22.0), "${s.percent}%", 12.5 * s.k, .Semi, shell.ink(shell.MUTED), .Left)
+    v.describe_range(s.percent.to_f32(), 0.0, 100.0)
+}

@@ -1,0 +1,257 @@
+/// The Windows calls behind the installer: the registry, shortcuts, known folders and running programs.
+namespace setup
+
+@target(os: "windows")
+pub extern service Reg {
+    fn create(root: u64, @ptr path: [u16], zero: u32, cls: u64, options: u32, access: u32, security: u64, mut key: u64, mut how: u32) -> i32 = "RegCreateKeyExW"
+    fn open(root: u64, @ptr path: [u16], options: u32, access: u32, mut key: u64) -> i32 = "RegOpenKeyExW"
+    fn set_text(key: u64, @ptr name: [u16], zero: u32, kind: u32, @ptr value: [u16], bytes: u32) -> i32 = "RegSetValueExW"
+    fn set_number(key: u64, @ptr name: [u16], zero: u32, kind: u32, value: abi_u32, bytes: u32) -> i32 = "RegSetValueExW"
+    fn query(key: u64, @ptr name: [u16], zero: u64, mut kind: u32, @ptr mut out: [u16], mut bytes: u32) -> i32 = "RegQueryValueExW"
+    fn drop_tree(root: u64, @ptr path: [u16]) -> i32 = "RegDeleteTreeW"
+    fn drop_value(key: u64, @ptr name: [u16]) -> i32 = "RegDeleteValueW"
+    fn drop_key(root: u64, @ptr path: [u16]) -> i32 = "RegDeleteKeyW"
+    fn count(key: u64, cls: u64, cls_n: u64, zero: u64, mut keys: u32, key_n: u64, cls_max: u64, mut values: u32, name_n: u64, value_n: u64, security: u64, time: u64) -> i32 = "RegQueryInfoKeyW"
+    fn close(key: u64) -> i32 = "RegCloseKey"
+}
+
+/// A 32-bit number that Windows reads through its address.
+@repr(C) @derive(Copy) struct abi_u32 { n: u32 }
+
+@repr(C) @derive(Copy) struct Inherit { size: u32, descriptor: u64, inherit: i32 }
+
+@repr(C) @derive(Copy)
+struct Startup {
+    size: u32, a: u64 = 0, b: u64 = 0, c: u64 = 0, x: u32 = 0u32, y: u32 = 0u32, w: u32 = 0u32, h: u32 = 0u32, cols: u32 = 0u32, rows: u32 = 0u32
+    fill: u32 = 0u32, flags: u32 = 0u32, show: u16 = 0u16, more: u16 = 0u16, extra: u64 = 0, stdin: u64 = 0, stdout: u64 = 0, stderr: u64 = 0
+}
+
+@repr(C) @derive(Copy) struct Started { process: u64 = 0, thread: u64 = 0, pid: u32 = 0u32, tid: u32 = 0u32 }
+
+@target(os: "windows")
+pub extern service Shell32 {
+    fn start_com(zero: u64, flags: u32) -> i32 = "CoInitializeEx"
+    fn make(@ptr cls: [u8], outer: u64, ctx: u32, @ptr id: [u8], mut out: u64) -> i32 = "CoCreateInstance"
+    fn free(at: u64) = "CoTaskMemFree"
+    fn length(at: u64) -> u64 = "wcslen"
+    fn peek(mut out: u64, from: u64, n: u64) -> u64 = "memmove"
+    fn read(@ptr mut out: [u16], from: u64, n: u64) -> u64 = "memmove"
+    fn known(@ptr id: [u8], flags: u32, token: u64, mut out: u64) -> i32 = "SHGetKnownFolderPath"
+    fn changed(what: i32, flags: u32, a: u64, b: u64) = "SHChangeNotify"
+    fn processes(@ptr mut ids: [u32], bytes: u32, mut used: u32) -> i32 = "K32EnumProcesses"
+    fn open_process(access: u32, inherit: i32, pid: u32) -> u64 = "OpenProcess"
+    fn image(process: u64, flags: u32, @ptr mut out: [u16], mut n: u32) -> i32 = "QueryFullProcessImageNameW"
+    fn wait(handle: u64, ms: u32) -> u32 = "WaitForSingleObject"
+    fn close(handle: u64) -> i32 = "CloseHandle"
+    fn create_file(@ptr path: [u16], access: u32, share: u32, how: Inherit, open: u32, flags: u32, template: u64) -> u64 = "CreateFileW"
+    fn create_process(@ptr program: [u16], @ptr mut line: [u16], a: u64, b: u64, inherit: i32, flags: u32, env: u64, dir: u64, how: Startup, mut out: Started) -> i32 = "CreateProcessW"
+    fn remove_folder(@ptr path: [u16]) -> i32 = "RemoveDirectoryW"
+    fn attributes(@ptr path: [u16]) -> u32 = "GetFileAttributesW"
+    fn message(owner: u64, @ptr text: [u16], @ptr title: [u16], kind: u32) -> i32 = "MessageBoxW"
+    @indirect fn plain(at: u64, me: u64) -> i32
+    @indirect fn cast(at: u64, me: u64, @ptr id: [u8], mut out: u64) -> i32
+    @indirect fn text(at: u64, me: u64, @ptr s: [u16]) -> i32
+    @indirect fn text_and(at: u64, me: u64, @ptr s: [u16], n: i32) -> i32
+    @indirect fn path(at: u64, me: u64, @ptr mut out: [u16], n: i32, data: u64, flags: u32) -> i32
+}
+
+pub bundle Os = { Reg, Shell32, std.Unsafe }
+
+const USER: u64 = 0xFFFF_FFFF_8000_0001
+const READ: u32 = 0x20019
+const WRITE: u32 = 0x20006
+
+fn back(path: str) -> str { path.replace("/", "\\") }
+
+/// Writes one text into a key of the current person, making the key when needed. An empty name is the
+/// key's own value. Says whether the key is new, or nothing when it failed.
+fn reg_put(path: str, name: str, value: str) -> Option<bool> needs { Reg } {
+    let (key, how): (u64, u32) = (0, 0u32)
+    if Reg.create(USER, desk.wide(path).view_of(), 0u32, 0, 0u32, WRITE, 0, mut key, mut how) != 0i32 { return .None }
+    let text = desk.wide(value)
+    let ok = Reg.set_text(key, desk.wide(name).view_of(), 0u32, 1u32, text.view_of(), (text.len() * 2).to_u32()) == 0i32
+    let _ = Reg.close(key)
+    if ok { .Some(how == 1u32) } else { .None }
+}
+
+fn reg_put_number(path: str, name: str, n: u32) -> bool needs { Reg } {
+    let (key, how): (u64, u32) = (0, 0u32)
+    if Reg.create(USER, desk.wide(path).view_of(), 0u32, 0, 0u32, WRITE, 0, mut key, mut how) != 0i32 { return false }
+    let ok = Reg.set_number(key, desk.wide(name).view_of(), 0u32, 4u32, abi_u32 { n }, 4u32) == 0i32
+    let _ = Reg.close(key)
+    ok
+}
+
+/// A text value, or nothing.
+fn reg_get(path: str, name: str) -> Option<str> needs { Reg } {
+    let key: u64 = 0
+    if Reg.open(USER, desk.wide(path).view_of(), 0u32, READ, mut key) != 0i32 { return .None }
+    let out = Vec.filled<u16>(4096, 0u16)
+    let (kind, bytes): (u32, u32) = (0u32, 8190u32)
+    let code = Reg.query(key, desk.wide(name).view_of(), 0, mut kind, mut out.items.slice_mut(0, 4096), mut bytes)
+    let _ = Reg.close(key)
+    if code == 0i32 && kind == 1u32 { .Some(desk.narrow(out.view_of())) } else { .None }
+}
+
+fn reg_get_number(path: str, name: str) -> Option<u32> needs { Reg } {
+    let key: u64 = 0
+    if Reg.open(USER, desk.wide(path).view_of(), 0u32, READ, mut key) != 0i32 { return .None }
+    let out: Vec<u16> = [0u16, 0u16]
+    let (kind, bytes): (u32, u32) = (0u32, 4u32)
+    let code = Reg.query(key, desk.wide(name).view_of(), 0, mut kind, mut out.items.slice_mut(0, 2), mut bytes)
+    let _ = Reg.close(key)
+    if code == 0i32 && kind == 4u32 { .Some(out[0].to_u32() + out[1].to_u32() * 65536u32) } else { .None }
+}
+
+fn reg_drop_tree(path: str) needs { Reg } { let _ = Reg.drop_tree(USER, desk.wide(path).view_of()) }
+
+fn reg_drop_value(path: str, name: str) needs { Reg } {
+    let key: u64 = 0
+    if Reg.open(USER, desk.wide(path).view_of(), 0u32, WRITE, mut key) != 0i32 { return }
+    let _ = Reg.drop_value(key, desk.wide(name).view_of())
+    let _ = Reg.close(key)
+}
+
+/// Removes a key that holds nothing at all.
+fn reg_drop_empty(path: str) needs { Reg } {
+    let key: u64 = 0
+    if Reg.open(USER, desk.wide(path).view_of(), 0u32, READ, mut key) != 0i32 { return }
+    let (keys, values): (u32, u32) = (1u32, 1u32)
+    let code = Reg.count(key, 0, 0, 0, mut keys, 0, 0, mut values, 0, 0, 0, 0)
+    let _ = Reg.close(key)
+    if code == 0i32 && keys == 0u32 && values == 0u32 { let _ = Reg.drop_key(USER, desk.wide(path).view_of()) }
+}
+
+/// `aabbccdd-eeff-...` in the byte order Windows keeps it.
+fn guid(text: str) -> Vec<u8> {
+    let raw: Vec<u8> = []
+    let high: Option<u8> = .None
+    for i in 0..text.len() {
+        let c = text.byte(i)
+        if c == '-' { continue }
+        let n = if c >= 'a' { c - 'a' + 10u8 } else { c - '0' }
+        if high is .Some(a) { raw.push(a * 16u8 + n); high = .None } else { high = .Some(n) }
+    }
+    let order: [u64; 16] = [3, 2, 1, 0, 5, 4, 7, 6, 8, 9, 10, 11, 12, 13, 14, 15]
+    [raw[i] for i in order]
+}
+
+priv fn known_folder(id: str) -> str needs { Shell32 } {
+    let at: u64 = 0
+    if Shell32.known(guid(id).view_of(), 0u32, 0, mut at) != 0i32 || at == 0 { return "" }
+    let n = Shell32.length(at)
+    let out = Vec.filled<u16>(n + 1, 0u16)
+    let _ = Shell32.read(mut out.items.slice_mut(0, n), at, n * 2)
+    Shell32.free(at)
+    desk.narrow(out.view_of()).replace("\\", "/")
+}
+
+priv fn slot(obj: u64, i: u64) -> u64 needs { Shell32 } {
+    let (table, at): (u64, u64) = (0, 0)
+    let _ = Shell32.peek(mut table, obj, 8)
+    let _ = Shell32.peek(mut at, table + i * 8, 8)
+    at
+}
+
+priv fn let_go(obj: u64) needs { Shell32, std.Unsafe } { if obj != 0 { let _ = Shell32.plain(slot(obj, 2), obj) } }
+
+const LINK: str = "000214f9-0000-0000-c000-000000000046"
+const FILE: str = "0000010b-0000-0000-c000-000000000046"
+
+priv fn new_link() -> (u64, u64) needs { Shell32, std.Unsafe } {
+    let _ = Shell32.start_com(0, 2u32)
+    let (link, file): (u64, u64) = (0, 0)
+    if Shell32.make(guid("00021401-0000-0000-c000-000000000046").view_of(), 0, 1u32, guid(LINK).view_of(), mut link) < 0i32 { return (0, 0) }
+    if Shell32.cast(slot(link, 0), link, guid(FILE).view_of(), mut file) < 0i32 { let_go(link); return (0, 0) }
+    (link, file)
+}
+
+/// Writes a shortcut at `at` that starts `program`.
+fn link_make(at: str, program: str, folder: str, about: str) -> bool needs { Shell32, std.Unsafe } {
+    let (link, file) = new_link()
+    if link == 0 { return false }
+    defer { let_go(file); let_go(link) }
+    let ok = Shell32.text(slot(link, 20), link, desk.wide(back(program)).view_of()) >= 0i32
+    let _ = Shell32.text(slot(link, 9), link, desk.wide(back(folder)).view_of())
+    let _ = Shell32.text(slot(link, 7), link, desk.wide(about).view_of())
+    ok && Shell32.text_and(slot(file, 6), file, desk.wide(back(at)).view_of(), 1i32) >= 0i32
+}
+
+/// The program a shortcut starts, or nothing.
+fn link_target(at: str) -> str needs { Shell32, std.Unsafe } {
+    let (link, file) = new_link()
+    if link == 0 { return "" }
+    defer { let_go(file); let_go(link) }
+    if Shell32.text_and(slot(file, 5), file, desk.wide(back(at)).view_of(), 0i32) < 0i32 { return "" }
+    let out = Vec.filled<u16>(1024, 0u16)
+    // 4 asks for the path as it was written, without looking for a program that moved.
+    if Shell32.path(slot(link, 3), link, mut out.items.slice_mut(0, 1024), 1023i32, 0, 4u32) < 0i32 { return "" }
+    desk.narrow(out.view_of()).replace("\\", "/")
+}
+
+/// True while a program from `folder` runs.
+fn runs_from(folder: str) -> bool needs { Shell32 } {
+    let ids = Vec.filled<u32>(16384, 0u32)
+    let used = 0u32
+    if Shell32.processes(mut ids.items.slice_mut(0, 16384), 65536u32, mut used) == 0i32 { return false }
+    let out = Vec.filled<u16>(32768, 0u16)
+    let lead = "${update.plain_path(folder)}/"
+    for i in 0..used.to_u64() / 4 {
+        let h = Shell32.open_process(0x1000u32, 0i32, ids[i])
+        if h == 0 { continue }
+        let n = 32767u32
+        let ok = Shell32.image(h, 0u32, mut out.items.slice_mut(0, 32768), mut n) != 0i32
+        let _ = Shell32.close(h)
+        if ok && update.plain_path(desk.narrow(out.view_of()[0..n.to_u64()])).starts_with(lead) { return true }
+    }
+    false
+}
+
+/// Waits until a program has ended, at most `ms`.
+fn wait_for(pid: u32, ms: u32) needs { Shell32 } {
+    let h = Shell32.open_process(0x100000u32, 0i32, pid)
+    if h != 0 { let _ = Shell32.wait(h, ms); let _ = Shell32.close(h) }
+}
+
+/// Starts `program`, which Windows deletes by itself once it has ended: the file is open with that wish, and
+/// only the new program holds it open then.
+fn run_once(program: str, words: str) -> bool needs { Shell32 } {
+    let path = desk.wide(back(program))
+    let h = Shell32.create_file(path.view_of(), 0x8001_0000u32, 5u32, Inherit { size: 24u32, descriptor: 0, inherit: 1i32 }, 3u32, 0x0400_0000u32, 0)
+    if h == std.u64.MAX { return false }
+    let line = desk.wide("\"${back(program)}\" ${words}")
+    let n = line.len()
+    let out = Started {}
+    let ok = Shell32.create_process(path.view_of(), mut line.items.slice_mut(0, n), 0, 0, 1i32, 0u32, 0, 0, Startup { size: 104u32 }, mut out) != 0i32
+    if ok { let _ = Shell32.close(out.thread); let _ = Shell32.close(out.process) }
+    let _ = Shell32.close(h)
+    ok
+}
+
+/// Removes a folder only when it is empty.
+fn drop_folder(path: str) -> bool needs { Shell32 } { Shell32.remove_folder(desk.wide(back(path)).view_of()) != 0i32 }
+
+/// True for a folder that is a link to another place.
+fn is_link(path: str) -> bool needs { Shell32 } { let a = Shell32.attributes(desk.wide(back(path)).view_of()); a != 0xFFFF_FFFFu32 && (a & 0x400u32) != 0u32 }
+
+/// Where Windows keeps what an installed app shows outside its own folder. `AVIARY_SETUP_TEST` names a folder
+/// that takes the shortcuts instead, and moves the registry entries aside, so a test touches nothing else.
+pub struct Places { start: str, desktop: str, programs: str, notes: str, uninstall: str, classes: str }
+
+fn places(key: str) -> Places needs { Shell32, std.sys.Env } {
+    let local = (std.sys.Env.var_non_empty("LOCALAPPDATA") ?? "").replace("\\", "/")
+    let test_ = (std.sys.Env.var_non_empty("AVIARY_SETUP_TEST") ?? "").replace("\\", "/")
+    let notes = "${local}/Aviary/setup/${key}"
+    if test_ != "" { return Places { start: "${test_}/Start Menu", desktop: "${test_}/Desktop", programs: "${local}/Programs", notes, uninstall: "Software\\Aviary Setup Test\\Uninstall\\Aviary.${key}", classes: "Software\\Aviary Setup Test\\Classes" } }
+    Places {
+        start: known_folder("a77f5d77-2e2b-44c3-a6a2-aba601054a51"), desktop: known_folder("b4bfcc3a-db2c-424c-b029-7fe99a87c641")
+        programs: "${local}/Programs", notes, uninstall: "Software\\Microsoft\\Windows\\CurrentVersion\\Uninstall\\Aviary.${key}", classes: "Software\\Classes"
+    }
+}
+
+fn reg_there(path: str) -> bool needs { Reg } {
+    let key: u64 = 0
+    if Reg.open(USER, desk.wide(path).view_of(), 0u32, READ, mut key) != 0i32 { return false }
+    let _ = Reg.close(key)
+    true
+}

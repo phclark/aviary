@@ -1,0 +1,210 @@
+/// Installing, updating and uninstalling a small made-up app in a temporary folder.
+namespace setup
+
+const NOTE: str = "{\"key\":\"wren\",\"title\":\"Wren\",\"program\":\"Wren\",\"version\":\"V\",\"kinds\":[{\"name\":\"Song\",\"endings\":[\"wrn\",\"wrnx\"]}]}"
+
+fn note(version: str) -> str { NOTE.replace("\"V\"", "\"${version}\"") }
+
+fn said(version: str) -> str { "{\"app\":\"wren\",\"name\":\"Wren\",\"version\":\"${version}\",\"system\":\"windows-x64\"}" }
+
+/// A box for this version, with further files.
+fn box_of(version: str, more: [(str, str)]) -> Box fails { zip.Error } {
+    let z = zip.Archive.new()
+    for (n, t) in [("Wren.exe", "program ${version}"), ("assets/release.json", said(version)), ("assets/a.txt", version.clone()), ("LICENSE", "free")] { z.put("Wren/${n}", std.bytes.of_str(t), .Deflated)? }
+    for (n, t) in more { z.put(n, std.bytes.of_str(t), .Deflated)? }
+    let whole = sealed([7u8, 7u8, 7u8], [1u8], zip.Archive.to_bytes(z), note(version))
+    if open_box(whole) is .Some(b) { b } else { fail zip.Error.Malformed }
+}
+
+fn write(path: str, text: str) needs { std.sys.Fs } fails { std.sys.IoError } { std.sys.Fs.make_dir_all(above(path))?; std.sys.Fs.write_atomic(path, text)? }
+
+fn got(path: str) -> str needs { std.sys.Fs } { std.sys.Fs.read_text(path) ?? "-" }
+
+fn put_in(b: Box, folder: str, notes: str) -> Record needs { Os, std.sys.Fs, std.sys.Process, std.sys.Clock } fails { Halt } {
+    let j = begin(b, folder, update.copy_in(folder, "wren", "Wren") ?? "")?
+    while !j.unpack()? {}
+    j.put(notes)?
+}
+
+fn why(r: Result<Record, Halt>) -> Stop { if r is .Err(h) { h.stop } else { .Words } }
+
+test "a whole file opens, and a shortened or strange one does not" {
+    let b = box_of("1.2.0", [])?
+    assert b.goods.title == "Wren" && b.goods.version == "1.2.0" && b.bare == 3 && b.face == [1u8] && b.goods.kinds[0].endings == ["wrn", "wrnx"]
+    let whole = sealed([7u8], [1u8], [2u8, 3u8], note("1.2.0"))
+    let n = whole.len()
+    assert open_box(whole) is .Some(_) && open_box(whole.view_of()[0..n - 1]) is .None && open_box(whole.view_of()[0..20]) is .None
+    // A length that reaches past the start.
+    for i in 0..3u64 { let bad = whole.clone(); bad[n - 40 + i * 8 + 7] = 0xffu8; assert open_box(bad) is .None }
+    // Without the app it is an uninstaller.
+    assert helper(whole, open_box(whole) ?? { return }) == sealed([7u8], [1u8], [], note("1.2.0"))
+    for bad in [note("1.2"), note("1.2.0").replace("\"wren\"", "\"../x\""), note("1.2.0").replace("\"program\":\"Wren\"", "\"program\":\"a\\\\b\""), "{"] { assert goods(bad) is .None }
+    assert (goods(note("1.2.0").replace("\"wrn\"", "\"a\\\\b\"")) ?? { return }).kinds[0].endings == ["wrnx"]
+}
+
+@target(os: "windows")
+test "the app gets a folder of its own" {
+    provide { std.sys.Host } {
+        let t = std.r#test.TempDir.with_prefix("aviary-folder")?
+        defer { let _ = try std.r#test.TempDir.close(move t) }
+        let at = t.path().replace("\\", "/")
+        let g = goods(note("1.0.0")) ?? { return }
+        assert settle_folder("${at}/New", g) == .Some("${at}/New") && settle_folder("${at}\\New\\", g) == .Some("${at}/New")
+        write("${at}/mine.txt", "mine")?
+        assert settle_folder(at, g) == .Some("${at}/Wren")
+        // Another program has that name already.
+        write("${at}/Wren/other.exe", "other")?
+        assert settle_folder(at, g) == .Some("${at}/Wren (Aviary)")
+        assert settle_folder("${at}/Wren", g) == .Some("${at}/Wren (Aviary)")
+        write("${at}/Wren (Aviary)/other.txt", "x")?
+        assert settle_folder("${at}/Wren", g) is .None
+        // A copy of the app is where a new version belongs.
+        write("${at}/Old/Wren.exe", "x")?
+        write("${at}/Old/assets/release.json", said("0.9.0"))?
+        assert settle_folder("${at}/Old", g) == .Some("${at}/Old")
+        for bad in ["D:/", "D:", "", "Wren", "//server"] { assert !full_path(bad) }
+        assert settle_folder("Q:/", g) == .Some("Q:/Wren") && settle_folder("${at}/a/../b", g) is .None
+    }
+}
+
+@target(os: "windows")
+test "installing, updating and uninstalling leave the person's files alone" {
+    provide { std.sys.Host, std.Unsafe } { provide { Reg, Shell32 } {
+        let t = std.r#test.TempDir.with_prefix("aviary-install")?
+        defer { let _ = try std.r#test.TempDir.close(move t) }
+        let (at, notes) = ("${t.path().replace("\\", "/")}/Wren", "${t.path().replace("\\", "/")}/notes")
+        let r = put_in(box_of("1.0.0", [("Wren/gone.dll", "old"), ("Wren/assets/gone.txt", "old")])?, at, notes)?
+        assert got("${at}/Wren.exe") == "program 1.0.0" && !there("${at}/.update") && r.files.len() == 6 && r.version == "1.0.0"
+        write("${at}/holiday.jpg", "mine")?
+        write("${at}/assets/mine/song.wrn", "mine")?
+        let s = put_in(box_of("1.1.0", [("Wren/new/deep/b.txt", "new")])?, at, notes)?
+        assert got("${at}/assets/a.txt") == "1.1.0" && got("${at}/assets/gone.txt") == "-" && got("${at}/gone.dll") == "old"
+        assert got("${at}/holiday.jpg") == "mine" && got("${at}/assets/mine/song.wrn") == "mine"
+        assert s.seen == ["1.0.0", "1.1.0"] && !s.files.contains("assets/mine/song.wrn")
+        // An older version is refused and nothing moves.
+        assert why(try put_in(box_of("1.0.9", [])?, at, notes)) == .Newer && got("${at}/Wren.exe") == "program 1.1.0"
+        let kept = record(notes) ?? { assert false; return }
+        assert kept.take_away("Wren").is_empty()
+        assert !there("${at}/Wren.exe") && !there("${at}/gone.dll") && !there("${at}/new") && !there("${at}/assets/a.txt")
+        assert got("${at}/holiday.jpg") == "mine" && got("${at}/assets/mine/song.wrn") == "mine"
+        std.sys.Fs.remove_tree("${at}/holiday.jpg")?
+        std.sys.Fs.remove_tree("${at}/assets/mine")?
+        assert kept.take_away("Wren").is_empty() && !there(at)
+    } }
+}
+
+@target(os: "windows")
+test "an install that stops early leaves the old version, whatever it had done" {
+    provide { std.sys.Host, std.Unsafe } { provide { Reg, Shell32 } {
+        let t = std.r#test.TempDir.with_prefix("aviary-cut")?
+        defer { let _ = try std.r#test.TempDir.close(move t) }
+        let (at, notes) = ("${t.path().replace("\\", "/")}/Wren", "${t.path().replace("\\", "/")}/notes")
+        let _ = put_in(box_of("1.0.0", [])?, at, notes)?
+        for stop in 0..4u64 {
+            let j = begin(box_of("2.0.0", [])?, at, "1.0.0")?
+            while !j.unpack()? {}
+            if stop > 0 { assert !update.swap_in(at, "Wren", stop - 1) }
+            assert got("${at}/Wren.exe") == "program 1.0.0"
+            assert update.mend(at)
+            assert got("${at}/Wren.exe") == "program 1.0.0" && got("${at}/assets/a.txt") == "1.0.0" && got("${at}/LICENSE") == "free"
+        }
+        // Cancelling clears what was unpacked, also before anything was there.
+        let j = begin(box_of("2.0.0", [])?, "${at}2", "")?
+        let _ = j.unpack()?
+        j.drop_it()
+        assert !there("${at}2/.update") && !there("${at}2/Wren.exe")
+        let s = put_in(box_of("2.0.0", [])?, at, notes)?
+        assert got("${at}/Wren.exe") == "program 2.0.0" && s.version == "2.0.0"
+    } }
+}
+
+@target(os: "windows")
+test "a zip that reaches outside the app's folder is refused before anything is written" {
+    provide { std.sys.Host, std.Unsafe } { provide { Reg, Shell32 } {
+        let t = std.r#test.TempDir.with_prefix("aviary-bad")?
+        defer { let _ = try std.r#test.TempDir.close(move t) }
+        let at = t.path().replace("\\", "/")
+        for bad in ["Other/x.txt", "Wren/a:b", "Wren/aux.txt", "Wren/end."] { assert why(try put_in(box_of("1.0.0", [(bad.clone(), "x")])?, "${at}/Wren", "${at}/notes")) == .Failed }
+        let empty = Box { goods: goods(note("1.0.0")) ?? { return }, face: [], zip: [1u8, 2u8, 3u8], bare: 0 }
+        assert why(try put_in(empty, "${at}/Wren", "${at}/notes")) == .Failed && !there("${at}/Wren")
+    } }
+}
+
+@target(os: "windows")
+test "uninstalling removes only files on the list, and only inside the app's folder" {
+    provide { std.sys.Host, std.Unsafe } { provide { Reg, Shell32 } {
+        let t = std.r#test.TempDir.with_prefix("aviary-away")?
+        defer { let _ = try std.r#test.TempDir.close(move t) }
+        let at = t.path().replace("\\", "/")
+        for f in ["Wren/Wren.exe", "Wren/a/b.txt", "Wren/a/keep.txt", "near.txt", "far/c.txt"] { write("${at}/${f}", "x")? }
+        // A folder in the app's place that leads somewhere else.
+        let k = std.sys.command(back("${(std.sys.Env.var("SystemRoot") ?? "C:/Windows")}/System32/cmd.exe"))
+        for a in ["/d", "/c", "mklink", "/J", back("${at}/Wren/way"), back("${at}/far")] { std.sys.arg(mut k, a) }
+        assert std.sys.Process.run_status(k)?.status is .Code(0u8)
+        let r = Record { folder: "${at}/Wren", version: "1.0.0", files: ["a/b.txt", "../near.txt", "${at}/near.txt", "way/c.txt", "a", "gone.txt"] }
+        assert files_below("${at}/Wren", "way").is_empty()
+        assert r.take_away("Wren").is_empty()
+        assert !there("${at}/Wren/Wren.exe") && !there("${at}/Wren/a/b.txt")
+        assert there("${at}/Wren/a/keep.txt") && there("${at}/near.txt") && there("${at}/far/c.txt")
+    } }
+}
+
+@target(os: "windows")
+test "files that an update brings are on the list afterwards" {
+    provide { std.sys.Host, std.Unsafe } { provide { Reg, Shell32 } {
+        let t = std.r#test.TempDir.with_prefix("aviary-refresh")?
+        defer { let _ = try std.r#test.TempDir.close(move t) }
+        let at = t.path().replace("\\", "/")
+        for f in ["Wren.exe", "assets/a.txt", "assets/new.txt", "extra/x.dll", "holiday.jpg"] { write("${at}/${f}", "x")? }
+        let r = Record { folder: at.clone(), version: "1.0.0", seen: ["1.0.0"], files: ["Wren.exe", "assets/a.txt", "assets/old.txt"] }
+        r.refresh("1.1.0", ["assets", "extra", "Wren.exe", "../x"])
+        assert r.version == "1.1.0" && r.files.contains("assets/new.txt") && r.files.contains("extra/x.dll") && !r.files.contains("holiday.jpg") && r.files.len() == 5
+        // Going back to an earlier version brings nothing new.
+        write("${at}/assets/mine.txt", "mine")?
+        r.refresh("1.0.0", [])
+        assert r.version == "1.0.0" && !r.files.contains("assets/mine.txt")
+        // An updater that says nothing has replaced the folders that were known.
+        r.refresh("1.2.0", [])
+        assert r.files.contains("assets/mine.txt") && !r.files.contains("holiday.jpg")
+    } }
+}
+
+@target(os: "windows")
+test "Windows lists the app, offers it for its files and forgets it again" {
+    provide { std.sys.Host, std.Unsafe } { provide { Reg, Shell32 } {
+        let t = std.r#test.TempDir.with_prefix("aviary-system")?
+        defer { let _ = try std.r#test.TempDir.close(move t) }
+        let at = t.path().replace("\\", "/")
+        let root = "Software\\Aviary Setup Test ${std.sys.Process.pid()}"
+        let p = Places { start: "${at}/Start", desktop: "${at}/Desktop", programs: at.clone(), notes: "${at}/notes/wren", uninstall: "${root}\\Uninstall\\Aviary.wren", classes: "${root}\\Classes" }
+        defer reg_drop_tree(root)
+        // The person's own choice for one ending, and a shortcut of theirs with the same name.
+        let _ = reg_put("${p.classes}\\.wrn", "", "Their.App")
+        let _ = reg_put("${p.classes}\\.wrn\\OpenWithProgids", "Their.App", "")
+        assert link_in(p.start, Record { folder: "${at}/Else" }, goods(note("1.0.0")) ?? { return }) == "${at}/Start/Wren.lnk"
+        let b = box_of("1.0.0", [])?
+        let r = put_in(b, "${at}/Wren", p.notes)?
+        assert register(mut r, b.goods, p, true, [9u8]) == ""
+        assert reg_get(p.uninstall, "DisplayVersion") == .Some("1.0.0") && reg_get(p.uninstall, "Publisher") == .Some("Aviary") && reg_get_number(p.uninstall, "EstimatedSize") == .Some(1u32)
+        assert reg_get("${p.classes}\\.wrn", "") == .Some("Their.App") && reg_get("${p.classes}\\.wrn\\OpenWithProgids", "Aviary.wren.wrn") == .Some("")
+        assert reg_get("${p.classes}\\Aviary.wren.wrn\\shell\\open\\command", "") == .Some("\"${back(at)}\\Wren\\Wren.exe\" \"%1\"")
+        assert r.start == "${at}/Start/Wren (Aviary).lnk" && r.desktop == "${at}/Desktop/Wren.lnk" && link_target(r.start) == "${at}/Wren/Wren.exe"
+        r.version = "1.5.0"
+        relist(r, p)
+        assert reg_get(p.uninstall, "DisplayVersion") == .Some("1.5.0")
+        remove_app(b.goods, p, false)?
+        assert !reg_there(p.uninstall) && !reg_there("${p.classes}\\Aviary.wren.wrn") && !reg_there("${p.classes}\\.wrnx")
+        assert reg_get("${p.classes}\\.wrn", "") == .Some("Their.App") && reg_get("${p.classes}\\.wrn\\OpenWithProgids", "Aviary.wren.wrn") is .None
+        assert there("${at}/Start/Wren.lnk") && !there(r.start) && !there(r.desktop) && !there("${at}/Wren") && !there("${at}/notes")
+    } }
+}
+
+@target(os: "windows")
+test "a program that runs from a folder is noticed" {
+    provide { std.sys.Host, std.Unsafe } { provide { Reg, Shell32 } {
+        let me = (std.sys.Process.self_path()?).replace("\\", "/")
+        assert runs_from(above(me)) && !runs_from("${above(me)}/none")
+    } }
+}
+
+test "the day is written as Windows wants it" { assert day_of(0) == "19700101" && day_of(1_798_675_200_000_000_000) == "20261231" && day_of(1_709_164_800_000_000_000) == "20240229" }

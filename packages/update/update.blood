@@ -72,6 +72,7 @@ pub fn Updater.open(home: str) -> Updater needs { std.sys.Fs, std.sys.Process, s
     let u = Updater { me: move me, place: Place { base: "", side: "", main: "", start: "" }, found: blank(""), hash: std.crypto.Sha256.new(), zip: zip.Archive.new() }
     if move where is .Some(p) { u.place = move p } else { return u }
     settle(u.place)
+    tell_installer(u.me.app, u.me.version, u.place.base, [])
     u.data = data_folder(u.me.app)
     let other = std.sys.Env.var("AVIARY_UPDATE_URL") ?? ""
     u.local = other != ""
@@ -304,7 +305,7 @@ priv fn Updater.finish(mut u: Updater, unpacked: bool) needs { std.sys.Fs } {
 
 /// Call after the window is gone. Installs a ready version and, with `restart`, opens it. Stops a
 /// download that is still running. True when the new version is in place.
-pub fn Updater.close(mut u: Updater, restart: bool) -> bool needs { std.sys.Fs, std.sys.Process, std.sys.Clock } {
+pub fn Updater.close(mut u: Updater, restart: bool) -> bool needs { std.sys.Fs, std.sys.Process, std.sys.Env, std.sys.Clock } {
     if u.pid != 0u32 && !(u.stage is .Idle) { let _ = try std.sys.Process.kill(u.pid.to_u64(), 9i32) }
     if !(u.state is .Ready(_)) {
         if u.place.side == "" || busy(u.place) { return false }
@@ -312,7 +313,9 @@ pub fn Updater.close(mut u: Updater, restart: bool) -> bool needs { std.sys.Fs, 
         for _ in 0..20u64 { if (try std.sys.Fs.remove_tree(u.place.side)) is .Ok(_) { break }; std.sys.Clock.sleep(std.time.millis(25)) }
         return false
     }
+    let brought = parts(u.place) ?? []
     let done = swap(u.place)
+    if done { tell_installer(u.me.app, u.found.version, u.place.base, brought) }
     let _ = try std.sys.Fs.remove("${u.place.side}/busy")
     // The person asked to come back to the app, so it opens again even if the old version stayed.
     if restart { u.reopen() }

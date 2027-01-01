@@ -1,0 +1,68 @@
+/// What the updater and the Windows installer in `tools/setup` share, so that both replace an app in the
+/// same careful way and either can undo what the other left half done.
+namespace update
+
+/// True for three numbers such as `2.1.0`.
+pub fn is_version(v: str) -> bool { numbers(v) is .Some(_) }
+
+/// True when version `a` comes after `b`.
+pub fn is_newer(a: str, b: str) -> bool { newer(a, b) }
+
+/// True when a name inside a zip stays in the folder `top` once unpacked.
+pub fn stays_in(path: str, top: str) -> bool { inside(path, top) }
+
+/// The app and version of the copy in `folder`, or nothing when it holds none. Some versions keep their
+/// files in `_internal`, and Starling 0.1.0 has only a version there.
+pub fn copy_in(folder: str, app: str, program: str) -> Option<str> needs { std.sys.Fs } {
+    if !there("${folder}/${program}.exe") { return .None }
+    for home in ["${folder}/", "${folder}/_internal/"] { if release(home) is .Some(r) { return if r.app == app { .Some(r.version.clone()) } else { .None } } }
+    let v = (std.sys.Fs.read_text("${folder}/_internal/VERSION") ?? "").trim()
+    if is_version(v) { .Some(v) } else { .None }
+}
+
+/// Undoes a change of the app in `folder` that was cut short and clears what is left of it. False while an
+/// app there is updating itself.
+pub fn mend(folder: str) -> bool needs { std.sys.Fs, std.sys.Process, std.sys.Clock } {
+    settle(windows_place("${folder}/", ""))
+    !there("${folder}/.update")
+}
+
+/// Keeps an app that starts now from clearing `.update` in `folder`. Lasts 90 seconds, so repeat it.
+pub fn claim(folder: str) -> bool needs { std.sys.Fs, std.sys.Process } { mark_busy(windows_place("${folder}/", "")) }
+
+/// Puts what was unpacked in `.update/new` in the place of the app in `folder`, the program last. A failure
+/// puts the old version back. `stop` ends early, as a crash would, and is only for tests.
+pub fn swap_in(folder: str, program: str, stop: u64 = std.u64.MAX) -> bool needs { std.sys.Fs } {
+    swap(Place { base: folder.clone(), side: "${folder}/.update", main: "${program}.exe", start: "" }, stop)
+}
+
+/// True when two Windows paths name the same folder.
+pub fn same_folder(a: str, b: str) -> bool { plain_path(a) == plain_path(b) }
+
+pub fn plain_path(path: str) -> str {
+    let p = std.text.lower(path.replace("\\", "/"))
+    while p.ends_with("/") { p = p[0..p.len() - 1].clone() }
+    move p
+}
+
+/// Tells the installer's helper that the app in `folder` now is `version`, so Windows Settings shows the
+/// right one and uninstalling removes new files too. `parts` are the entries that were just replaced. Does
+/// nothing for a copy that no installer put there.
+fn tell_installer(app: str, version: str, folder: str, parts: [str]) needs { std.sys.Fs, std.sys.Process, std.sys.Env } {
+    if !(std.os.target() is .Windows) || app == "" { return }
+    let base = (std.sys.Env.var("LOCALAPPDATA") ?? "").replace("\\", "/")
+    let dir = "${base}/Aviary/setup/${app}"
+    let note = if base == "" { "" } else { std.sys.Fs.read_text("${dir}/record.json") ?? "" }
+    if note == "" { return }
+    let c = std.json.Cursor.new(note)
+    if !same_folder(c.str_or("folder", "") ?? "", folder) || (parts.len == 0 && (c.str_or("version", "") ?? "") == version) { return }
+    let k = std.sys.command("${dir}/uninstall.exe")
+    std.sys.arg(mut k, "--refresh")
+    for p in parts { std.sys.arg(mut k, p) }
+    let started = try { Option<std.sys.IoChild>.Some(std.sys.spawn_io(k, std.sys.SpawnOptions { stdin: .Null, stdout: .Null, stderr: .Null, own_group: false, reset_sigpipe: true, detached: true })?) } catch { std.sys.IoError { .. } => Option<std.sys.IoChild>.None }
+    if move started is .Some(c) { match move std.sys.IoChild.detach(move c) { .Ok(_) => (), .Err(e) => { let std.sys.IoDetachError { child, .. } = move e; std.sys.IoChild.abort(move child) } } }
+}
+
+test "paths are the same folder whatever their slashes and case" {
+    assert same_folder("C:\\Apps\\Kestrel\\", "c:/apps/kestrel") && !same_folder("C:/Apps/Kestrel", "C:/Apps/Kestrel2")
+}

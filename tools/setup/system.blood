@@ -1,0 +1,139 @@
+/// What Windows shows about an installed app: the entry in Settings, shortcuts and **Open with**.
+namespace setup
+
+const PAGE: str = "https://github.com/phclark/aviary"
+
+fn exe_of(r: Record, g: Goods) -> str { "${back(r.folder)}\\${g.program}.exe" }
+
+/// A name for one kind of file, such as `Aviary.kestrel.jpg`. Only setup uses names like this.
+fn type_name(g: Goods, k: Kind) -> str { "Aviary.${g.key}.${k.endings[0]}" }
+
+/// Writes the entry in Windows Settings. False when Windows refused it.
+fn list_app(r: Record, g: Goods, p: Places, day: str) -> bool needs { Reg, std.sys.Fs } {
+    let helper = "\"${back(p.notes)}\\uninstall.exe\" --uninstall"
+    let texts: [(str, str); 8] = [
+        ("DisplayName", g.title.clone()), ("DisplayVersion", r.version.clone()), ("Publisher", "Aviary"), ("DisplayIcon", "${exe_of(r, g)},0")
+        ("InstallLocation", back(r.folder)), ("UninstallString", helper.clone()), ("QuietUninstallString", "${helper} --quiet"), ("URLInfoAbout", PAGE)
+    ]
+    let ok = true
+    for (name, value) in texts { if reg_put(p.uninstall, name, value) is .None { ok = false } }
+    if day != "" { let _ = reg_put(p.uninstall, "InstallDate", day) }
+    for (name, n) in [("EstimatedSize", r.size()), ("NoModify", 1u64), ("NoRepair", 1u64)] { if !reg_put_number(p.uninstall, name, std.num.min(n, 0xFFFF_FFFF).to_u32()) { ok = false } }
+    ok
+}
+
+/// Changes only the version and the size of an entry that exists.
+fn relist(r: Record, p: Places) needs { Reg, std.sys.Fs } {
+    if reg_get(p.uninstall, "DisplayVersion") is .None { return }
+    let _ = reg_put(p.uninstall, "DisplayVersion", r.version)
+    let _ = reg_put_number(p.uninstall, "EstimatedSize", std.num.min(r.size(), 0xFFFF_FFFF).to_u32())
+}
+
+/// Offers the app under **Open with**. The app a person already uses for a file stays their choice.
+fn offer_types(mut r: Record, g: Goods, p: Places) needs { Reg } {
+    for k in g.kinds {
+        let own = "${p.classes}\\${type_name(g, k)}"
+        let _ = reg_put(own, "", k.name)
+        let _ = reg_put("${own}\\DefaultIcon", "", "${exe_of(r, g)},0")
+        let _ = reg_put("${own}\\shell\\open", "FriendlyAppName", g.title)
+        let _ = reg_put("${own}\\shell\\open\\command", "", "\"${exe_of(r, g)}\" \"%1\"")
+        for e in k.endings {
+            let path = "${p.classes}\\.${e}"
+            let fresh = !reg_there(path)
+            let _ = reg_put("${path}\\OpenWithProgids", type_name(g, k), "")
+            if fresh && !r.made.contains(path) { r.made.push(path) }
+        }
+    }
+}
+
+fn withdraw_types(r: Record, g: Goods, p: Places) needs { Reg } {
+    for k in g.kinds {
+        for e in k.endings {
+            let path = "${p.classes}\\.${e}"
+            reg_drop_value("${path}\\OpenWithProgids", type_name(g, k))
+            reg_drop_empty("${path}\\OpenWithProgids")
+            if r.made.contains(path) { reg_drop_empty(path) }
+        }
+        reg_drop_tree("${p.classes}\\${type_name(g, k)}")
+    }
+}
+
+/// Writes a shortcut, next to one of the same name that starts something else. Returns where it is.
+fn link_in(folder: str, r: Record, g: Goods) -> str needs { Shell32, std.Unsafe, std.sys.Fs } {
+    if folder == "" || (try std.sys.Fs.make_dir_all(folder)) is .Err(_) { return "" }
+    let exe = "${r.folder}/${g.program}.exe"
+    for name in [g.title.clone(), "${g.title} (Aviary)"] {
+        let at = "${folder}/${name}.lnk"
+        if there(at) && !update.same_folder(link_target(at), exe) { continue }
+        return if link_make(at, exe, r.folder, g.title) { at } else { "" }
+    }
+    ""
+}
+
+/// Removes a shortcut that still starts this app.
+fn unlink(at: str, r: Record, g: Goods) needs { Shell32, std.Unsafe, std.sys.Fs } {
+    if at == "" || !at.ends_with(".lnk") || !there(at) || !update.same_folder(link_target(at), "${r.folder}/${g.program}.exe") { return }
+    let _ = try std.sys.Fs.remove(at)
+}
+
+/// The day as Windows Settings wants it, such as `20270131`.
+fn day_of(ns: i64) -> str {
+    // Days since the year 0, counted in years that start in March.
+    let z = ns / 86_400_000_000_000 + 719_468
+    let era = z / 146_097
+    let doe = z % 146_097
+    let yoe = (doe - doe / 1460 + doe / 36_524 - doe / 146_096) / 365
+    let doy = doe - (365 * yoe + yoe / 4 - yoe / 100)
+    let mp = (5 * doy + 2) / 153
+    let d = doy - (153 * mp + 2) / 5 + 1
+    let m = if mp < 10 { mp + 3 } else { mp - 9 }
+    let y = yoe + era * 400 + (if m <= 2 { 1i64 } else { 0i64 })
+    "${y}${if m < 10 { "0" } else { "" }}${m}${if d < 10 { "0" } else { "" }}${d}"
+}
+
+/// Everything after the swap: the uninstaller, the entry in Settings, shortcuts and file types. The app
+/// already works by then. Returns what a person should know, or nothing.
+fn register(mut r: Record, g: Goods, p: Places, desktop: bool, helper: [u8]) -> str needs { Os, std.sys.Fs, std.sys.Clock } {
+    let trouble = ""
+    let placed = false
+    // The old one may still be busy for a moment after an update.
+    for _ in 0..20u64 { if (try std.sys.Fs.write_atomic("${p.notes}/uninstall.exe", helper)) is .Ok(_) { placed = true; break }; std.sys.Clock.sleep(std.time.millis(50)) }
+    let old = r.start.clone()
+    r.start = link_in(p.start, r, g)
+    if old != r.start { unlink(old, r, g) }
+    if r.start == "" { trouble = "The entry in the Start menu could not be made" }
+    if desktop { r.desktop = link_in(p.desktop, r, g); if r.desktop == "" { trouble = "The shortcut on the desktop could not be made" } }
+    offer_types(mut r, g, p)
+    let kept = (try r.keep(p.notes)) is .Ok(_)
+    if !placed || !kept || !list_app(r, g, p, day_of(std.sys.Clock.wall().ns)) { trouble = "${g.title} works, but it could not be added to Windows Settings. Run setup again to add it" }
+    Shell32.changed(0x0800_0000i32, 0u32, 0, 0)
+    trouble
+}
+
+/// Removes the app and what setup added around it. The entry in Settings goes last, so a run that was cut
+/// short can be repeated from there. `own` is true when the uninstaller itself is running from `notes`.
+fn remove_app(g: Goods, p: Places, own: bool) needs { Os, std.sys.Fs, std.sys.Process, std.sys.Clock } fails { Halt } {
+    let r = record(p.notes) ?? { fail Halt { stop: .Failed, why: "${g.title} is not installed here, or its list of files is missing" } }
+    if runs_from(r.folder) { fail Halt { stop: .Running, why: "${g.title} is open. Save your work and close it" } }
+    if there("${r.folder}/.update") && update.copy_in(r.folder, g.key, g.program) is .Some(_) && !update.mend(r.folder) { fail Halt { stop: .Running, why: "${g.title} is updating itself. Try again in a minute" } }
+    let left = r.take_away(g.program)
+    if left.len() > 0 { fail Halt { stop: .Failed, why: "Windows is still using ${if left.len() == 1 { left[0].clone() } else { "${left.len()} files" }} of ${g.title}. Close what uses it and try again" } }
+    unlink(r.start, r, g)
+    unlink(r.desktop, r, g)
+    withdraw_types(r, g, p)
+    let _ = try std.sys.Fs.remove("${p.notes}/record.json")
+    let _ = try std.sys.Fs.remove("${p.notes}/record.lock")
+    if !own { clear_notes(p) }
+    reg_drop_tree(p.uninstall)
+    Shell32.changed(0x0800_0000i32, 0u32, 0, 0)
+}
+
+/// Removes the uninstaller and its folders when nothing else is in them.
+fn clear_notes(p: Places) needs { Shell32, std.sys.Fs, std.sys.Clock } {
+    for _ in 0..100u64 {
+        if !there("${p.notes}/uninstall.exe") || (try std.sys.Fs.remove("${p.notes}/uninstall.exe")) is .Ok(_) { break }
+        std.sys.Clock.sleep(std.time.millis(50))
+    }
+    let _ = drop_folder(p.notes)
+    let _ = drop_folder(above(p.notes))
+}
