@@ -34,7 +34,8 @@ Package {
             "ShellExecuteW", "NSWorkspace", "sharedWorkspace", "fileURLWithPath:", "openURL:", "URLWithString:"
             "styleMask", "performZoom:", "performMiniaturize:", "performWindowDragWithEvent:", "windowNumber"
             "NSUserDefaults", "standardUserDefaults", "stringForKey:", "currentEvent", "type", "locationInWindow"
-            "timestamp", "NSEvent", "pressedMouseButtons", "postEvent:atStart:"
+            "timestamp", "NSEvent", "pressedMouseButtons", "postEvent:atStart:", "NSDate", "dateWithTimeIntervalSinceNow:"
+            "nextEventMatchingMask:untilDate:inMode:dequeue:", "retain", "hobby_title_press"
             "mouseEventWithType:location:modifierFlags:timestamp:windowNumber:context:eventNumber:clickCount:pressure:"
             "@indirect"
         ]

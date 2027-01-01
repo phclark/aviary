@@ -469,3 +469,26 @@ test "when playing leaves out detail, the window says so" {
     s.playing = false
     assert !says(s, words)
 }
+
+test "with the controls hidden, the top edge still moves the window on a Mac and a click there brings them back" {
+    let s = sample_app()
+    s.grip.mac = true
+    s.quiet = true
+    let h = Hand.new(s)
+    h.drag(mut s, 700.0, 10.0, 740.0, 20.0)
+    assert s.grip.take() == .Some(shell.GripAsk.Drag) && s.quiet
+    h.drag(mut s, 700.0, shell.TITLE_BAR + 6.0, 740.0, shell.TITLE_BAR + 20.0)
+    assert s.grip.take() is .None
+    s.quiet = true
+    h.frame(s)
+    h.click(mut s, 700.0, 10.0)
+    assert !s.quiet && s.grip.take() is .None
+    h.press(mut s, 700.0, 10.0, .Left, false)
+    assert s.grip.take() == .Some(shell.GripAsk.Zoom)
+    // While the movie plays the header is away too. A press there stops it, and can still move the window.
+    s.quiet = false
+    s.playing = true
+    h.frame(s)
+    h.drag(mut s, 700.0, 10.0, 740.0, 20.0)
+    assert !s.playing && s.grip.take() == .Some(shell.GripAsk.Drag)
+}

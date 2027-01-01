@@ -464,3 +464,18 @@ test "a double click on the empty header zooms the window on a Mac, a drag moves
     h.press(mut s, 1000.0, 4.0)
     assert s.grip.take() is .None
 }
+
+test "with the controls hidden, the top edge still moves the window on a Mac, but not by the transport" {
+    let s = night(1376.0, 862.0)
+    s.grip.mac = true
+    s.quiet = true
+    let h = Hand.new(s)
+    h.drag(mut s, 200.0, 10.0, 240.0, 20.0)
+    assert s.grip.take() == .Some(shell.GripAsk.Drag)
+    h.click(mut s, 200.0, 10.0)
+    h.press(mut s, 200.0, 10.0)
+    assert s.grip.take() == .Some(shell.GripAsk.Zoom) && s.quiet
+    h.drag(mut s, 688.0, 24.0, 720.0, 60.0)
+    h.drag(mut s, 200.0, shell.TITLE_BAR + 6.0, 240.0, 60.0)
+    assert s.grip.take() is .None
+}

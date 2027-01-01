@@ -607,7 +607,12 @@ fn App.act(mut s: App, move msg: Msg) {
         .Window { info } => { s.info = info; s.hold_pan(); if s.board { s.scroll = std.num.clamp(s.scroll, 0.0, s.grid().longest) } }
         .Restart => { s.newer = ""; s.restart = true; s.act(.Quit) }
         .Later => s.newer = ""
-        .Grip { step } => { s.tap = 0; s.grip.go(step) }
+        .Grip { step } => {
+            s.tap = 0
+            // A click at the top edge brings hidden controls back, like one on the photo.
+            if step is .Up && s.grip.down is .Some(_) { s.quiet = false }
+            s.grip.go(step)
+        }
         .About { step } => { s.tap = 0; s.about.go(step) }
         .Menu { step } => { s.tap = 0; s.menu.go(step, shell.choices(s.menus())) }
         .Use { tool } => {

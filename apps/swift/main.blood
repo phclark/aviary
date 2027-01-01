@@ -449,6 +449,7 @@ fn run(k: Desks, mut u: update.Updater, mut bad: bool) -> (bool, str) needs { st
     s.about = shell.About { version: u.have(), system: u.system() }
     s.can_resume = draft_path(d.home) is .Some(_)
     let documents = desk.watch_documents()
+    let _ = desk.own_title_bar()
     let r = ui.app.Runner<ui.app.Main, Msg>.open()
     defer r.close()
     r.set_quit_policy(.Ask)

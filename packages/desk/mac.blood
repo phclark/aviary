@@ -111,6 +111,11 @@ pub extern service Mac {
     @objc("mouseEventWithType:location:modifierFlags:timestamp:windowNumber:context:eventNumber:clickCount:pressure:")
     fn mouse_event(cls: Cocoa, kind: u64, move place: Spot, mods: u64, time: f64, window: i64, context: u64, n: i64, clicks: i64, pressure: f32) -> Option<Cocoa>
     @objc("postEvent:atStart:") fn post(app: Cocoa, event: Cocoa, first: bool)
+    @objc_class("NSDate") fn date_class() -> Cocoa
+    @objc("dateWithTimeIntervalSinceNow:") fn soon(cls: Cocoa, seconds: f64) -> Cocoa
+    @objc("nextEventMatchingMask:untilDate:inMode:dequeue:") fn next(app: Cocoa, mask: u64, until: Cocoa, mode: Cocoa, take: bool) -> Option<Cocoa>
+    @objc("retain") fn keep(thing: Cocoa) -> Cocoa
+    @c_symbol("hobby_title_press") fn title_press() -> std.ffi.CFn<fn(u64, u64) -> bool>
     @c_symbol("hobby_menu_pick") fn picked() -> std.ffi.CFn<fn(u64, u64, u64)>
 }
 
@@ -466,19 +471,70 @@ test "a double click on the header does what System Settings says, and zooms whe
     assert title_action("Minimize") == .Minimize && title_action("None") == .Nothing
 }
 
+/// Types of AppKit events, and the mask that finds a left release among those that wait.
+const LEFT_DOWN: u64 = 1
+const LEFT_UP: u64 = 2
+const LEFT_DRAG: u64 = 6
+const LEFT_UP_MASK: u64 = 4
+
+/// Whether the system can take over a press now. If the button came up before the app got here, its release
+/// is with the app already, waits in the queue or is on its way, and a drag would only add another one.
+fn drag_starts(kind: u64, held: bool, waiting: bool, full_screen: bool) -> bool {
+    (kind == LEFT_DOWN || kind == LEFT_DRAG) && held && !waiting && !full_screen
+}
+
+@derive(Copy, Eq, Show) enum Release { Look, Theirs, Ours }
+
+/// After a drag: whose release the app gets. The system keeps its own to itself, except when the button came
+/// up just before the drag began. `up` is how the button was before the queue had a moment to fill.
+fn release_after(up: bool, waiting: bool) -> Release { if waiting { .Theirs } else if up { .Ours } else { .Look } }
+
+test "the app gets exactly one release, however short the drag is" {
+    // A press that is still held, and the same one with its release waiting, gone by, or not yet here.
+    assert drag_starts(LEFT_DRAG, true, false, false) && drag_starts(LEFT_DOWN, true, false, false)
+    assert !drag_starts(LEFT_DRAG, true, true, false) && !drag_starts(LEFT_DRAG, false, true, false)
+    assert !drag_starts(LEFT_UP, false, false, false) && !drag_starts(LEFT_DRAG, false, false, false)
+    assert !drag_starts(LEFT_DRAG, true, false, true)
+    // The system swallowed it, or it came after all, or the button is still down.
+    assert release_after(true, false) == .Ours
+    assert release_after(true, true) == .Theirs && release_after(false, true) == .Theirs
+    assert release_after(false, false) == .Look
+}
+
+/// Whether a left release waits in the queue, or arrives within `seconds`. It stays there for the app.
+priv fn release_waits(app: Cocoa, seconds: f64) -> bool needs { Mac } {
+    Mac.next(app, LEFT_UP_MASK, Mac.soon(Mac.date_class(), seconds), cocoa_string("kCFRunLoopDefaultMode"), false) is .Some(_)
+}
+
+priv fn left_held() -> bool needs { Mac } { (Mac.pressed(Mac.event_class()) & 1) != 0 }
+
 fn mac_drag_window(window: u64) needs { Mac } {
     if window == 0 { return }
     let token = Mac.pool()
     defer Mac.drain(token)
     let w = Cocoa { raw: window }
     let app = Mac.app(Mac.app_class())
-    let e = if Mac.event(app) is .Some(e) { e } else { return }
-    // 1 is the left button going down, 2 up, 5 a move and 6 a move with it held. It may be up again by now.
-    let kind = Mac.event_kind(e)
-    if kind != 1 && kind != 2 && kind != 5 && kind != 6 { return }
-    let held = (kind == 1 || kind == 6) && (Mac.pressed(Mac.event_class()) & 1) != 0
-    if held && (Mac.style(w) & FULL_SCREEN) == 0 { Mac.drag(w, e) }
-    // The system keeps the release of such a drag to itself, and without one the app would think that the
-    // button is still down.
-    if Mac.mouse_event(Mac.event_class(), 2, Mac.event_place(e), 0, Mac.event_time(e), Mac.window_number(w), 0, 0, 1, 0.0f32) is .Some(up) { Mac.post(app, up, false) }
+    // The app lets go of its current event when it looks at another one.
+    let e = if Mac.event(app) is .Some(e) { Mac.later(Mac.keep(e)) } else { return }
+    let held = left_held()
+    if !drag_starts(Mac.event_kind(e), held, release_waits(app, 0.0), (Mac.style(w) & FULL_SCREEN) != 0) { return }
+    Mac.drag(w, e)
+    // Without a release the app would think that the button is still down.
+    loop {
+        let up = !left_held()
+        match release_after(up, release_waits(app, 0.05)) { .Look => (), .Theirs => { return }, .Ours => break }
+    }
+    if Mac.mouse_event(Mac.event_class(), LEFT_UP, Mac.event_place(e), 0, Mac.event_time(e), Mac.window_number(w), 0, 0, 1, 0.0f32) is .Some(up) { Mac.post(app, up, false) }
 }
+
+/// Keeps AppKit from moving the window by its top edge, where the apps have buttons. Blood's view leaves the
+/// question open, and then AppKit takes every press there for a title bar. Call it before the first window
+/// opens, because AppKit may ask only once. From then on only `drag_window` moves the window.
+pub fn own_title_bar() -> bool needs { Mac, std.Unsafe } {
+    if !(std.os.target() is .MacOs) { return false }
+    let cls = Mac.view_class(c"UiMetalView")
+    cls != 0 && method(cls, c"mouseDownCanMoveWindow", Mac.title_press().raw(), c"B@:")
+}
+
+@c_fn("hobby_title_press")
+pub fn title_press(_view: u64, _cmd: u64) -> bool { false }

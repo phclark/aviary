@@ -413,6 +413,7 @@ fn run(k: Desks, o: Launch, home: str, folder: str, rooms: str, mut u: update.Up
     if o.sim { s.deck.pretend() }
     let first_title = s.caption()
     let documents = desk.watch_documents()
+    let _ = desk.own_title_bar()
     let r = ui.app.Runner<ui.app.Main, Msg>.open()
     defer r.close()
     r.set_quit_policy(.Ask)

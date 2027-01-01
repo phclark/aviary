@@ -17,6 +17,9 @@ pub struct Grip { mac: bool = on_mac(), down: Option<(f32, f32)> = .None, first:
 
 priv fn on_mac() -> bool { std.os.target() is .MacOs }
 
+/// The strip that still moves the window while an app hides its header, as tall as a Mac's title bar.
+pub const TITLE_BAR: f32 = 28.0
+
 /// How far a press moves before it is a drag, and how far apart two clicks may be.
 const SLACK: f32 = 3.0
 const NEAR: f32 = 8.0

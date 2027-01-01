@@ -23,6 +23,7 @@ fn draw(_id: ui.app.Main, s: App, mut v: ui.View<Msg>) {
             if s.side_width() > 0.0 { details(mut v, s) }
         } else if s.panel is .None { start(mut v, s, p) }
         if s.quiet {
+            shell.grip(mut v, s.grip, p.w, shell.TITLE_BAR, [area((p.w - 322.0) / 2.0, 0.0, 322.0, shell.TITLE_BAR)], |step| Msg.Grip { step })
             if s.ready() { transport(mut v, s, (p.w - 322.0) / 2.0, true) }
             if s.deck.recording { text(mut v, "quiet recording", p.w / 2.0 + 224.0, s.header().y, "Recording", 13.0, ALERT, .Mid) }
         } else { rail(mut v, s, p); top_bar(mut v, s, p) }

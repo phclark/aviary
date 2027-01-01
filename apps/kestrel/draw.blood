@@ -23,7 +23,7 @@ fn draw(_id: ui.app.Main, s: App, mut v: ui.View<Msg>) {
                 }
                 if p.panel is .Some(a) { adjust(mut v, s, p, a) }
                 if s.zoom > 1.0 && !s.board && s.tray != .Crop { shell.press(mut v, "zoom", "${zoom_percent(s)}%  Fit", shell.Area { x: p.rail.x, y: p.h - 44.0, w: 96.0, h: 30.0 }, 13.0, shell.veil(0x15171c, 0.8), shell.TEXT, .ZoomFit, "Fit to Window") }
-            }
+            } else { shell.grip(mut v, s.grip, p.w, shell.TITLE_BAR, [], |step| Msg.Grip { step }) }
         } else { grip(mut v, s, p); if !(std.os.target() is .MacOs) { bar(mut v, s, p, menus) } }
         if s.sending.open { sheet(mut v, s) }
         notes(mut v, s, p)

@@ -14,7 +14,7 @@ fn draw(_id: ui.app.Main, s: App, mut v: ui.View<Msg>) {
         if !s.playing && !s.quiet {
             if s.still() && !s.comparing { rail(mut v, s, p); ruler(mut v, s, p); side(mut v, s) }
             header(mut v, s, p, menus)
-        }
+        } else { shell.grip(mut v, s.grip, p.w, shell.TITLE_BAR, [], |step| Msg.Grip { step }) }
         if s.crop.on { if !s.comparing { crop_tools(mut v, s) } } else if s.ready() && !s.board && !s.quiet { strip(mut v, s, p) }
         if s.sending.open { export_sheet(mut v, s, p) }
         notes(mut v, s, p)

@@ -607,7 +607,11 @@ fn App.act(mut s: App, move msg: Msg) {
     if s.playing && !(msg is .Window { .. } | .Play | .Mute | .Full | .Snap | .StopMaking | .Menu { .. }) { s.pause(); if msg is .Stage { .. } { return } }
     match msg {
         .Window { info } => s.info = info
-        .Grip { step } => s.grip.go(step)
+        .Grip { step } => {
+            // A click at the top edge brings hidden controls back, like one on the movie.
+            if step is .Up && s.grip.down is .Some(_) { s.quiet = false }
+            s.grip.go(step)
+        }
         .About { step } => s.about.go(step)
         .Menu { step } => { s.pause(); s.menu.go(step, shell.choices(s.menus())) }
         .Open => s.jobs.push(.Open)
