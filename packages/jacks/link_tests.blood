@@ -35,15 +35,16 @@ test "a sound keeps its pitch, level and place at another rate" {
 
 test "two outputs stay together for ten minutes when one clock is 200 millionths fast" { provide { std.sys.Host, std.Unsafe } { provide { Win, Mac } { outputs(48000, 2, 200.0) } } }
 test "two outputs stay together for ten minutes when one is mono at 44.1 kHz and 200 millionths slow" { provide { std.sys.Host, std.Unsafe } { provide { Win, Mac } { outputs(44100, 1, -200.0) } } }
+test "two outputs stay together when one runs at 192 kHz" { provide { std.sys.Host, std.Unsafe } { provide { Win, Mac } { outputs(192000, 2, 200.0, 120) } } }
 
-priv fn outputs(rate: u64, channels: u64, ppm: f64) needs { Win, Mac, std.Unsafe, std.sys.Stdio } {
+priv fn outputs(rate: u64, channels: u64, ppm: f64, seconds: u64 = 600) needs { Win, Mac, std.Unsafe, std.sys.Stdio } {
     let a = Link.new(simulate(false, 48000, 2, 480, Sim {}), 0)
     let b = Link.new(simulate(false, rate, channels, 441, Sim { ppm, room: 100000, late: 2_000_000 }), 0)
     let f = Finder {}
     let pcm = Vec.filled<f32>(MOST * 2, 0.0)
     let (at, tick): (u64, u64) = (0, 0)
     let (low, high): (f64, f64) = (1.0, 0.0)
-    while at < 48000 * 600 {
+    while at < 48000 * seconds {
         // The thread wakes up to 3 ms after the device asked.
         let now = tick * 10_000_000 + tick * 7919 % 3_000_000
         tick += 1
@@ -68,15 +69,16 @@ priv fn outputs(rate: u64, channels: u64, ppm: f64) needs { Win, Mac, std.Unsafe
     let (least, most): (f64, f64) = (1.0e9, -1.0e9)
     for i in 2..f.found.len() { let t = f.found[i] / pace - (i + 1).to_f64(); least = std.num.min(least, t); most = std.num.max(most, t) }
     std.sys.Stdio.eprintln("${rate} Hz: ${f.found.len()} clicks, within ${((most - least) * 1.0e6).round_ties_even()} us, distance ${(low * 1000.0)} to ${(high * 1000.0)} ms")
-    assert f.found.len() >= 597
+    assert f.found.len() >= seconds - 3
     assert most - least < 0.0006
     assert (b.pace() + ppm).abs() < 20.0
 }
 
-test "a recording stays in place for ten minutes when the microphone's clock is 200 millionths fast" { provide { std.sys.Host, std.Unsafe } { provide { Win, Mac } { recording(48000, 480, 200.0) } } }
-test "a recording stays in place for ten minutes at 44.1 kHz when the microphone's clock is 200 millionths slow" { provide { std.sys.Host, std.Unsafe } { provide { Win, Mac } { recording(44100, 64, -200.0) } } }
+test "a recording stays in place for ten minutes when the microphone's clock is 200 millionths fast" { provide { std.sys.Host, std.Unsafe } { provide { Win, Mac } { recording(48000, 480, 200.0, 600) } } }
+test "a recording stays in place for ten minutes at 44.1 kHz when the microphone's clock is 200 millionths slow" { provide { std.sys.Host, std.Unsafe } { provide { Win, Mac } { recording(44100, 64, -200.0, 600) } } }
+test "a recording stays in place at 96 and 192 kHz" { provide { std.sys.Host, std.Unsafe } { provide { Win, Mac } { recording(96000, 960, 200.0, 120); recording(192000, 1024, -200.0, 120) } } }
 
-priv fn recording(rate: u64, block: u64, ppm: f64) needs { Win, Mac, std.Unsafe, std.sys.Stdio } {
+priv fn recording(rate: u64, block: u64, ppm: f64, seconds: u64) needs { Win, Mac, std.Unsafe, std.sys.Stdio } {
     let pace = rate.to_f64() * (1.0 + ppm / 1.0e6)
     let hears = Vec.filled<f32>((pace * 5.0).round_ties_even().to_u64(), 0.0)
     for k in 0..5u64 { click(mut hears, (k.to_f64() + 0.5) * pace, 1) }
@@ -87,7 +89,7 @@ priv fn recording(rate: u64, block: u64, ppm: f64) needs { Win, Mac, std.Unsafe,
     let (at, tick): (u64, u64) = (0, 0)
     let lag: Option<i64> = .None
     let origin: i64 = 0
-    while at < 48000 * 600 {
+    while at < 48000 * seconds {
         let now = tick * 10_000_000 + tick * 7919 % 3_000_000
         tick += 1
         let n = a.wants(now)
@@ -106,6 +108,6 @@ priv fn recording(rate: u64, block: u64, ppm: f64) needs { Win, Mac, std.Unsafe,
     let (least, most): (f64, f64) = (1.0e9, -1.0e9)
     for c in f.found { let t = c / 48000.0 + origin.to_f64() / 1.0e9 - (lag ?? 0).to_f64() / 48000.0 - 0.495; let d = t - t.round_ties_even(); least = std.num.min(least, d); most = std.num.max(most, d) }
     std.sys.Stdio.eprintln("${rate} Hz in blocks of ${block}: ${f.found.len()} clicks, ${(least * 1.0e6).round_ties_even()} to ${(most * 1.0e6).round_ties_even()} us from their place, ${b.drops} drops")
-    assert f.found.len() >= 587 && b.drops == 0
+    assert f.found.len() >= seconds - 13 && b.drops == 0
     assert least > -0.0003 && most < 0.0003
 }

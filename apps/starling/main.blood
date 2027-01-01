@@ -57,7 +57,7 @@ test "command-line options are read in any order" {
     assert !launch(["a.starling", "--sim"]).offline()
 }
 
-fn obey(o: Launch) needs { std.sys.Fs, std.sys.Stdio, std.sys.Random, std.Unsafe, reel.Win, reel.Mac, jacks.Win, jacks.Mac } fails { Trouble, std.sys.IoError } {
+fn obey(o: Launch) needs { std.sys.Fs, std.sys.Stdio, std.sys.Clock, std.sys.Random, std.Unsafe, reel.Win, reel.Mac, jacks.Win, jacks.Mac } fails { Trouble, std.sys.IoError } {
     let ids = Ids.open()
     let (song, bank) = if o.example > 0 && o.example <= EXAMPLES.len { example(o.example - 1, Ids.open()) }
         else if is_midi(o.file) { (Song { tracks: read_midi(read_file(o.file)?, mut ids)? }, Bank {}) }

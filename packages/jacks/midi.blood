@@ -62,6 +62,15 @@ pub fn Wires.gone(mut w: Wires) -> Vec<str> needs { Win, Mac, std.Unsafe } {
     move out
 }
 
+/// Ports are opened by name, so the second of two that share one gets a number: "Keys", "Keys 2".
+fn apart(names: Vec<str>) -> Vec<str> {
+    let out: Vec<str> = []
+    for n in names { let (name, k): (str, u64) = (n.clone(), 1); while out.contains(name) { k += 1; name = "${n} ${k}" }; out.push(name) }
+    move out
+}
+
+test "two ports with one name are told apart" { assert apart(["Keys", "Pads", "Keys", "Keys"]) == ["Keys", "Pads", "Keys 2", "Keys 3"] }
+
 /// A name without the number that Windows' ports end with, which changes when another one is unplugged.
 priv fn bare(name: str) -> str {
     if !(std.os.target() is .Windows) { return name.clone() }

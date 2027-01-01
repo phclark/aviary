@@ -17,15 +17,22 @@ fn heavier(song: Song, mut ids: Ids) -> Song {
     move s
 }
 
+/// One block: how long it took, how much the processor worked for it, and how long there was.
+@derive(Copy) struct Spell { took: f64, work: f64, had: f64 }
+
 /// Plays the song once for each size, with Main at 48 kHz, headphones at 44.1 kHz and a microphone that
 /// records. Every second the song is replaced, as by an edit.
-fn pace(song: Song, bank: Bank) needs { std.sys.Stdio, jacks.Win, jacks.Mac, std.Unsafe } fails { Trouble, std.sys.IoError } {
+///
+/// The system may pause any thread, this one too, and that is no fault of the engine. So it tells the
+/// processor's own work from the time that went by. It also rests now and then, as the real thread does
+/// between blocks: macOS takes the priority for sound away from a thread that never does.
+fn pace(song: Song, bank: Bank) needs { std.sys.Stdio, std.sys.Clock, jacks.Win, jacks.Mac, std.Unsafe } fails { Trouble, std.sys.IoError } {
     jacks.hurry()
     let known = Bank {}
     for i in 0..bank.sounds.len() { known.know(bank.names[i], bank.sounds[i].frames()) }
     let lines: Vec<Listener> = []
     for i in 0..song.tracks.len() { lines.push(Listener { id: song.tracks[i].id.clone(), key: 10 + i, live: i == 0, armed: i == 0, source: if i == 0 { 5 } else { NOWHERE }, port: NOWHERE, out: NOWHERE }) }
-    std.sys.Stdio.write_out("${song.title}, ${song.tracks.len()} tracks\nsamples  there is  half take  999 of 1000 take  the longest took  of the time\n")?
+    std.sys.Stdio.write_out("${song.title}, ${song.tracks.len()} tracks\nsamples  there is  half take  999 of 1000 take  the most work  of the time\n")?
     for size in [64u64, 128, 256, 480] {
         let x = Exchange.new()
         defer x.release()
@@ -42,14 +49,17 @@ fn pace(song: Song, bank: Bank) needs { std.sys.Stdio, jacks.Win, jacks.Mac, std
         let _ = x.orders.try_send(.Rack { rack: move r })
         let _ = x.orders.try_send(.Go { round: 1, at: 0, count: 0, record: true })
         // Frames asked for at once follow the headphones' blocks, so each time is set against its own.
-        let took: Vec<(f64, f64)> = []
+        let took: Vec<Spell> = []
+        let busy = 0.0
         let (done, next, made): (u64, u64, u64) = (0, RATE, 0)
         let end = 60 * RATE
         while done < end {
-            let a = std.perf.now_ns()
+            let (a, from) = (std.perf.now_ns(), jacks.worked())
             let n = e.turn(x, now)
-            let b = std.perf.now_ns()
-            if n > 0 { took.push(((b - a).to_f64() / 1.0e6, n.to_f64() / 48.0)); done += n } else { now += 200_000 }
+            let (to, b) = (jacks.worked(), std.perf.now_ns())
+            if n > 0 { took.push(Spell { took: (b - a).to_f64() / 1.0e6, work: (to - from).to_f64(), had: n.to_f64() / 48.0 }); done += n } else { now += 200_000 }
+            busy += (b - a).to_f64() / 1.0e6
+            if busy > 20.0 { busy = 0.0; std.sys.Clock.sleep(std.time.millis(1)) }
             loop { if x.old.try_recv() is .Ok(_) { () } else { break } }
             loop { if x.news.try_recv() is .Ok(s) { let _ = x.slips.try_send(move s) } else { break } }
             loop { if x.tape.try_recv() is .Ok(t) { if move t is .Sound { pcm, .. } { let _ = x.reels.try_send(move pcm) } } else { break } }
@@ -63,9 +73,17 @@ fn pace(song: Song, bank: Bank) needs { std.sys.Stdio, jacks.Win, jacks.Mac, std
                 let _ = x.orders.try_send(.Rack { rack: move r })
             }
         }
+        // Most blocks run without a pause, so the middle one tells what the processor's unit is worth.
+        took.sort_by { (a: Spell, b: Spell) -> Ordering => by_number(a.work / a.took, b.work / b.took) }
+        let unit = took[took.len() / 2].work / took[took.len() / 2].took
+        let (pauses, longest): (u64, f64) = (0, 0.0)
+        for s in mut took {
+            s.work /= unit
+            if s.took - s.work > 0.2 { pauses += 1; longest = std.num.max(longest, s.took - s.work) }
+        }
         // By the share of the time each one had.
-        took.sort_by { (a: (f64, f64), b: (f64, f64)) -> Ordering => by_number(a.0 / a.1, b.0 / b.1) }
+        took.sort_by { (a: Spell, b: Spell) -> Ordering => by_number(a.work / a.had, b.work / b.had) }
         let (half, most, top) = (took[took.len() / 2], took[took.len() * 999 / 1000], took[took.len() - 1])
-        std.sys.Stdio.write_out("${size}       ${fixed(top.1, 2)} ms   ${fixed(half.0, 3)} ms  ${fixed(most.0, 3)} ms          ${fixed(top.0, 3)} ms          ${fixed(top.0 / top.1 * 100.0, 1)}%   (${took.len()} blocks, ${e.drops[0] + e.drops[1]} drops, a new song takes ${fixed(made.to_f64() / 1.0e6, 1)} ms to prepare)\n")?
+        std.sys.Stdio.write_out("${size}       ${fixed(top.had, 2)} ms   ${fixed(half.work, 3)} ms  ${fixed(most.work, 3)} ms          ${fixed(top.work, 3)} ms       ${fixed(top.work / top.had * 100.0, 1)}%   (${took.len()} blocks, ${e.drops[0] + e.drops[1]} drops, a new song takes ${fixed(made.to_f64() / 1.0e6, 1)} ms to prepare)\n         The system paused this thread ${pauses} times, ${fixed(longest, 2)} ms at most\n")?
     }
 }

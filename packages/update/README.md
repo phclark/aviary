@@ -42,3 +42,5 @@ Two cases need a new start of the app: after a crash in the middle of a swap, th
 ## Try it
 
 `AVIARY_UPDATE_URL` replaces the address of the release list. It has to be the full address. With it set, plain HTTP to this computer is allowed too and the once-a-day limit is off. The tests start a small server of their own: `./nest test update`.
+
+To prove an update of a real package, build it under a higher version and run `blood run tools/release-proof -- dist/<Name>-<version>-<system>.zip`. It prints the setting to start the earlier version with.

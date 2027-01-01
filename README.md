@@ -20,7 +20,6 @@ Some parts come from others and keep their own licenses:
 - The [Manrope](assets/fonts/Manrope-LICENSE.txt) font, under the SIL Open Font License.
 - The [icons](assets/icons/LICENSE), from Lucide, under the ISC License.
 - The coding agent skills in `.agents`, except `verify-*`, under the [MIT License](.agents/LICENSE-pstack) of their author.
-- The packaged Starling includes GPLv3 components, so that download as a whole is under the [GPLv3](apps/starling/licenses). Its own source stays MIT.
 
 ## Developing
 

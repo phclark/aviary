@@ -7,23 +7,32 @@ A coding agent can read and change the song in an open window through a local co
 - `agent-attach` finds the open window without setup.
 - `agent-edit` plans a change, then applies it once.
 - `agent-stale` refuses a plan after the person changed the song.
+- `agent-busy` refuses changes while the person plays, records or holds something.
 - `agent-export` saves a copy without touching the open file.
 
 ## How to get to it (user POV)
 
-- Point an MCP client at `StarlingMCP.exe` next to `Starling.exe`, or at `Starling.app/Contents/Helpers/StarlingMCP` on a Mac.
-- From source, run `starling_mcp/launch.py` with the project's Python and `-I`.
+- Point an MCP client at `StarlingMCP.exe` next to `Starling.exe`, or at `Starling.app/Contents/Helpers/StarlingMCP` on a Mac. It takes no arguments.
 
-## Driving it with probe and windows
+## Driving it
 
-Preconditions: the environment is active. No window has to be open. Both checks start their own.
+The helper speaks one JSON message a line, so a shell is enough. Below `$M` is the helper of the same build. It is beside `$S` on Windows.
 
-- **From source.** `python -m starling_mcp.probe` ends with exit code 0 and a line on two visible windows.
-- **Packaged, on Windows.** `python -m starling_mcp.windows dist/native/Starling` prints `Same packaged window: Window test … -> Visible edit * … -> Window test …`, then `Automatic attach, dirty flag, undo, unchanged file and disconnect passed.`
-- **Packaged, on a Mac.** Set `STARLING_TEST_ADAPTER` to the helper's full path and run the probe.
-- **Proof.** Keep the output of both.
+1. Start a window in the background: `$S --do "Example 1;Wait 60000"`. Its connection is in `.work/home/Agent`.
+2. Start `$M` with `STARLING_AGENT_DIR=.work/home/Agent`, and send these lines:
+
+```json
+{"jsonrpc":"2.0","id":1,"method":"initialize","params":{"protocolVersion":"2025-06-18","capabilities":{},"clientInfo":{"name":"proof","version":"1"}}}
+{"jsonrpc":"2.0","method":"notifications/initialized"}
+{"jsonrpc":"2.0","id":2,"method":"tools/list"}
+{"jsonrpc":"2.0","id":3,"method":"tools/call","params":{"name":"inspect_song","arguments":{}}}
+```
+
+The third answer lists seven tools. The fourth names Night Relay, its tracks and a `version`. Use that version with `plan_edit`, and what it returns with `apply_edit`. The window's title gets a `*`, and `history` takes the edit back.
+
+`./nest test starling starlingmcp starlingtools agent` proves the rules, the schemas, the limits and who may connect.
 
 ## Gotchas
 
-- Do not point these checks at the person's open window. They use their own profile folder, and so should you.
-- The package must be newer than your change. Run `python -m starling.build --archive` first.
+- Without `STARLING_AGENT_DIR` the helper connects to the person's own open window. Never leave it out here.
+- Close the helper's input to end it.

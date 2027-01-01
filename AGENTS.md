@@ -4,7 +4,7 @@ Small desktop apps for Windows and Apple Silicon Macs: Kestrel (photos), Swift (
 
 ## Rules
 
-- Kestrel, Swift, the packages and the tools use only Blood 0.0.26, its first-party packages and what Windows and macOS provide. Starling has a Python version and a Blood one that will replace it. Its own guide says which is which.
+- The apps, the packages and the tools use only Blood 0.0.26, its first-party packages and what Windows and macOS provide.
 - Apps import packages, never each other. Packages never import apps.
 - Windows and Mac are released together, from one commit and one version. Say which of the two you tested. Never claim one from the other.
 - This repository is public. Keep personal names, email addresses, local paths, private files and keys out of files and commit messages.

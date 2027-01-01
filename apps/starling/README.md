@@ -1,6 +1,6 @@
 # Starling
 
-Starling is a native multitrack editor for recorded audio, MIDI performances and drawn notes. Drop a song, audio file or MIDI file on the window to open it.
+Starling is a multitrack editor for recorded audio, MIDI performances and drawn notes, for Windows 10 and later and Apple Silicon Macs. It is written in Blood and uses only Blood, its first-party packages and what the system provides. The download is about 3.3 MB. Drop a song, audio file or MIDI file on the window to open it.
 
 - On Apple Silicon, open `Starling.app` or double-click a `.starling` project in Finder. The app is ad hoc signed and has no Apple notarization.
 - On Windows, run `Starling.exe`. Keep `StarlingMCP.exe` and the `_internal` folder next to it, and save your songs somewhere else.
@@ -9,16 +9,17 @@ In **Computer keys**, the piano labels the mapped keys and highlights held notes
 
 ## Try an example
 
-Choose **Night Relay** (techno), **Apricot Sky** (synth-pop) or **Low Tide** (downtempo) on the empty workspace or in **More → Example songs**. Each opens a fresh editable copy. Choosing a song leaves it silent. Press Space or click Play to use the last available output. On first use choose **Play through** followed by your output. The same chooser appears when you play your first instrument. **Advanced** lists alternate drivers when several share a device name. You can also set up Main and Headphones in Devices.
+Choose **Night Relay** (techno), **Apricot Sky** (synth-pop) or **Low Tide** (downtempo) on the empty workspace or in **File → Example Songs…**. Each opens a fresh editable copy. Choosing a song leaves it silent. Press Space or click Play to use the last available output. On first use choose **Play through** followed by your output. The same chooser appears when you play your first instrument. **Advanced** lists every device when several share a name. You can also set up Main and Headphones in Devices.
 
 Change the notes, mixer or effects, then press ⌘S on Mac or Ctrl+S on Windows to save your own project. **New song** returns to an empty workspace.
 
 ## Find your way around
 
+- Every action is in the menus **File**, **Edit**, **Track**, **Play** and **View**, with its key. On a Mac they are in the system's menu bar.
 - Select a track in **Song** or use its name at the bottom left to switch tracks with a drawer open. Use **Mix** for levels and **Patch** for routing. **Devices** connects hardware and **Outputs** controls what you hear.
-- Select **Clip**, **Instrument** or **Effects** along the bottom. Click the same button again, click × or press Escape to close the drawer. **Details** opens the track sidebar. When space is tight, the drawer temporarily replaces the sidebar.
-- Click the **…** on a selected track for its menu. Right-click a clip, an empty lane, a note or a mixer channel for actions on that item. A down arrow opens a menu. Hover for a hint or see **More → Keyboard shortcuts**.
-- Use **Automate** to show a lane. Choose a parameter under the track name, then click the line to add a point. Drag an existing point to move it. Controls marked **Auto** show the current value. Open their menu to edit the curve or clear it and keep the value at the playhead. Undo restores the curve. Right-click a point to delete it. Click **Automate** again to hide the lane.
+- Select **Clip**, **Instrument** or **Effects** along the bottom. Click the same button again, click × or press Escape to close the drawer. Double-click a track's name to open its instrument, or its effects when it has none. **Details** opens a panel over the right end of the song, which then scrolls past its end, so nothing stays hidden. Its **Split at playhead** cuts the clip there. When space is tight, the drawer temporarily replaces the panel. Rest the pointer on a button to see its name and shortcut.
+- Click the **…** on a selected track for its menu. Right-click a clip, an empty lane, a note or a mixer channel for actions on that item. A down arrow opens a menu. Hover for a hint or see **View → Keyboard Shortcuts…**.
+- Use **Automation** along the bottom to show a lane. In a small window it is the curve after **Effects**. Choose a parameter under the track name, then click the line to add a point. Drag an existing point to move it. Controls marked **Auto** show the current value. Open their menu to edit the curve or clear it and keep the value at the playhead. Undo restores the curve. Right-click a point to delete it. Click **Automation** again to hide the lane.
 
 ## Work with an agent
 
@@ -42,11 +43,12 @@ Local programs running under your account can access open songs through this con
 ## Monitoring and hardware
 
 - On macOS, choosing an audio input for the first time asks for microphone access. This includes guitars connected through an audio interface. If access was denied, enable Starling in **System Settings → Privacy & Security → Microphone**, then select the input again.
-- If you plug in a new interface during a session, stop playback, recording and Live. Disconnect audio inputs and outputs in Devices, then choose **Refresh devices** in an input or output menu. Starling reconnects MIDI ports by name and reports any missing ones. If two audio interfaces have identical names and channel counts on the same host, rename one or disconnect it before refreshing.
-- **Headphones only** in Outputs silences the entire speaker mix. **Phones** on an individual Live row routes just that live source through its built-in track effects to headphones. It bypasses shared sends, buses and detector feeds. The recorded part still plays through the mix. Plug-ins and external instruments require the normal monitoring route.
-- Enable each controller in Devices. Choose a playing input and MIDI channel, then use **MIDI Learn** to assign a key, pad or knob to a transport command, track level or instrument parameter. The project stores these mappings. Playback of raw MIDI expression depends on the receiving instrument.
+- If you plug in a new interface during a session, choose **Refresh devices** in an input or output menu. What is in use goes on playing. Two interfaces with the same name get a number that stays theirs.
+- Give each track its own input. An interface with two inputs can feed two mono tracks, **Input 1 · Mono** and **Input 2 · Mono**, or one stereo track, all at once. Any sample rate from 44.1 to 192 kHz works. Starling itself works at 48 kHz.
+- **Headphones only** in Outputs silences the entire speaker mix. **Phones** on an individual Live row routes just that live source through its built-in track effects to headphones. It bypasses shared sends, buses and detector feeds. The recorded part still plays through the mix. External instruments require the normal monitoring route.
+- Enable each controller in Devices. Choose a playing input and MIDI channel, then use **MIDI Learn** to assign a key, pad or knob to a transport command, track level or instrument parameter. The project stores these mappings. A keyboard may appear as several ports: the first one usually plays notes, and the others are for programs that know the keyboard. Pads often play on channel 10. Pitch and modulation strips are recorded and sent to external instruments. The built-in instruments don't follow them, but you can assign the modulation strip with MIDI Learn.
 - On an external MIDI track, choose the MIDI output and channel, then the interface input and audio channel for its return. Enable **Live** to listen to the return. **Send clock** is optional. From the sound menu, **Arm an audio return** creates a separate audio track. Record the return and mute the external track before WAV export.
-- Use trusted VST3 instruments or effects only. Reconnect them explicitly when reopening a song. A saved project does not include plug-in binaries. Starling remembers output identities, enabled MIDI inputs, monitor levels, count-in and recording offset on this computer. Listening or opening Devices or Outputs reconnects matched devices. No audio input or Live monitoring is restored automatically. Check the output assignments and monitoring level before a performance.
+- Starling remembers output identities, enabled MIDI inputs, monitor levels, count-in and recording offset on this computer. Listening or opening Devices or Outputs reconnects matched devices. No audio input or Live monitoring is restored automatically. Check the output assignments and monitoring level before a performance.
 - After an interruption, open a recovery as a copy and save to a new location. The Recovery panel also offers an explicit discard action. Starling keeps projects local.
 
 ## Shortcuts
@@ -70,67 +72,34 @@ On macOS, use Command (⌘) for Ctrl and Option for Alt. Press H to hide the con
 
 ## Updates
 
-The packaged app looks for a newer release on GitHub at most once a day. It sends nothing about you or your songs. When there is one, Starling offers it in the window, and **More → Update** keeps it at hand. Download it, then choose **Restart to update** once your song is saved and nothing is recording.
+A downloaded Starling asks GitHub for a newer release at most once a day. Nothing about you or your songs is sent. When there is one, Starling offers it in the window, and the **View** menu keeps it at hand. It downloads nothing until you choose **Download update**, because you may be recording. Then choose **Restart to update** once your song is saved, nothing records and no other Starling window is open. Your song opens again afterwards. If you don't restart, the new version is installed when you quit.
 
-Starling checks the download against its published checksum before it unpacks anything. The version you had stays in place until the new one has opened its window, and comes back if the new one cannot start. If the power fails in the middle of the change, open the folder named “Starling (previous)” and Starling puts itself back. Close other Starling windows first. On Windows, Starling does not update while its folder also holds files of yours.
+Starling checks the download against the published SHA-256 before it unpacks anything. If the power fails in the middle of the change, the next start puts the earlier version back. Other files in Starling's folder stay.
+
+Starling 0.1.0 updates to this version by itself. Songs, presets, effect packs, recovery copies and settings stay where they are, and both versions read them.
+
+The apps are not signed by a registered developer, so Windows SmartScreen and macOS Gatekeeper warn the first time. On a Mac, open **System Settings → Privacy & Security** and choose **Open Anyway**.
 
 ## License
 
-The packaged Starling is covered by the GNU General Public License, version 3, because it contains the pedalboard library, while Starling's own source is under the [MIT License](../../LICENSE).
+Starling is under the [MIT License](../../LICENSE). Choose **View → About Starling** to read it and the licenses of Blood, the font and the icons, which the download also carries.
 
-The package carries the license of every component. Choose **More → About Starling** to read them. [licenses/README.txt](licenses/README.txt) lists the main ones and where to get their source.
+## Build
 
-## Build and verify
-
-Run everything from this folder with Python 3.12 and Blood 0.0.26 on PATH. The version comes from [VERSION](VERSION). Blood builds the small library that lays out the window, in a temporary workspace of its own.
-
-### Windows
-
-```powershell
-py -3.12 -m venv .venv
-.\.venv\Scripts\Activate.ps1
-python -m pip install -r starling/requirements.txt -r starling/requirements-agent.txt -r starling/requirements-dev.txt
-python -m starling.build --test
-python -m starling
-python -m pytest -q starling/tests
-python -m starling --self-test .work/views
-python -m starling_mcp.probe
-python -m starling.bench
-```
-
-Package the app and check what people will download:
-
-```powershell
-python -m starling.build --archive
-python -m starling_mcp.windows dist/native/Starling
-python -m starling.tests.release_check dist/native/Starling
-```
-
-### Apple Silicon
-
-Use native arm64 Python with the macOS framework build and the Xcode command line tools.
+From the top folder, on Windows with Git and [LLVM](https://releases.llvm.org) 16 or newer, or on a Mac with Apple's command line tools:
 
 ```sh
-python3.12 -m venv .venv
-source .venv/bin/activate
-python -m pip install -r starling/requirements.txt -r starling/requirements-agent.txt -r starling/requirements-dev.txt
-python -m starling.build --archive
-python -m pytest -q starling/tests
-python -m starling_mcp.probe
-check=$(mktemp -d)
-ditto -x -k ../../dist/Starling-*-macos-arm64.zip "$check"
-codesign --verify --deep --strict "$check/Starling.app"
-"$check/Starling.app/Contents/MacOS/Starling" --self-test "$check/views"
+./nest setup
+./nest run starling
 ```
 
-`--archive` packages the app in `dist/native` and writes the release zip to the repository's `dist` folder.
+`./nest package starling` writes the download to `dist`.
 
-The self-test exercises the editor, a saved project, the file renderer and the audio worker without opening a physical input or output. `release_check` updates copies of the packaged app from a local server, including a wrong checksum, a new version that cannot start and an interruption halfway. The benchmark measures a synthetic processing load. None of them measures physical latency.
+## What it can't do
 
-## Extending an instrument
+- It has a fixed 4/4 grid, one tempo for each song, a main mix and one headphone mix. There are no free patch networks, tempo changes, time stretching, MPE editing or export of single tracks.
+- Plug-ins don't work yet. A song that uses them opens and keeps them. Their tracks are silent and their effects are skipped, and you have to remove them before you export.
+- Mastering uses peak and RMS levels, gain and soft saturation. It shows sample peaks. It does not measure peaks between samples, or LUFS.
+- WAV, AIFF, AU, CAF, FLAC, MP3, M4A, AAC, OGG and Opus files can be imported, and WMA on Windows. On Windows, OGG and Opus need the Web Media Extensions that come with the system.
 
-Register a stable kind in `starling/instruments.py` in both processes by adding an entry to `INSTRUMENTS`. Supply a tuple of control names, matching preset values, a vectorized voice function and an editor. The first preset initializes the track. A voice receives the track, sample positions, pitch, note duration, immutable audio bank and parameters. Return mono or stereo samples with frames in the first dimension. The engine applies velocity, inserts and mix settings. The existing synth, kit and sampler show different controls and performance surfaces. For custom layouts supply `draw(host, surface, track, bounds)`. Use the native surface for hits and ranges and the host's change and finish methods for one undo entry per gesture. Rebuild after adding a type so the worker and desktop load the same definitions.
-
-## Current limits
-
-This first build uses a fixed 4/4 grid, one song tempo, a 48 kHz engine, a main mix and one headphone mix. The routing editor provides serial and parallel inserts, bus assignments, a shared room and detector routing. Arbitrary patch networks, advanced tempo mapping, time stretching, per-note MPE editing, plug-in latency compensation, stem export and a modeled string instrument are outside this build. Mastering uses peak and RMS analysis, gain and soft saturation. It reports sample peaks. It does not measure intersample peaks or LUFS. Test your audio and MIDI devices, plug-ins, latency, drift and disconnect handling before relying on the app for a session. The automated tests use simulated devices and permission responses.
+Try your devices, their delay and what happens when one is unplugged before you rely on Starling for a session. The automated tests use simulated devices.

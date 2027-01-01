@@ -1,23 +1,16 @@
 # Starling feature map
 
-Each file says what a feature is, how a person reaches it, how to drive it and what proves it. Update the file when the feature changes.
+What people can do in Starling, and how to prove that it works.
 
-## Before every recipe
+| Feature | Covers |
+| --- | --- |
+| [Open an example song](example-songs.md) | The start screen and the menu |
+| [Edit and undo](edit-and-undo.md) | Tracks, clips, notes, undo and redo |
+| [Save and reopen](save-and-reopen.md) | Songs, recovery copies, songs of version 0.1.0 |
+| [Record](record.md) | Inputs, takes and MIDI, with simulated devices |
+| [Edit through an agent](agent.md) | The local MCP connection to an open song |
+| [Update](update.md) | Finding and installing a new release, also from 0.1.0 |
 
-- Launch with a new profile folder, as in [the skill](../SKILL.md#launch), and require `Errors: none` from `doctor`.
-- In the recipes, `drive ACTION …` stands for `python -m starling.tests.drive ACTION .work/verify/profile …`.
-- Work from `apps/starling`. Keep names exactly as written.
-- Never press Play, Record or Live. They can open real audio devices.
+In every file `$S` is the built program with `--sim --home .work/home`, and `$P` is `.work/proof/starling`. The [skill](../SKILL.md) explains both. When a feature changes, change its file in the same commit.
 
-## Reporting
-
-- Name the feature, the way in and the system you ran on with every piece of proof.
-- Report a path that you could not reach, with the command and the reason. Do not count it as checked through another path.
-
-## Features
-
-- [Open an example song](./example-songs.md) covers the start screen and the menu.
-- [Edit and undo](./edit-and-undo.md) covers mute, a new track, undo and redo.
-- [Save and reopen](./save-and-reopen.md) covers saving under a new name and opening the file again.
-- [Edit through an agent](./agent.md) covers the local MCP connection to an open song.
-- [Update](./update.md) covers the offer, the download, the restart and what happens when it goes wrong.
+Name the system you ran on with every piece of proof. Report what you could not reach, with the command and the reason.

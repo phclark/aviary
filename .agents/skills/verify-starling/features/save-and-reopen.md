@@ -4,25 +4,24 @@ A song is one `.starling` file that holds its notes, sounds and recordings.
 
 ## Sub-features
 
-- `save-as` writes the song under a new name and takes that name as its title.
 - `save-reopen` opens the file with the same content.
+- `save-recovery` keeps a copy while a song has unsaved changes.
+- `save-old` reads and writes the same form as version 0.1.0.
 
 ## How to get to it (user POV)
 
-- Choose **More → Save** or **More → Save as…**, or press Ctrl+S.
-- Open the file with **Open project**, by dropping it on the window, or by starting Starling with it.
+- Choose **File → Save** or **Save As…**, or press Ctrl+S.
+- Open the file with **Open or Import…**, by dropping it on the window, or by starting Starling with it.
+- After an interruption choose **File → Recovery…**.
 
-## Driving it with drive
+## Driving it
 
-Preconditions: a new window, and no file at `.work/verify/proof/song.starling`.
-
-- **Open something.** `drive press "Open Apricot Sky"`.
-- **Save.** `drive save .work/verify/proof/song.starling` prints `song  ·  Starling`, without `*`. The file exists.
-- **Read it back.** Run the check from [the skill](../SKILL.md#drive). It prints `song 105` and the names of the tracks.
-- **Reopen.** `drive close`, then `python -m starling.tests.drive launch .work/verify/profile .work/verify/proof/song.starling` prints `Ready: song  ·  Starling`.
-- **Proof.** Pictures before saving and after reopening show the same tracks and clips.
+- **Save.** `$S --example 2 --save $P/song.starling`, then `$S $P/song.starling --save $P/again.starling`. Both hold the same `project.json`.
+- **Reopen.** `$S $P/song.starling --shot $P/reopened.png` shows Apricot Sky's tracks and clips, and the title `song  ·  Starling`.
+- **Recovery.** Start `$S --do "Example 1;Add Synth;Wait 600000"`, wait five seconds, and end that process by its number. `$S --do "Panel Recover;Shot $P/recover.png;Restore 1" --shot $P/restored.png` lists the copy, then shows it with nine tracks and a `*`.
+- **Old songs.** `./nest test starling` opens `proof/everything.starling` from 0.1.0, saves it and compares.
 
 ## Gotchas
 
-- The driver does not replace files. Remove an old proof file yourself first, or choose another name.
-- The driver types into the system's own dialog. If it times out, take a picture and look for an open dialog.
+- The dialogs belong to the system. A person has to check **Save As…** once on each system.
+- A copy whose Starling still runs is not listed.

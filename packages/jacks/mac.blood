@@ -227,6 +227,12 @@ pub fn input_block(store: u64, flags: u64, time: u64, bus: u32, frames: u32, _li
     0i32
 }
 
+fn mac_block(rate: f64) -> u64 { let n: u64 = 256; while n < 2048 && n.to_f64() / rate < 0.004 { n *= 2 }; n }
+
+test "blocks last about as long at every rate" {
+    assert mac_block(44100.0) == 256 && mac_block(48000.0) == 256 && mac_block(88200.0) == 512 && mac_block(96000.0) == 512 && mac_block(192000.0) == 1024
+}
+
 fn mac_open(id: str, input: bool, hush: bool) -> Jack needs { Mac } fails { Fault } {
     let token = Mac.pool()
     defer Mac.drain(token)
@@ -236,8 +242,9 @@ fn mac_open(id: str, input: bool, hush: bool) -> Jack needs { Mac } fails { Faul
     if device == 0u32 { fail Fault { why: "Device changed or disconnected. Refresh devices and choose again." } }
     let (rate, size): (f64, u32) = (48000.0, 8u32)
     let _ = Mac.get_rate(device, Ask { what: code("nsrt"), scope: code("glob"), element: 0u32 }, 0u32, 0, mut size, mut rate)
-    // Short blocks, so that playing along feels right. The device may choose others.
-    let wish: u32 = 256u32
+    // Short blocks, so that playing along feels right. They last as long at every rate, because 256 frames
+    // at 192 kHz would leave no more than a millisecond for each. The device may choose others.
+    let wish: u32 = mac_block(rate).to_u32()
     let _ = Mac.set_word(device, Ask { what: code("fsiz"), scope: code(scope), element: 0u32 }, 0u32, 0, 4u32, mut wish)
     let block = std.num.clamp(fact(device, "fsiz", scope), 16, SLICE)
     let channels = std.num.min(channels_of(device, scope), if input { 8 } else { 2 })

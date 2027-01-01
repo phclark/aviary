@@ -34,6 +34,7 @@ pub shareable extern service Win {
     fn rest(count: u32, handles: u64, ms: u32, kinds: u32, flags: u32) -> u32 = "MsgWaitForMultipleObjectsEx"
     fn finer(ms: u32) -> u32 = "timeBeginPeriod"
     fn coarser(ms: u32) -> u32 = "timeEndPeriod"
+    fn cycles(thread: i64, mut out: u64) -> i32 = "QueryThreadCycleTime"
     fn ins() -> u32 = "midiInGetNumDevs"
     fn in_name(i: u64, @ptr mut out: [u16], bytes: u32) -> u32 = "midiInGetDevCapsW"
     fn in_open(mut h: u64, i: u32, to: u64, with: u64, how: u32) -> u32 = "midiInOpen"
