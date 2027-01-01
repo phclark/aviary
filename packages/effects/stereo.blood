@@ -1,0 +1,145 @@
+/// Pitch shift and widener.
+namespace effects
+
+fn pitch_controls() -> Vec<tone.Control> {
+    [
+        dial("semitones", "Semitones", "Pitch", -24.0, 24.0, 0.0, "st", true, "Up or down in half steps.")
+        dial("cents", "Cents", "Pitch", -100.0, 100.0, 0.0, "cents", true, "Fine tuning, in hundredths of a half step.")
+        dial("second", "Second voice", "Second voice", 0.0, 100.0, 0.0, "%", true, "How loud another voice at its own pitch is.")
+        dial("second_semitones", "Its semitones", "Second voice", -24.0, 24.0, 7.0, "st", true, "The pitch of the second voice, in half steps.")
+        dial("second_cents", "Its cents", "Second voice", -100.0, 100.0, 0.0, "cents", false, "The fine tuning of the second voice.")
+        dial("spread", "Spread", "Output", 0.0, 100.0, 0.0, "%", false, "Moves the two voices to the left and right.")
+        bent("high_cut", "High cut", "Output", 1000.0, 20000.0, 20000.0, "Hz", false, "Darker, which hides the traces of a large shift.")
+    ]
+}
+
+/// How much sound a splice looks at, and how far it searches, in samples.
+priv const LOOK: u64 = 768
+priv const SEARCH: u64 = 1024
+priv const BLEND: f64 = 480.0
+const PITCH_LATE: u64 = 1440
+
+/// A read point that runs faster or slower than the sound comes in. When it gets too near or too far, it
+/// jumps to where the wave looks most alike and blends over: the overlap-add method with a search by
+/// correlation of Roucos and Wilgus (1985), done on a delay line.
+@derive(Copy) struct Reader { at: f64 = 1440.0, next: f64 = 0.0, blend: f64 = 0.0, rate: f64 = 1.0 }
+
+struct Pitch { lines: [Line; 2], sum: Line, readers: [Reader; 2] = [Reader {}; 2], rate: [Ramp; 2] = [Ramp { v: 1.0, to: 1.0 }; 2], second: Ramp = Ramp {}, spread: Ramp = Ramp {}, high: Filter = Filter {} }
+fn Pitch.new() -> Pitch { Pitch { lines: [Line.new(8192), Line.new(8192)], sum: Line.new(8192) } }
+fn Pitch.hush(mut s: Pitch) { for l in mut s.lines { l.hush() }; s.sum.hush(); s.readers = [Reader {}; 2]; s.high.hush() }
+fn Pitch.step(mut s: Pitch, v: [f64], c: Cue) {
+    s.high.hold()
+    if c.moved { s.high.go(low_pass(v[6], 0.7071, HZ), c.jump) }
+    s.rate[0].go(std.f64.pow(2.0, (v[0] + v[1] / 100.0) / 12.0), c.jump)
+    s.rate[1].go(std.f64.pow(2.0, (v[3] + v[4] / 100.0) / 12.0), c.jump)
+    s.second.go(v[2] / 100.0, c.jump)
+    s.spread.go(v[5] / 100.0, c.jump)
+}
+
+/// The place near `want` where the past looks most like it does at `from`. It looks at every fourth sample
+/// first, then at all around the best.
+priv fn Pitch.match_at(s: Pitch, from: u64, want: u64) -> u64 {
+    let best = want
+    let top: f64 = -1.0e9
+    for round in 0..2u64 {
+        let (gap, far) = if round == 0 { (4u64, SEARCH) } else { (1u64, 8u64) }
+        let middle = best
+        let k: u64 = 0
+        while k <= far {
+            let place = middle + k - far / 2
+            let (sum, loud) = (0.0f64, 1.0e-9f64)
+            let i: u64 = 0
+            while i < LOOK { let (a, b) = (s.sum.back(from + i), s.sum.back(place + i)); sum += a * b; loud += b * b; i += if round == 0 { 6u64 } else { 3u64 } }
+            let score = sum / loud.sqrt()
+            if score > top { top = score; best = place }
+            k += gap
+        }
+    }
+    best
+}
+
+fn Pitch.run(mut s: Pitch, v: [f64], mut pcm: [f64]) {
+    for i in 0..pcm.len / 2 {
+        let (x, y) = (pcm[i * 2], pcm[i * 2 + 1])
+        s.lines[0].put(x)
+        s.lines[1].put(y)
+        s.sum.put(x + y)
+        let second = s.second.next()
+        let wide = s.spread.next() * (if second > 0.0 { 1.0 } else { 0.0 })
+        let (a, b) = (0.0f64, 0.0f64)
+        for k in 0..2u64 {
+            let rate = s.rate[k].next()
+            if k == 1 && second == 0.0 && s.second.to == 0.0 { continue }
+            let r = s.readers[k]
+            r.at += 1.0 - rate
+            let (p, q) = (s.lines[0].read(r.at), s.lines[1].read(r.at))
+            if r.blend > 0.0 {
+                r.next += 1.0 - rate
+                let t = 1.0 - r.blend / BLEND
+                let w = t * t * (3.0 - 2.0 * t)
+                p = mix(p, s.lines[0].read(r.next), w)
+                q = mix(q, s.lines[1].read(r.next), w)
+                r.blend -= 1.0
+                if r.blend <= 0.0 { r.at = r.next }
+            } else {
+                // Too near: the next blend would run out of sound. Too far: the echo would be heard.
+                let room = std.num.max(rate - 1.0, 0.0) * BLEND + 8.0
+                let late = PITCH_LATE.to_f64()
+                if rate > 1.0 && r.at < room + 16.0 { r.next = s.match_at(r.at.to_u64(), std.num.max(late + 500.0, room * 2.0 + 700.0).to_u64()).to_f64() + (r.at - r.at.floor()); r.blend = BLEND }
+                else if rate < 1.0 && r.at > late * 2.0 { r.next = s.match_at(r.at.to_u64(), 700).to_f64() + (r.at - r.at.floor()); r.blend = BLEND }
+                else if rate == 1.0 && r.at != late { r.next = late; r.blend = BLEND }
+            }
+            s.readers[k] = r
+            let loud = if k == 0 { 1.0 } else { second }
+            let (l, m): (f64, f64) = if k == 0 { (1.0, 1.0 - wide) } else { (1.0 - wide, 1.0) }
+            a += p * l * loud
+            b += q * m * loud
+        }
+        let even = 1.0 / (1.0 + second * 0.4)
+        pcm[i * 2] = s.high.one(0, a) * even
+        pcm[i * 2 + 1] = s.high.one(1, b) * even
+        s.high.slide()
+    }
+}
+
+// ---- widener ----
+
+fn widener_controls() -> Vec<tone.Control> {
+    [
+        dial("width", "Width", "Widener", 0.0, 200.0, 130.0, "%", true, "0 puts everything in the middle, 100 leaves it, more spreads it.")
+        dial("spread", "Spread", "Widener", 0.0, 100.0, 0.0, "%", true, "Makes a sound from the middle wide. In mono it disappears again.")
+        bent("mono", "Mono below", "Widener", 20.0, 500.0, 20.0, "Hz", true, "Keeps the lowest notes in the middle.")
+        dial("turn", "Turn", "Widener", -100.0, 100.0, 0.0, "%", false, "Moves the whole picture to the left or right.")
+        dial("output", "Output", "Output", -24.0, 12.0, 0.0, "dB", false, "The level after it.")
+    ]
+}
+
+/// Works on the middle and the sides. Spread adds a smeared copy of the middle to the sides alone, so the
+/// sum of both channels stays as it was.
+struct Widener { low: Filter = Filter {}, smears: Vec<Smear> = [], width: Ramp = Ramp {}, spread: Ramp = Ramp {}, l: Ramp = Ramp {}, r: Ramp = Ramp {}, high: Slope = Slope { g: 0.0135 } }
+fn Widener.new() -> Widener { Widener { smears: [Smear.new(3.1, 0.55), Smear.new(7.7, 0.5), Smear.new(13.9, 0.45)] } }
+fn Widener.hush(mut s: Widener) { s.low.hush(); for m in mut s.smears { m.line.hush() }; s.high.s = [0.0f64; 2] }
+fn Widener.step(mut s: Widener, v: [f64], c: Cue) {
+    s.low.hold()
+    s.high.calm()
+    if c.moved { s.low.go(if v[2] > 20.5 { high_pass(v[2], 0.7071, HZ) } else { Shape {} }, c.jump) }
+    s.width.go(v[0] / 100.0, c.jump)
+    s.spread.go(v[1] * 0.008, c.jump)
+    let g = gain(v[4])
+    s.l.go(g * (1.0 - std.num.max(v[3], 0.0) / 100.0), c.jump)
+    s.r.go(g * (1.0 + std.num.min(v[3], 0.0) / 100.0), c.jump)
+}
+fn Widener.run(mut s: Widener, mut pcm: [f64]) {
+    for i in 0..pcm.len / 2 {
+        let (x, y) = (pcm[i * 2], pcm[i * 2 + 1])
+        let mid = (x + y) * 0.5
+        let w = mid
+        for m in mut s.smears { w = m.at(w) }
+        // The lows of the copy stay out, or the bass would lean to one side.
+        w = w - s.high.low(0, w)
+        let side = s.low.one(0, (x - y) * 0.5) * s.width.next() + w * s.spread.next()
+        s.low.slide()
+        pcm[i * 2] = (mid + side) * s.l.next()
+        pcm[i * 2 + 1] = (mid - side) * s.r.next()
+    }
+}

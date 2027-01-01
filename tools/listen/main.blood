@@ -1,0 +1,80 @@
+/// `listen pace` measures how much of one core each effect takes.
+/// `listen effects <folder>` writes sounds as they are and with effects.
+/// `listen controls` prints every effect with its controls, for its README.
+namespace listen
+
+fn say(s: str) needs { std.sys.Stdio } { std.sys.Stdio.write_out("${s}\n") ?? () }
+fn short(x: f64, digits: u64) -> str { let p = std.f64.pow(10.0, digits.to_f64()); let n = (x.abs() * p).round().to_u64(); let whole = n / p.to_u64(); let rest = "${n % p.to_u64()}"; while rest.len() < digits { rest = "0${rest}" }; "${if x < 0.0 && n > 0 { "-" } else { "" }}${whole}${if digits > 0 { "." } else { "" }}${if digits > 0 { rest } else { "" }}" }
+fn wide(s: str, n: u64) -> str { let o = s.clone(); while o.len() < n { o.push(" ") }; move o }
+fn loud(pcm: [f32]) -> (f64, f64) { let (s, m) = (0.0f64, 0.0f64); for x in pcm { s += (x * x).to_f64(); m = std.num.max(m, x.abs().to_f64()) }; (20.0 * std.f64.log10((s / pcm.len.to_f64()).sqrt() + 1.0e-10), 20.0 * std.f64.log10(m + 1.0e-10)) }
+
+/// Something like music: a low note, a chord, plucks and a little noise, in stereo.
+fn sample(n: u64) -> Vec<f32> {
+    let out = Vec.with_capacity<f32>(n * 2)
+    for i in 0..n {
+        let t = i.to_f64() / 48000.0
+        let beat = (t * 2.0) % 1.0
+        let v = [0.0f64; 2]
+        for k in 0..5u64 {
+            let hz = [55.0f64, 220.0, 277.2, 329.6, 880.0][k]
+            let fade = (-beat * (2.0 + k.to_f64() * 2.0)).exp()
+            for h in 1..5u64 { let w = (t * hz * h.to_f64() * 6.283185307).sin() * fade * 0.11 / h.to_f64(); v[0] = v[0] + w * (0.6 + 0.1 * k.to_f64()); v[1] = v[1] + w * (1.0 - 0.1 * k.to_f64()) }
+        }
+        out.push(v[0].to_f32())
+        out.push(v[1].to_f32())
+    }
+    move out
+}
+
+/// Runs an effect over `dry` and gives the share of one core in percent and the slowest block in ms.
+priv fn timed(effect: str, values: [(str, f64)], dry: [f32]) -> (f64, f64, Vec<f32>) {
+    let u = effects.Unit.new(effect)
+    let v = effects.values_of(effect, values)
+    for i in 0..v.len() { u.set(i, v[i]) }
+    let none: [f32; 0] = []
+    let pcm = dry.to_vec()
+    let n = pcm.len() / 512
+    let (sum, worst) = (0u64, 0u64)
+    for b in 0..n {
+        let from = std.perf.now_ns()
+        u.place(tone.Place { beat: b.to_f64() * 256.0 / 24000.0, bpm: 120.0, running: true })
+        u.run(mut pcm.items.slice_mut(b * 512, b * 512 + 512), none)
+        let took = std.perf.now_ns() - from
+        sum += took
+        if b > 20 { worst = std.num.max(worst, took) }
+    }
+    (sum.to_f64() / (n.to_f64() * 256.0 / 48000.0 * 1.0e9) * 100.0, worst.to_f64() / 1.0e6, move pcm)
+}
+
+priv fn pace() needs { std.sys.Stdio } {
+    let dry = sample(48000 * 2 / 256 * 256)
+    say("${wide("effect", 12)} % core  worst preset         % core  slowest block   new    level dB  peak dB  (in ${short(loud(dry).0, 1)}, ${short(loud(dry).1, 1)})")
+    for a in effects.all() {
+        let t0 = std.perf.now_ns()
+        let _ = effects.Unit.new(a.id)
+        let made = (std.perf.now_ns() - t0).to_f64() / 1.0e6
+        let (share, slowest, pcm) = timed(a.id, [], dry)
+        let (most, name) = (0.0f64, "")
+        for p in effects.presets(a.id) { let (s, w, _) = timed(a.id, p.values, dry.view_of()[0..48000 / 512 * 512]); slowest = std.num.max(slowest, w); if s > most { most = s; name = p.name.clone() } }
+        let (r, q) = loud(pcm)
+        say("${wide(a.id, 12)} ${short(share, 2)}    ${wide(name, 20)} ${short(most, 2)}    ${short(slowest, 3)} ms       ${short(made, 2)}   ${wide(short(r, 1), 8)}  ${short(q, 1)}")
+    }
+}
+
+/// One row for each effect. Names in bold are shown at once.
+priv fn describe() needs { std.sys.Stdio } {
+    for a in effects.all() {
+        let names: Vec<str> = []
+        for c in effects.controls(a.id) { names.push(if c.front { "**${c.name}**" } else { c.name.clone() }) }
+        say("| ${a.name} (`${a.id}`) | ${std.text.join(names, ", ")} |")
+    }
+}
+
+pub fn main() fails { std.sys.IoError } { provide { std.sys.Host } {
+    let a = std.os.args()
+    let what = if a.len() > 0 { a[0].clone() } else { "" }
+    if what == "pace" { pace() }
+    else if what == "effects" && a.len() > 1 { show_effects(a[1])? }
+    else if what == "controls" { describe() }
+    else { say("listen pace | controls | effects <folder>") }
+} }

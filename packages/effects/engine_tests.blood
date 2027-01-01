@@ -1,0 +1,100 @@
+/// What the engine that runs the effects relies on: threads, a clean start, and when an effect may rest.
+namespace effects
+
+fn dialed_up(effect: str, seed: u64) -> Unit { let u = Unit.new(effect); shaken(mut u, effect, seed, false); move u }
+
+fn take_and_play(wire: std.sync.Channel<Unit>, dry: [f32]) -> Vec<f32> {
+    let u = wire.recv() ?? { return [] }
+    let p = dry.to_vec()
+    played(mut u, mut p, [256])
+    move p
+}
+
+test "units made on one thread run on others at the same time" {
+    let dry = busy(4000)
+    provide { std.tasks.PoolTasks } {
+        for a in all() {
+            let here = dialed_up(a.id, 2)
+            let want = dry.clone()
+            played(mut here, mut want, [256])
+            let wire = std.sync.Channel.unbounded<Unit>()
+            let heard: Vec<Vec<f32>> = []
+            scope {
+                // Made on two threads at once, then run on two others.
+                let made = (fork { wire.try_send(dialed_up(a.id, 2)).is_ok() }, fork { wire.try_send(dialed_up(a.id, 2)).is_ok() })
+                let one = fork { take_and_play(wire, dry) }
+                let two = fork { take_and_play(wire, dry) }
+                heard.push(std.tasks.Task.join_ok(move one))
+                heard.push(std.tasks.Task.join_ok(move two))
+                let (m1, m2) = move made
+                let sent = (std.tasks.Task.join_ok(move m1), std.tasks.Task.join_ok(move m2))
+                assert sent.0 && sent.1
+            }
+            std.sync.Channel.release(move wire)
+            for p in heard { assert p.len() == want.len(); for i in 0..want.len() { if p[i] != want[i] { let _ = dbg("${a.id} at ${i}"); assert false } } }
+        }
+    }
+}
+
+test "after hush a unit is like a new one with the same controls" {
+    let dry = busy(5000)
+    for a in all() {
+        let u = Unit.new(a.id)
+        shaken(mut u, a.id, 7, true)
+        let other = noise_of(0.4, 3000)
+        played(mut u, mut other, [256])
+        // Turned while it sounds, and hushed in the middle of the glide and of a step.
+        shaken(mut u, a.id, 5, false)
+        let more = noise_of(0.4, 77)
+        played(mut u, mut more, [77])
+        u.hush()
+        let got = dry.clone()
+        played(mut u, mut got, [256])
+        let fresh = dialed_up(a.id, 5)
+        let want = dry.clone()
+        played(mut fresh, mut want, [256])
+        for i in 0..want.len() { if got[i] != want[i] { let _ = dbg("${a.id} at ${i}: ${got[i]}, not ${want[i]}"); assert false } }
+        assert u.tail() == fresh.tail() && u.late() == fresh.late()
+    }
+}
+
+test "an impulse is over when the tail says so" {
+    for a in all() {
+        // As it comes, and with the preset that lasts longest.
+        let (long, which): (u64, i64) = (0, -1)
+        let sets = presets(a.id)
+        for k in 0..sets.len() {
+            let u = dialed(a.id, sets[k].values)
+            u.place(tone.Place { beat: 0.0, bpm: 97.0, running: true })
+            if u.tail() > long && u.tail() < 700000 { long = u.tail(); which = k.to_i64() }
+        }
+        for k in [-1i64, which] {
+            let u = if k < 0 { Unit.new(a.id) } else { dialed(a.id, sets[k.to_u64()].values) }
+            let hit = Vec.filled<f32>(512, 0.0)
+            hit[510] = 0.9
+            hit[511] = 0.9
+            played(mut u, mut hit, [256])
+            let tail = u.tail()
+            let rest = Vec.filled<f32>((tail / 256 + 16) * 512, 0.0)
+            played(mut u, mut rest, [256])
+            under("${a.id} ${k} after ${tail}", peak(rest.view_of()[tail * 2..rest.len()]), 2.0e-5)
+        }
+    }
+}
+
+test "effects without lateness let the start of a sound through at once" {
+    for a in all() {
+        let u = Unit.new(a.id)
+        // Echoes and reverbs are only the wet half. The song's own sound stays where it is.
+        if u.late() > 0 || a.group == "Space" || a.id == "gate" { continue }
+        let hit = Vec.filled<f32>(4096, 0.0)
+        hit[2000] = 0.5
+        hit[2001] = 0.5
+        played(mut u, mut hit, [256])
+        let first: u64 = 0
+        while first < 2048 && hit[first * 2].abs() < 0.002 { first += 1 }
+        // A low pass needs a few samples to rise, and a vibrato is a short delay that moves.
+        let most: u64 = if a.id == "vibrato" { 60 } else { 3 }
+        if first < 1000 || first > 1000 + most { let _ = dbg("${a.id} starts ${first} instead of 1000"); assert false }
+    }
+}

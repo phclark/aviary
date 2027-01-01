@@ -1,0 +1,409 @@
+/// Delay, and everything that moves: chorus, flanger, phaser, tremolo, auto-pan, vibrato, rotating speaker.
+namespace effects
+
+fn delay_controls() -> Vec<tone.Control> {
+    [
+        pick("time", "Time", "Delay", 7.0, note_names(), true, "The length of an echo as a note. Free uses milliseconds.")
+        bent("ms", "Milliseconds", "Delay", 1.0, 3000.0, 350.0, "ms", true, "The length of an echo when Time is Free.")
+        dial("feedback", "Repeats", "Delay", 0.0, 98.0, 40.0, "%", true, "How much of each echo comes again.")
+        pick("path", "Path", "Delay", 0.0, ["Stereo", "Ping-pong", "Middle"], true, "Ping-pong sends the echoes from side to side.")
+        dial("offset", "Right side", "Delay", -50.0, 50.0, 0.0, "%", false, "Makes the right echoes shorter or longer than the left.")
+        bent("low_cut", "Low cut", "Repeats", 20.0, 2000.0, 120.0, "Hz", false, "Every echo loses lows below this.")
+        bent("high_cut", "High cut", "Repeats", 500.0, 20000.0, 6000.0, "Hz", false, "Every echo loses highs above this.")
+        dial("drive", "Warmth", "Repeats", 0.0, 100.0, 15.0, "%", false, "The echoes get rounder and dirtier, as on tape.")
+        dial("wobble", "Wobble", "Tape", 0.0, 100.0, 0.0, "%", false, "The pitch of the echoes drifts like a worn tape.")
+        bent("wobble_rate", "Wobble rate", "Tape", 0.1, 8.0, 0.8, "Hz", false, "How fast it drifts.")
+        dial("duck", "Duck", "Delay", 0.0, 100.0, 0.0, "%", false, "Keeps the echoes quiet while you play and lets them out in the gaps.")
+        dial("width", "Width", "Delay", 0.0, 100.0, 100.0, "%", false, "How far the echoes spread to both sides.")
+    ]
+}
+
+const DELAY_MOST: f64 = 6.0
+struct Delay { lines: [Line; 2], ease: [Ease; 2] = [Ease {}; 2], d: [Ramp; 2] = [Ramp {}; 2], low: Filter = Filter {}, high: Filter = Filter {}, back: Ramp = Ramp {}, push: Ramp = Ramp {}, width: Ramp = Ramp {}, slow: Lfo = Lfo {}, fast: Lfo = Lfo {}, env: Tail = Tail {}, duck: Ramp = Ramp {} }
+fn Delay.new() -> Delay { let n = (DELAY_MOST * 1.5 * HZ).to_u64(); Delay { lines: [Line.new(n), Line.new(n)] } }
+fn Delay.hush(mut s: Delay) { for l in mut s.lines { l.hush() }; s.low.hush(); s.high.hush(); s.slow = Lfo {}; s.fast = Lfo {}; s.env = Tail {} }
+
+/// The length of an echo in samples.
+fn echo_length(v: [f64], bpm: f64) -> f64 {
+    let b = beats_of(v[0])
+    std.num.clamp(if b > 0.0 { b * 60.0 / bpm } else { v[1] / 1000.0 }, 0.001, DELAY_MOST) * HZ
+}
+
+fn Delay.step(mut s: Delay, v: [f64], c: Cue) {
+    s.low.hold()
+    s.high.hold()
+    s.env.v = rest(s.env.v)
+    s.slow.go(v[9], 0.0, c)
+    s.fast.go(v[9] * 7.3, 0.0, c)
+    let base = echo_length(v, c.bpm)
+    for i in 0..2u64 {
+        let want = std.num.max(base * (if i == 1 { 1.0 + v[4] / 100.0 } else { 1.0 }), 48.0).round()
+        // A new length is reached as by a tape that changes speed.
+        let at = s.ease[i].go(want, 90.0, c.jump)
+        let sway = v[8] * 0.9 * (1.0 + 0.8 * s.slow.wave(5, 0.0) + 0.2 * s.fast.wave(0, 0.0))
+        s.d[i].go(std.num.max(at + std.num.min(sway, at * 0.2) - 1.0, 1.0), c.jump)
+    }
+    if c.moved { s.low.go(high_pass(v[5], 0.6, HZ), c.jump); s.high.go(low_pass(v[6], 0.6, HZ), c.jump) }
+    s.back.go(v[2] / 100.0, c.jump)
+    s.push.go(v[7] * 0.02, c.jump)
+    s.width.go(v[11] / 100.0, c.jump)
+    s.duck.go(1.0 / (1.0 + v[10] * 0.15 * s.env.v), c.jump)
+}
+
+fn Delay.run(mut s: Delay, v: [f64], mut pcm: [f64]) {
+    let path = v[3].to_u64()
+    let (rise, fall) = (keeps(5.0), keeps(250.0))
+    for i in 0..pcm.len / 2 {
+        let (x, y) = (pcm[i * 2], pcm[i * 2 + 1])
+        s.env.hear(std.num.max(x.abs(), y.abs()), rise, fall)
+        let (back, push, duck) = (s.back.next(), s.push.next(), s.duck.next())
+        let e: [f64; 2] = [0.0f64; 2]
+        for c in 0..2u64 {
+            let w = s.high.one(c, s.low.one(c, s.lines[c].read(s.d[c].next())))
+            // Loud echoes are rounded off. It also keeps them from ever building up.
+            e[c] = w / (1.0 + push * push * w * w).sqrt()
+        }
+        s.low.slide()
+        s.high.slide()
+        match path {
+            0 => { s.lines[0].put(x + e[0] * back); s.lines[1].put(y + e[1] * back) }
+            1 => { s.lines[0].put((x + y) * 0.7071 + e[1] * back); s.lines[1].put(e[0] * back) }
+            _ => { let m = (x + y) * 0.5; s.lines[0].put(m + e[0] * back); s.lines[1].put(m + e[1] * back) }
+        }
+        let w = s.width.next()
+        let (mid, side) = ((e[0] + e[1]) * 0.5, (e[0] - e[1]) * 0.5 * w)
+        pcm[i * 2] = (mid + side) * duck
+        pcm[i * 2 + 1] = (mid - side) * duck
+    }
+}
+
+// ---- chorus and flanger ----
+
+fn chorus_controls() -> Vec<tone.Control> {
+    [
+        bent("rate", "Rate", "Chorus", 0.05, 10.0, 0.6, "Hz", true, "How fast the voices drift.")
+        dial("depth", "Depth", "Chorus", 0.0, 100.0, 40.0, "%", true, "How far they go out of tune.")
+        dial("amount", "Amount", "Chorus", 0.0, 100.0, 60.0, "%", true, "How loud the added voices are.")
+        dial("voices", "Voices", "Chorus", 1.0, 6.0, 3.0, "", false, "More voices sound like more players.")
+        bent("delay", "Delay", "Chorus", 2.0, 40.0, 9.0, "ms", false, "Longer sets the voices further apart.")
+        dial("width", "Width", "Output", 0.0, 100.0, 100.0, "%", false, "How far the voices spread to both sides.")
+        bent("low_cut", "Low cut", "Output", 20.0, 1000.0, 120.0, "Hz", false, "Keeps the lows steady and in the middle.")
+        bent("high_cut", "High cut", "Output", 1000.0, 20000.0, 12000.0, "Hz", false, "Darker voices sit behind the sound.")
+    ]
+}
+
+struct Chorus { lines: [Line; 2], lfo: Lfo = Lfo {}, slow: Lfo = Lfo {}, d: [Ramp; 6] = [Ramp {}; 6], g: [Ramp; 6] = [Ramp {}; 6], ease: Ease = Ease {}, reach: Ease = Ease {}, wet: Ramp = Ramp {}, dry: Ramp = Ramp {}, width: Ramp = Ramp {}, low: Filter = Filter {}, high: Filter = Filter {} }
+fn Chorus.new() -> Chorus { Chorus { lines: [Line.new(4096), Line.new(4096)] } }
+fn Chorus.hush(mut s: Chorus) { for l in mut s.lines { l.hush() }; s.low.hush(); s.high.hush(); s.lfo = Lfo {}; s.slow = Lfo {} }
+fn Chorus.step(mut s: Chorus, v: [f64], c: Cue) {
+    s.low.hold()
+    s.high.hold()
+    s.lfo.go(v[0], 0.0, c)
+    s.slow.go(v[0] * 0.37, 0.0, c)
+    let base = s.ease.go(v[4] * HZ / 1000.0, 40.0, c.jump)
+    // The same detuning at every rate, up to a quarter of a semitone.
+    let far = s.reach.go(std.num.min(v[1] * 0.01 * 0.0145 / (std.f64.TAU * v[0]) * HZ, base * 0.9), 60.0, c.jump)
+    let sum = 0.0f64
+    for i in 0..6u64 { sum += std.num.clamp(v[3] - i.to_f64(), 0.0, 1.0) }
+    for i in 0..6u64 {
+        let k = i.to_f64()
+        s.d[i].go(base * (1.0 + 0.11 * k) + far * (0.75 * s.lfo.wave(0, k * 0.381966) + 0.25 * s.slow.wave(0, k * 0.27)), c.jump)
+        s.g[i].go(std.num.clamp(v[3] - k, 0.0, 1.0) / sum.sqrt(), c.jump)
+    }
+    let t = v[2] / 100.0
+    s.wet.go(t, c.jump)
+    s.dry.go(1.0 - 0.3 * t, c.jump)
+    s.width.go(v[5] / 100.0, c.jump)
+    if c.moved { s.low.go(high_pass(v[6], 0.7071, HZ), c.jump); s.high.go(low_pass(v[7], 0.7071, HZ), c.jump) }
+}
+fn Chorus.run(mut s: Chorus, mut pcm: [f64]) {
+    for i in 0..pcm.len / 2 {
+        let (x, y) = (pcm[i * 2], pcm[i * 2 + 1])
+        s.lines[0].put(x)
+        s.lines[1].put(y)
+        let w = s.width.next()
+        let (a, b) = (0.0f64, 0.0f64)
+        for k in 0..6u64 {
+            let (d, g) = (s.d[k].next(), s.g[k].next())
+            if g == 0.0 && s.g[k].to == 0.0 { continue }
+            let c = k & 1
+            let e = s.lines[c].read(d) * g
+            let other = e * (1.0 - w)
+            if c == 0 { a += e; b += other } else { b += e; a += other }
+        }
+        let (dry, wet) = (s.dry.next(), s.wet.next())
+        pcm[i * 2] = x * dry + s.high.one(0, s.low.one(0, a)) * wet
+        pcm[i * 2 + 1] = y * dry + s.high.one(1, s.low.one(1, b)) * wet
+        s.low.slide()
+        s.high.slide()
+    }
+}
+
+fn flanger_controls() -> Vec<tone.Control> {
+    [
+        bent("rate", "Rate", "Flanger", 0.02, 10.0, 0.25, "Hz", true, "How fast it sweeps when Time is Free.")
+        dial("depth", "Depth", "Flanger", 0.0, 100.0, 70.0, "%", true, "How far it sweeps.")
+        dial("feedback", "Feedback", "Flanger", -95.0, 95.0, 45.0, "%", true, "More rings like metal. Below zero it sounds hollow.")
+        dial("amount", "Amount", "Flanger", 0.0, 100.0, 100.0, "%", true, "How loud the moving copy is.")
+        bent("delay", "Delay", "Flanger", 0.1, 10.0, 1.0, "ms", false, "Where the sweep turns round at the top.")
+        pick("time", "Time", "Flanger", 0.0, note_names(), false, "Sweeps in time with the song.")
+        pick("wave", "Wave", "Flanger", 0.0, wave_names(), false, "The path of the sweep.")
+        dial("width", "Width", "Flanger", 0.0, 100.0, 50.0, "%", false, "Left and right sweep apart.")
+    ]
+}
+
+struct Flanger { lines: [Line; 2], lfo: Lfo = Lfo {}, d: [Ramp; 2] = [Ramp {}; 2], ease: [Ease; 2] = [Ease {}; 2], back: Ramp = Ramp {}, wet: Ramp = Ramp {}, last: [f64; 2] = [0.0f64; 2] }
+fn Flanger.new() -> Flanger { Flanger { lines: [Line.new(1100), Line.new(1100)] } }
+fn Flanger.hush(mut s: Flanger) { for l in mut s.lines { l.hush() }; s.lfo = Lfo {}; s.last = [0.0f64; 2] }
+fn Flanger.step(mut s: Flanger, v: [f64], c: Cue) {
+    s.lfo.go(v[0], beats_of(v[5]), c)
+    for i in 0..2u64 {
+        // Equal steps of the sweep sound equal, so it goes by factors.
+        let t = (1.0 + s.lfo.wave(v[6].to_u64(), i.to_f64() * v[7] * 0.005)) * 0.5
+        let want = v[4] * std.f64.pow(1.0 + 9.0 * v[1] / 100.0, t) * HZ / 1000.0
+        s.d[i].go(1.0 + s.ease[i].go(std.num.min(want, 1000.0), 4.0, c.jump), c.jump)
+    }
+    s.back.go(v[2] / 100.0, c.jump)
+    s.wet.go(v[3] / 100.0, c.jump)
+}
+fn Flanger.run(mut s: Flanger, mut pcm: [f64]) {
+    for i in 0..pcm.len / 2 {
+        let (back, wet) = (s.back.next(), s.wet.next())
+        let even = (1.0 - back.abs() * 0.5) / (1.0 + 0.4 * wet)
+        for c in 0..2u64 {
+            let x = pcm[i * 2 + c]
+            s.lines[c].put(x + soft(s.last[c] * back * 0.5) * 2.0)
+            let e = s.lines[c].read(s.d[c].next())
+            s.last[c] = e
+            pcm[i * 2 + c] = (x + e * wet) * (1.0 + (even - 1.0) * wet)
+        }
+    }
+}
+
+// ---- phaser ----
+
+fn phaser_controls() -> Vec<tone.Control> {
+    [
+        bent("rate", "Rate", "Phaser", 0.02, 10.0, 0.4, "Hz", true, "How fast it sweeps when Time is Free.")
+        dial("depth", "Depth", "Phaser", 0.0, 100.0, 70.0, "%", true, "How far it sweeps.")
+        dial("feedback", "Feedback", "Phaser", 0.0, 95.0, 30.0, "%", true, "More gives a sharper, singing sweep.")
+        pick("stages", "Stages", "Phaser", 1.0, ["2", "4", "6", "8", "12"], true, "More stages make more hollows in the sound.")
+        bent("center", "Center", "Phaser", 100.0, 5000.0, 700.0, "Hz", false, "The middle of the sweep.")
+        dial("amount", "Amount", "Phaser", 0.0, 100.0, 100.0, "%", false, "How loud the moving copy is.")
+        pick("time", "Time", "Phaser", 0.0, note_names(), false, "Sweeps in time with the song.")
+        pick("wave", "Wave", "Phaser", 0.0, wave_names(), false, "The path of the sweep.")
+        dial("width", "Width", "Phaser", 0.0, 100.0, 30.0, "%", false, "Left and right sweep apart.")
+    ]
+}
+
+/// A row of first-order all-passes beside the sound: Smith, "An all-pass approach to digital phasing and
+/// flanging" (1984).
+struct Phaser { lfo: Lfo = Lfo {}, a: [Ramp; 2] = [Ramp {}; 2], pull: [f64; 2] = [0.0f64; 2], s: [f64; 24] = [0.0f64; 24], last: [f64; 2] = [0.0f64; 2], back: Ramp = Ramp {}, wet: Ramp = Ramp {} }
+fn phaser_stages(v: f64) -> u64 { match v.to_u64() { 0 => 2, 1 => 4, 2 => 6, 3 => 8, _ => 12 } }
+fn Phaser.step(mut s: Phaser, v: [f64], c: Cue) {
+    for i in 0..24u64 { s.s[i] = rest(s.s[i]) }
+    for i in 0..2u64 { s.last[i] = rest(s.last[i]) }
+    s.lfo.go(v[0], beats_of(v[6]), c)
+    for i in 0..2u64 {
+        let want = s.lfo.wave(v[7].to_u64(), i.to_f64() * v[8] * 0.005) * v[1] * 0.025
+        s.pull[i] = if c.jump { want } else { s.pull[i] + (want - s.pull[i]) * 0.25 }
+        let g = warp(std.num.clamp(v[4] * std.f64.pow(2.0, s.pull[i]), 20.0, 18000.0), HZ)
+        s.a[i].go(g / (1.0 + g), c.jump)
+    }
+    s.back.go(v[2] / 100.0, c.jump)
+    s.wet.go(v[5] / 100.0, c.jump)
+}
+fn Phaser.run(mut s: Phaser, v: [f64], mut pcm: [f64]) {
+    let n = phaser_stages(v[3])
+    for i in 0..pcm.len / 2 {
+        let (back, wet) = (s.back.next(), s.wet.next())
+        for c in 0..2u64 {
+            let g = s.a[c].next()
+            let x = pcm[i * 2 + c]
+            let w = x + soft(s.last[c] * back * 0.5) * 2.0
+            for k in 0..n {
+                let j = k * 2 + c
+                let d = (w - s.s[j]) * g
+                let low = d + s.s[j]
+                s.s[j] = low + d
+                w = low * 2.0 - w
+            }
+            s.last[c] = w
+            pcm[i * 2 + c] = (x + w * wet) / (1.0 + wet * (0.5 + back * 0.6))
+        }
+    }
+}
+
+// ---- tremolo, auto-pan and vibrato ----
+
+fn tremolo_controls() -> Vec<tone.Control> {
+    [
+        bent("rate", "Rate", "Tremolo", 0.1, 20.0, 5.0, "Hz", true, "How fast the level goes up and down when Time is Free.")
+        dial("depth", "Depth", "Tremolo", 0.0, 100.0, 50.0, "%", true, "How far down it goes.")
+        pick("time", "Time", "Tremolo", 0.0, note_names(), true, "Moves in time with the song.")
+        pick("wave", "Wave", "Tremolo", 0.0, wave_names(), true, "Sine is gentle, Square chops.")
+        dial("smooth", "Smooth", "Tremolo", 0.0, 100.0, 10.0, "%", false, "Rounds the corners of the wave.")
+        dial("split", "Split", "Tremolo", 0.0, 100.0, 0.0, "%", false, "Highs and lows take turns, as in some old amplifiers.")
+    ]
+}
+struct Tremolo { lfo: Lfo = Lfo {}, g: [Ramp; 2] = [Ramp {}; 2], at: [f64; 2] = [1.0, 1.0], slope: Slope = Slope { g: 0.05 } }
+fn Tremolo.step(mut s: Tremolo, v: [f64], c: Cue) {
+    s.slope.calm()
+    s.lfo.go(v[0], beats_of(v[2]), c)
+    let k = 1.0 - (-STEP.to_f64() * 1000.0 / HZ / (1.0 + v[4] * 0.25)).exp()
+    for i in 0..2u64 {
+        // The highs turn round as Split goes up.
+        let w = s.lfo.wave(v[3].to_u64(), 0.25) * (if i == 1 { 1.0 - v[5] * 0.02 } else { 1.0 })
+        let want = 1.0 - v[1] / 100.0 * (1.0 - w) * 0.5
+        s.at[i] = if c.jump { want } else { s.at[i] + (want - s.at[i]) * k }
+        s.g[i].go(s.at[i], c.jump)
+    }
+}
+fn Tremolo.run(mut s: Tremolo, mut pcm: [f64]) {
+    for i in 0..pcm.len / 2 {
+        let (a, b) = (s.g[0].next(), s.g[1].next())
+        for c in 0..2u64 { let x = pcm[i * 2 + c]; let l = s.slope.low(c, x); pcm[i * 2 + c] = l * a + (x - l) * b }
+    }
+}
+
+fn autopan_controls() -> Vec<tone.Control> {
+    [
+        bent("rate", "Rate", "Auto-pan", 0.02, 20.0, 0.5, "Hz", true, "How fast it goes from side to side when Time is Free.")
+        dial("depth", "Depth", "Auto-pan", 0.0, 100.0, 70.0, "%", true, "How far to the sides it goes.")
+        pick("time", "Time", "Auto-pan", 9.0, note_names(), true, "Moves in time with the song.")
+        pick("wave", "Wave", "Auto-pan", 0.0, wave_names(), false, "The path from side to side.")
+        dial("smooth", "Smooth", "Auto-pan", 0.0, 100.0, 15.0, "%", false, "Rounds the corners of the path.")
+        dial("center", "Center", "Auto-pan", -100.0, 100.0, 0.0, "%", false, "The middle of the path, from left to right.")
+    ]
+}
+struct Autopan { lfo: Lfo = Lfo {}, at: f64 = 0.0, g: [Ramp; 4] = [Ramp {}; 4] }
+fn Autopan.step(mut s: Autopan, v: [f64], c: Cue) {
+    s.lfo.go(v[0], beats_of(v[2]), c)
+    let want = std.num.clamp(v[5] / 100.0 + s.lfo.wave(v[3].to_u64(), 0.0) * v[1] / 100.0, -1.0, 1.0)
+    let k = 1.0 - (-STEP.to_f64() * 1000.0 / HZ / (1.0 + v[4] * 0.5)).exp()
+    s.at = if c.jump { want } else { s.at + (want - s.at) * k }
+    // The far side moves over to the near one, so nothing of a stereo sound gets lost.
+    let t = s.at.abs() * std.f64.PI / 4.0
+    let (stay, over) = (std.f64.cos(t * 2.0), std.f64.sin(t * 2.0))
+    let right = s.at > 0.0
+    s.g[0].go(if right { stay } else { 1.0 }, c.jump)
+    s.g[1].go(if right { 0.0 } else { over * 0.4142 }, c.jump)
+    s.g[2].go(if right { over * 0.4142 } else { 0.0 }, c.jump)
+    s.g[3].go(if right { 1.0 } else { stay }, c.jump)
+}
+fn Autopan.run(mut s: Autopan, mut pcm: [f64]) {
+    for i in 0..pcm.len / 2 {
+        let (x, y) = (pcm[i * 2], pcm[i * 2 + 1])
+        pcm[i * 2] = x * s.g[0].next() + y * s.g[1].next()
+        pcm[i * 2 + 1] = x * s.g[2].next() + y * s.g[3].next()
+    }
+}
+
+fn vibrato_controls() -> Vec<tone.Control> {
+    [
+        bent("rate", "Rate", "Vibrato", 0.1, 15.0, 5.5, "Hz", true, "How fast the pitch moves when Time is Free.")
+        dial("depth", "Depth", "Vibrato", 0.0, 100.0, 25.0, "cents", true, "How far the pitch goes up and down.")
+        pick("time", "Time", "Vibrato", 0.0, note_names(), false, "Moves in time with the song.")
+        pick("wave", "Wave", "Vibrato", 0.0, wave_names(), false, "The path of the pitch.")
+        dial("drift", "Drift", "Vibrato", 0.0, 100.0, 10.0, "%", false, "Small uneven changes, as by hand.")
+        dial("width", "Width", "Vibrato", 0.0, 100.0, 0.0, "%", false, "Left and right move apart.")
+    ]
+}
+struct Vibrato { reach: Ease = Ease {}, lines: [Line; 2], lfo: Lfo = Lfo {}, slow: Lfo = Lfo {}, d: [Ramp; 2] = [Ramp {}; 2], ease: [Ease; 2] = [Ease {}; 2] }
+fn Vibrato.new() -> Vibrato { Vibrato { lines: [Line.new(4096), Line.new(4096)] } }
+fn Vibrato.hush(mut s: Vibrato) { for l in mut s.lines { l.hush() }; s.lfo = Lfo {}; s.slow = Lfo {} }
+fn Vibrato.step(mut s: Vibrato, v: [f64], c: Cue) {
+    let beats = beats_of(v[2])
+    s.lfo.go(v[0], beats, c)
+    s.slow.go(1.7, 0.0, c)
+    let hz = if beats > 0.0 { c.bpm / 60.0 / beats } else { v[0] }
+    // A delay that moves by this much, this fast, bends the pitch by the depth.
+    let far = s.reach.go(std.num.min((std.f64.pow(2.0, v[1] / 1200.0) - 1.0) / (std.f64.TAU * hz) * HZ, 1900.0), 80.0, c.jump)
+    for i in 0..2u64 {
+        let w = s.lfo.wave(v[3].to_u64(), i.to_f64() * v[5] * 0.005) * (1.0 + v[4] * 0.004 * s.slow.wave(5, 0.0))
+        s.d[i].go(s.ease[i].go(std.num.max(1.0, 3.0 + far * 1.4 + far * w), 3.0, c.jump), c.jump)
+    }
+}
+fn Vibrato.run(mut s: Vibrato, mut pcm: [f64]) { for i in 0..pcm.len / 2 { for c in 0..2u64 { s.lines[c].put(pcm[i * 2 + c]); pcm[i * 2 + c] = s.lines[c].read(s.d[c].next()) } } }
+
+// ---- rotating speaker ----
+
+/// Its amplifier, and the way from the rotors to the microphones.
+const ROTARY_LATE: u64 = DRIVE_LATE + ROTARY_WAY
+const ROTARY_WAY: u64 = 40
+
+fn rotary_controls() -> Vec<tone.Control> {
+    [
+        pick("speed", "Speed", "Rotating speaker", 0.0, ["Slow", "Fast", "Stopped"], true, "The speakers take a moment to speed up and slow down.")
+        dial("drive", "Drive", "Amplifier", 0.0, 100.0, 20.0, "%", true, "The growl of its amplifier.")
+        dial("balance", "Horn and drum", "Rotating speaker", -100.0, 100.0, 0.0, "%", true, "More of the low drum below zero, more of the bright horn above.")
+        dial("depth", "Depth", "Microphones", 0.0, 100.0, 60.0, "%", true, "How near the microphones are to the turning horn.")
+        dial("width", "Width", "Microphones", 0.0, 100.0, 80.0, "%", false, "How far the microphones stand apart.")
+        bent("slow", "Slow speed", "Rotating speaker", 0.1, 2.0, 0.7, "Hz", false, "Turns in a second when slow.")
+        bent("fast", "Fast speed", "Rotating speaker", 3.0, 10.0, 6.7, "Hz", false, "Turns in a second when fast.")
+        dial("weight", "Weight", "Rotating speaker", 0.0, 100.0, 50.0, "%", false, "Heavier rotors take longer to change speed.")
+        dial("output", "Output", "Output", -24.0, 12.0, 0.0, "dB", false, "The level after it.")
+    ]
+}
+
+/// Horn and drum as sources that move towards and away from two microphones, which bends the pitch, the
+/// level and the brightness: Smith, Serafin, Abel and Berners, "Doppler simulation and the Leslie" (2002).
+struct Rotary { split: [Filter; 4] = [Filter {}; 4], lines: [Line; 4], speed: [f64; 2] = [0.0f64; 2], turn: [f64; 2] = [0.0f64; 2], d: [Ramp; 4] = [Ramp {}; 4], g: [Ramp; 4] = [Ramp {}; 4], dark: [Ramp; 4] = [Ramp {}; 4], low: [f64; 4] = [0.0f64; 4], body: Filter = Filter {}, over: Over, clip: Clip = Clip {}, push: Ramp = Ramp {}, out: Ramp = Ramp {}, level: [Ramp; 2] = [Ramp {}; 2] }
+fn Rotary.new() -> Rotary { Rotary { lines: [Line.new(512), Line.new(512), Line.new(512), Line.new(512)], over: Over.new() } }
+fn Rotary.hush(mut s: Rotary) { for l in mut s.lines { l.hush() }; for f in mut s.split { f.hush() }; s.body.hush(); s.over.hush(); s.clip = Clip {}; s.low = [0.0f64; 4]; s.turn = [0.0f64; 2] }
+fn Rotary.step(mut s: Rotary, v: [f64], c: Cue) {
+    for f in mut s.split { f.hold() }
+    s.body.hold()
+    for i in 0..4u64 { s.low[i] = rest(s.low[i]) }
+    if c.moved {
+        // Linkwitz and Riley's crossover at 800 Hz: two Butterworth filters in a row for each way.
+        for i in 0..2u64 { s.split[i].go(low_pass(800.0, 0.7071, HZ), c.jump); s.split[2 + i].go(high_pass(800.0, 0.7071, HZ), c.jump) }
+        s.body.go(bell(2300.0, 0.9, 4.0, HZ), c.jump)
+    }
+    let push = gain(v[1] * 0.26)
+    s.push.go(push, c.jump)
+    s.out.go(gain(v[8]) * 0.25 / soft(0.25 * push), c.jump)
+    s.level[0].go(gain(std.num.min(v[2], 0.0) * -0.03 + std.num.max(v[2], 0.0) * -0.24), c.jump)
+    s.level[1].go(gain(std.num.max(v[2], 0.0) * 0.03 + std.num.min(v[2], 0.0) * 0.24), c.jump)
+    for r in 0..2u64 {
+        // The drum is heavy and turns a little slower. The horn turns the other way.
+        let want = (match v[0].to_u64() { 0 => v[5], 1 => v[6], _ => 0.0 }) * (if r == 0 { 0.87 } else { 1.0 })
+        let ms = (if r == 0 { 1600.0 } else { 450.0 }) * (0.2 + v[7] * 0.016)
+        s.speed[r] = if c.jump { want } else { s.speed[r] + (want - s.speed[r]) * (1.0 - (-1000.0 * STEP.to_f64() / HZ / ms).exp()) }
+        s.turn[r] = s.turn[r] + s.speed[r] * STEP.to_f64() / HZ * (if r == 0 { -1.0 } else { 1.0 })
+        s.turn[r] = s.turn[r] - s.turn[r].floor()
+        for m in 0..2u64 {
+            // How much the rotor faces this microphone.
+            let face = ((s.turn[r] + (if m == 0 { -0.125 } else { 0.125 }) * v[4] / 50.0) * std.f64.TAU).cos()
+            let (k, depth) = (r * 2 + m, v[3] / 100.0)
+            // The horn's mouth is 18 cm from its axis.
+            s.d[k].go(ROTARY_WAY.to_f64() - face * 0.18 / 343.0 * HZ * (if r == 0 { 0.5 } else { 1.0 }) * (0.4 + 0.6 * depth), c.jump)
+            s.g[k].go(1.0 - depth * (if r == 0 { 0.25 } else { 0.42 }) * (1.0 - face), c.jump)
+            s.dark[k].go(depth * (if r == 0 { 0.1 } else { 0.33 }) * (1.0 - face), c.jump)
+        }
+    }
+}
+fn Rotary.run(mut s: Rotary, mut pcm: [f64]) {
+    for i in 0..pcm.len / 2 {
+        let push = s.push.next()
+        let mono = (pcm[i * 2] + pcm[i * 2 + 1]) * 0.5
+        let y = s.clip.all(std.simd.f32x8.from_array(s.over.rise(mono * push, 0.0)))
+        let z = s.over.fall(y.to_array())[0] * s.out.next()
+        let low = s.split[0].one(0, z)
+        low = s.split[1].one(0, low) * s.level[0].next()
+        let high = s.split[2].one(0, z)
+        high = s.split[3].one(0, high)
+        high = s.body.one(0, high) * s.level[1].next()
+        for m in 0..2u64 {
+            let sum = 0.0f64
+            for r in 0..2u64 {
+                let k = r * 2 + m
+                s.lines[k].put(if r == 0 { low } else { high })
+                let x = s.lines[k].read(s.d[k].next()) * s.g[k].next()
+                s.low[k] = x + (s.low[k] - x) * s.dark[k].next()
+                sum += s.low[k]
+            }
+            pcm[i * 2 + m] = sum
+        }
+    }
+}

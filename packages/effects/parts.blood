@@ -1,0 +1,212 @@
+/// What the effects are made of. Nothing here asks for memory after `new`.
+namespace effects
+
+const HZ: f64 = 48000.0
+/// Controls, slow waves and filters move once in this many samples, and glide in a line between.
+const STEP: u64 = 16
+/// -180 dB. Anything smaller is silence.
+const FLOOR: f64 = 1.0e-9
+
+@inline(always) fn rest(x: f64) -> f64 { if x > -FLOOR && x < FLOOR { 0.0 } else { x } }
+fn gain(db: f64) -> f64 { (db * 0.11512925464970229).exp() }
+/// The level in dB, and -200 for silence.
+fn level(x: f64) -> f64 { if x > 1.0e-10 { x.ln() * 8.685889638065037 } else { -200.0 } }
+/// How much of the old value a smoother keeps per sample to come within 1/e in `ms`.
+fn keeps(ms: f64) -> f64 { (-1000.0 / (HZ * std.num.max(ms, 0.005))).exp() }
+/// Noise from -1 to 1 by its number, the same everywhere.
+pub fn chance(n: u64) -> f64 { scatter(n) }
+fn mix(a: f64, b: f64, t: f64) -> f64 { a + (b - a) * t }
+/// Spreads 0 to 1 over a range so that equal steps sound equal.
+fn spread(low: f64, high: f64, t: f64) -> f64 { low * std.f64.pow(high / low, t) }
+
+/// A number that goes to its next value in a straight line over one step.
+@derive(Copy) struct Ramp { v: f64 = 0.0, to: f64 = 0.0, d: f64 = 0.0 }
+@inline fn Ramp.go(mut r: Ramp, to: f64, jump: bool) { r.v = if jump { to } else { r.to }; r.to = to; r.d = (to - r.v) / STEP.to_f64() }
+@inline(always) fn Ramp.next(mut r: Ramp) -> f64 { let v = r.v; r.v = v + r.d; v }
+
+/// A number that approaches where it should be, for lengths of delays and the like.
+@derive(Copy) struct Ease { v: f64 = 0.0 }
+fn Ease.go(mut e: Ease, to: f64, ms: f64, jump: bool) -> f64 {
+    let d = to - e.v
+    e.v = if jump || d.abs() < 1.0e-4 { to } else { e.v + d * (1.0 - (-1000.0 * STEP.to_f64() / (HZ * ms)).exp()) }
+    e.v
+}
+
+/// What is the same for every part of a unit during one step.
+@derive(Copy) struct Cue { moved: bool = false, jump: bool = false, beat: f64 = 0.0, bpm: f64 = 120.0, running: bool = false }
+
+// ---- filters ----
+
+/// A two-pole filter that can move while it sounds, as the trapezoidal state variable filter of Andrew
+/// Simper, "Solving the continuous SVF equations using trapezoidal integration" (2013).
+@derive(Copy) struct Shape { g: f64 = 0.1, k: f64 = 1.414, m0: f64 = 1.0, m1: f64 = 0.0, m2: f64 = 0.0 }
+
+fn warp(hz: f64, rate: f64) -> f64 { (std.f64.PI * std.num.min(hz, rate * 0.49) / rate).tan() }
+fn low_pass(hz: f64, q: f64, rate: f64) -> Shape { Shape { g: warp(hz, rate), k: 1.0 / q, m0: 0.0, m1: 0.0, m2: 1.0 } }
+fn high_pass(hz: f64, q: f64, rate: f64) -> Shape { Shape { g: warp(hz, rate), k: 1.0 / q, m0: 1.0, m1: -1.0 / q, m2: -1.0 } }
+/// Its loudest point is at 0 dB.
+fn band_pass(hz: f64, q: f64, rate: f64) -> Shape { Shape { g: warp(hz, rate), k: 1.0 / q, m0: 0.0, m1: 1.0 / q, m2: 0.0 } }
+fn notch(hz: f64, q: f64, rate: f64) -> Shape { Shape { g: warp(hz, rate), k: 1.0 / q, m0: 1.0, m1: -1.0 / q, m2: 0.0 } }
+fn bell(hz: f64, q: f64, db: f64, rate: f64) -> Shape { let a = gain(db * 0.5); let k = 1.0 / (q * a); Shape { g: warp(hz, rate), k, m0: 1.0, m1: k * (a * a - 1.0), m2: 0.0 } }
+fn low_shelf(hz: f64, q: f64, db: f64, rate: f64) -> Shape { let a = gain(db * 0.5); let k = 1.0 / q; Shape { g: warp(hz, rate) / a.sqrt(), k, m0: 1.0, m1: k * (a - 1.0), m2: a * a - 1.0 } }
+fn high_shelf(hz: f64, q: f64, db: f64, rate: f64) -> Shape { let a = gain(db * 0.5); let k = 1.0 / q; Shape { g: warp(hz, rate) * a.sqrt(), k, m0: a * a, m1: k * (1.0 - a) * a, m2: 1.0 - a * a } }
+
+/// How loud it lets a tone of `hz` through, as a factor.
+fn Shape.at(s: Shape, hz: f64, rate: f64) -> f64 {
+    // The filter's s is j w, so s * s is the real number -w * w.
+    let w = warp(hz, rate) / s.g
+    let (re, im) = (1.0 - w * w, s.k * w)
+    let (a, b) = (s.m0 * re + s.m2, s.m0 * im + s.m1 * w)
+    ((a * a + b * b) / (re * re + im * im)).sqrt()
+}
+
+/// A `Shape` at work on left and right.
+@derive(Copy) struct Filter {
+    a: [f64; 2] = [0.0f64; 2], b: [f64; 2] = [0.0f64; 2]
+    now: [f64; 6] = [0.0f64; 6], to: [f64; 6] = [0.0f64; 6], d: [f64; 6] = [0.0f64; 6], moving: bool = false
+}
+
+fn Filter.go(mut f: Filter, s: Shape, jump: bool) {
+    let a1 = 1.0 / (1.0 + s.g * (s.g + s.k))
+    let a2 = s.g * a1
+    f.now = f.to
+    f.to = [a1, a2, s.g * a2, s.m0, s.m1, s.m2]
+    if jump { f.now = f.to }
+    f.moving = !jump
+    for i in 0..6u64 { f.d[i] = (f.to[i] - f.now[i]) / STEP.to_f64() }
+}
+/// For a step in which nothing moves. Also ends the long fade into tiny numbers.
+fn Filter.hold(mut f: Filter) {
+    f.calm()
+    if f.moving { f.now = f.to; f.d = [0.0f64; 6]; f.moving = false }
+}
+fn Filter.calm(mut f: Filter) { for c in 0..2u64 { f.a[c] = rest(f.a[c]); f.b[c] = rest(f.b[c]) } }
+fn Filter.hush(mut f: Filter) { f.a = [0.0f64; 2]; f.b = [0.0f64; 2] }
+
+@inline(always) fn Filter.one(mut f: Filter, c: u64, x: f64) -> f64 {
+    let v3 = x - f.b[c]
+    let v1 = f.now[0] * f.a[c] + f.now[1] * v3
+    let v2 = f.b[c] + f.now[1] * f.a[c] + f.now[2] * v3
+    f.a[c] = 2.0 * v1 - f.a[c]
+    f.b[c] = 2.0 * v2 - f.b[c]
+    f.now[3] * x + f.now[4] * v1 + f.now[5] * v2
+}
+@inline(always) fn Filter.slide(mut f: Filter) { if f.moving { for i in 0..6u64 { f.now[i] = f.now[i] + f.d[i] } } }
+
+fn Filter.run(mut f: Filter, mut pcm: [f64]) {
+    let w = f
+    for i in 0..pcm.len / 2 {
+        pcm[i * 2] = w.one(0, pcm[i * 2])
+        pcm[i * 2 + 1] = w.one(1, pcm[i * 2 + 1])
+        w.slide()
+    }
+    f = w
+}
+
+/// The gentle one-pole low pass, 6 dB per octave, in the same trapezoidal form.
+@derive(Copy) struct Slope { g: f64 = 1.0, s: [f64; 2] = [0.0f64; 2] }
+fn Slope.go(mut s: Slope, hz: f64, rate: f64) { let g = warp(hz, rate); s.g = g / (1.0 + g) }
+@inline(always) fn Slope.low(mut s: Slope, c: u64, x: f64) -> f64 { let v = (x - s.s[c]) * s.g; let y = v + s.s[c]; s.s[c] = y + v; y }
+fn Slope.calm(mut s: Slope) { s.s = [rest(s.s[0]), rest(s.s[1])] }
+
+/// The damping of Butterworth's filters, for cuts of 12, 24 and 48 dB per octave.
+fn sharpness(slope: u64, i: u64) -> f64 {
+    let n = (1u64 << slope) * 2
+    0.5 / (std.f64.PI * (i * 2 + 1).to_f64() / (2 * n).to_f64()).cos()
+}
+
+// ---- memory ----
+
+/// One channel's past. Its size is a power of two.
+struct Line { data: Vec<f32> = [], at: u64 = 0, mask: u64 = 0 }
+fn Line.new(most: u64) -> Line { let n: u64 = 8; while n < most + 8 { n *= 2 }; Line { data: Vec.filled<f32>(n, 0.0), mask: n - 1 } }
+@inline(always) fn Line.put(mut l: Line, x: f64) { l.at = (l.at + 1) & l.mask; l.data[l.at] = rest(x).to_f32() }
+/// What went in `n` samples before the newest.
+@inline(always) fn Line.back(l: Line, n: u64) -> f64 { l.data[(l.at + l.mask + 1 - n) & l.mask].to_f64() }
+/// The same between samples, by a third-order curve through four of them.
+@inline(always) fn Line.read(l: Line, n: f64) -> f64 {
+    let n = std.num.clamp(n, 1.0, (l.mask - 3).to_f64())
+    let whole = n.to_u64()
+    let t = n - whole.to_f64()
+    let b = l.back(whole)
+    if t == 0.0 { return b }
+    let (a, c, d) = (l.back(whole - 1), l.back(whole + 1), l.back(whole + 2))
+    let k1 = 0.5 * (c - a)
+    let k2 = a - 2.5 * b + 2.0 * c - 0.5 * d
+    let k3 = 0.5 * (d - a) + 1.5 * (b - c)
+    ((k3 * t + k2) * t + k1) * t + b
+}
+fn Line.hush(mut l: Line) { for i in 0..l.data.len() { l.data[i] = 0.0 }; l.at = 0 }
+
+// ---- slow waves ----
+
+/// Lengths of notes, in beats. The first means that the effect keeps its own time.
+const NOTES: [(str, f64); 16] = [
+    ("Free", 0.0), ("1/32", 0.125), ("1/16 triplet", 1.0 / 6.0), ("1/16", 0.25), ("1/16 dotted", 0.375), ("1/8 triplet", 1.0 / 3.0), ("1/8", 0.5), ("1/8 dotted", 0.75)
+    ("1/4 triplet", 2.0 / 3.0), ("1/4", 1.0), ("1/4 dotted", 1.5), ("1/2", 2.0), ("1/2 dotted", 3.0), ("4 beats", 4.0), ("8 beats", 8.0), ("16 beats", 16.0)
+]
+fn note_names() -> Vec<str> { [n.0.clone() for n in NOTES] }
+fn beats_of(v: f64) -> f64 { NOTES[std.num.min(v.to_u64(), NOTES.len - 1)].1 }
+
+const WAVES: [str; 6] = ["Sine", "Triangle", "Square", "Rising", "Falling", "Random"]
+fn wave_names() -> Vec<str> { [w.clone() for w in WAVES] }
+
+/// Chance that gives the same numbers every time: the mixer of SplitMix64 (Steele, Lea and Flood, 2014).
+@overflow(wrap) fn scatter(n: u64) -> f64 {
+    let z = n * 0x9e3779b97f4a7c15u64 + 0x632be59bd9b4e019u64
+    z = (z ^ (z >> 30)) * 0xbf58476d1ce4e5b9u64
+    z = (z ^ (z >> 27)) * 0x94d049bb133111ebu64
+    ((z ^ (z >> 31)) >> 11).to_f64() * 2.220446049250313e-16 - 1.0
+}
+
+/// A slow wave, in time with the song when it is given a length in beats.
+@derive(Copy) struct Lfo { phase: f64 = 0.0, turns: u64 = 0, held: bool = false }
+
+/// Goes on by one step. In time, it takes its place from the song, and eases over when the song jumps.
+fn Lfo.go(mut l: Lfo, hz: f64, beats: f64, c: Cue) {
+    let add = if beats > 0.0 { c.bpm / 60.0 / beats } else { hz } * STEP.to_f64() / HZ
+    l.phase += add
+    if beats > 0.0 && c.running {
+        let all = c.beat / beats
+        let want = all - all.floor()
+        let off = want - l.phase
+        off = off - off.round()
+        if !l.held || c.jump { l.phase = want; off = 0.0 } else if off.abs() > 0.002 { l.phase += off * 0.06 }
+        l.held = true
+        l.turns = (all - off - l.phase).round().to_i64().to_u64() & 0xffffff
+    }
+    while l.phase >= 1.0 { l.phase -= 1.0; l.turns = (l.turns + 1) & 0xffffff }
+    while l.phase < 0.0 { l.phase += 1.0 }
+}
+
+/// From -1 to 1, `ahead` turns later.
+fn Lfo.wave(l: Lfo, shape: u64, ahead: f64) -> f64 {
+    let p = l.phase + ahead
+    let turn = l.turns + p.floor().to_u64()
+    p = p - p.floor()
+    match shape {
+        0 => (p * std.f64.TAU).sin()
+        1 => if p < 0.25 { p * 4.0 } else if p < 0.75 { 2.0 - p * 4.0 } else { p * 4.0 - 4.0 }
+        2 => if p < 0.5 { 1.0 } else { -1.0 }
+        3 => p * 2.0 - 1.0
+        4 => 1.0 - p * 2.0
+        _ => { let t = p * p * (3.0 - 2.0 * p); mix(scatter(turn), scatter(turn + 1), t) }
+    }
+}
+
+/// Follows how loud a sound is: quick up, slow down.
+@derive(Copy) struct Tail { v: f64 = 0.0 }
+@inline(always) fn Tail.hear(mut t: Tail, x: f64, rise: f64, fall: f64) -> f64 { let k = if x > t.v { rise } else { fall }; t.v = x + (t.v - x) * k; t.v }
+
+// ---- descriptions ----
+
+fn dial(id: str, name: str, group: str, low: f64, high: f64, usual: f64, unit: str, front: bool, hint: str) -> tone.Control {
+    tone.Control { id: id.clone(), name: name.clone(), group: group.clone(), low, high, usual, unit: unit.clone(), front, hint: hint.clone() }
+}
+/// A dial for times and frequencies.
+fn bent(id: str, name: str, group: str, low: f64, high: f64, usual: f64, unit: str, front: bool, hint: str) -> tone.Control {
+    tone.Control { id: id.clone(), name: name.clone(), group: group.clone(), low, high, usual, unit: unit.clone(), curve: .Bent, front, hint: hint.clone() }
+}
+fn pick(id: str, name: str, group: str, usual: f64, move choices: Vec<str>, front: bool, hint: str) -> tone.Control {
+    tone.Control { id: id.clone(), name: name.clone(), group: group.clone(), high: (choices.len() - 1).to_f64(), usual, choices: move choices, front, hint: hint.clone() }
+}

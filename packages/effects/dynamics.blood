@@ -1,0 +1,301 @@
+/// Compressor, limiter, gate, de-esser and transient shaper.
+namespace effects
+
+fn compressor_controls() -> Vec<tone.Control> {
+    [
+        dial("threshold", "Threshold", "Compressor", -60.0, 0.0, -18.0, "dB", true, "Sounds louder than this are turned down. Lower it for more effect.")
+        bent("ratio", "Ratio", "Compressor", 1.0, 20.0, 3.0, ":1", true, "How much of what is over the threshold goes away.")
+        bent("attack", "Attack", "Timing", 0.05, 200.0, 10.0, "ms", true, "Slower lets the start of each note through.")
+        bent("release", "Release", "Timing", 5.0, 2000.0, 120.0, "ms", true, "Slower is smoother, faster is livelier.")
+        dial("makeup", "Makeup", "Output", -12.0, 24.0, 0.0, "dB", true, "Gives back the level that was lost.")
+        dial("knee", "Knee", "Compressor", 0.0, 24.0, 6.0, "dB", false, "Wider begins more gently around the threshold.")
+        pick("detector", "Listens to", "Timing", 0.0, ["Peaks", "Average"], false, "Peaks catches every hit. Average follows what people hear as loud.")
+        bent("key_cut", "Ignore lows", "Key", 20.0, 2000.0, 20.0, "Hz", false, "Low notes below this don't set it off.")
+        dial("mix", "Mix", "Output", 0.0, 100.0, 100.0, "%", false, "Less keeps some of the untouched sound beside it.")
+    ]
+}
+
+/// How many dB to take from a level, with a soft knee: Giannoulis, Massberg and Reiss, "Digital dynamic
+/// range compressor design" (2012).
+fn squeeze(db: f64, threshold: f64, ratio: f64, knee: f64) -> f64 {
+    let over = db - threshold
+    let less = 1.0 - 1.0 / ratio
+    if over * 2.0 <= -knee { 0.0 } else if over * 2.0 < knee { let x = over + knee * 0.5; less * x * x / (2.0 * knee) } else { less * over }
+}
+
+struct Compressor { key: Filter = Filter {}, mean: [f64; 2] = [0.0f64; 2], held: f64 = 0.0, less: f64 = 0.0, rise: f64 = 0.0, fall: f64 = 0.0, makeup: Ramp = Ramp {}, mix: Ramp = Ramp {} }
+
+fn Compressor.step(mut s: Compressor, v: [f64], c: Cue) {
+    s.key.hold()
+    if c.moved { s.key.go(high_pass(v[7], 0.7071, HZ), c.jump); s.rise = keeps(v[2]); s.fall = keeps(v[3]) }
+    s.makeup.go(gain(v[4]), c.jump)
+    s.mix.go(v[8] / 100.0, c.jump)
+    s.held = rest(s.held)
+    s.less = rest(s.less)
+}
+
+/// The same paper's smooth, decoupled peak detector: one part falls slowly, the next rises slowly.
+fn Compressor.run(mut s: Compressor, v: [f64], mut pcm: [f64], key: [f64]) -> f64 {
+    let average = v[6] > 0.5
+    let most = 0.0f64
+    let (held, less) = (s.held, s.less)
+    let slow = keeps(10.0)
+    let cut = v[7] > 20.5
+    for i in 0..pcm.len / 2 {
+        let loud = 0.0f64
+        for c in 0..2u64 {
+            let k = key[i * 2 + c]
+            if cut { k = s.key.one(c, k) }
+            if average { s.mean[c] = mix(k * k, s.mean[c], slow); loud = std.num.max(loud, s.mean[c]) } else { loud = std.num.max(loud, k.abs()) }
+        }
+        s.key.slide()
+        let want = squeeze(if average { level(loud * 2.0) * 0.5 } else { level(loud) }, v[0], v[1], v[5])
+        held = std.num.max(want, mix(want, held, s.fall))
+        less = mix(held, less, s.rise)
+        most = std.num.max(most, less)
+        let m = s.mix.next()
+        let g = 1.0 - m + m * s.makeup.next() * gain(-less)
+        pcm[i * 2] = pcm[i * 2] * g
+        pcm[i * 2 + 1] = pcm[i * 2 + 1] * g
+    }
+    if average { s.mean = [rest(s.mean[0]), rest(s.mean[1])] }
+    s.held = held
+    s.less = less
+    most
+}
+
+// ---- limiter ----
+
+fn limiter_controls() -> Vec<tone.Control> {
+    [
+        dial("gain", "Gain", "Limiter", 0.0, 30.0, 0.0, "dB", true, "Pushes the sound against the ceiling, so it gets louder and denser.")
+        dial("ceiling", "Ceiling", "Limiter", -24.0, 0.0, -1.0, "dB", true, "Nothing gets louder than this.")
+        bent("release", "Release", "Limiter", 5.0, 1000.0, 100.0, "ms", true, "Slower is smoother, faster is louder.")
+        pick("peaks", "Watches", "Limiter", 1.0, ["Samples", "Between samples"], false, "Between samples also holds the peaks that appear when the sound becomes analog.")
+    ]
+}
+
+/// How far ahead it looks, and how much the search for peaks between samples adds.
+const AHEAD: u64 = 192
+const PEEK: u64 = 8
+const LIMITER_LATE: u64 = AHEAD - 1 + PEEK
+
+/// The three points between two samples, as sums of the 16 samples around them: a sinc under Kaiser's window.
+fn between() -> Vec<f32> {
+    let out: Vec<f32> = []
+    for p in 1..4u64 { for i in 0..32u64 { let x = (i / 2).to_f64() - 7.0 - p.to_f64() / 4.0; out.push((sinc(x) * kaiser(x / 8.0, 6.0)).to_f32()) } }
+    move out
+}
+fn sinc(x: f64) -> f64 { if x.abs() < 1.0e-9 { 1.0 } else { (std.f64.PI * x).sin() / (std.f64.PI * x) } }
+fn bessel(x: f64) -> f64 { let (sum, term) = (1.0f64, 1.0f64); for k in 1..40u64 { let t = x / 2.0 / k.to_f64(); term *= t * t; sum += term }; sum }
+fn kaiser(x: f64, beta: f64) -> f64 { if x.abs() >= 1.0 { 0.0 } else { bessel(beta * (1.0 - x * x).sqrt()) / bessel(beta) } }
+
+/// A wish for a gain is held for `AHEAD` samples and then averaged over as many, so the gain is down in
+/// time for each peak without a corner.
+struct Limiter {
+    past: Ring
+    /// The gains that may still be the smallest of the last `AHEAD`, with their times.
+    wish: Vec<f64> = [], when: Vec<u64> = [], first: u64 = 0, count: u64 = 0, time: u64 = 0
+    gains: Vec<f64> = [], sum: f64 = 0.0, held: f64 = 1.0, fall: f64 = 0.0
+    taps: Vec<f32> = [], push: Ramp = Ramp {}, top: Ramp = Ramp {}
+}
+
+fn Limiter.new() -> Limiter {
+    let l = Limiter { past: Ring.new(256), wish: Vec.filled<f64>(256, 1.0), when: Vec.filled<u64>(256, 0), gains: Vec.filled<f64>(AHEAD, 1.0), taps: between() }
+    l.hush()
+    move l
+}
+fn Limiter.hush(mut l: Limiter) {
+    l.past.hush()
+    for i in 0..AHEAD { l.gains[i] = 1.0 }
+    l.first = 0
+    l.count = 0
+    l.time = 0
+    l.sum = AHEAD.to_f64()
+    l.held = 1.0
+}
+fn Limiter.step(mut l: Limiter, v: [f64], c: Cue) {
+    if c.moved { l.fall = keeps(v[2]) }
+    l.push.go(gain(v[0]), c.jump)
+    l.top.go(gain(v[1]), c.jump)
+}
+
+fn Limiter.run(mut l: Limiter, v: [f64], mut pcm: [f64]) -> f64 {
+    let least = 1.0f64
+    let fine = v[3] > 0.5
+    for i in 0..pcm.len / 2 {
+        let push = l.push.next()
+        let top = l.top.next()
+        l.past.put(rest(pcm[i * 2] * push).to_f32(), rest(pcm[i * 2 + 1] * push).to_f32())
+        let m = std.num.max(l.past.back(0, PEEK).abs(), l.past.back(1, PEEK).abs())
+        if fine { for p in 0..3u64 { let s = dots(l.past.data, (l.past.at + 256 - 15) * 2, l.taps, p * 32, 32); m = std.num.max(m, std.num.max(s[0].abs(), s[1].abs())) } }
+        let loud = m.to_f64()
+        // Whole steps of 2^-30 keep the running sum exact for ever.
+        let want = ((if loud > top { top / loud } else { 1.0 }) * 1073741824.0).floor() / 1073741824.0
+        while l.count > 0 && l.wish[(l.first + l.count - 1) & 255] >= want { l.count -= 1 }
+        l.wish[(l.first + l.count) & 255] = want
+        l.when[(l.first + l.count) & 255] = l.time
+        l.count += 1
+        while l.when[l.first] + AHEAD <= l.time { l.first = (l.first + 1) & 255; l.count -= 1 }
+        let low = l.wish[l.first]
+        l.held = if low < l.held { low } else if low - l.held < 1.0e-7 { low } else { (mix(low, l.held, l.fall) * 1073741824.0).floor() / 1073741824.0 }
+        let slot = l.time % AHEAD
+        l.sum += l.held - l.gains[slot]
+        l.gains[slot] = l.held
+        l.time += 1
+        let g = l.sum / AHEAD.to_f64()
+        least = std.num.min(least, g)
+        for c in 0..2u64 {
+            let x = l.past.back(c, LIMITER_LATE).to_f64() * g
+            pcm[i * 2 + c] = std.num.clamp(x, -top, top)
+        }
+        l.past.next()
+    }
+    -level(least)
+}
+
+// ---- gate ----
+
+fn gate_controls() -> Vec<tone.Control> {
+    [
+        dial("threshold", "Threshold", "Gate", -80.0, 0.0, -45.0, "dB", true, "Only sounds louder than this come through.")
+        dial("range", "Range", "Gate", 0.0, 90.0, 60.0, "dB", true, "How far everything else is turned down.")
+        bent("attack", "Attack", "Timing", 0.05, 100.0, 0.5, "ms", false, "How fast it opens.")
+        bent("hold", "Hold", "Timing", 0.0, 1000.0, 40.0, "ms", true, "How long it stays open after the sound falls.")
+        bent("release", "Release", "Timing", 5.0, 2000.0, 150.0, "ms", true, "How fast it closes, for each 20 dB.")
+        dial("return", "Steadiness", "Gate", 0.0, 12.0, 4.0, "dB", false, "More keeps it from chattering around the threshold.")
+        bent("key_low", "Ignore lows", "Key", 20.0, 2000.0, 20.0, "Hz", false, "Sounds below this don't open it.")
+        bent("key_high", "Ignore highs", "Key", 500.0, 20000.0, 20000.0, "Hz", false, "Sounds above this don't open it.")
+    ]
+}
+
+struct Gate { low: Filter = Filter {}, high: Filter = Filter {}, env: Tail = Tail {}, open: bool = false, hold: u64 = 0, g: f64 = 0.0 }
+
+fn Gate.step(mut s: Gate, v: [f64], c: Cue) {
+    s.low.hold()
+    s.high.hold()
+    s.env.v = rest(s.env.v)
+    if c.moved { s.low.go(high_pass(v[6], 0.7071, HZ), c.jump); s.high.go(low_pass(v[7], 0.7071, HZ), c.jump) }
+}
+
+fn Gate.run(mut s: Gate, v: [f64], mut pcm: [f64], key: [f64]) -> f64 {
+    let (on, off) = (gain(v[0]), gain(v[0] - v[5]))
+    let floor = gain(-v[1])
+    // After the attack it is 90% open, and the release is the time for each 20 dB.
+    let (rise, fall) = (keeps(v[2] / 2.302585), keeps(v[4] / 2.302585))
+    let (fast, slow) = (keeps(0.05), keeps(8.0))
+    let hold = (v[3] * HZ / 1000.0).to_u64()
+    let least = 1.0f64
+    for i in 0..pcm.len / 2 {
+        let loud = 0.0f64
+        for c in 0..2u64 { loud = std.num.max(loud, s.high.one(c, s.low.one(c, key[i * 2 + c])).abs()) }
+        s.low.slide()
+        s.high.slide()
+        let e = s.env.hear(loud, fast, slow)
+        if e > on || (s.open && e > off) { s.open = true; s.hold = hold } else if s.hold > 0 { s.hold -= 1 } else { s.open = false }
+        s.g = if s.open { mix(1.0, s.g, rise) } else { std.num.max(floor, s.g * fall) }
+        least = std.num.min(least, s.g)
+        pcm[i * 2] = pcm[i * 2] * s.g
+        pcm[i * 2 + 1] = pcm[i * 2 + 1] * s.g
+    }
+    -level(std.num.max(least, 1.0e-5))
+}
+
+// ---- de-esser ----
+
+fn deesser_controls() -> Vec<tone.Control> {
+    [
+        bent("frequency", "Frequency", "De-esser", 2000.0, 14000.0, 6000.0, "Hz", true, "Where the sharp sounds are. Use Listen to find them.")
+        dial("threshold", "Threshold", "De-esser", -60.0, 0.0, -30.0, "dB", true, "Lower it until the sharp sounds soften.")
+        dial("range", "Range", "De-esser", 0.0, 24.0, 10.0, "dB", true, "The most that is taken away.")
+        pick("mode", "Takes", "De-esser", 0.0, ["Everything above", "Only around it"], false, "How much of the sound is turned down with them.")
+        bent("attack", "Attack", "Timing", 0.1, 20.0, 1.0, "ms", false, "How fast it reacts.")
+        bent("release", "Release", "Timing", 5.0, 300.0, 50.0, "ms", false, "How fast it lets go.")
+        pick("listen", "Listen", "De-esser", 0.0, ["Off", "On"], false, "Plays only what sets it off.")
+    ]
+}
+
+struct Deesser { ear: Filter = Filter {}, work: Filter = Filter {}, env: Tail = Tail {}, less: f64 = 0.0, listen: Ramp = Ramp {}, rise: f64 = 0.0, fall: f64 = 0.0 }
+
+fn Deesser.step(mut s: Deesser, v: [f64], c: Cue) {
+    s.ear.hold()
+    s.work.hold()
+    s.env.v = rest(s.env.v)
+    if c.moved {
+        s.ear.go(if v[3] < 0.5 { high_pass(v[0], 0.7071, HZ) } else { band_pass(v[0], 1.5, HZ) }, c.jump)
+        s.rise = keeps(v[4])
+        s.fall = keeps(v[5])
+    }
+    // Three quarters of what is over the threshold, as if the ratio were 4 to 1.
+    let want = std.num.clamp((level(s.env.v) - v[1]) * 0.75, 0.0, v[2])
+    s.less = if c.jump { want } else { s.less + (want - s.less) * 0.5 }
+    if s.less < 1.0e-6 { s.less = 0.0 }
+    s.work.go(if v[3] < 0.5 { high_shelf(v[0], 0.7071, -s.less, HZ) } else { bell(v[0], 1.5, -s.less, HZ) }, c.jump)
+    s.listen.go(v[6], c.jump)
+}
+
+fn Deesser.run(mut s: Deesser, mut pcm: [f64], key: [f64]) -> f64 {
+    for i in 0..pcm.len / 2 {
+        let loud = 0.0f64
+        let t = s.listen.next()
+        for c in 0..2u64 {
+            let k = s.ear.one(c, key[i * 2 + c])
+            loud = std.num.max(loud, k.abs())
+            pcm[i * 2 + c] = mix(s.work.one(c, pcm[i * 2 + c]), k, t)
+        }
+        s.env.hear(loud, s.rise, s.fall)
+        s.ear.slide()
+        s.work.slide()
+    }
+    s.less
+}
+
+// ---- transient shaper ----
+
+fn transients_controls() -> Vec<tone.Control> {
+    [
+        dial("attack", "Attack", "Transients", -100.0, 100.0, 0.0, "%", true, "The start of each sound: more snap above zero, softer below.")
+        dial("sustain", "Sustain", "Transients", -100.0, 100.0, 0.0, "%", true, "What comes after: more room and ring above zero, drier below.")
+        bent("length", "Attack length", "Transients", 5.0, 100.0, 20.0, "ms", false, "How much of each sound counts as its start.")
+        dial("output", "Output", "Output", -24.0, 12.0, 0.0, "dB", true, "The level after it.")
+        pick("guard", "Soft top", "Output", 1.0, ["Off", "On"], false, "Rounds off peaks above -3 dB instead of letting them go over.")
+    ]
+}
+
+/// The difference of a quick and a slow follower tells starts from tails, whatever the level.
+struct Shaper { quick: Tail = Tail {}, late: Tail = Tail {}, long: Tail = Tail {}, g: Ramp = Ramp {}, out: Ramp = Ramp {} }
+
+fn Shaper.step(mut s: Shaper, v: [f64], c: Cue) {
+    s.quick.v = rest(s.quick.v)
+    s.late.v = rest(s.late.v)
+    s.long.v = rest(s.long.v)
+    // Below -80 dB there is nothing worth raising.
+    let quiet = 1.0e-4
+    let start = std.num.clamp(level(s.quick.v + quiet) - level(s.late.v + quiet), 0.0, 24.0)
+    let after = std.num.clamp(level(s.long.v + quiet) - level(s.quick.v + quiet), 0.0, 24.0)
+    s.g.go(gain(v[0] * 0.01 * start * 0.7 + v[1] * 0.01 * after * 0.8), c.jump)
+    s.out.go(gain(v[3]), c.jump)
+}
+
+fn Shaper.run(mut s: Shaper, v: [f64], mut pcm: [f64]) {
+    let (now, slow) = (keeps(0.2), keeps(v[2]))
+    let (near, far) = (keeps(25.0), keeps(400.0))
+    let guard = v[4] > 0.5
+    for i in 0..pcm.len / 2 {
+        let x = std.num.max(pcm[i * 2].abs(), pcm[i * 2 + 1].abs())
+        // The slow ones follow the quick ones, so the waves of a steady tone do not count as starts.
+        let q = s.quick.hear(x, now, near)
+        s.late.hear(q, slow, near)
+        s.long.hear(q, now, far)
+        let g = s.g.next() * s.out.next()
+        for c in 0..2u64 { let y = pcm[i * 2 + c] * g; pcm[i * 2 + c] = if guard { rounded(y) } else { y } }
+    }
+}
+
+/// Leaves everything below -3 dB alone and never reaches 1.
+fn rounded(x: f64) -> f64 {
+    let a = x.abs()
+    if a <= 0.7079 { return x }
+    let t = (a - 0.7079) / 0.2921
+    std.f64.copysign(0.7079 + 0.2921 * t / (1.0 + t), x)
+}
