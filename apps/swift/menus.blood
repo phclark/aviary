@@ -23,12 +23,13 @@ fn App.menus(s: App) -> Vec<shell.Menu<Msg>> {
         shell.entry("Open Folder…", shell.Keys.MainShift { ch: key("o") }, true, Msg.OpenFolder)
         shell.entry("Add Audio…", .None, true, Msg.AddAudio)
         shell.gap<Msg>()
-        shell.entry("New Project", shell.Keys.Main { ch: key("n") }, any, Msg.New)
+        shell.entry("New Project", shell.Keys.Main { ch: key("n") }, true, Msg.New)
         shell.entry("Open Project…", .None, true, Msg.OpenProject)
-        shell.entry("Resume Draft", .None, s.can_resume && !any, Msg.Resume)
+        shell.entry("Resume Draft", .None, s.left.len() > 0 && !any, Msg.Resume)
         shell.entry("Try Sample", .None, true, Msg.Sample)
         shell.entry("Save Project", shell.Keys.Main { ch: key("s") }, any, Msg.Save { choose: false })
         shell.entry("Save Project As…", shell.Keys.MainShift { ch: key("s") }, any, Msg.Save { choose: true })
+        shell.entry("Close Project", .None, any, Msg.Close)
         shell.gap<Msg>()
         shell.entry("Export Video…", shell.Keys.Main { ch: key("e") }, s.p.clips.len() > 0 && !s.making, Msg.Export)
     ]
@@ -132,5 +133,5 @@ test "every action has a menu row, and no name or shortcut is used twice" {
         assert !used.contains(it.keys.label())
         used.push(it.keys.label())
     } }
-    for need in ["Open Media…", "Open Folder…", "Add Audio…", "Open Project…", "Try Sample", "Resume Draft", "Save Project As…", "Export Video…", "Split", "Clip Settings", "Add Text", "Bold", "Crop", "Resize", "Auto", "Adjust", "Styles", "Sidebar", "Compare with Original", "Previous Clip", "Flip Upside Down", "Match All Clips", "Reset Picture", "All Media", "Full Screen", "Portrait Movie"] { assert labels.contains(need) }
+    for need in ["Open Media…", "Open Folder…", "Add Audio…", "Open Project…", "Try Sample", "Resume Draft", "Save Project As…", "Close Project", "Export Video…", "Split", "Clip Settings", "Add Text", "Bold", "Crop", "Resize", "Auto", "Adjust", "Styles", "Sidebar", "Compare with Original", "Previous Clip", "Flip Upside Down", "Match All Clips", "Reset Picture", "All Media", "Full Screen", "Portrait Movie"] { assert labels.contains(need) }
 }

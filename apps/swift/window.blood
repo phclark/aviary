@@ -12,13 +12,14 @@ fn App.stock(mut s: App, mut sh: ui.Window, folder: str) needs { ui.WindowHost, 
     s.shown.art = shell.Art {}
     s.shown.art_scale = s.info.scale
     for name in [
-        "layout-grid", "panel-right", "undo-2", "redo-2", "music-2", "type", "bold", "italic", "underline", "strikethrough", "align-left", "align-center", "align-right", "scissors", "copy-plus", "trash-2", "skip-back", "play", "pause", "skip-forward"
+        "layout-grid", "film", "panel-right", "undo-2", "redo-2", "music-2", "type", "bold", "italic", "underline", "strikethrough", "align-left", "align-center", "align-right", "scissors", "copy-plus", "trash-2", "skip-back", "play", "pause", "skip-forward"
         "volume-2", "volume-x", "square-dashed", "zoom-out", "zoom-in", "maximize", "minimize", "plus", "rotate-ccw", "rotate-cw", "flip-vertical-2", "flip-horizontal-2", "x"
     ] {
         s.icon(mut sh, folder, name, name, 18.0, shell.TEXT)
         s.icon(mut sh, folder, "${name} lit", name, 18.0, ACCENT)
         s.icon(mut sh, folder, "${name} dim", name, 18.0, 0x767a84)
     }
+    for (name, rgb) in [("file-plus-2", DEEP), ("folder-open", shell.TEXT)] { s.icon(mut sh, folder, "${name} start", name, 26.0, rgb) }
     for name in ["crop", "trash-2"] { s.icon(mut sh, folder, "${name} mid", name, 16.0, shell.TEXT) }
     for name in ["sun", "palette", "scan"] { s.icon(mut sh, folder, "${name} small", name, 16.0, ACCENT) }
     for name in ["chevron-down", "chevron-right"] { s.icon(mut sh, folder, "${name} small", name, 14.0, shell.TEXT) }

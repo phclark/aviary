@@ -653,3 +653,31 @@ test "a drag past the end of the timeline scrolls it, and the length keeps growi
     s.act(.Strip { grab: .Up, x: f.end + 30.0, y })
     assert s.p.clips[0].seconds() > 8.0 && s.undo.len() == 2 && s.pull.more == 0.0
 }
+
+test "the first screen's choices, its list and the x of each row answer the pointer" {
+    let s = App { info: ui.WindowInfo { w: 780.0, h: 500.0 } }
+    for i in 0..12u64 { s.recents.files.push(Recent { path: "/films/${i}.swiftproj" }) }
+    let h = Hand.new(s)
+    let p = s.start_plan()
+    h.click(mut s, p.left + p.w - 40.0, p.top + 40.0)
+    assert s.jobs.len() == 1 && s.jobs[0] is .OpenProject
+    s.jobs = []
+    h.click(mut s, p.room.x + 100.0, p.room.y + LINE * 1.5)
+    assert s.jobs.len() == 1 && s.jobs[0] is .Load { path: "/films/1.swiftproj" }
+    s.jobs = []
+    h.wheel(mut s, p.room.x + 100.0, p.room.y + 20.0, 0.0 - LINE)
+    h.wheel(mut s, p.room.x + 100.0, p.room.y + 20.0, LINE)
+    h.wheel(mut s, p.room.x + 100.0, p.room.y + 20.0, 9000.0)
+    assert s.scroll == s.start_most()
+    h.click(mut s, p.room.x + p.w - 22.0, p.room.y + p.room.h - LINE / 2.0)
+    assert s.recents.files.len() == 11 && s.recents.files[10].path == "/films/10.swiftproj"
+    h.click(mut s, p.left + p.w - 40.0, p.foot + 16.0)
+    assert s.jobs[s.jobs.len() - 1] is .Sample
+    s.jobs = []
+    h.click(mut s, p.left + 40.0, p.top + 40.0)
+    assert s.ready() && s.p.clips.len() == 0 && s.jobs.len() == 1
+    // The empty project offers the same ways to add media as the timeline does.
+    let room = s.stage()
+    h.click(mut s, room.x + room.w / 2.0 - 70.0, (s.plan().stage / 2.0).round() + 46.0)
+    assert s.jobs.len() == 2 && s.jobs[1] is .Open
+}

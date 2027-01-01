@@ -22,6 +22,8 @@ To prove a change in the window, use the [verify-swift](../../.agents/skills/ver
 | `timeline.blood` | What a press, a drag and the wheel do on the timeline |
 | `plan.blood`, `panel.blood` | Where everything goes, for every window size, and what each tab of the sidebar holds |
 | `draw.blood`, `sidebar.blood`, `lanes.blood`, `sheets.blood`, `film.blood` | Drawing only. `film.blood` paints the timeline as one picture |
+| `start.blood` | The first screen: New project, Open project, and the recent ones |
+| `drafts.blood` | Unsaved work: one draft for what is open, and older ones put aside |
 | `crop.blood`, `retouch.blood` | The crop view, and what Auto, styles, copying and the resets do |
 | `picture.blood`, `type.blood`, `sound.blood` | One movie frame, its texts, and the mix. Preview and export both use them |
 | `load.blood`, `read.blood` | Looking inside files, and reading pictures from them |

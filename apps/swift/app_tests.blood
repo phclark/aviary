@@ -32,7 +32,7 @@ test "adding files is one edit and puts sound at the playhead" {
     s.act(.Undo)
     assert s.p.tracks.len() == 0 && s.p.clips.len() == 2
     s.act(.Undo)
-    assert !s.ready() && s.side() == .None && s.panel() is .None
+    assert s.ready() && s.p.clips.len() == 0 && s.side() == .None && s.panel() is .None
     s.act(.Redo)
     s.act(.Redo)
     assert s.p.tracks.len() == 1 && s.redo.len() == 0
@@ -121,7 +121,41 @@ test "leaving asks only when something would be lost" {
     assert s.asking is .None && s.ready()
     s.kept = s.p.clone()
     s.act(.New)
+    assert s.asking is .None && s.ready() && s.p == (Project {}) && s.reach().span == 10.0
+    // An empty project needs no question, and closing it brings back the first screen.
+    s.act(.Close)
     assert s.asking is .None && !s.ready()
+}
+
+test "discarding or deleting a draft says so to the files, and keeping it doesn't" {
+    let s = sample_app()
+    s.act(.New)
+    s.act(.Answer { reply: .No })
+    assert s.jobs.len() == 2 && s.jobs[0] is .DropDraft && s.p.clips.len() == 0
+    s.act(.Close)
+    s.jobs = []
+    s.left = [Leftover { path: "draft.json", text: "2 clips", when: 0 }]
+    s.recents.add("C:/films/a.swiftproj", 5)
+    s.recents.add("C:/films/b.swiftproj", 9)
+    s.missing = ["C:/films/a.swiftproj"]
+    let all = s.lines()
+    assert all.len() == 3 && all[0].draft && all[1].name == "b" && all[2].gone && all[2].text.contains("missing")
+    s.act(.Unlist { i: 0 })
+    s.act(.Answer { reply: .No })
+    assert s.jobs.len() == 0 && s.left.len() == 1
+    s.act(.Unlist { i: 0 })
+    s.act(.Answer { reply: .Yes })
+    assert s.jobs.len() == 1 && s.jobs[0] is .Delete { path: "draft.json" }
+    s.jobs = []
+    // A missing one doesn't open, and leaves the list when asked.
+    s.act(.Recent { i: 2 })
+    assert s.jobs.len() == 0 && s.note.contains("a.swiftproj")
+    s.act(.Unlist { i: 2 })
+    assert s.recents.files.len() == 1 && s.jobs.len() == 1 && s.jobs[0] is .KeepRecents
+    s.act(.Recent { i: 1 })
+    assert s.jobs.len() == 2 && s.jobs[1] is .Load { path: "C:/films/b.swiftproj" }
+    s.act(.Recent { i: 0 })
+    assert s.jobs[2] is .Resume { path: "draft.json" }
 }
 
 test "a tab for pictures selects a clip first, and says when it can't do anything" {

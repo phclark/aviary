@@ -69,7 +69,7 @@ fn strip(mut v: ui.View<Msg>, s: App, p: Plan) {
             if grab is .Some(g) { ui.Reply<Msg>.Send(Msg.Strip { grab: g, x: touch.x + ev.x, y: touch.y + ev.y }) } else { ui.Reply<Msg>.Pass }
         })
     }
-    if s.p.texts.len() == 0 { shell.press(mut v, "add first text", "Add text", shell.Area { x: f.pad + 2.0, y: f.texts, w: 82.0, h: f.line }, 12.5, ui.Color.clear(), shell.TEXT, .AddText) }
+    if s.p.texts.len() == 0 && film { shell.press(mut v, "add first text", "Add text", shell.Area { x: f.pad + 2.0, y: f.texts, w: 82.0, h: f.line }, 12.5, ui.Color.clear(), shell.TEXT, .AddText) }
     if s.p.tracks.len() == 0 { shell.press(mut v, "soundtrack", "Add audio", shell.Area { x: f.pad + 2.0, y: f.low, w: 92.0, h: f.each - 3.0 }, 12.5, ui.Color.clear(), shell.TEXT, .AddAudio) }
     // One button at the end of each lane adds to that lane.
     let side = f.end + 15.0

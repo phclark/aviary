@@ -1,0 +1,100 @@
+/// Work that isn't saved yet. What is open now has one draft in the app's own folder. Starting something else
+/// puts an older one aside instead of writing over it, until the person resumes or deletes it.
+namespace swift
+
+/// A draft with edits that an earlier version does not know has its own name, so that version can't write over it.
+const DRAFTS: [str; 3] = ["draft.json", "draft-3.json", "draft-4.json"]
+/// Where the app before version 2 kept its own. It isn't Swift's to remove.
+const EARLIER: str = "../Vela Native/recovery.json"
+
+/// Unsaved work: where it is, what is in it and when it was last changed, in seconds since 1970.
+@derive(Eq)
+struct Leftover { path: str, text: str, when: i64 }
+
+priv fn changed_at(path: str) -> Option<i64> needs { std.sys.Fs } { try { .Some(std.sys.Fs.stat(path)?.modified.ns) } catch { _ => .None } }
+
+/// The newest draft of the work that was open last.
+fn draft_path(home: str) -> Option<str> needs { std.sys.Fs } {
+    let best: Option<str> = .None
+    let at: i64 = 0
+    for name in DRAFTS {
+        let p = "${home}${name}"
+        let when = changed_at(p) ?? { continue }
+        if best is .Some(_) && when <= at { continue }
+        if read_project(p) is .Some(d) { if d.clips.len() + d.tracks.len() > 0 { best = .Some(p); at = when } }
+    }
+    best
+}
+
+fn write_draft(home: str, p: Project) -> bool needs { std.sys.Fs } {
+    let n: u64 = match p.era() { 0 => 0, 3 => 1, _ => 2 }
+    if !write_project("${home}${DRAFTS[n]}", p) { return false }
+    for i in 0..DRAFTS.len { if i != n { std.sys.Fs.remove("${home}${DRAFTS[i]}") ?? () } }
+    true
+}
+
+/// Removes the draft of the open work, because that is saved or not wanted.
+fn drop_draft(home: str) needs { std.sys.Fs } { for d in DRAFTS { std.sys.Fs.remove("${home}${d}") ?? () } }
+
+/// Makes room for a draft of other work.
+fn put_aside(home: str) needs { std.sys.Fs } {
+    let path = draft_path(home) ?? { return }
+    let when = changed_at(path) ?? { return }
+    std.sys.Fs.make_dir_all("${home}drafts") ?? ()
+    std.sys.Fs.rename(path, "${home}drafts/${when}.json") ?? ()
+}
+
+/// All unsaved work, newest first. `passed` leaves out the one from before version 2.
+fn leftovers(home: str, passed: bool) -> Vec<Leftover> needs { std.sys.Fs } {
+    let paths: Vec<str> = []
+    if draft_path(home) is .Some(p) { paths.push(p) }
+    for e in std.sys.Fs.list("${home}drafts") ?? [] { if e.name.ends_with(".json") { paths.push("${home}drafts/${e.name}") } }
+    if !passed { paths.push("${home}${EARLIER}") }
+    let all: Vec<Leftover> = []
+    for path in paths {
+        let when = changed_at(path) ?? { continue }
+        let p = read_project(path) ?? { continue }
+        let (n, sounds) = (p.clips.len(), p.tracks.len())
+        if n + sounds == 0 { continue }
+        let starts = p.starts()
+        let text = if n > 0 { "${n} ${if n == 1 { "clip" } else { "clips" }}, ${short_clock(starts[n])}" } else { "${sounds} ${if sounds == 1 { "sound" } else { "sounds" }}" }
+        let at: u64 = 0
+        loop { if at < all.len() && all[at].when * 1_000_000_000 >= when { at += 1 } else { break } }
+        all.insert(at, Leftover { path: path.clone(), text, when: when / 1_000_000_000 }) ?? ()
+    }
+    move all
+}
+
+/// Makes the draft at `path` the one of the open work, and says where it is now.
+fn take_draft(home: str, path: str) -> str needs { std.sys.Fs } {
+    if draft_path(home) == .Some(path.clone()) { return path.clone() }
+    let p = read_project(path) ?? { return path.clone() }
+    put_aside(home)
+    if !write_draft(home, p) { return path.clone() }
+    if !path.ends_with(EARLIER) { std.sys.Fs.remove(path) ?? () }
+    draft_path(home) ?? path.clone()
+}
+
+priv fn reel(n: u64) -> Project { let p = Project {}; for _ in 0..n { p.clips.push(Clip { path: "a.mp4", length: 5.0, end: 5.0 }) }; move p }
+
+test "other work never writes over a draft, and each of them comes back" {
+    provide { std.sys.Host } {
+        let home = "out/tests/leftovers/"
+        std.sys.Fs.remove_tree(home) ?? ()
+        std.sys.Fs.make_dir_all(home) ?? ()
+        assert leftovers(home, true).len() == 0
+        for n in [1u64, 2, 3] { put_aside(home); assert write_draft(home, reel(n)) }
+        let all = leftovers(home, true)
+        assert all.len() == 3
+        let one: Option<str> = .None
+        for l in all { if l.text == "1 clip, 00:05" { one = .Some(l.path.clone()) } }
+        let path = one ?? ""
+        assert path.contains("/drafts/")
+        // Resuming the oldest puts the newest aside.
+        let now = take_draft(home, path)
+        assert draft_path(home) == .Some(now.clone()) && read_project(now) == .Some(reel(1)) && leftovers(home, true).len() == 3
+        assert !(std.sys.Fs.exists(path) ?? true) && take_draft(home, now) == now
+        drop_draft(home)
+        assert leftovers(home, true).len() == 2 && draft_path(home) is .None
+    }
+}

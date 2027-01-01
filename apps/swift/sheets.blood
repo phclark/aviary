@@ -97,6 +97,7 @@ fn question(mut v: ui.View<Msg>, p: Plan, ask: Ask) {
     let (title, text, yes, no, more) = match ask {
         .Save { .. } => ("Save this project before closing it?", "The media files stay as they are either way.", "Save", "Discard", "Cancel")
         .Tell { title, text } => (title.clone(), text.clone(), "OK", "", "")
+        .DropDraft { .. } => ("Delete this draft?", "Its work isn't saved anywhere else. The media files stay.", "Delete", "Keep", "")
         .Made { path } => ("Saved ${shell.short(tail(path), 34)}", "Open the movie now?", "Open", "Not now", "")
     }
     let lines = text.split("\n")

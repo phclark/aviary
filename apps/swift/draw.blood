@@ -9,7 +9,7 @@ fn draw(_id: ui.app.Main, s: App, mut v: ui.View<Msg>) {
         keys(mut v, s, menus)
         if s.board { board(mut v, s, p) }
         else if s.ready() { movie(mut v, s, p) }
-        else { welcome(mut v, s, p) }
+        else { welcome(mut v, s) }
         // While the movie plays, only it, the sidebar and the timeline stay on screen.
         if !s.playing && !s.quiet {
             header(mut v, s, p, menus)
@@ -58,22 +58,6 @@ priv fn keys(mut v: ui.View<Msg>, s: App, menus: Vec<shell.Menu<Msg>>) {
     v.key(.PageUp, none, .Scroll { by: -120.0 })
 }
 
-priv fn welcome(mut v: ui.View<Msg>, s: App, p: Plan) {
-    let x = (p.w / 2.0).round()
-    let y = (p.h / 2.0).round() - 40.0
-    shell.picture(mut v, "bird", shell.Area { x: x - 66.0, y: y - 100.0, w: 44.0, h: 44.0 }, s.shown.art.get("bird large"))
-    shell.words(mut v, "name", shell.Area { x: x - 13.0, y: y - 100.0, w: 150.0, h: 44.0 }, "Swift", 30.0, .Bold, shell.ink(shell.TEXT), .Left)
-    shell.words(mut v, "invite", shell.Area { x: x - 250.0, y: y - 34.0, w: 500.0, h: 34.0 }, "Drop videos here", 22.0, .Semi, shell.ink(shell.TEXT), .Center)
-    shell.words(mut v, "detail", shell.Area { x: x - 250.0, y, w: 500.0, h: 26.0 }, "Videos, photos and audio", 15.0, .Medium, shell.ink(shell.MUTED), .Center)
-    shell.press(mut v, "open", "Open media", shell.Area { x: x - 90.0, y: y + 45.0, w: 180.0, h: 42.0 }, 15.0, shell.ink(ACCENT), DEEP, .Open)
-    let quiet = shell.veil(0xffffff, 0.07)
-    shell.press(mut v, "folder", "Open folder", shell.Area { x: x - 90.0, y: y + 97.0, w: 180.0, h: 36.0 }, 14.0, quiet, shell.TEXT, .OpenFolder)
-    let row = y + 143.0
-    shell.press(mut v, "project", "Open project", shell.Area { x: x - 140.0, y: row, w: 134.0, h: 36.0 }, 14.0, quiet, shell.TEXT, .OpenProject)
-    shell.press(mut v, "sample", "Try sample", shell.Area { x: x + 6.0, y: row, w: 134.0, h: 36.0 }, 14.0, quiet, shell.TEXT, .Sample)
-    if s.can_resume { shell.press(mut v, "resume", "Resume draft", shell.Area { x: x - 90.0, y: row + 46.0, w: 180.0, h: 36.0 }, 14.0, quiet, shell.TEXT, .Resume) }
-}
-
 /// Where the picture on show sits: the movie's frame, or the whole picture of the crop view.
 fn App.screen(s: App) -> shell.Area {
     if s.shown.whole { return shell.fit(s.shown.size.w, s.shown.size.h, s.crop_room()) }
@@ -88,10 +72,10 @@ fn App.stage(s: App) -> shell.Area {
 }
 
 priv fn movie(mut v: ui.View<Msg>, s: App, p: Plan) {
-    shell.picture(mut v, "wash", shell.Area { x: 0.0, y: 0.0, w: p.w, h: p.h }, s.shown.wash)
     let room = s.stage()
-    if s.p.clips.len() == 0 { shell.words(mut v, "empty", room, "Add video or photos", 17.0, .Medium, shell.ink(shell.MUTED), .Center) }
-    else if s.shown.picture.is_none() { shell.words(mut v, "wait", room, "Loading…", 17.0, .Medium, shell.ink(shell.MUTED), .Center) }
+    if s.p.clips.len() == 0 { return hollow(mut v, s, room) }
+    shell.picture(mut v, "wash", shell.Area { x: 0.0, y: 0.0, w: p.w, h: p.h }, s.shown.wash)
+    if s.shown.picture.is_none() { shell.words(mut v, "wait", room, "Loading…", 17.0, .Medium, shell.ink(shell.MUTED), .Center) }
     else { shell.picture(mut v, "picture", s.screen(), s.shown.picture) }
     if s.crop.on { if !s.comparing { crop_overlay(mut v, s) }; return }
     marks(mut v, s, room)

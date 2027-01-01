@@ -75,9 +75,10 @@ fn App.named(s: App, step: str) -> Vec<Msg> {
     } }
     if step.starts_with("Select ") { let part = step.split(" "); if part.len() == 3 { for (name, lane) in [("Clip", Lane.Clip), ("Sound", .Track), ("Text", .Text)] { if part[1] == name { if s.press_at(lane, (part[2].parse_i64() ?? 0).to_u64()) is .Some(at) { return [Msg.Strip { grab: .Down { clicks: 1u32 }, x: at.0, y: at.1 }, Msg.Strip { grab: .Up, x: at.0, y: at.1 }] } } } } }
     if step.starts_with("Color ") { return [Msg.Paint { color: step[6..step.len()].clone() }] }
+    if step.starts_with("Recent ") { return [Msg.Recent { i: (step[7..step.len()].parse_i64() ?? 0).to_u64() }] }
     if step.starts_with("Tile ") { return [Msg.Tile { i: (step[5..step.len()].parse_i64() ?? 0).to_u64(), clicks: 1u32, extend: false }] }
     match step {
-        "Fonts" => [Msg.Fonts], "Let Go" => [Msg.Strip { grab: .Up, x: s.pull.to, y: 0.0 }], "Scroll" => [Msg.Scroll { by: 300.0 }]
+        "Fonts" => [Msg.Fonts], "Let Go" => [Msg.Strip { grab: .Up, x: s.pull.to, y: 0.0 }], "Scroll" => [Msg.Scroll { by: 300.0 }], "Remove First" => [Msg.Unlist { i: 0 }]
         "Apply" => [Msg.Apply], "Full Picture" => [Msg.Whole], "Escape" => [Msg.Escape], "Enter" => [Msg.Enter], "Check Now" => [Msg.About { step: .Look }], "Add Selected" => [Msg.AddPicked], "Save" => [Msg.Answer { reply: .Yes }], "Discard" => [Msg.Answer { reply: .No }]
         _ => []
     }
@@ -142,21 +143,6 @@ fn draft_home(given: str) -> str needs { std.sys.Env } {
     "${std.sys.Env.var_non_empty("HOME") ?? "."}/Library/Application Support/Swift/"
 }
 
-/// A draft with edits that an earlier version does not know has its own name, so that version can't write over it.
-const DRAFTS: [str; 3] = ["draft.json", "draft-3.json", "draft-4.json"]
-
-/// The draft to offer: the newest of Swift's own and the one from before version 2.
-fn draft_path(home: str) -> Option<str> needs { std.sys.Fs } {
-    let best: Option<str> = .None
-    let at: i64 = 0
-    for p in ["${home}${DRAFTS[0]}", "${home}${DRAFTS[1]}", "${home}${DRAFTS[2]}", "${home}../Vela Native/recovery.json"] {
-        let when = try { std.sys.Fs.stat(p)?.modified.ns } catch { _ => { continue } }
-        if best is .Some(_) && when <= at { continue }
-        if read_project(p) is .Some(d) { if d.clips.len() + d.tracks.len() > 0 { best = .Some(p.clone()); at = when } }
-    }
-    best
-}
-
 fn read_project(path: str) -> Option<Project> needs { std.sys.Fs } {
     try {
         let text = read_file(path)?.to_str()?
@@ -166,13 +152,6 @@ fn read_project(path: str) -> Option<Project> needs { std.sys.Fs } {
 
 fn write_project(path: str, p: Project) -> bool needs { std.sys.Fs } {
     try { std.sys.Fs.write_atomic(path, std.bytes.of_str(p.written()).view_of())?; true } catch { _ => false }
-}
-
-fn write_draft(home: str, p: Project) -> bool needs { std.sys.Fs } {
-    let n: u64 = match p.era() { 0 => 0, 3 => 1, _ => 2 }
-    if !write_project("${home}${DRAFTS[n]}", p) { return false }
-    for i in 0..DRAFTS.len { if i != n { let _ = std.sys.Fs.remove("${home}${DRAFTS[i]}") ?? () } }
-    true
 }
 
 fn is_absolute(p: str) -> bool { p.starts_with("/") || p.starts_with("\\\\") || (p.len() > 2 && p.byte(1) == 58u8) }
@@ -242,6 +221,7 @@ priv fn App.know(mut s: App, mut d: Desk, k: Desks, move a: Asset) {
 fn App.hear(mut s: App, mut d: Desk, k: Desks, move found: Found) -> bool {
     match found {
         .One { round, done, of } => { if round == d.round && s.loading is .Some(_) { s.loading = .Some((done, of)) } }
+        .There { missing } => { d.waves -= 1; s.missing = missing.clone() }
         .Fonts { all } => { d.waves -= 1; s.fonts = all.clone(); if s.ready() { s.warn_fonts() } }
         .Wave { path, peaks } => { d.waves -= 1; if s.known(path) is .Some(i) { s.media[i].peaks = peaks.clone(); s.media_round += 1 } }
         .All { round, assets, failed } => {
@@ -282,8 +262,10 @@ fn App.hear(mut s: App, mut d: Desk, k: Desks, move found: Found) -> bool {
                     for a in assets { s.know(mut d, k, Asset { item: a.item.clone(), picture: shell.Pixels { w: a.picture.w, h: a.picture.h, rgba: a.picture.rgba.clone() }, size: a.size }) }
                     if !draft { s.kept = s.p.clone() }
                     s.stale = true
+                    s.drafted = draft
                     s.seek(0.0, true)
                     s.warn_fonts()
+                    if !draft { s.jobs.push(.Remember { path: s.path.clone() }) }
                 }
             }
         }
@@ -400,6 +382,8 @@ fn App.save(mut s: App, choose: bool) -> bool needs { std.sys.Fs, desk.Win, desk
     s.path = path.clone()
     s.name = stem(path)
     s.kept = s.p.clone()
+    s.jobs.push(.DropDraft)
+    s.jobs.push(.Remember { path: path.clone() })
     s.say("Project saved")
     true
 }
@@ -411,7 +395,10 @@ fn App.work(mut s: App, mut d: Desk, k: Desks, move job: Job) needs { std.sys.Fs
         .AddAudio => s.bring(mut d, k, desk.open_files("Add audio", kind_files("Audio", SOUNDS), true))
         .OpenProject => { let got = desk.open_files("Open project", kind_files("Swift projects", PROJECTS), false); if got.len() > 0 { s.leave(.Open { path: got[0].clone() }) } }
         .Load { path } => s.load(mut d, k, path, false)
-        .Resume => if draft_path(d.home) is .Some(path) { s.load(mut d, k, path, true) }
+        .Resume { path } => {
+            s.load(mut d, k, take_draft(d.home, path), true)
+            if path.ends_with(EARLIER) { s.recents.passed = true; write_recents(d.home, s.recents) }
+        }
         .Sample => s.fetch_for(mut d, k, sample_files("${d.home}sample/"), .Sample)
         .Save { choose, next } => if s.save(choose) { if next is .Some(n) { s.go_on(n.clone()) } } else { s.restart = false }
         .Quit => d.leaving = true
@@ -447,8 +434,24 @@ fn App.work(mut s: App, mut d: Desk, k: Desks, move job: Job) needs { std.sys.Fs
                 s.order(k, path, s.sending.short)
             }
         }
+        .Remember { path } => { s.recents.add(path, s.wall); write_recents(d.home, s.recents) }
+        .KeepRecents => write_recents(d.home, s.recents)
+        .LookAround => s.look_around(mut d, k)
+        .DropDraft => { if s.drafted { drop_draft(d.home) }; s.drafted = false; s.stale = false; d.stale_at = 0 }
+        .Delete { path } => {
+            if path.ends_with(EARLIER) { s.recents.passed = true; write_recents(d.home, s.recents) } else { std.sys.Fs.remove(path) ?? () }
+            s.look_around(mut d, k)
+        }
         .Launch { path } => if !desk.launch(path) { s.say("No app on this computer opens it") }
     }
+}
+
+/// Brings the first screen up to date. Files may be on a slow disk, so a helper looks whether they are there.
+fn App.look_around(mut s: App, mut d: Desk, k: Desks) needs { std.sys.Fs } {
+    s.left = leftovers(d.home, s.recents.passed)
+    let paths: Vec<str> = []
+    for f in s.recents.files { paths.push(f.path.clone()) }
+    if paths.len() > 0 { d.waves += 1; let _ = k.waves.try_send(.There { paths: move paths }) }
 }
 
 priv fn App.order(mut s: App, k: Desks, path: str, short: u64) {
@@ -476,7 +479,9 @@ fn run(k: Desks, mut u: update.Updater, mut bad: bool) -> (bool, str) needs { st
     s.fonts = [own_family(d.folder)]
     d.waves += 1
     let _ = k.waves.try_send(.Fonts { own: d.folder.clone(), folders: font_folders() })
-    s.can_resume = draft_path(d.home) is .Some(_)
+    s.wall = std.sys.Clock.wall().ns / 1_000_000_000
+    s.recents = read_recents(d.home)
+    s.look_around(mut d, k)
     let documents = desk.watch_documents()
     let _ = desk.own_title_bar()
     let r = ui.app.Runner<ui.app.Main, Msg>.open()
@@ -511,6 +516,9 @@ fn run(k: Desks, mut u: update.Updater, mut bad: bool) -> (bool, str) needs { st
         if u.step() { match u.state { .Offered(_) => u.accept(), .Ready(v) => { s.newer = v.clone(); changed = true }, .Back(_) => { s.say(u.words()); s.note_until = s.now + 12_000_000_000; changed = true }, _ => () } }
         if r.window(id) is .Some(info) { if info != s.info { s.info = info; changed = true } } else { continue }
         u.opened()
+        let wall = std.sys.Clock.wall().ns / 1_000_000_000
+        if !s.ready() && wall / 60 != s.wall / 60 { changed = true }
+        s.wall = wall
         if d.handle == 0 && tries < 200 {
             tries += 1
             d.handle = desk.window_named("Swift")
@@ -567,7 +575,9 @@ fn run(k: Desks, mut u: update.Updater, mut bad: bool) -> (bool, str) needs { st
         if d.stale_at != 0 && (s.now - d.stale_at > 500_000_000 || d.leaving) {
             d.stale_at = 0
             s.stale = false
-            if s.ready() { if write_draft(d.home, s.p) { s.can_resume = true } else { s.say("The draft couldn't be saved") } }
+            // There is a draft only as long as something isn't saved.
+            if s.unsaved() { if !s.drafted { put_aside(d.home) }; if write_draft(d.home, s.p) { s.drafted = true } else { s.say("The draft couldn't be saved") } }
+            else if s.drafted { s.drafted = false; drop_draft(d.home) }
         }
         if std.os.target() is .MacOs && d.handle != 0 {
             let (rows, msgs) = native_rows(s.menus())
