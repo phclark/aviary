@@ -1,5 +1,5 @@
 /// Kestrel's color recipe. One table drives the preview, the looks and the export.
-namespace kestrel
+namespace darkroom
 
 @derive(Copy, Eq)
 pub enum Key {
@@ -149,4 +149,30 @@ pub fn recolor(mut rgba: [u8], lut: [f32]) {
             rgba[o + c] = ((lo + (hi - lo) * fb) * 255.0 + 0.5).to_u8()
         }
     }
+}
+
+/// Everything done to one picture's light and color.
+@derive(Copy, Eq)
+pub struct Edit { values: Adjust = Adjust {}, look: Look = .Original, strength: i64 = 100 }
+
+pub fn Edit.result(e: Edit) -> Adjust { e.values.graded(e.look, e.strength) }
+
+/// The three groups of sliders, their icons and the part of `KEYS` each holds.
+pub const GROUPS: [str; 3] = ["Light", "Color", "Detail"]
+pub const GROUP_ICONS: [str; 3] = ["sun", "palette", "scan"]
+pub const GROUP_KEYS: [(u64, u64); 3] = [(0, 7), (7, 11), (11, 15)]
+
+/// A slider's value as the person reads it. Exposure counts in stops.
+pub fn Key.shown(k: Key, n: i64) -> str {
+    if k == .Exposure {
+        let c = (n.abs() * 100 + 110) / 220
+        let cents = c % 100
+        return "${if n < 0 { "-" } else { "+" }}${c / 100}.${if cents < 10 { "0" } else { "" }}${cents}"
+    }
+    if n > 0 { "+${n}" } else { "${n}" }
+}
+
+test "values read the way photographers write them" {
+    assert Key.Exposure.shown(0) == "+0.00" && Key.Exposure.shown(220) == "+1.00" && Key.Exposure.shown(-11) == "-0.05"
+    assert Key.Contrast.shown(18) == "+18" && Key.Contrast.shown(-35) == "-35" && Key.Contrast.shown(0) == "0"
 }

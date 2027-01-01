@@ -79,7 +79,7 @@ test "the crop frame follows the mouse from its corner and its middle, and Enter
     h.send(mut s, .Key { key: .Enter }, .Left, false)
     assert s.recipe().shape.crop == d && s.undo.len() == 1
     h.send(mut s, .Key { key: .Char { ch: 122u32 }, mods: ui.Mods { cmd: true } }, .Left, false)
-    assert s.recipe().shape.crop.size() == Size { w: 400, h: 300 }
+    assert s.recipe().shape.crop.size() == darkroom.Size { w: 400, h: 300 }
 }
 
 test "on the board a click selects, Shift extends, a double click opens and the wheel scrolls over photos" {

@@ -5,8 +5,8 @@ namespace kestrel
 fn sample() -> App {
     let s = App { photos: [], photo: 1, want: 1, full: shell.Pixels.new(400, 300), base: shell.Pixels.new(400, 300), next_id: 4 }
     for i in 1..4u64 {
-        let z = Size { w: 400 * i, h: 300 }
-        s.photos.push(Photo { id: i, path: "C:/t/${i}.jpg", name: "${i}", size: z, recipe: Recipe { shape: Shape.of(z) }, saved: Recipe { shape: Shape.of(z) } })
+        let z = darkroom.Size { w: 400 * i, h: 300 }
+        s.photos.push(Photo { id: i, path: "C:/t/${i}.jpg", name: "${i}", size: z, recipe: Recipe { shape: darkroom.Shape.of(z) }, saved: Recipe { shape: darkroom.Shape.of(z) } })
     }
     move s
 }
@@ -42,25 +42,16 @@ test "cropping keeps the frame until it is applied, and one undo brings the phot
     let s = sample()
     s.act(.Use { tool: .Crop })
     s.act(.Ratio { i: 1 })
-    assert s.trial.crop.size() == Size { w: 300, h: 300 } && s.recipe().shape.crop.size() == Size { w: 400, h: 300 }
+    assert s.trial.crop.size() == darkroom.Size { w: 300, h: 300 } && s.recipe().shape.crop.size() == darkroom.Size { w: 400, h: 300 }
     s.act(.Shape { step: .Turn { n: 1 } })
     s.act(.Enter)
-    assert s.recipe().shape.angle == 1 && s.recipe().shape.size == Size { w: 300, h: 300 } && s.undo.len() == 1 && s.tray == .Looks
+    assert s.recipe().shape.angle == 1 && s.recipe().shape.size == darkroom.Size { w: 300, h: 300 } && s.undo.len() == 1 && s.tray == .Looks
     s.act(.Undo)
-    assert s.recipe() == Recipe { shape: Shape.of(Size { w: 400, h: 300 }) }
+    assert s.recipe() == Recipe { shape: darkroom.Shape.of(darkroom.Size { w: 400, h: 300 }) }
     s.act(.Use { tool: .Crop })
     s.act(.Ratio { i: 1 })
     s.act(.Escape)
-    assert s.recipe().shape.crop.size() == Size { w: 400, h: 300 } && s.undo.len() == 0
-}
-
-test "a crop frame drawn from any corner stays inside the photo and in proportion" {
-    let f = Size { w: 400, h: 300 }
-    for r in RATIOS { for x in [0.0f32, 37.0, 200.0, 400.0] { for y in [0.0f32, 90.0, 300.0] {
-        let c = drawn(200, 150, x, y, f, r)
-        assert c.inside(f)
-        if r.1 > 0 && c.size().w > 40 { let z = c.size(); assert ((z.w * r.2).to_f32() / (z.h * r.1).to_f32() - 1.0).abs() < 0.05 }
-    } } }
+    assert s.recipe().shape.crop.size() == darkroom.Size { w: 400, h: 300 } && s.undo.len() == 0
 }
 
 test "resizing keeps proportions while the sides are linked" {
@@ -73,7 +64,7 @@ test "resizing keeps proportions while the sides are linked" {
     s.act(.Text { field: .High, text: "77" })
     assert s.wide == "200" && s.high == "77"
     s.act(.Apply)
-    assert s.recipe().shape.size == Size { w: 200, h: 77 } && s.undo.len() == 1
+    assert s.recipe().shape.size == darkroom.Size { w: 200, h: 77 } && s.undo.len() == 1
 }
 
 test "edits on the board reach every selected photo as one step" {
@@ -83,7 +74,7 @@ test "edits on the board reach every selected photo as one step" {
     s.act(.Tile { i: 2, clicks: 1u32, extend: false })
     s.act(.Pick { look: .Honey })
     s.act(.Shape { step: .Fill { w: 100, h: 100 } })
-    assert s.undo.len() == 2 && s.photos[0].recipe.edit.look == .Honey && s.photos[2].recipe.shape.size == Size { w: 100, h: 100 }
+    assert s.undo.len() == 2 && s.photos[0].recipe.edit.look == .Honey && s.photos[2].recipe.shape.size == darkroom.Size { w: 100, h: 100 }
     assert s.photos[1].recipe == s.photos[1].saved
     s.act(.Turn { key: .Warmth, slide: .Step { by: 4 } })
     s.act(.Tile { i: 1, clicks: 1u32, extend: false })
@@ -150,7 +141,7 @@ test "the export window ignores previews made for an earlier photo" {
     assert s.hear(.Proof { round: s.sending.round, bytes: 9, quality: 90, made: shell.Pixels.new(2, 2), before: shell.Pixels.new(2, 2) })
     assert s.sending.made.w == 2 && !s.sending.working()
     s.act(.Quality { slide: .Step { by: 3 } })
-    assert s.sending.quality == 93 && s.sending.working() && s.edit() == Edit {}
+    assert s.sending.quality == 93 && s.sending.working() && s.edit() == darkroom.Edit {}
 }
 
 test "an exported photo no longer counts as unsaved" {

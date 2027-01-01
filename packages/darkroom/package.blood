@@ -1,0 +1,10 @@
+/// Light, color, detail, looks, crop and size: the picture editing that Kestrel and Swift share.
+Package {
+    name: "darkroom"
+    version: "0.1.0"
+    deps: [
+        Dep { name: "shell", allow_ffi: true }
+        Dep { name: "ui", source: .Blood, allow_ffi: true, allow_callbacks: ["blood_ui_live_relayout_cb"] }
+        Dep { name: "image", source: .Blood }
+    ]
+}

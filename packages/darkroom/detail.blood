@@ -1,5 +1,5 @@
 /// Sharpening, clarity, noise reduction and vignette, plus the pixel turns for camera rotation.
-namespace kestrel
+namespace darkroom
 
 /// How many rows one worker takes at a time.
 priv fn share(h: u64) -> u64 { std.num.max(16, h / 24 + 1) }

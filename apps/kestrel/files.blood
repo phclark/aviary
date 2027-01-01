@@ -46,19 +46,19 @@ fn profiled(b: [u8]) -> bool {
 
 /// Any photo file as upright pixels.
 pub fn decode(bytes: [u8]) -> shell.Pixels needs { desk.Wic, desk.ImageIO, std.Unsafe, std.tasks.Tasks } fails { image.Error } {
-    if profiled(bytes) { if desk.decode_photo(bytes) is .Some(r) { let (b, t) = r; return upright(shell.Pixels { w: b.w, h: b.h, rgba: move b.rgba }, t) } }
+    if profiled(bytes) { if desk.decode_photo(bytes) is .Some(r) { let (b, t) = r; return darkroom.upright(shell.Pixels { w: b.w, h: b.h, rgba: move b.rgba }, t) } }
     let ours = try image.decode(bytes, CAPS)
     if ours is .Ok(p) {
         if !(bytes.len > 4 && bytes[0] == bytes[1] && (bytes[0] == 73u8 || bytes[0] == 77u8)) {
-            return upright(shell.Pixels { w: p.w.to_u64(), h: p.h.to_u64(), rgba: move p.pixels }, orientation(bytes))
+            return darkroom.upright(shell.Pixels { w: p.w.to_u64(), h: p.h.to_u64(), rgba: move p.pixels }, darkroom.orientation(bytes))
         }
         // TIFF shares its header with camera raw files, where the first picture is only a preview.
-        if desk.decode_photo(bytes) is .Some(r) { let (b, t) = r; return upright(shell.Pixels { w: b.w, h: b.h, rgba: move b.rgba }, t) }
+        if desk.decode_photo(bytes) is .Some(r) { let (b, t) = r; return darkroom.upright(shell.Pixels { w: b.w, h: b.h, rgba: move b.rgba }, t) }
         return shell.Pixels { w: p.w.to_u64(), h: p.h.to_u64(), rgba: move p.pixels }
     }
     if layered(bytes) is .Some(p) { return move p }
     if largest_icon(bytes) is .Some(b) { let p = image.decode(b.view_of(), CAPS)?; return shell.Pixels { w: p.w.to_u64(), h: p.h.to_u64(), rgba: move p.pixels } }
-    if desk.decode_photo(bytes) is .Some(r) { let (b, t) = r; return upright(shell.Pixels { w: b.w, h: b.h, rgba: move b.rgba }, t) }
+    if desk.decode_photo(bytes) is .Some(r) { let (b, t) = r; return darkroom.upright(shell.Pixels { w: b.w, h: b.h, rgba: move b.rgba }, t) }
     fail image.Error.Unsupported
 }
 

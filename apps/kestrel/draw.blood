@@ -1,20 +1,6 @@
 /// The window's contents, drawn from the plan.
 namespace kestrel
 
-fn shown(k: Key, n: i64) -> str {
-    if k == .Exposure {
-        let c = (n.abs() * 100 + 110) / 220
-        let cents = c % 100
-        return "${if n < 0 { "-" } else { "+" }}${c / 100}.${if cents < 10 { "0" } else { "" }}${cents}"
-    }
-    if n > 0 { "+${n}" } else { "${n}" }
-}
-
-test "values read the way photographers write them" {
-    assert shown(.Exposure, 0) == "+0.00" && shown(.Exposure, 220) == "+1.00" && shown(.Exposure, -11) == "-0.05"
-    assert shown(.Contrast, 18) == "+18" && shown(.Contrast, -35) == "-35" && shown(.Contrast, 0) == "0"
-}
-
 fn draw(_id: ui.app.Main, s: App, mut v: ui.View<Msg>) {
     let bg = v.style(ui.Style { bg: .Some(shell.ink(shell.DARK)), clip_children: true })
     v.stack("window", ui.Box { w: .Fill, h: .Fill, style: bg }) { mut v =>
@@ -137,7 +123,7 @@ priv fn photo(mut v: ui.View<Msg>, s: App, p: Plan) {
     shell.loose(mut v, "photo", m, if s.comparing { s.original } else { s.picture })
     let near = s.zoom > 1.0 && s.tray != .Crop && s.close.w > 0 && s.close.photo == s.photo && s.close.shape == s.shape()
     if near && (s.comparing || s.close_edit is .Some(_)) { shell.loose(mut v, "close", close_area(s, m), if s.comparing { s.close_plain } else { s.close_art }) }
-    if s.tray == .Crop && s.trial.known() { frame(mut v, s, m) }
+    if s.tray == .Crop && s.trial.known() { darkroom.crop_frame(mut v, s.trial, m) }
     touchable(mut v, "photo touch", shell.Area { x: 0.0, y: 0.0, w: p.w, h: p.h })
 }
 
@@ -160,37 +146,6 @@ fn touchable(mut v: ui.View<Msg>, key: str, a: shell.Area) {
     }
 }
 
-/// The crop frame: everything outside is dark, with thirds and corners inside.
-priv fn frame(mut v: ui.View<Msg>, s: App, m: shell.Area) {
-    let f = s.trial.frame()
-    let c = s.trial.crop
-    let kx = m.w / f.w.to_f32()
-    let ky = m.h / f.h.to_f32()
-    let x = m.x + c.x.to_f32() * kx
-    let y = m.y + c.y.to_f32() * ky
-    let right = m.x + c.right.to_f32() * kx
-    let bottom = m.y + c.bottom.to_f32() * ky
-    let shade = ui.Style { bg: .Some(ui.Color.from_rgb(0x000000, 0.62)) }
-    shell.fill(mut v, "shade top", shell.Area { x: m.x, y: m.y, w: m.w, h: y - m.y }, shade)
-    shell.fill(mut v, "shade low", shell.Area { x: m.x, y: bottom, w: m.w, h: m.y + m.h - bottom }, shade)
-    shell.fill(mut v, "shade left", shell.Area { x: m.x, y, w: x - m.x, h: bottom - y }, shade)
-    shell.fill(mut v, "shade right", shell.Area { x: right, y, w: m.x + m.w - right, h: bottom - y }, shade)
-    let thin = ui.Style { bg: .Some(shell.veil(0xffffff, 0.45)) }
-    for i in 1..3u64 {
-        shell.fill(mut v, "third across ${i}", shell.Area { x: (x + (right - x) * i.to_f32() / 3.0).round(), y, w: 1.0, h: bottom - y }, thin)
-        shell.fill(mut v, "third down ${i}", shell.Area { x, y: (y + (bottom - y) * i.to_f32() / 3.0).round(), w: right - x, h: 1.0 }, thin)
-    }
-    shell.fill(mut v, "edge", shell.Area { x: x - 1.0, y: y - 1.0, w: right - x + 2.0, h: bottom - y + 2.0 }, ui.Style { border_w: 1.0, border: .Some(shell.ink(0xffffff)), bg: .Some(ui.Color.clear()) })
-    let white = ui.Style { bg: .Some(shell.ink(0xffffff)), radius: 1.0 }
-    let long = std.num.min(20.0, std.num.min(right - x, bottom - y) / 2.0)
-    for i in 0..4u64 {
-        let left = i == 0 || i == 3
-        let up = i < 2
-        shell.fill(mut v, "corner flat ${i}", shell.Area { x: if left { x - 3.0 } else { right + 3.0 - long }, y: if up { y - 3.0 } else { bottom }, w: long, h: 3.0 }, white)
-        shell.fill(mut v, "corner tall ${i}", shell.Area { x: if left { x - 3.0 } else { right }, y: if up { y - 3.0 } else { bottom + 3.0 - long }, w: 3.0, h: long }, white)
-    }
-}
-
 priv fn action(p: Plan, i: f32) -> shell.Area {
     shell.Area { x: p.w - 180.0 - i * 40.0, y: p.header / 2.0 - 18.0, w: 36.0, h: 36.0 }
 }
@@ -207,7 +162,7 @@ test "the header keeps the title, menus, photo browser and tools apart" {
     let s = App { photos: [Photo { id: 1, path: "a", name: "a" }], photo: 1, full: shell.Pixels.new(9, 9) }
     for size in [(780.0f32, 500.0f32), (810.0, 565.0), (930.0, 625.0), (1376.0, 810.0), (1512.0, 982.0)] {
         let (w, h) = size
-        let p = plan(w, h, Size { w: 900, h: 1200 }, true, .Looks, false, 0, 1.0, 0.0, 0.0)
+        let p = plan(w, h, darkroom.Size { w: 900, h: 1200 }, true, .Looks, false, 0, 1.0, 0.0, 0.0)
         let (bird, nav) = header_positions(p)
         if std.os.target() is .MacOs {
             assert nav >= 82.0 && nav + 148.0 < bird && bird + 115.0 < action(p, 2.0).x
@@ -287,13 +242,13 @@ priv fn rail(mut v: ui.View<Msg>, s: App, p: Plan) {
 }
 
 /// One slider on its own, with a mark for every tenth of its range.
-priv fn ruler(mut v: ui.View<Msg>, s: App, t: shell.Area, k: Key) {
+priv fn ruler(mut v: ui.View<Msg>, s: App, t: shell.Area, k: darkroom.Key) {
     glass(mut v, "ruler glass", s, 2, t, 18.0)
     let n = s.edit().values.get(k)
     let x = t.x + 24.0
     let w = t.w - 48.0
     shell.words(mut v, "ruler name", shell.Area { x, y: t.y + 8.0, w: 160.0, h: 22.0 }, k.name(), 14.0, .Semi, shell.ink(shell.TEXT), .Left)
-    shell.words(mut v, "ruler value", shell.Area { x: x + w - 80.0, y: t.y + 8.0, w: 80.0, h: 22.0 }, if s.mixed(k) { "Mixed" } else { shown(k, n) }, 14.0, .Semi, shell.ink(ACCENT), .Right)
+    shell.words(mut v, "ruler value", shell.Area { x: x + w - 80.0, y: t.y + 8.0, w: 80.0, h: 22.0 }, if s.mixed(k) { "Mixed" } else { k.shown(n) }, 14.0, .Semi, shell.ink(ACCENT), .Right)
     for i in 0..21u64 {
         let tall = if i % 5 == 0 { 8.0f32 } else { 4.0 }
         shell.fill(mut v, "mark ${i}", shell.Area { x: (x + w * i.to_f32() / 20.0 - 0.5).round(), y: t.y + 49.0, w: 1.0, h: tall }, ui.Style { bg: .Some(shell.veil(0xffffff, if i == 10 { 0.7 } else { 0.32 })) })
@@ -316,12 +271,12 @@ priv fn crop_tray(mut v: ui.View<Msg>, s: App, t: shell.Area) {
     glass(mut v, "crop glass", s, 2, t, 18.0)
     let room = t.w - 28.0
     let total = 0.0f32
-    for r in RATIOS { total += shell.chip_width(r.0) }
-    let gap = (room - total) / (RATIOS.len - 1).to_f32()
+    for r in darkroom.RATIOS { total += shell.chip_width(r.0) }
+    let gap = (room - total) / (darkroom.RATIOS.len - 1).to_f32()
     let x = t.x + 14.0
-    for i in 0..RATIOS.len {
-        let w = shell.chip_width(RATIOS[i].0)
-        shell.chip(mut v, "ratio ${i}", RATIOS[i].0, shell.Area { x, y: t.y + 12.0, w, h: 30.0 }, !s.board && s.ratio == i, ACCENT, .Ratio { i })
+    for i in 0..darkroom.RATIOS.len {
+        let w = shell.chip_width(darkroom.RATIOS[i].0)
+        shell.chip(mut v, "ratio ${i}", darkroom.RATIOS[i].0, shell.Area { x, y: t.y + 12.0, w, h: 30.0 }, !s.board && s.ratio == i, ACCENT, .Ratio { i })
         x += w + gap
     }
     let y = t.y + 52.0
@@ -399,8 +354,8 @@ priv fn looks(mut v: ui.View<Msg>, s: App, p: Plan, t: shell.Area) {
         shell.words(mut v, "strength value", shell.Area { x: t.x + t.w - 69.0, y: cy - 12.0, w: 50.0, h: 24.0 }, "${edit.strength}%", 13.0, .Semi, shell.ink(shell.TEXT), .Right)
     }
     shell.rule(mut v, "looks rule", t.x + 17.0, cy + (if p.tray_small { 13.0 } else { 21.0 }), t.w - 34.0)
-    for i in 0..LOOKS.len {
-        let look = LOOKS[i]
+    for i in 0..darkroom.LOOKS.len {
+        let look = darkroom.LOOKS[i]
         let a = p.thumb(i)
         let on = any && look == edit.look
         let hit = shell.Area { x: a.x - 2.0, y: a.y - 2.0, w: a.w + 4.0, h: a.h + 4.0 }
@@ -442,21 +397,21 @@ priv fn adjust(mut v: ui.View<Msg>, s: App, p: Plan, a: shell.Area) {
         let plain = v.style(ui.Style { radius: 9.0, bg: .Some(ui.Color.clear()), hover_bg: .Some(shell.veil(0xffffff, 0.07)) })
         v.stack("group ${g}", shell.at(row)) { mut v =>
             v.button_box("press", "", shell.pt(row.w), shell.pt(row.h), plain, .Group { i: g })
-            v.describe_label("${GROUPS[g]}, ${if open { "open" } else { "closed" }}")
+            v.describe_label("${darkroom.GROUPS[g]}, ${if open { "open" } else { "closed" }}")
         }
         let mid = y + p.group_h / 2.0
-        shell.picture(mut v, "group icon ${g}", shell.Area { x, y: (mid - 8.5).round(), w: 17.0, h: 17.0 }, s.art.get("${GROUP_ICONS[g]} small${if open { " lit" } else { "" }}"))
-        shell.words(mut v, "group name ${g}", shell.Area { x: x + 27.0, y: mid - 12.0, w: 120.0, h: 24.0 }, GROUPS[g], 14.0, .Semi, shell.ink(shell.TEXT), .Left)
+        shell.picture(mut v, "group icon ${g}", shell.Area { x, y: (mid - 8.5).round(), w: 17.0, h: 17.0 }, s.art.get("${darkroom.GROUP_ICONS[g]} small${if open { " lit" } else { "" }}"))
+        shell.words(mut v, "group name ${g}", shell.Area { x: x + 27.0, y: mid - 12.0, w: 120.0, h: 24.0 }, darkroom.GROUPS[g], 14.0, .Semi, shell.ink(shell.TEXT), .Left)
         shell.picture(mut v, "group arrow ${g}", shell.Area { x: a.x + a.w - 31.0, y: (mid - 7.0).round(), w: 14.0, h: 14.0 }, s.art.get(if open { "chevron-down" } else { "chevron small" }))
         y += p.group_h
         if !open { continue }
-        let (from, to) = GROUP_KEYS[g]
+        let (from, to) = darkroom.GROUP_KEYS[g]
         for i in from..to {
-            let k = KEYS[i]
+            let k = darkroom.KEYS[i]
             let n = edit.values.get(k)
             let line = if p.short { 25.0 } else { 29.0 }
             shell.words(mut v, "field ${i}", shell.Area { x, y, w: 130.0, h: 20.0 }, k.name(), 13.0, .Semi, shell.ink(shell.TEXT), .Left)
-            shell.words(mut v, "value ${i}", shell.Area { x: x + w - 70.0, y, w: 70.0, h: 20.0 }, if s.mixed(k) { "Mixed" } else { shown(k, n) }, 13.0, .Semi, shell.ink(ACCENT), .Right)
+            shell.words(mut v, "value ${i}", shell.Area { x: x + w - 70.0, y, w: 70.0, h: 20.0 }, if s.mixed(k) { "Mixed" } else { k.shown(n) }, 13.0, .Semi, shell.ink(ACCENT), .Right)
             shell.slider(mut v, "slider ${i}", k.name(), shell.Area { x, y, w, h: p.row_h }, line, shell.Range { low: k.low(), high: k.high(), value: n }, ACCENT, |m| Msg.Turn { key: k, slide: m })
             y += p.row_h
         }

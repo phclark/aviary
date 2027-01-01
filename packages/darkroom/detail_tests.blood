@@ -1,4 +1,4 @@
-namespace kestrel
+namespace darkroom
 
 priv fn ramp(w: u64, h: u64) -> shell.Pixels {
     let p = shell.Pixels.new(w, h)

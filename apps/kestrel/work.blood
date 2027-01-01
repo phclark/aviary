@@ -17,11 +17,11 @@ enum Work {
 enum Done {
     Opened { id: u64, full: shell.Pixels }
     Unreadable { id: u64 }
-    Thumb { id: u64, size: Size, small: shell.Pixels }
+    Thumb { id: u64, size: darkroom.Size, small: shell.Pixels }
     Proof { round: u64, bytes: u64, quality: u64, made: shell.Pixels, before: shell.Pixels }
     NoProof { round: u64, why: str }
-    Measured { sizes: Vec<(u64, Size)> }
-    Auto { found: Vec<(u64, Adjust, Size)> }
+    Measured { sizes: Vec<(u64, darkroom.Size)> }
+    Auto { found: Vec<(u64, darkroom.Adjust, darkroom.Size)> }
     Saved { item: Item, name: str }
     NotSaved { name: str }
     Extras { kinds: Vec<Kind> }
@@ -37,10 +37,10 @@ fn open_file(path: str) -> Option<shell.Pixels> needs { std.sys.Fs, desk.Wic, de
 
 /// Every edit applied, no longer than `limit` on either side. 0 keeps the chosen size.
 fn finished(full: shell.Pixels, r: Recipe, limit: u64) -> shell.Pixels needs { std.tasks.Tasks } {
-    let s = if r.shape.known() { r.shape } else { Shape.of(Size { w: full.w, h: full.h }) }
+    let s = if r.shape.known() { r.shape } else { darkroom.Shape.of(darkroom.Size { w: full.w, h: full.h }) }
     let z = s.size.within(limit)
-    let p = shaped(full, s, s.crop, z.w, z.h)
-    develop(mut p, r.edit.result())
+    let p = darkroom.shaped(full, s, s.crop, z.w, z.h)
+    darkroom.develop(mut p, r.edit.result())
     move p
 }
 
@@ -59,22 +59,22 @@ priv fn work_on(move work: Work, mut kept: Kept) -> Done needs { std.sys.Fs, des
     match work {
         .Open { id, path } => match open_file(path) { .Some(full) => Done.Opened { id, full: move full }, .None => Done.Unreadable { id } }
         .Thumb { id, path } => match open_file(path) {
-            .Some(full) => { let size = Size { w: full.w, h: full.h }; let z = size.within(420); Done.Thumb { id, size, small: scaled(full, z.w, z.h) } }
+            .Some(full) => { let size = darkroom.Size { w: full.w, h: full.h }; let z = size.within(420); Done.Thumb { id, size, small: darkroom.scaled(full, z.w, z.h) } }
             .None => Done.Unreadable { id }
         }
         .Measure { items } => {
-            let sizes: Vec<(u64, Size)> = []
-            for it in items { if open_file(it.path) is .Some(p) { sizes.push((it.id, Size { w: p.w, h: p.h })) } else { sizes.push((it.id, Size {})) } }
+            let sizes: Vec<(u64, darkroom.Size)> = []
+            for it in items { if open_file(it.path) is .Some(p) { sizes.push((it.id, darkroom.Size { w: p.w, h: p.h })) } else { sizes.push((it.id, darkroom.Size {})) } }
             Done.Measured { sizes: move sizes }
         }
         .Auto { items } => {
-            let found: Vec<(u64, Adjust, Size)> = []
+            let found: Vec<(u64, darkroom.Adjust, darkroom.Size)> = []
             for it in items {
                 if open_file(it.path) is .Some(p) {
-                    let size = Size { w: p.w, h: p.h }
-                    let s = if it.recipe.shape.known() { it.recipe.shape } else { Shape.of(size) }
+                    let size = darkroom.Size { w: p.w, h: p.h }
+                    let s = if it.recipe.shape.known() { it.recipe.shape } else { darkroom.Shape.of(size) }
                     let z = s.crop.size().within(400)
-                    found.push((it.id, automatic(shaped(p, s, s.crop, z.w, z.h)), size))
+                    found.push((it.id, darkroom.automatic(darkroom.shaped(p, s, s.crop, z.w, z.h)), size))
                 }
             }
             Done.Auto { found: move found }

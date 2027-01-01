@@ -1,4 +1,4 @@
-namespace kestrel
+namespace darkroom
 
 test "no adjustments leave every byte alone" {
     let lut = table(Adjust {})

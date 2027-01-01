@@ -3,7 +3,7 @@ namespace kestrel
 
 priv fn key(c: str) -> u32 { c.byte(0).to_u32() }
 
-priv fn App.ruled(s: App, k: Key) -> bool { s.tray == (Tray.Ruler { key: k }) }
+priv fn App.ruled(s: App, k: darkroom.Key) -> bool { s.tray == (Tray.Ruler { key: k }) }
 
 fn App.menus(s: App) -> Vec<shell.Menu<Msg>> {
     let mac = std.os.target() is .MacOs

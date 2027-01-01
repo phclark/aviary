@@ -6,7 +6,7 @@ const LONGEST: f32 = 1800.0
 /// A freshly opened photo takes the screen.
 fn App.accept(mut s: App, id: u64, move full: shell.Pixels) {
     let first = s.photo == 0 && s.undo.len() == 0 && !s.board
-    s.sized(id, Size { w: full.w, h: full.h })
+    s.sized(id, darkroom.Size { w: full.w, h: full.h })
     s.full = move full
     s.base = shell.Pixels.new(0, 0)
     s.shown = .None
@@ -55,7 +55,7 @@ priv fn App.sync_photo(mut s: App, mut sh: ui.Window, settled: bool) -> bool nee
     let shape = s.shape()
     let edit = s.photos[s.at].recipe.edit
     if s.base.w == 0 || s.base_shape != shape || settled && (s.base.w != w || s.base.h != h) {
-        s.base = shaped(s.full, shape, shape.crop, w, h)
+        s.base = darkroom.shaped(s.full, shape, shape.crop, w, h)
         s.base_shape = shape
         put(mut sh, mut s.original, s.base)
         s.shown = .None
@@ -65,7 +65,7 @@ priv fn App.sync_photo(mut s: App, mut sh: ui.Window, settled: bool) -> bool nee
     let fresh = if s.shown is .Some(e) { e != edit } else { true }
     if fresh && !(near && s.dragging) {
         let p = copy(s.base)
-        develop(mut p, edit.result())
+        darkroom.develop(mut p, edit.result())
         put(mut sh, mut s.picture, p)
         let b = shell.Backdrop.of(p)
         put(mut sh, mut s.wash, b.wash())
@@ -76,7 +76,7 @@ priv fn App.sync_photo(mut s: App, mut sh: ui.Window, settled: bool) -> bool nee
         if s.adjust && !s.board { s.graph(mut sh, p) }
     } else if s.adjust && !s.board && !fresh && s.chart_round != s.round {
         let p = copy(s.base)
-        develop(mut p, edit.result())
+        darkroom.develop(mut p, edit.result())
         s.graph(mut sh, p)
         changed = true
     }
@@ -86,7 +86,7 @@ priv fn App.sync_photo(mut s: App, mut sh: ui.Window, settled: bool) -> bool nee
             let next = s.near(m, shape)
             if next != s.close && next.w > 0 {
                 s.close = next
-                s.close_raw = shaped(s.full, shape, next.part, next.w, next.h)
+                s.close_raw = darkroom.shaped(s.full, shape, next.part, next.w, next.h)
                 put(mut sh, mut s.close_plain, s.close_raw)
                 s.close_edit = .None
             }
@@ -97,7 +97,7 @@ priv fn App.sync_photo(mut s: App, mut sh: ui.Window, settled: bool) -> bool nee
             let c = shape.crop.size()
             let kx = s.close.w.to_f32() / s.close.part.size().w.to_f32()
             let ky = s.close.h.to_f32() / s.close.part.size().h.to_f32()
-            develop_part(mut p, edit.result(), Place { x: (s.close.part.x - shape.crop.x).to_f32() * kx, y: (s.close.part.y - shape.crop.y).to_f32() * ky, w: c.w.to_f32() * kx, h: c.h.to_f32() * ky })
+            darkroom.develop_part(mut p, edit.result(), darkroom.Place { x: (s.close.part.x - shape.crop.x).to_f32() * kx, y: (s.close.part.y - shape.crop.y).to_f32() * ky, w: c.w.to_f32() * kx, h: c.h.to_f32() * ky })
             put(mut sh, mut s.close_art, p)
             s.close_edit = .Some(edit)
             changed = true
@@ -109,7 +109,7 @@ priv fn App.sync_photo(mut s: App, mut sh: ui.Window, settled: bool) -> bool nee
 priv fn along(v: f32, side: f32, n: u64) -> u64 { std.num.clamp(v / side * n.to_f32(), 0.0, n.to_f32()).to_u64() }
 
 /// The part of the photo inside the window, at the sharpness the screen can show.
-priv fn App.near(s: App, m: shell.Area, shape: Shape) -> Close {
+priv fn App.near(s: App, m: shell.Area, shape: darkroom.Shape) -> Close {
     let c = shape.crop.size()
     let x = along(-m.x, m.w, c.w)
     let y = along(-m.y, m.h, c.h)
@@ -125,7 +125,7 @@ priv fn App.near(s: App, m: shell.Area, shape: Shape) -> Close {
     if s.base.w >= std.num.min(c.w, shape.size.w) { return Close {} }
     Close {
         photo: s.photo, shape, w: std.num.max(1, w.round().to_u64()), h: std.num.max(1, h.round().to_u64())
-        part: Rect { x: shape.crop.x + x, y: shape.crop.y + y, right: shape.crop.x + right, bottom: shape.crop.y + bottom }
+        part: darkroom.Rect { x: shape.crop.x + x, y: shape.crop.y + y, right: shape.crop.x + right, bottom: shape.crop.y + bottom }
     }
 }
 
@@ -152,11 +152,11 @@ priv fn App.sync_board(mut s: App, mut sh: ui.Window) -> bool needs { ui.WindowH
             s.small[k].used = s.now
             if s.small[k].made == .Some(r) || left == 0 { continue }
             left -= 1
-            let plain = Size { w: s.small[k].plain.w, h: s.small[k].plain.h }
-            let shape = if r.shape.known() { r.shape.onto(plain) } else { Shape.of(plain) }
+            let plain = darkroom.Size { w: s.small[k].plain.w, h: s.small[k].plain.h }
+            let shape = if r.shape.known() { r.shape.onto(plain) } else { darkroom.Shape.of(plain) }
             let z = shape.crop.size()
-            let p = shaped(s.small[k].plain, shape, shape.crop, z.w, z.h)
-            develop(mut p, r.edit.result())
+            let p = darkroom.shaped(s.small[k].plain, shape, shape.crop, z.w, z.h)
+            darkroom.develop(mut p, r.edit.result())
             let id = s.small[k].art
             put(mut sh, mut id, p)
             s.small[k].art = id
@@ -185,12 +185,12 @@ priv fn App.sync_samples(mut s: App, mut sh: ui.Window, settled: bool) -> bool n
         move out
     }
     let from = if s.board { let to = s.targets(); if to.len() > 0 { s.photos[to[0]].id } else { 0 } } else { s.photo }
-    let at = Sampled { w: (t.w * s.info.scale).round().to_u64(), h: (t.h * s.info.scale).round().to_u64(), photo: from, shape: if s.board { Shape {} } else { s.base_shape } }
+    let at = Sampled { w: (t.w * s.info.scale).round().to_u64(), h: (t.h * s.info.scale).round().to_u64(), photo: from, shape: if s.board { darkroom.Shape {} } else { s.base_shape } }
     if s.samples_at == at || !(settled || s.samples.len() == 0 || s.samples_at.photo != from) { return false }
     if source is .Some(q0) {
-        for i in 0..LOOKS.len {
+        for i in 0..darkroom.LOOKS.len {
             let q = shell.cover(q0, at.w, at.h, 4.0 * s.info.scale)
-            develop(mut q, (Adjust {}).graded(LOOKS[i], 100))
+            darkroom.develop(mut q, (darkroom.Adjust {}).graded(darkroom.LOOKS[i], 100))
             let id = if i < s.samples.len() { s.samples[i] } else { ui.ImageId.none() }
             put(mut sh, mut id, q)
             if i < s.samples.len() { s.samples[i] = id } else { s.samples.push(id) }
@@ -227,7 +227,7 @@ priv fn App.sync_glass(mut s: App, mut sh: ui.Window) -> bool needs { ui.WindowH
 priv fn App.graph(mut s: App, mut sh: ui.Window, p: shell.Pixels) needs { ui.WindowHost } {
     let a = s.plan()
     let w = (if a.panel is .Some(b) { b.w } else { 244.0 }) - 33.0
-    put(mut sh, mut s.chart, histogram(p, (w * s.info.scale).round().to_u64(), (52.0 * s.info.scale).round().to_u64()))
+    put(mut sh, mut s.chart, darkroom.histogram(p, (w * s.info.scale).round().to_u64(), (52.0 * s.info.scale).round().to_u64()))
     s.chart_round = s.round
 }
 
@@ -237,25 +237,25 @@ priv fn App.sync_proof(mut s: App, mut sh: ui.Window) -> bool needs { ui.WindowH
     let scale = s.info.scale
     if s.sending.open {
         if s.sending.made.w == 0 { return false }
-        let full = Size { w: s.sending.made.w, h: s.sending.made.h }
-        let part = Rect { x: 0, y: 0, right: full.w, bottom: full.h }
+        let full = darkroom.Size { w: s.sending.made.w, h: s.sending.made.h }
+        let part = darkroom.Rect { x: 0, y: 0, right: full.w, bottom: full.h }
         let z = full
         if s.sending.actual {
             let w = std.num.min(full.w, (room.w * scale).to_u64())
             let h = std.num.min(full.h, (room.h * scale).to_u64())
             let x = std.num.clamp(s.sending.x * full.w.to_f32() - w.to_f32() / 2.0, 0.0, (full.w - w).to_f32()).to_u64()
             let y = std.num.clamp(s.sending.y * full.h.to_f32() - h.to_f32() / 2.0, 0.0, (full.h - h).to_f32()).to_u64()
-            part = Rect { x, y, right: x + w, bottom: y + h }
-            z = Size { w, h }
+            part = darkroom.Rect { x, y, right: x + w, bottom: y + h }
+            z = darkroom.Size { w, h }
         } else {
             let a = shell.fit(full.w, full.h, room)
-            z = Size { w: std.num.clamp((a.w * scale).round().to_u64(), 1, full.w), h: std.num.clamp((a.h * scale).round().to_u64(), 1, full.h) }
+            z = darkroom.Size { w: std.num.clamp((a.w * scale).round().to_u64(), 1, full.w), h: std.num.clamp((a.h * scale).round().to_u64(), 1, full.h) }
         }
         let key = (part, s.sending.shown, s.sending.actual)
         if s.sending.cut is .Some(k) { if k == key { return false } }
-        let plain = Shape.of(full)
-        put(mut sh, mut s.sending.art, shaped(s.sending.made, plain, part, z.w, z.h))
-        put(mut sh, mut s.sending.before_art, shaped(s.sending.before, plain, part, z.w, z.h))
+        let plain = darkroom.Shape.of(full)
+        put(mut sh, mut s.sending.art, darkroom.shaped(s.sending.made, plain, part, z.w, z.h))
+        put(mut sh, mut s.sending.before_art, darkroom.shaped(s.sending.before, plain, part, z.w, z.h))
         s.sending.cut = .Some(key)
         return true
     }
