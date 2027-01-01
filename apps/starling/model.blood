@@ -40,7 +40,7 @@ pub struct Effect { name: str, amount: f64 = 40.0, wet: f64 = 100.0, bypass: boo
 @derive(Eq)
 pub struct Track {
     name: str
-    /// Synth, Kit, Sampler, Audio, Bus, External or Plugin.
+    /// Synth, Kit, Sampler, Audio, Bus, External or Plugin, or Instrument for one that `instrument` names.
     kind: str = "Synth"
     id: str = ""
     clips: Vec<Clip> = [], takes: Vec<Clip> = []
@@ -54,6 +54,8 @@ pub struct Track {
     automation: Vec<Lane> = []
     source: str = "", midi_source: str = "", channel: i64 = 0, midi_out: str = "", return_channel: i64 = 0
     plugin: str = "", state: str = ""
+    /// Which instrument plays, such as `strings/violin`. `params` then goes by the ids of its controls.
+    instrument: str = ""
 }
 
 @derive(Eq) pub struct Section { at: f64, name: str }

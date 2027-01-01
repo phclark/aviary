@@ -19,6 +19,8 @@ struct Told {
     /// Open devices by place, and the ports in use.
     /// Who was live, armed and in the headphones only.
     live: Vec<str> = [], armed: Vec<str> = [], phones: Vec<str> = []
+    /// The chosen track, if it has an instrument that gets ready for live keys.
+    near: str = ""
     wired: Vec<(u64, str)> = [], keyboards: Vec<str> = [], synths: Vec<str> = []
 }
 
@@ -59,7 +61,7 @@ priv fn App.as_played(mut s: App, move song: Song) -> Play {
         let source = if (t.kind == "Audio" || t.kind == "External") && t.source != "" { s.deck.key(t.source) } else { NOWHERE }
         lines.push(Listener {
             id: t.id.clone(), key: s.deck.key(t.id), live: s.deck.live.contains(t.id), armed: s.deck.armed.contains(t.id), source
-            port: if t.midi_source == "" { NOWHERE } else { s.deck.key(midi_key(t.midi_source)) }, out: if t.kind == "External" && t.midi_out != "" { s.deck.key(midi_key(t.midi_out)) } else { NOWHERE }
+            port: if t.midi_source == "" { NOWHERE } else { s.deck.key(midi_key(t.midi_source)) }, out: if t.kind == "External" && t.midi_out != "" { s.deck.key(midi_key(t.midi_out)) } else { NOWHERE }, near: t.id == s.selected
         })
     }
     let routes: Vec<Route> = []
@@ -99,10 +101,12 @@ fn App.tend(mut s: App, mut t: Told, c: Crew) needs { jacks.Win, jacks.Mac } {
     // The song, once anything can be heard of it.
     if s.deck.outputs.len() > 0 || s.deck.playing || s.deck.notes.len() > 0 || h.awake {
         let song = s.sounding()
-        if !t.once || s.deck.touched || t.live != s.deck.live || t.armed != s.deck.armed || t.phones != s.deck.phones || song != t.song {
+        let near = if (song.tracks.any { k => k.id == s.selected && k.kind == "Instrument" }) { s.selected.clone() } else { "" }
+        if !t.once || s.deck.touched || t.live != s.deck.live || t.armed != s.deck.armed || t.phones != s.deck.phones || t.near != near || song != t.song {
             t.live = s.deck.live.clone()
             t.armed = s.deck.armed.clone()
             t.phones = s.deck.phones.clone()
+            t.near = move near
             t.song = song.clone()
             t.once = true
             s.deck.touched = false
@@ -197,6 +201,10 @@ fn App.word(mut s: App, mut t: Told, w: Word) {
             let input = place > PHONES
             if input && (s.deck.recording || s.deck.settling) && s.doc.song.tracks.any({ k => k.source == name && s.deck.armed.contains(k.id) }) { s.deck.warning = "Input dropout · Check this take" }
             if s.now >= s.deck.warned_until { s.deck.warned_until = s.now + 5_000_000_000; s.tell("${if input { "Input" } else { "Output" }} dropout · ${shell.short(name.split("  ·  ")[0], 32)} · Check Devices") }
+        }
+        .Behind { track } => {
+            for o in mut s.deck.outputs { o.drops += 1 }
+            if s.now >= s.deck.warned_until { s.deck.warned_until = s.now + 5_000_000_000; s.tell("${if s.doc.song.find(s.deck.named(track)) is .Some(i) { shell.short(s.doc.song.tracks[i].name, 32) } else { "A track" }} dropped out · The computer is busy.") }
         }
         .Learned { from, channel, kind, number } => {
             let port = s.deck.named(from)

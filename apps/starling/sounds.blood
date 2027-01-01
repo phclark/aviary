@@ -1,0 +1,50 @@
+/// The instruments and effects that remember what they did, whichever package they come from. This is the
+/// only file that knows the packages. Everything else goes by an id such as `strings/violin`.
+namespace starling
+
+/// An instrument of any package. One of the lists holds it, and the others are empty.
+struct Player { id: str = "", priv tiny: Vec<Tiny> = [] }
+
+/// The families of the sound browser, in its order.
+const FAMILIES: [str; 9] = ["Synth", "Keys", "Guitars", "Basses", "Strings", "Banjo and mandolin", "Drums", "Sampler", "Plug-ins"]
+
+/// An instrument in the browser: its family there, and what it says of itself under its full id.
+@derive(Eq) struct Voicing { family: str, about: tone.About }
+
+fn instruments() -> Vec<Voicing> { [] }
+fn is_instrument(id: str) -> bool { id == "tiny" }
+fn instrument_controls(id: str) -> Vec<tone.Control> { if id == "tiny" { tiny_controls() } else { [] } }
+fn instrument_presets(id: str) -> Vec<tone.Preset> { if id == "tiny" { tiny_presets() } else { [] } }
+
+/// Sets all its memory aside, which may take a while. Chance comes from `seed`.
+fn Player.new(id: str, _seed: u64) -> Player { let p = Player { id: id.clone() }; if id == "tiny" { p.tiny.push(Tiny.new()) }; move p }
+fn Player.set(mut p: Player, i: u64, v: f64) { if p.tiny.len() > 0 { p.tiny[0].set(i, v) } }
+fn Player.on(mut p: Player, pitch: i64, velocity: f64, level: f64, at: u64) { if p.tiny.len() > 0 { p.tiny[0].on(pitch, velocity, level, at) } }
+fn Player.off(mut p: Player, pitch: i64, at: u64) { if p.tiny.len() > 0 { p.tiny[0].off(pitch, at) } }
+fn Player.bend(mut p: Player, semitones: f64) { if p.tiny.len() > 0 { p.tiny[0].bend(semitones) } }
+fn Player.wheel(mut _p: Player, _v: f64) { () }
+fn Player.place(mut _p: Player, _at: tone.Place) { () }
+/// Adds its next samples to `out`, at most CHUNK of each side.
+fn Player.run(mut p: Player, mut out: [f32]) { if p.tiny.len() > 0 { p.tiny[0].run(mut out) } }
+fn Player.still(p: Player) -> bool { p.tiny.len() == 0 || p.tiny[0].still() }
+fn Player.hush(mut p: Player) { if p.tiny.len() > 0 { p.tiny[0].hush() } }
+
+/// An effect of any package.
+struct Gear { id: str = "", priv tiny: Vec<TinyGear> = [] }
+
+fn gears() -> Vec<tone.About> { [] }
+fn is_gear(id: str) -> bool { id == "tiny press" || id == "tiny echo" }
+fn gear_controls(id: str) -> Vec<tone.Control> { if is_gear(id) { tiny_gear_controls(id == "tiny echo") } else { [] } }
+fn gear_presets(_id: str) -> Vec<tone.Preset> { [] }
+fn Gear.new(id: str) -> Gear { let g = Gear { id: id.clone() }; if is_gear(id) { g.tiny.push(TinyGear.new(id == "tiny echo")) }; move g }
+fn Gear.set(mut g: Gear, i: u64, v: f64) { if g.tiny.len() > 0 { g.tiny[0].set(i, v) } }
+fn Gear.place(mut _g: Gear, _at: tone.Place) { () }
+fn Gear.run(mut g: Gear, mut pcm: [f32], key: [f32]) { if g.tiny.len() > 0 { g.tiny[0].run(mut pcm, key) } }
+fn Gear.late(g: Gear) -> u64 { if g.tiny.len() > 0 { g.tiny[0].late() } else { 0 } }
+fn Gear.taken(g: Gear) -> f64 { if g.tiny.len() > 0 { g.tiny[0].taken() } else { 0.0 } }
+fn Gear.tail(g: Gear) -> u64 { if g.tiny.len() > 0 { g.tiny[0].tail() } else { 0 } }
+fn Gear.hush(mut g: Gear) { if g.tiny.len() > 0 { g.tiny[0].hush() } }
+
+/// The values of all controls in their order: what the song says, and the usual value of the rest.
+fn values_of(controls: [tone.Control], said: [Knob]) -> Vec<f64> { [controls[i].keep(knob(said, controls[i].id) ?? controls[i].usual) for i in 0..controls.len] }
+fn place_of_control(controls: [tone.Control], id: str) -> Option<u64> { for i in 0..controls.len { if controls[i].id == id { return .Some(i) } }; .None }

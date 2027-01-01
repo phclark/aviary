@@ -1,6 +1,6 @@
 /// Project files. A `.starling` file is a ZIP archive with `project.json`, each recording as a 48 kHz float
-/// WAV file, and the file each recording came from. Version 1 is the format of every Starling so far, so
-/// older and newer versions open each other's projects.
+/// WAV file, and the file each recording came from. A song that uses nothing newer than Starling 0.1.0 is
+/// written as version 1, which that one opens. Any other is version 2, which it refuses.
 namespace starling
 
 priv const LIMITS: zip.Options = zip.Options { max_entries: 20_000, max_archive_bytes: 16_000_000_000, max_entry_bytes: 8_000_000_000, max_inflated_bytes: 16_000_000_000, max_inflate_bytes: 8_000_000_000 }
@@ -122,14 +122,18 @@ priv fn put_track(mut o: std.bytes.Bytes, t: Track) {
     p.number(mut o, "return_channel", t.return_channel.to_f64())
     p.text(mut o, "plugin", t.plugin)
     p.text(mut o, "state", t.state)
+    if t.instrument != "" { p.text(mut o, "instrument", t.instrument) }
     o.push_byte(125u8)
 }
+
+/// The version its file has: 2 if it uses anything that Starling 0.1.0 would lose.
+fn Song.edition(s: Song) -> u64 { if (s.tracks.any { t => t.instrument != "" || t.kind == "Instrument" }) { 2 } else { 1 } }
 
 /// The song as `project.json`.
 fn encode(s: Song) -> Vec<u8> {
     let o = std.bytes.Bytes.new()
     let p = Pen {}
-    o.push_str("{\"version\":1,\"song\":{")
+    o.push_str("{\"version\":${s.edition()},\"song\":{")
     p.text(mut o, "title", s.title)
     p.number(mut o, "bpm", s.bpm)
     put_key(mut o, mut p.first, "tracks")
@@ -271,6 +275,7 @@ priv fn get_track(c: std.json.Cursor) -> Track fails { std.json.Bad } {
         "return_channel" => o.return_channel = whole(v)?
         "plugin" => o.plugin = v.as_str()?
         "state" => o.state = v.as_str()?
+        "instrument" => o.instrument = v.as_str()?
         _ => ()
     } }
     move o
@@ -303,9 +308,20 @@ priv fn get_song(c: std.json.Cursor) -> Song fails { std.json.Bad } {
     move o
 }
 
+priv const LATER: str = "This song was made with a newer Starling. Update Starling to open it."
+
+/// Refuses sounds and controls that this Starling doesn't have, by name: they would be lost without a word.
+priv fn Track.check(t: Track) fails { Trouble } {
+    if t.kind != "Instrument" { return }
+    if !is_instrument(t.instrument) { fail Trouble { why: "“${t.name}” uses the instrument “${t.instrument}”, which this Starling doesn't have. Update Starling to open the song." } }
+    let controls = instrument_controls(t.instrument)
+    for k in t.params { if place_of_control(controls, k.name) is .None { fail Trouble { why: "“${t.name}” uses the control “${k.name}”, which this Starling doesn't have. Update Starling to open the song." } } }
+}
+
 /// Refuses a song that the engine could not play.
 fn Song.check(s: Song) fails { Trouble } {
     if !(s.bpm >= 30.0 && s.bpm <= 300.0) || !(s.loop_in >= 0.0 && s.loop_in < s.loop_out) || s.loop_out - s.loop_in < 0.01 { fail Trouble { why: "Invalid tempo or loop" } }
+    for t in s.tracks { t.check()? }
     for t in s.tracks { for list in [t.clips.view_of(), t.takes.view_of()] { for c in list {
         if !(c.length > 0.0) || !(std.num.min(c.start, c.offset) >= 0.0) { fail Trouble { why: "Invalid clip" } }
         for m in c.midi { if !is_expression(m.bytes) { fail Trouble { why: "Unexpected MIDI event" } } }
@@ -317,7 +333,9 @@ fn Song.check(s: Song) fails { Trouble } {
 fn decode(text: [u8]) -> Song fails { Trouble } {
     let s = try {
         let c = std.json.Cursor.new(text)
-        if c.field("version")?.as_f64()? != 1.0 { fail Trouble { why: "Unknown Starling project version." } }
+        let version = c.field("version")?.as_f64()?
+        if version > 2.0 { fail Trouble { why: LATER } }
+        if version != 1.0 && version != 2.0 { fail Trouble { why: "Unknown Starling project version." } }
         get_song(c.field("song")?)?
     } catch { std.json.Bad { .. } => fail Trouble { why: "This project's contents can't be read." }, Trouble { why } => fail Trouble { why } }
     s.check()?

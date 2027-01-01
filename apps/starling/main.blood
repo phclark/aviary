@@ -239,11 +239,12 @@ fn App.collect(mut s: App, mut d: Desk, k: Desks, move done: Done) {
         }
         .Saved { song, path, next } => {
             s.doc.song.title = song.title.clone()
+            let newly = s.path != "" && s.saved.edition() == 1 && song.edition() == 2
             s.path = path.clone()
             s.saved = move song
             s.never_saved = false
             if s.recovered != "" && s.recovered != path { let _ = k.chores.try_send(.Forget { path: s.recovered.clone(), quietly: true }); s.recovered = "" }
-            s.tell("Saved ${tail_of(path)}")
+            s.tell(if newly { "Saved ${tail_of(path)} · Starling 0.1.0 can't open it any more, because it has new sounds" } else { "Saved ${tail_of(path)}" })
             if next is .Some(n) { s.go_on(n.clone()) }
         }
         .Exported { path } => { s.exported = path; s.show(.Exported) }
@@ -675,6 +676,10 @@ fn work_and_run(o: Launch) -> u8 needs { guests.Mem, guests.WinRoom, guests.MacR
         let h = fork { hosts(k.crew.house, k.crew.back, k.crew.troupes, temp) }
         let b = fork { prepare(k.crew.plays, k.crew.back, k.crew.x, o.sim) }
         let e = fork { perform(k.crew.x) }
+        let p0 = fork { play_ahead(k.crew.x.band, 0) }
+        let p1 = fork { play_ahead(k.crew.x.band, 1) }
+        let p2 = fork { play_ahead(k.crew.x.band, 2) }
+        let p3 = fork { play_ahead(k.crew.x.band, 3) }
         let m = fork { carry(k.crew.x, k.crew.plugs, k.crew.back, o.sim) }
         let t = fork { keep(k.crew.x, k.crew.back, k.crew.names, session) }
         let w = fork { clear_old(folder, k.closing) }
@@ -688,6 +693,10 @@ fn work_and_run(o: Launch) -> u8 needs { guests.Mem, guests.WinRoom, guests.MacR
         k.crew.plays.close()
         b.join_ok()
         e.join_ok()
+        p0.join_ok()
+        p1.join_ok()
+        p2.join_ok()
+        p3.join_ok()
         k.crew.plugs.close()
         m.join_ok()
         k.crew.x.tape.close()

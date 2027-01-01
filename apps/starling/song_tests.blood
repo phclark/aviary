@@ -75,6 +75,21 @@ test "a project of version 0.1.0 opens whole and saves back the same" {
     }
 }
 
+test "only a song with new sounds gets the new version, and it is refused where they are missing" {
+    provide { std.sys.Host } {
+        let s = project_song(read_file("${PROOF}/everything.starling")?)?
+        assert s.edition() == 1 && decode(encode(s))? == s
+        let text = std.text.from_utf8(encode(s)) ?? ""
+        assert text.starts_with("{\"version\":1,") && !text.contains("instrument")
+        s.tracks.push(Track { name: "New", id: "new", kind: "Instrument", instrument: "tiny", params: [Knob { name: "sink", v: 31.5 }], automation: [Lane { name: "loud", points: [Point { at: 0.0, v: 1.0 }] }] })
+        let again = std.text.from_utf8(encode(s)) ?? ""
+        assert again.starts_with("{\"version\":2,") && decode(std.bytes.of_str(again))? == s
+        for (from, to, name) in [("\"tiny\"", "\"horn/alto\"", "horn/alto"), ("\"sink\"", "\"sunk\"", "sunk"), ("\"version\":2", "\"version\":3", "newer")] {
+            match (try decode(std.bytes.of_str(again.replace(from, to)))) { .Err(e) => assert e.why.contains(name), .Ok(_) => assert false }
+        }
+    }
+}
+
 test "plug-ins in a project of version 0.1.0 keep every byte of their states" {
     provide { std.sys.Host } {
         let (s, bank) = open_project("${PROOF}/plugins.starling")?

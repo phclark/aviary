@@ -1,0 +1,231 @@
+/// Plays the clips of instruments that remember a little ahead of time, on a few threads of their own. The
+/// engine only takes the finished pieces, so heavy songs share the processor's cores, and a piece that
+/// takes longer once in a while holds nothing up. Every empty piece goes back and asks for the next one.
+namespace starling
+
+/// Tracks with such an instrument in one song at most.
+const SLOTS: u64 = 64
+const WORKERS: u64 = 4
+/// How many pieces each track is ahead: 43 ms.
+const AHEAD: u64 = 8
+
+/// A chunk of one track, or the part of one up to the end of the loop. `turn` names the jump it follows, and
+/// `lap` counts the rounds of the loop since.
+struct Piece { slot: u64, turn: u64 = 0, lap: u64 = 0, at: i64 = 0, n: u64 = 0, pcm: Vec<f32> }
+
+/// Where the song goes round, or nowhere when both are equal.
+@derive(Copy, Eq) struct Round_ { from: i64 = 0, to: i64 = 0 }
+
+enum Bid {
+    /// What a track has to play from now on. A new track or another instrument brings a singer.
+    Staff { slot: u64, staff: Staff, singer: Option<Singer>, pieces: Vec<Piece>, round: Round_ }
+    Drop { slot: u64 }
+    /// Gets all tracks ready to go on from `at`, until the time `until` at most.
+    Go { turn: u64, at: i64, until: u64 }
+    /// The same for one track, because the song changed under it.
+    Again { slot: u64, turn: u64, lap: u64, at: i64 }
+    Back { piece: Piece }
+    Leave
+}
+
+struct Band { bids: Vec<std.sync.Channel<Bid>>, full: Vec<std.sync.Channel<Piece>>, ready: std.sync.Channel<u64> }
+
+fn Band.new() -> Band {
+    let b = Band { bids: Vec.new_linear<std.sync.Channel<Bid>>(), full: Vec.new_linear<std.sync.Channel<Piece>>(), ready: std.sync.Channel.new<u64>(64) }
+    for _ in 0..WORKERS { b.bids.push_linear(std.sync.Channel.new<Bid>(2048)) }
+    for _ in 0..SLOTS { b.full.push_linear(std.sync.Channel.new<Piece>(32)) }
+    move b
+}
+fn Band.release(move b: Band) {
+    let Band { bids, full, ready } = move b
+    Vec.drain_with(move bids) { move c => c.release() }
+    Vec.drain_with(move full) { move c => c.release() }
+    ready.release()
+}
+fn Band.bid(b: Band, slot: u64, move what: Bid) { let _ = b.bids[slot % WORKERS].try_send(move what) }
+
+/// One track of a worker.
+priv struct Chair {
+    slot: u64, staff: Staff, singer: Singer, spare: Vec<Piece>, round: Round_
+    turn: u64 = 0, lap: u64 = 0, at: i64 = 0
+    /// It waits until it is told where to go on, or is on its way there.
+    idle: bool = true, climbing: bool = false
+}
+
+struct Worker { k: u64, priv chairs: Vec<Chair> = [], priv room: Vec<f32>, priv going: u64 = 0, priv until: u64 = 0, left: bool = false }
+fn Worker.new(k: u64) -> Worker { Worker { k, room: Vec.filled<f32>(CHUNK * 2, 0.0) } }
+
+priv fn Worker.chair(w: Worker, slot: u64) -> u64 { for i in 0..w.chairs.len() { if w.chairs[i].slot == slot { return i } }; NOWHERE }
+
+fn Worker.hear(mut w: Worker, move bid: Bid) {
+    match move bid {
+        .Staff { slot, staff, singer, pieces, round } => {
+            let i = w.chair(slot)
+            if i == NOWHERE { if move singer is .Some(s) { w.chairs.push(Chair { slot, staff: move staff, singer: move s, spare: move pieces, round }) }; return }
+            // At another tempo or in another loop the place is another one too, and the engine says where.
+            if w.chairs[i].staff.spb != staff.spb || w.chairs[i].round != round { w.chairs[i].idle = true; w.chairs[i].climbing = false }
+            w.chairs[i].staff = move staff
+            w.chairs[i].round = round
+            let fresh = false
+            if move singer is .Some(s) { w.chairs[i].singer = move s; fresh = true }
+            let at = w.chairs[i].at
+            if !w.chairs[i].idle && !w.chairs[i].climbing { meet_chair(mut w.chairs[i], at, fresh) }
+        }
+        .Drop { slot } => { let i = w.chair(slot); if i != NOWHERE { let _ = w.chairs.try_remove(i) } }
+        .Go { turn, at, until } => {
+            w.going = turn
+            w.until = until
+            for i in 0..w.chairs.len() {
+                let r = w.chairs[i].round
+                start_chair(mut w.chairs[i], turn, 0, if r.to > r.from && at >= r.to { r.from } else { at })
+            }
+        }
+        .Again { slot, turn, lap, at } => { let i = w.chair(slot); if i != NOWHERE && turn > w.chairs[i].turn { start_chair(mut w.chairs[i], turn, lap, at) } }
+        .Back { piece } => { let i = w.chair(piece.slot); if i != NOWHERE && w.chairs[i].spare.len() < AHEAD * 2 { w.chairs[i].spare.push(move piece) } }
+        .Leave => w.left = true
+    }
+}
+priv fn meet_chair(mut c: Chair, at: i64, start: bool) { c.singer.meet(c.staff, at, start) }
+priv fn start_chair(mut c: Chair, turn: u64, lap: u64, at: i64) {
+    c.turn = turn
+    c.lap = lap
+    c.at = at
+    c.idle = false
+    c.climbing = true
+    c.singer.go(c.staff, at)
+}
+priv fn climb_chair(mut c: Chair, mut room: [f32], late: bool) { if late { c.singer.land(c.staff); c.climbing = false } else if c.singer.climb(c.staff, mut room) { c.climbing = false } }
+
+priv fn fill_piece(mut c: Chair, b: Band) {
+    let p = match c.spare.try_pop() { .Some(p) => move p, .None => { return } }
+    let n = CHUNK - (c.at % CHUNK.to_i64()).to_u64()
+    if c.round.to > c.round.from && c.at < c.round.to { n = std.num.min(n, (c.round.to - c.at).to_u64()) }
+    p.turn = c.turn
+    p.lap = c.lap
+    p.at = c.at
+    p.n = n
+    for i in 0..p.pcm.len() { p.pcm[i] = 0.0 }
+    c.singer.sing(c.staff, c.at, mut p.pcm.items.slice_mut(0, n * 2))
+    let _ = b.full[c.slot].try_send(move p)
+    c.at += n.to_i64()
+    if c.round.to > c.round.from && c.at == c.round.to {
+        c.at = c.round.from
+        c.lap += 1
+        c.singer.meet(c.staff, c.at, true)
+    }
+}
+
+/// Does one small piece of work, the most urgent one. False when there is none.
+fn Worker.turn(mut w: Worker, b: Band) -> bool {
+    let (best, most) = (NOWHERE, 0u64)
+    for i in 0..w.chairs.len() {
+        let c = w.chairs[i]
+        if c.idle { continue }
+        if c.climbing { best = i; most = NOWHERE; break }
+        if c.spare.len() > most { best = i; most = c.spare.len() }
+    }
+    if w.going != 0 && most <= AHEAD / 2 {
+        // Half of the pieces are there, and the song can begin.
+        let _ = b.ready.try_send(w.going)
+        w.going = 0
+    }
+    if best == NOWHERE { return false }
+    if w.chairs[best].climbing {
+        let late = w.going != 0 && std.perf.now_ns() > w.until
+        climb_chair(mut w.chairs[best], mut w.room, late)
+        // The others are on their way too.
+        if best + 1 < w.chairs.len() { if w.chairs.try_remove(best) is .Some(c) { w.chairs.push(c) } }
+    } else { fill_piece(mut w.chairs[best], b) }
+    true
+}
+
+/// Works until it is told to leave.
+fn play_ahead(b: Band, k: u64) needs { jacks.Win, jacks.Mac } {
+    jacks.hurry()
+    let w = Worker.new(k)
+    while !w.left {
+        loop { if b.bids[k].try_recv() is .Ok(o) { w.hear(move o) } else { break } }
+        if w.left || w.turn(b) { continue }
+        if b.bids[k].recv_timeout(50_000_000) is .Ok(o) { w.hear(move o) } else if b.bids[k].is_closed() { return }
+    }
+}
+
+/// Who sits where, which the thread that prepares songs keeps.
+struct Seating { priv names: Vec<(str, str)> }
+fn Seating.new() -> Seating { Seating { names: [("", "") for _ in 0..SLOTS] } }
+
+/// Hands out the staffs of a song and gives each part its slot. Returns how many workers have something to play.
+fn Seating.seat(mut e: Seating, b: Band, mut s: Score, round: Round_) fails { Trouble } {
+    for i in 0..SLOTS { let (id, _) = e.names[i].clone(); if id != "" && !(s.parts.any { p => p.kind is .Instrument && p.id == id }) { b.bid(i, .Drop { slot: i }); e.names[i] = ("", "") } }
+    for p in mut s.parts {
+        if !(p.kind is .Instrument) { continue }
+        let (at, free) = (NOWHERE, NOWHERE)
+        for i in 0..SLOTS { if e.names[i].0 == p.id { at = i } else if e.names[i].0 == "" && free == NOWHERE { free = i } }
+        let fresh = at == NOWHERE
+        if fresh { at = free }
+        if at == NOWHERE { fail Trouble { why: "A song can have up to ${SLOTS} instrument tracks." } }
+        let singer = if fresh || e.names[at].1 != p.staff.instrument { Option<Singer>.Some(Singer.new(p.staff.instrument, seed_of(p.id))) } else { Option<Singer>.None }
+        e.names[at] = (p.id.clone(), p.staff.instrument.clone())
+        p.slot = at
+        let pieces: Vec<Piece> = []
+        if fresh { for _ in 0..AHEAD { pieces.push(Piece { slot: at, pcm: Vec.filled<f32>(CHUNK * 2, 0.0) }) } }
+        b.bid(at, .Staff { slot: at, staff: p.staff.clone(), singer: move singer, pieces: move pieces, round })
+    }
+}
+/// Everybody leaves, for another song.
+fn Seating.clear(mut e: Seating, b: Band) { for i in 0..SLOTS { if e.names[i].0 != "" { b.bid(i, .Drop { slot: i }); e.names[i] = ("", "") } } }
+fn Seating.empty(e: Seating) -> bool { !(e.names.any { n => n.0 != "" }) }
+/// The workers that have a track.
+fn Seating.busy(e: Seating) -> u64 { let n: u64 = 0; for k in 0..WORKERS { let any = false; for i in 0..SLOTS { if i % WORKERS == k && e.names[i].0 != "" { any = true } }; if any { n += 1 } }; n }
+
+/// Chance that stays the same for a track, wherever it is played.
+@overflow(wrap)
+fn seed_of(id: str) -> u64 { let h: u64 = 0xcbf29ce484222325; for i in 0..id.len() { h = (h ^ id.byte(i).to_u64()) * 0x100000001b3 }; h }
+
+/// How a passage into silence and back is rounded off: 3 ms.
+priv const FADE: u64 = 144
+/// What the engine holds of one track.
+struct Hold { piece: Option<Piece> = .None, turn: u64 = 0, priv last: [f32; 2] = [0.0f32; 2], priv gone: u64 = FADE, priv back: u64 = FADE, priv missing: u64 = 0 }
+
+/// Takes the samples from `at` on. Where they are missing, the sound fades out over 3 ms and comes back
+/// the same way. Gives 1 for a gap that just began, and 2 when the worker seems to be somewhere else.
+fn Hold.take(mut h: Hold, b: Band, slot: u64, lap: u64, at: i64, mut out: [f32]) -> u64 {
+    let n = out.len / 2
+    let (done, said): (u64, u64) = (0, 0)
+    while done < n {
+        let pos = at + done.to_i64()
+        if h.piece is .None { if b.full[slot].try_recv() is .Ok(p) { h.piece = .Some(move p) } else { break } }
+        let far = false
+        let old = true
+        let size: u64 = 0
+        if h.piece is .Some(p) {
+            far = p.turn == h.turn && (p.lap > lap || p.lap == lap && p.at > pos)
+            old = p.turn != h.turn || p.lap < lap || p.lap == lap && p.at + p.n.to_i64() <= pos
+            if !far && !old {
+                let from = (pos - p.at).to_u64()
+                size = std.num.min(p.n - from, n - done)
+                for i in 0..size {
+                    let g: f32 = 1.0
+                    if h.back < FADE { g = h.back.to_f32() / FADE.to_f32(); h.back += 1 }
+                    for c in 0..2u64 { out[(done + i) * 2 + c] = p.pcm[(from + i) * 2 + c] * g }
+                }
+                h.last = [out[(done + size - 1) * 2], out[(done + size - 1) * 2 + 1]]
+                h.gone = 0
+                old = from + size == p.n
+            }
+        }
+        done += size
+        if size > 0 { h.missing = 0 }
+        if far { break }
+        if old { if std.mem.replace(mut h.piece, Option<Piece>.None) is .Some(p) { b.bid(slot, .Back { piece: move p }) } }
+    }
+    if done == n { return 0 }
+    if h.missing == 0 && h.gone == 0 { said = 1 }
+    for i in done..n { let g = if h.gone < FADE { 1.0f32 - h.gone.to_f32() / FADE.to_f32() } else { 0.0f32 }; for c in 0..2u64 { out[i * 2 + c] = h.last[c] * g }; if h.gone < FADE { h.gone += 1 } }
+    h.back = 0
+    h.missing += n - done
+    if h.missing > CHUNK * 4 && h.piece is .Some(_) { h.missing = 1; return 2 }
+    said
+}
+/// It starts somewhere else, and a silence before that is no gap.
+fn Hold.jump(mut h: Hold, turn: u64) { h.turn = turn; h.gone = FADE; h.back = FADE; h.missing = 0 }

@@ -15,7 +15,8 @@ enum Play {
 }
 
 /// What a track listens to. Names have become numbers that stay theirs.
-struct Listener { id: str, key: u64, live: bool, armed: bool, source: u64, port: u64, out: u64 }
+/// `near` is the chosen track, which keys on the screen play.
+struct Listener { id: str, key: u64, live: bool, armed: bool, source: u64, port: u64, out: u64, near: bool = false }
 
 const NO_LEAVE: str = "Microphone access is unavailable. In System Settings → Privacy & Security → Microphone, allow Starling and select the input again. If access is restricted, contact your administrator."
 const CHANGED: str = "Device changed or disconnected. Refresh devices and choose again."
@@ -54,7 +55,7 @@ fn Rack.new(song: Song, cue: Cue, trial: Option<Trial>, lines: Vec<Listener>, ro
     let r = Rack { score: move score, graph: move graph, kin: move kin, routes: routes.clone(), loop_in: a, loop_out: b, looping: song.looping && b > a, trial, clocks: clocks.clone() }
     r.graph.looping = r.looping
     for p in r.score.parts {
-        let e = Ear { key: NOWHERE, voices: Vec.with_capacity<Voice>(if p.kind is .Synth | .Kit | .Sampler { KEYS } else { 0 }) }
+        let e = Ear { key: NOWHERE, voices: Vec.with_capacity<Voice>(if p.kind is .Synth | .Kit | .Sampler | .Instrument { KEYS } else { 0 }) }
         if p.kind is .Kit { e.laps = Vec.with_capacity<Hit>(2048); e.lap = Vec.with_capacity<Hit>(1024) }
         for l in lines { if l.id == p.id { e.key = l.key; e.live = l.live; e.armed = l.armed; e.source = l.source; e.port = l.port; e.out = l.out } }
         if song.find(p.id) is .Some(i) {
@@ -65,6 +66,15 @@ fn Rack.new(song: Song, cue: Cue, trial: Option<Trial>, lines: Vec<Listener>, ro
             if e.out != NOWHERE { e.sends = posts_of(t, spb) }
         }
         r.ears.push(move e)
+    }
+    // Live keys have an instrument of their own. The one that is there goes on.
+    for i in 0..r.score.parts.len() {
+        let p = r.score.parts[i]
+        if !(p.kind is .Instrument) { continue }
+        let j = r.kin.lines[i]
+        let has = j != NOWHERE && j < before.hands.len() && before.hands[j] == p.staff.instrument
+        r.graph.lines[i].handy = has || (lines.any { l => l.id == p.id && (l.near || l.live || l.armed) })
+        if r.graph.lines[i].handy && !has { r.graph.lines[i].hands.push(Singer.new(p.staff.instrument, seed_of(p.id) ^ 1)) }
     }
     move r
 }
@@ -120,6 +130,19 @@ priv fn sweep(x: Exchange) -> bool needs { jacks.Win, jacks.Mac, std.Unsafe } {
     }
 }
 
+/// Gets the band ready to play from `at`, for 0.15 s at most. False when the person wants something else by then.
+priv fn warm_up(b: Band, inbox: std.sync.Channel<Play>, mut queue: Vec<Play>, workers: u64, round: u64, at: i64) -> bool {
+    let until = std.perf.now_ns() + 150_000_000
+    for k in 0..WORKERS { b.bid(k, .Go { turn: turn_of(round), at, until }) }
+    let ready: u64 = 0
+    while ready < workers && std.perf.now_ns() < until + 50_000_000 {
+        if b.ready.recv_timeout(2_000_000) is .Ok(t) { if t == turn_of(round) { ready += 1 } }
+        loop { if inbox.try_recv() is .Ok(p) { queue.push(move p) } else { break } }
+        if (queue.any { q => q is .Pass { order } && (order is .Go { .. } | .Halt { .. }) }) { return false }
+    }
+    true
+}
+
 /// Works until its inbox closes, and then has the engine stop.
 fn prepare(inbox: std.sync.Channel<Play>, back: std.sync.Channel<Back>, x: Exchange, sim: bool) needs { jacks.Win, jacks.Mac, std.Unsafe, std.sys.Clock } {
     // Only names and lengths: the engine has the sound itself.
@@ -130,6 +153,7 @@ fn prepare(inbox: std.sync.Channel<Play>, back: std.sync.Channel<Back>, x: Excha
     let wishes: Vec<Wish> = []
     // What the system plays through, asked every second once an output is in use.
     let (usual, asked): (str, u64) = ("", 0)
+    let seating = Seating.new()
     loop {
         loop { if inbox.try_recv() is .Ok(p) { queue.push(move p) } else { break } }
         if queue.len() == 0 {
@@ -152,14 +176,15 @@ fn prepare(inbox: std.sync.Channel<Play>, back: std.sync.Channel<Back>, x: Excha
         // A dial sends many songs. Only the last of a row matters.
         if next is .Song { .. } && queue.len() > 0 { if queue[0] is .Song { .. } { continue } }
         match move next {
-            .Fresh => { bank = Bank {}; shape = Shape {}; let _ = x.orders.try_send(.Clear) }
+            .Fresh => { seating.clear(x.band); bank = Bank {}; shape = Shape {}; let _ = x.orders.try_send(.Clear) }
             .Sound { name, sound } => { bank.know(name, sound.frames()); let _ = x.orders.try_send(.Sound { sound: move sound }) }
             .Song { song, cue, trial, lines, routes, clocks } => try {
                 let r = Rack.new(song, cue, trial, lines, routes, clocks, bank, shape)?
                 shape = r.graph.shape(r.score)
+                seating.seat(x.band, mut r.score, if r.looping { Round_ { from: r.loop_in, to: r.loop_out } } else { Round_ {} })?
                 let _ = x.orders.try_send(.Rack { rack: move r })
             } catch { Trouble { why } => { let _ = back.try_send(.Trouble { why }) } }
-            .Pass { order } => { let _ = x.orders.try_send(move order) }
+            .Pass { order } => { if order is .Go { round, at, .. } && !seating.empty() { if !warm_up(x.band, inbox, mut queue, seating.busy(), round, at) { continue } }; let _ = x.orders.try_send(move order) }
             .Connect { place, port, input } => {
                 let leave = if input && !sim { jacks.microphone() } else { jacks.Leave.Given }
                 if !input && asked == 0 { asked = std.sys.Clock.now(); if !sim { usual = jacks.usual_output() } }
@@ -173,6 +198,7 @@ fn prepare(inbox: std.sync.Channel<Play>, back: std.sync.Channel<Back>, x: Excha
         }
     }
     let _ = x.orders.try_send(.Leave)
+    for k in 0..WORKERS { x.band.bid(k, .Leave) }
     for _ in 0..1000u64 { if sweep(x) { break }; std.sys.Clock.sleep(std.time.nanos(2_000_000)) }
 }
 

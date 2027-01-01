@@ -122,6 +122,7 @@ fn Engine.process(mut e: Engine, x: Exchange, n: u64, heard: i64) needs { guests
         if looping && e.at >= e.racks[0].loop_out {
             e.end_pass(x, true)
             e.at = e.racks[0].loop_in
+            e.laps += 1
             e.hush(x, heard + sample_time(done.to_i64()))
             e.ease()
         }
@@ -137,7 +138,7 @@ priv fn Engine.step(mut e: Engine, x: Exchange, from: u64, n: u64, heard: i64) n
     }
     let live = false
     for i in 0..e.racks[0].ears.len() { if e.listen(x, i, n) { live = true } }
-    if run { e.send_out(x, n, heard) }
+    if run { e.send_out(x, n, heard); e.collect(x, n) }
     if run || live || e.h.awake { e.silent = 0; e.resting = false }
     if e.resting { for i in from * 2..(from + n) * 2 { e.main[i] = 0.0; e.cue[i] = 0.0 } }
     else if e.racks.try_remove(0) is .Some(rack) {
@@ -156,6 +157,30 @@ priv fn Engine.step(mut e: Engine, x: Exchange, from: u64, n: u64, heard: i64) n
     if e.passing { e.elapsed += n.to_i64() }
     e.clock += n.to_i64()
     e.smooth(from, n)
+}
+
+/// Takes what the band has ready for this part of the song.
+priv fn Engine.collect(mut e: Engine, x: Exchange, n: u64) {
+    for i in 0..e.racks[0].score.parts.len() {
+        let slot = e.racks[0].score.parts[i].slot
+        if slot == NOWHERE { continue }
+        let said = e.holds[slot].take(x.band, slot, e.laps, e.at, mut e.racks[0].graph.lines[i].given.items.slice_mut(0, n * 2))
+        if said == 1 { let _ = x.words.try_send(.Behind { track: e.racks[0].ears[i].key }) }
+        if said == 2 { let at = e.at; e.again(x, slot, at) }
+    }
+}
+
+/// Plays the live keys of an instrument that remembers. True if that sounds.
+priv fn Engine.listen_hands(mut e: Engine, i: u64, n: u64) -> bool {
+    if e.racks[0].graph.lines[i].hands.len() == 0 { return false }
+    if e.racks.try_remove(0) is .Some(rack) {
+        let r = move rack
+        let sounding = play_hands(mut r.graph.lines[i].hands[0], r.score.parts[i].staff, mut r.ears[i].voices, e.at, e.running && e.count == 0, mut r.graph.lines[i].input.items.slice_mut(0, n * 2))
+        r.graph.lines[i].live = sounding
+        e.racks.push(move r)
+        return sounding
+    }
+    false
 }
 
 /// Fills in what a track hears of its input or its keys. True if that sounds.
@@ -191,6 +216,7 @@ priv fn Engine.listen(mut e: Engine, x: Exchange, i: u64, n: u64) -> bool {
         if on { for k in 0..m { e.racks[0].graph.lines[i].input[k] = e.side[k] }; e.racks[0].graph.lines[i].live = true }
         return on
     }
+    if kind is .Instrument { return e.listen_hands(i, n) }
     if e.racks[0].ears[i].voices.len() == 0 && e.racks[0].ears[i].laps.len() == 0 { return false }
     if e.racks.try_remove(0) is .Some(rack) {
         let r = move rack
@@ -361,6 +387,9 @@ fn Engine.touch(mut e: Engine, x: Exchange, t: Strike, heard: i64) {
         else if kind == 0xB0u8 && number == 64u8 {
             if value >= 64u8 { if !e.pedals.contains((key, t.from, channel)) && e.pedals.len() < 250 { e.pedals.push((key, t.from, channel)) } }
             else { e.pedal_up(x, key, i, t.from, channel, at) }
+        }
+        if heard_now && what is .Instrument {
+            for h in mut e.racks[0].graph.lines[i].hands { if bend_by(t.bytes) is .Some(v) { h.pull = v } else if wheel_by(t.bytes) is .Some(v) { h.push = v } }
         }
         if heard_now && what is .Plugin { e.racks[0].graph.lines[i].tell([(status & 0xF0u8) | channel_byte(e.racks[0].ears[i].midi), t.bytes[1], t.bytes[2]]); e.silent = 0; e.resting = false }
         if heard_now && what is .External && e.racks[0].ears[i].out != NOWHERE { let _ = x.posts.try_send(Post { to: e.racks[0].ears[i].out, bytes: [(status & 0xF0u8) | channel_byte(e.racks[0].ears[i].midi), t.bytes[1], t.bytes[2]] }) }

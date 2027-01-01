@@ -2,10 +2,11 @@
 /// in a moment.
 namespace starling
 
-struct Rig { e: Engine, x: Exchange, r: Recorder, back: std.sync.Channel<Back>, now: u64 = 1_000_000_000, bank: Bank = Bank {}, shape: Shape = Shape {}, round: u64 = 0, words: Vec<Word> = [], asked: u64 = 0, posts: Vec<Post> = [], jitter: u64 = 0, seats: Vec<(str, guests.Seat)> = [] }
+struct Rig { e: Engine, x: Exchange, r: Recorder, back: std.sync.Channel<Back>, now: u64 = 1_000_000_000, bank: Bank = Bank {}, shape: Shape = Shape {}, round: u64 = 0, words: Vec<Word> = [], asked: u64 = 0, posts: Vec<Post> = [], jitter: u64 = 0, seats: Vec<(str, guests.Seat)> = [], seating: Seating = Seating.new(), band: Vec<Worker> = [], near: str = "", sleepy: bool = false }
 
 fn Rig.new(folder: str = "") -> Rig {
     let g = Rig { e: Engine.new(), x: Exchange.new(), r: Recorder.new(folder, Ids.fixed(5)), back: std.sync.Channel.unbounded<Back>() }
+    for k in 0..WORKERS { g.band.push(Worker.new(k)) }
     g.r.supply(g.x)
     g.order(.Hearing { h: Hearing { main_level: 1.0, head_level: 1.0, head_click: false } })
     move g
@@ -20,13 +21,25 @@ fn Rig.song(mut g: Rig, song: Song, live: Vec<str>, armed: Vec<str>, clocks: Vec
     let lines: Vec<Listener> = []
     for i in 0..song.tracks.len() {
         let t = song.tracks[i]
-        lines.push(Listener { id: t.id.clone(), key: 10 + i, live: live.contains(t.id), armed: armed.contains(t.id), source: if t.source == "" { NOWHERE } else { t.source.parse_u64() ?? NOWHERE }, port: NOWHERE, out: if t.midi_out == "" { NOWHERE } else { 7 } })
+        lines.push(Listener { id: t.id.clone(), key: 10 + i, live: live.contains(t.id), armed: armed.contains(t.id), source: if t.source == "" { NOWHERE } else { t.source.parse_u64() ?? NOWHERE }, port: NOWHERE, out: if t.midi_out == "" { NOWHERE } else { 7 }, near: t.id == g.near })
     }
     let r = Rack.new(song, Cue { seats: g.seats.clone() }, .None, lines, [], clocks, g.bank, g.shape) catch { _ => return }
     g.shape = r.graph.shape(r.score)
+    g.seating.seat(g.x.band, mut r.score, if r.looping { Round_ { from: r.loop_in, to: r.loop_out } } else { Round_ {} }) catch { _ => return }
     g.order(.Rack { rack: move r })
 }
-fn Rig.go(mut g: Rig, at: i64, count: i64, record: bool) { g.round += 1; g.order(.Go { round: g.round, at, count, record }) }
+fn Rig.go(mut g: Rig, at: i64, count: i64, record: bool) {
+    g.round += 1
+    for k in 0..WORKERS { g.x.band.bid(k, .Go { turn: turn_of(g.round), at, until: NOWHERE }) }
+    g.ahead()
+    g.order(.Go { round: g.round, at, count, record })
+}
+/// The band works until it is as far ahead as it may be.
+fn Rig.ahead(mut g: Rig) {
+    if g.sleepy { return }
+    for k in 0..WORKERS { loop { if g.x.band.bids[k].try_recv() is .Ok(o) { g.band[k].hear(move o) } else if !g.band[k].turn(g.x.band) { break } } }
+    loop { if g.x.band.ready.try_recv() is .Ok(_) { () } else { break } }
+}
 /// Lets time pass. The engine wakes up every millisecond or two.
 fn Rig.run(mut g: Rig, seconds: f64) needs { guests.Mem, guests.WinRoom, guests.MacRoom, jacks.Win, jacks.Mac, std.Unsafe, std.sys.Fs, std.sys.Stdio } {
     let end = g.now + (seconds * 1.0e9).to_u64()
@@ -38,6 +51,7 @@ fn Rig.run(mut g: Rig, seconds: f64) needs { guests.Mem, guests.WinRoom, guests.
         while g.e.turn(g.x, g.now) > 0 { () }
         if std.perf.heap_allocs() > before { std.sys.Stdio.eprintln("asked at ${g.now / 1000000} ms, clock ${g.e.clock}") }
         g.asked += std.perf.heap_allocs() - before
+        g.ahead()
         loop { if g.x.tape.try_recv() is .Ok(t) { g.r.hear(g.x, g.back, move t) } else { break } }
         g.r.supply(g.x)
         loop { if g.x.old.try_recv() is .Ok(_) { () } else { break } }

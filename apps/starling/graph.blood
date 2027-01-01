@@ -18,8 +18,8 @@ fn Bank.add(mut b: Bank, name: str, move s: Sound) { b.know(name, s.frames()); b
 fn Bank.know(mut b: Bank, name: str, frames: u64) { b.names.push(name.clone()); b.lengths.push(frames) }
 fn Sound.frames(s: Sound) -> u64 { s.pcm.len() / 2 }
 
-@derive(Copy, Eq) pub enum Kind { Synth, Kit, Sampler, Audio, Bus, External, Plugin }
-fn kind_of(name: str) -> Kind { match name { "Synth" => .Synth, "Kit" => .Kit, "Sampler" => .Sampler, "Audio" => .Audio, "Bus" => .Bus, "External" => .External, _ => .Plugin } }
+@derive(Copy, Eq) pub enum Kind { Synth, Kit, Sampler, Audio, Bus, External, Plugin, Instrument }
+fn kind_of(name: str) -> Kind { match name { "Synth" => .Synth, "Kit" => .Kit, "Sampler" => .Sampler, "Audio" => .Audio, "Bus" => .Bus, "External" => .External, "Instrument" => .Instrument, _ => .Plugin } }
 
 priv struct Bend { control: u64, points: Vec<Point> }
 /// One clip: its place in samples and either notes or a stretch of a recording.
@@ -32,6 +32,7 @@ priv enum Branch { None, A, B }
 /// An effect in a chain. `unit` is its place among the graph's units.
 priv struct Insert { id: str, name: str, amount: f64, wet: f32, branch: Branch, unit: u64, cue: u64 = NOWHERE, alone: u64 = NOWHERE, seat: guests.Seat = guests.nobody() }
 const NOWHERE: u64 = 0xffffffffffffffff
+priv const NOWHERE_YET: i64 = -0x4000000000000000
 
 pub struct Part {
     id: str, kind: Kind
@@ -44,6 +45,8 @@ pub struct Part {
     priv trim: f32 = 1.0, priv alone: bool = false
     /// The plug-in that plays this track, and what its clips send it.
     priv seat: guests.Seat = guests.nobody(), priv sends: Vec<Sent> = []
+    /// What an instrument that remembers has to play, and where the band puts it.
+    staff: Staff = Staff {}, slot: u64 = NOWHERE
 }
 
 /// How the headphones differ from the main mix. `alone` lists live tracks heard only there. `seats` are
@@ -130,6 +133,7 @@ fn Score.new(s: Song, bank: Bank, cue: Cue) -> Score fails { Trouble } {
             p.inserts.push(move it)
         }
         if kind is .Plugin && t.plugin != "" { p.seat = cue.seat(t.id); if p.seat.there() { p.sends = posts_of(t, spb) } }
+        if kind is .Instrument { p.staff = Staff.new(t, spb) }
         for c in t.clips { if phrase(c, t, p, bank, spb) is .Some(f) { p.phrases.push(move f) } }
         out.parts.push(move p)
     }
@@ -166,6 +170,10 @@ pub struct Line {
     input: Vec<f32>, live: bool = false, held: bool = false
     /// What a plug-in is to be told with the next chunk, besides what the clips send.
     keys: Vec<guests.Note> = []
+    /// What the band worked out ahead for this chunk. In an export a singer of its own does it here instead.
+    given: Vec<f32> = [], priv singer: Vec<Singer> = [], priv sung: i64 = NOWHERE_YET
+    /// The instrument that live keys play, and whether there should be one.
+    hands: Vec<Singer> = [], handy: bool = false
     /// The loudest sample since the meters were last read, and how far the detector turns the track down.
     peak: f32 = 0.0, down: f32 = 0.0
     priv dry: Vec<f32>, priv bus: Vec<f32>, priv cue: Vec<f32>, priv key: Vec<f32>, priv env: f64 = 0.0
@@ -191,20 +199,25 @@ priv fn quiet(n: u64) -> Vec<f32> { Vec.filled<f32>(n, 0.0) }
 @derive(Eq) struct UnitName { track: str, effect: str, copy: u64, name: str }
 
 /// What a graph is made of, which the next one needs to carry on from it.
-struct Shape { tracks: Vec<str> = [], units: Vec<UnitName> = [] }
-fn Graph.shape(g: Graph, s: Score) -> Shape { Shape { tracks: [p.id.clone() for p in s.parts], units: g.names.clone() } }
+struct Shape { tracks: Vec<str> = [], units: Vec<UnitName> = [], hands: Vec<str> = [] }
+fn Graph.shape(g: Graph, s: Score) -> Shape { Shape { tracks: [p.id.clone() for p in s.parts], units: g.names.clone(), hands: [if g.lines[i].handy { s.parts[i].staff.instrument.clone() } else { "" } for i in 0..s.parts.len()] } }
 /// Where each track and unit was in the graph before, or NOWHERE.
 struct Kin { lines: Vec<u64> = [], units: Vec<u64> = [] }
 
 /// Sets aside everything that playing `s` needs.
-fn Graph.new(s: Score) -> Graph { let (g, _) = Graph.after(s, Shape {}); g }
+fn Graph.new(s: Score) -> Graph {
+    let (made, _) = Graph.after(s, Shape {})
+    let g = move made
+    for i in 0..s.parts.len() { if s.parts[i].kind is .Instrument { g.lines[i].singer.push(Singer.new(s.parts[i].staff.instrument, seed_of(s.parts[i].id))) } }
+    move g
+}
 
 /// The same for a song that replaces one while it plays. What both have gets no memory of its own here:
 /// `carry_on` brings it over, still sounding.
 fn Graph.after(s: Score, before: Shape) -> (Graph, Kin) {
     let two = CHUNK * 2
     let g = Graph { notes: Vec.with_capacity<guests.Note>(MOST_NOTES), main: quiet(two), cue: quiet(two), room: quiet(two), a: quiet(two), b: quiet(two), wet: quiet(two), fader: quiet(two), curve: Vec.filled<f64>(CHUNK, 0.0) }
-    for p in s.parts { g.lines.push(Line { input: quiet(two), dry: quiet(two), bus: quiet(two), cue: quiet(two), key: quiet(CHUNK), keys: Vec.with_capacity<guests.Note>(if p.kind is .Plugin { MOST_KEYS } else { 0 }) }) }
+    for p in s.parts { g.lines.push(Line { input: quiet(two), dry: quiet(two), bus: quiet(two), cue: quiet(two), key: quiet(CHUNK), keys: Vec.with_capacity<guests.Note>(if p.kind is .Plugin { MOST_KEYS } else { 0 }), given: if p.kind is .Instrument { quiet(two) } else { [] } }) }
     let kin = Kin {}
     for p in s.parts { let was = NOWHERE; for j in 0..before.tracks.len() { if before.tracks[j] == p.id { was = j; break } }; kin.lines.push(was) }
     g.unit(mut kin, before, UnitName { track: "room", effect: "", copy: 0, name: "Reverb" }, 68.0)
@@ -238,6 +251,7 @@ fn Graph.carry_on(mut g: Graph, mut old: Graph, kin: Kin) {
         g.lines[i].down = old.lines[j].down
         g.lines[i].peak = old.lines[j].peak
         for n in old.lines[j].keys { g.lines[i].tell(n.bytes) }
+        if g.lines[i].handy && g.lines[i].hands.len() == 0 { g.lines[i].hands = std.mem.replace(mut old.lines[j].hands, std.mem.take(mut g.lines[i].hands)) }
     }
     g.room_peak = old.room_peak
     g.main_peak = old.main_peak
@@ -458,6 +472,14 @@ priv fn Graph.chunk(mut g: Graph, s: Score, bank: Bank, start: i64, n: u64, runn
             blank(mut dry, m)
         }
         if on { sing(p, s, bank, tone, start, n, false, mut g.curve, mut dry) }
+        if on && p.kind is .Instrument {
+            if g.lines[i].singer.len() == 0 { add_to(g.lines[i].given, mut dry, m) }
+            else {
+                if g.lines[i].sung != start { g.lines[i].singer[0].go(p.staff, start); while !g.lines[i].singer[0].climb(p.staff, mut g.wet) { () } }
+                g.lines[i].singer[0].sing(p.staff, start, mut dry[0..m])
+                g.lines[i].sung = start + n.to_i64()
+            }
+        }
         if p.kind is .Bus { add_to(g.lines[i].bus, mut dry, m) }
         if p.seat.there() { if p.seat.take(mut g.wet.items.slice_mut(0, m), fair(g.until)) { add_to(g.wet, mut dry, m) } }
         if live && !p.alone { add_to(g.lines[i].input, mut dry, m) }
