@@ -124,6 +124,19 @@ test "a lost device is taken off everything, and only outputs come back on their
     assert next.deck.playing && next.deck.outputs.len() == 2 && next.deck.inputs.len() == 0 && next.deck.live.len() == 0
 }
 
+test "a computer without an output says so once" {
+    let s = stage()
+    let t = Told {}
+    s.act(.Play)
+    s.jobs.clear()
+    s.answer_back(mut t, .Ports { speakers: [], microphones: [], keyboards: [], synths: [] })
+    assert s.panel == .Some(.Devices) && s.pop is .None && s.say == "No audio outputs found" && s.jobs.any({ j => j is .Ports })
+    // Devices looks again when it opens, and that is the end of it.
+    s.jobs.clear()
+    s.answer_back(mut t, .Ports { speakers: [], microphones: [], keyboards: [], synths: [] })
+    assert s.jobs.len() == 0 && !s.deck.playing
+}
+
 test "a refused microphone leaves the track as it was" {
     let s = stage()
     let t = Told {}

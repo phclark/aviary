@@ -21,4 +21,4 @@ Tests run ten simulated minutes with clocks 200 millionths apart. Two outputs st
 
 ## On real devices
 
-`blood run tools/jack-proof` lists what there is and opens nothing. With `-- silence` it keeps an output open and plays silence. Only `-- listen` opens a microphone.
+`blood run tools/jack-proof` lists what there is and opens nothing. With `-- silence` it keeps an output open and plays silence. Only `-- microphone` opens a microphone.

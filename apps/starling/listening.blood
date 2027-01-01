@@ -82,7 +82,14 @@ fn App.ports_came(mut s: App) {
             return
         }
     }
-    if s.pop is .Some(p) { if p is .Through { .. } { if s.deck.speakers.len() == 0 { s.dismiss(); s.show(.Devices); s.tell("No audio outputs found") } } }
+    if s.pop is .Some(.Through { .. }) && s.deck.speakers.len() == 0 {
+        s.pop = .None
+        s.menu = shell.MenuAt {}
+        s.resume = .None
+        s.dismiss()
+        s.show(.Devices)
+        s.tell("No audio outputs found")
+    }
 }
 
 test "listening choices survive a round trip, and the Python version's file is understood" {
