@@ -99,7 +99,8 @@ fn window(all: [u8], b: Box, w: Wish, p: Places, own: bool) -> u8 needs { All, d
         // While the app is open, look twice a second whether it has closed.
         if s.page == .Waiting && r.now_ns() > looked + 500_000_000 { looked = r.now_ns(); if !runs_from(s.folder_of(p)) { s.go = true } }
         if s.leave { break }
-        if s.go {
+        // Uninstalling takes a second or two, so the window says so first.
+        if s.go && s.removing && s.page != .Working { s.page = .Working } else if s.go {
             s.go = false
             s.why = ""
             if s.removing {

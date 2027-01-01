@@ -89,7 +89,7 @@ fn draw(_id: ui.app.Main, s: App, mut v: ui.View<Msg>) {
         v.describe_live_polite()
         passage(mut v, "text", s.at(100.0, 57.0, 352.0, 76.0), t.text, 13.5 * k, shell.MUTED)
         if s.page == .Ready { choices(mut v, s) }
-        if s.page == .Working { progress(mut v, s) }
+        if s.page == .Working && !s.removing { progress(mut v, s) }
         let x = W - 28.0
         for i in 0..t.keys.len() {
             let (label, msg) = t.keys[t.keys.len() - 1 - i]
