@@ -65,6 +65,9 @@ jobs:
       - uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
         with:
           name: ${{ matrix.app }}-${{ matrix.system }}
-          path: dist/*.zip
+          path: |
+            dist/*.zip
+            dist/*-setup.exe
+            dist/*.dmg
           if-no-files-found: error
           retention-days: 14

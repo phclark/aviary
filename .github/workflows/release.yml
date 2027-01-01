@@ -1,4 +1,4 @@
-# Packages one app on both systems, then publishes one release with both files.
+# Packages one app on both systems, then publishes one release with an installer and a zip for each.
 # Tests do not run here. The commit hook runs them before a change reaches main.
 # Start it by pushing the tag <app>-v<version>, or by hand with an app and its version.
 name: release
@@ -69,8 +69,8 @@ jobs:
     strategy:
       matrix:
         include:
-          - { system: windows-x64, runner: windows-2025 }
-          - { system: macos-arm64, runner: macos-15 }
+          - { system: windows-x64, runner: windows-2025, installer: -setup.exe }
+          - { system: macos-arm64, runner: macos-15, installer: .dmg }
     runs-on: ${{ matrix.runner }}
     timeout-minutes: 60
     env:
@@ -89,7 +89,9 @@ jobs:
       - uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
         with:
           name: ${{ matrix.system }}
-          path: dist/${{ needs.plan.outputs.name }}-${{ needs.plan.outputs.version }}-${{ matrix.system }}.zip
+          path: |
+            dist/${{ needs.plan.outputs.name }}-${{ needs.plan.outputs.version }}-${{ matrix.system }}${{ matrix.installer }}
+            dist/${{ needs.plan.outputs.name }}-${{ needs.plan.outputs.version }}-${{ matrix.system }}.zip
           if-no-files-found: error
           retention-days: 7
 
@@ -114,18 +116,26 @@ jobs:
       - name: Write the checksums
         working-directory: files
         run: |
-          windows="$NAME-$VERSION-windows-x64.zip" macos="$NAME-$VERSION-macos-arm64.zip"
-          test -s "$windows" && test -s "$macos"
-          sha256sum "$windows" "$macos" > SHA256SUMS.txt
+          # Installed apps look their zip up by name here, so the names never change.
+          files=("$NAME-$VERSION-windows-x64-setup.exe" "$NAME-$VERSION-macos-arm64.dmg" "$NAME-$VERSION-windows-x64.zip" "$NAME-$VERSION-macos-arm64.zip")
+          for f in "${files[@]}"; do test -s "$f"; done
+          sha256sum "${files[@]}" > SHA256SUMS.txt
           cat SHA256SUMS.txt
       - name: Publish
         working-directory: files
         run: |
-          printf '%s\n' \
-            "Windows: unpack the zip and start $NAME.exe." \
-            "Mac with Apple Silicon: unpack the zip, move $NAME.app to Applications and open it. It has no Apple notarization, so the first time macOS asks you to allow it in System Settings, Privacy & Security." \
-            "The app is provided as it is, without support." > "$RUNNER_TEMP/notes.md"
+          cat > "$RUNNER_TEMP/notes.md" <<NOTES
+          **Windows 10 or later:** get \`$NAME-$VERSION-windows-x64-setup.exe\` and open it. It installs $NAME for your account, without an administrator.
+
+          **Mac with Apple Silicon:** get \`$NAME-$VERSION-macos-arm64.dmg\`, open it and drag $NAME to Applications.
+
+          These files are not signed with a paid certificate, so both systems warn the first time. On Windows, choose **More info**, then **Run anyway**. On a Mac, open $NAME once, then go to **System Settings → Privacy & Security** and choose **Open Anyway**.
+
+          **Without an installer:** the zips hold the same app. Unpack one and start $NAME from there.
+
+          \`SHA256SUMS.txt\` has the checksum of every file. The app is provided as it is, without support.
+          NOTES
           # A draft stays out of sight until every file is there.
           gh release create "$TAG" --draft --target "$GITHUB_SHA" --title "$NAME $VERSION" --notes-file "$RUNNER_TEMP/notes.md" \
-            "$NAME-$VERSION-windows-x64.zip" "$NAME-$VERSION-macos-arm64.zip" SHA256SUMS.txt
+            "$NAME-$VERSION-windows-x64-setup.exe" "$NAME-$VERSION-macos-arm64.dmg" "$NAME-$VERSION-windows-x64.zip" "$NAME-$VERSION-macos-arm64.zip" SHA256SUMS.txt
           gh release edit "$TAG" --draft=false
