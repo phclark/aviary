@@ -497,6 +497,7 @@ fn run(k: Desks, mut u: update.Updater, mut bad: bool) -> bool needs { std.Unsaf
             changed = true
             s.work(mut d, k, move job)
         }
+        if s.grip.take() is .Some(ask) { match ask { .Zoom => desk.zoom_window(d.handle), .Drag => desk.drag_window(d.handle) } }
         if s.playing { if s.roll_on(mut d, k) { changed = true } }
         if s.draft is .Some(_) && s.now - s.draft_at > SETTLE && s.pull.hold == .None && !s.sliding { s.finish(); changed = true }
         s.keep_up()

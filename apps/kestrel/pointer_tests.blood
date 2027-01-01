@@ -172,3 +172,65 @@ test "About opens from File over everything, and closes before anything else doe
         assert !s.about.open
     }
 }
+
+test "a double click on the empty header zooms the window on a Mac, a drag moves it, and its buttons keep their presses" {
+    for (empty, w, tall) in [(true, 1376.0f32, 862.0f32), (false, 1376.0, 862.0), (true, 780.0, 500.0), (false, 780.0, 500.0)] {
+        let s = if empty { App {} } else { sample() }
+        s.grip.mac = true
+        s.info.w = w
+        s.info.h = tall
+        let h = Hand.new(s)
+        let p = s.plan()
+        let y = p.header / 2.0
+        // Between the middle and the buttons, or beside the last one. Near the top edge and near the bottom one.
+        let x = if w > 1000.0 { w * 0.55 } else { w - 9.0 }
+        for at in [4.0f32, p.header - 4.0] {
+            h.click(mut s, x, at)
+            assert s.grip.take() is .None
+            h.press(mut s, x, at, .Left, false)
+            assert s.grip.take() == .Some(shell.GripAsk.Zoom)
+            h.drag(mut s, x, at, x - 40.0, at + 9.0)
+            assert s.grip.take() == .Some(shell.GripAsk.Drag) && s.grip.down is .None
+        }
+        h.press(mut s, x, y, .Right, false)
+        h.click(mut s, x, p.header + 6.0)
+        h.press(mut s, x, p.header + 6.0, .Left, false)
+        assert s.grip.take() is .None
+        // The place between the arrows belongs to them.
+        if !empty {
+            let (_, nav) = header_positions(p)
+            h.click(mut s, nav + 66.0, y)
+            h.press(mut s, nav + 66.0, y, .Left, false)
+            assert s.grip.take() is .None && s.photo == 1
+        }
+        // Nothing that names itself is empty header, whether it is switched on or off.
+        for n in shell.hints(h.scene) {
+            if n.2.y + n.2.h / 2.0 > p.header { continue }
+            s.grip.go(.Cancel)
+            h.time += 1_000_000_000
+            let (hx, hy) = (n.2.x + n.2.w / 2.0, n.2.y + n.2.h / 2.0)
+            h.move_to(mut s, hx, hy)
+            h.send(mut s, .Down { x: hx, y: hy }, .Left, false)
+            assert s.grip.down is .None
+            h.send(mut s, .Cancel, .Left, false)
+        }
+    }
+    // A card, a question, a window or a right-click menu over everything keeps the press. The one that
+    // closes the menu is no first click either.
+    for over in 0..4u64 {
+        let s = sample()
+        s.grip.mac = true
+        match over { 0 => s.act(.About { step: .Show }), 1 => s.sending.open = true, 2 => s.menu = shell.MenuAt { open: .Some(1), place: .Some((300.0, 200.0)) }, _ => s.asking = .Some(Ask.CloseAll) }
+        let h = Hand.new(s)
+        h.click(mut s, s.info.w * 0.55, 20.0)
+        h.press(mut s, s.info.w * 0.55, 20.0, .Left, false)
+        assert s.grip.take() is .None && s.grip.down is .None
+    }
+    // Other systems have a title bar of their own.
+    let s = sample()
+    s.grip.mac = false
+    let h = Hand.new(s)
+    h.click(mut s, s.info.w * 0.55, 20.0)
+    h.press(mut s, s.info.w * 0.55, 20.0, .Left, false)
+    assert s.grip.take() is .None
+}
