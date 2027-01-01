@@ -1,0 +1,95 @@
+/// A double click anywhere on a track's header opens what makes its sound.
+namespace starling
+
+/// Double clicks the free space of every header in a fine raster. `turn` varies what was chosen or open before.
+priv fn over_heads(w: f32, high: f32, turn: u64) -> (u64, Vec<str>) {
+    let s = night(w, high)
+    // A bus and a plug-in are in the list as well, and one track is live, one armed and one plays a curve.
+    s.doc.song.tracks[5].kind = "Bus"
+    s.doc.song.tracks[6].kind = "Plugin"
+    s.deck.armed = [s.doc.song.tracks[1].id.clone()]
+    s.deck.live = [s.doc.song.tracks[2].id.clone()]
+    s.deck.playing = turn == 2
+    let h = Hand.new(s)
+    let (tried, failed): (u64, Vec<str>) = (0, [])
+    let first = seen(s)
+    let (rows, left) = (first.rows, s.plan().x)
+    for i in 0..std.num.min(rows, s.doc.song.tracks.len()) {
+        let id = s.doc.song.tracks[i].id.clone()
+        let fits = if s.doc.song.tracks[i].kind == "Bus" || s.doc.song.tracks[i].kind == "Plugin" || s.doc.song.tracks[i].kind == "Audio" { Edit.Chain } else { Edit.Instrument }
+        for down in 0..4u64 {
+            let x = left + 1.0 + down.to_f32() * 3.0
+            while x < first.start - 1.0 {
+                s.look.scroll = if turn == 1 { i.to_f64() } else { 0.0 }
+                s.edit = if turn == 1 { Edit.Chain } else { Edit.None }
+                s.selected = s.doc.song.tracks[if turn == 1 { i } else { (i + 1) % 8 }].id.clone()
+                h.frame(s)
+                let g = seen(s)
+                if i >= g.first + g.rows || i < g.first { break }
+                let y = g.middle(i) - g.row / 2.0 + 1.0 + (g.row - 2.0) * (down.to_f32() + 0.1) / 3.3
+                let taken = shell.hints(h.scene).any { n => x >= n.2.x && x < n.2.x + n.2.w && y >= n.2.y && y < n.2.y + n.2.h }
+                if !taken {
+                    tried += 1
+                    // The meters move meanwhile.
+                    s.deck.levels = [(id.clone(), (tried % 7).to_f32() / 8.0)]
+                    h.click(mut s, x, y)
+                    // People are slower than a machine, and their hand moves.
+                    h.time += 20_000_000 + (tried % 5) * 100_000_000
+                    let off = (tried % 3).to_f32() * 2.0 - 2.0
+                    h.press(mut s, std.num.clamp(x + off, left, first.start - 1.0), y + off * 0.4)
+                    if s.selected != id || s.edit != fits { failed.push("track ${i} at ${x}, ${y}") }
+                }
+                x += 13.0
+            }
+        }
+    }
+    (tried, move failed)
+}
+
+test "a double click on any free spot of a header opens the instrument, small window" { let (tried, failed) = over_heads(780.0, 500.0, 0); assert tried > 100; assert failed == [] }
+test "a double click on any free spot of a header opens the instrument, middle window" { let (tried, failed) = over_heads(1024.0, 700.0, 0); assert tried > 100; assert failed == [] }
+test "a double click on any free spot of a header opens the instrument, large window" { let (tried, failed) = over_heads(1376.0, 862.0, 0); assert tried > 100; assert failed == [] }
+test "a double click on a header works on the chosen track with an editor open" { let (tried, failed) = over_heads(1376.0, 862.0, 1); assert tried > 100; assert failed == [] }
+test "a double click on a header works while playing" { let (tried, failed) = over_heads(1024.0, 700.0, 2); assert tried > 100; assert failed == [] }
+
+test "a list takes the row of a slow double click, even when its first press moves the list" {
+    let s = night(780.0, 500.0)
+    let rows = ["Row ${i}" for i in 0..s.doc.song.tracks[2].clips.len()]
+    s.act(.Choose { id: s.doc.song.tracks[2].id.clone() })
+    s.ask = .Some(.Choose { title: "Rows", rows, at: 0, of: .Clip })
+    let h = Hand.new(s)
+    let y: f32 = 250.0
+    h.click(mut s, 390.0, y)
+    let first = if s.ask is .Some(.Choose { at, .. }) { at } else { 0 }
+    assert first > 0
+    h.time += 380_000_000
+    h.press(mut s, 391.0, y + 2.0)
+    let (list, _) = s.events(true)
+    assert s.ask is .None && s.clip == .Some(list[first])
+}
+
+test "one press on a header only chooses, its menu renames, and its buttons keep their presses" {
+    let s = night(1024.0, 700.0)
+    let h = Hand.new(s)
+    let g = seen(s)
+    let x = s.plan().x + 60.0
+    h.click(mut s, x, g.middle(3))
+    h.click(mut s, x, g.middle(3))
+    assert s.selected == s.doc.song.tracks[3].id && s.edit == .None
+    // Two slow presses are two presses, and a third one is not another double click.
+    h.time += 600_000_000
+    h.press(mut s, x, g.middle(3))
+    assert s.edit == .None
+    // Two presses on two tracks are no double click.
+    h.click(mut s, x, g.middle(2))
+    h.press(mut s, x, g.middle(4))
+    assert s.edit == .None && s.selected == s.doc.song.tracks[4].id
+    let mute = area(0.0, 0.0, 0.0, 0.0)
+    for n in shell.hints(h.scene) { if n.0 == "Mute ${s.doc.song.tracks[3].name}" { mute = n.2 } }
+    h.click(mut s, mute.x + 12.0, mute.y + 12.0)
+    h.press(mut s, mute.x + 12.0, mute.y + 12.0)
+    assert s.edit == .None && !s.doc.song.tracks[3].mute
+    h.click(mut s, x, g.middle(3))
+    h.press(mut s, x, g.middle(3), .Right)
+    assert s.pop is .Some(.Track)
+}

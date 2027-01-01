@@ -254,7 +254,7 @@ priv fn outputs(mut v: ui.View<Msg>, s: App, f: shell.Area) {
         let port = d.out(slot)
         icon(mut v, s, "out icon ${slot}", if phones { "headphones" } else { "volume-2" }, x + 11.0, y + 21.0, 16.0, TEXT)
         text(mut v, "out name ${slot}", x + 32.0, y + 21.0, if phones { "Headphones" } else { "Speakers" }, 15.0, TEXT, .Left)
-        button(mut v, s, "Assign ${slot}", x, y + 57.0, w, if port is .Some(k) { k.port.brief() } else { "Choose output" }, "", Look { menu: true, tip: "Choose the output for ${slot}" }, .Pop { pop: .Device { slot: slot.clone(), all: false }, x, y: y + 75.0 })
+        button(mut v, s, "Assign ${slot}", x, y + 57.0, w, if !phones { d.main_name() } else if port is .Some(k) { k.port.brief() } else { "Choose output" }, "", Look { menu: true, tip: "Choose the output for ${slot}" }, .Pop { pop: .Device { slot: slot.clone(), all: false }, x, y: y + 75.0 })
         if phones && d.paused {
             text(mut v, "paused", x, y + 106.0, "Listening paused", 14.0, ALERT, .Left)
             text(mut v, "paused hint", x, y + 141.0, "Resume when the device is ready.", 12.0, DIM, .Left)
@@ -296,7 +296,7 @@ priv fn devices(mut v: ui.View<Msg>, s: App, f: shell.Area) {
     let external = if t is .Some(k) { k.kind == "External" } else { false }
     let k = if external { std.num.min(1.0, (f.h - 52.0) / 333.0) } else { 1.0 }
     text(mut v, "this computer", f.x, f.y + 11.0, "This computer", 13.0, VIOLET, .Left)
-    setup(mut v, s, f, f.y + 43.0 * k, "Main", status(d.out("Main"), "Choose output"), .Some(.Device { slot: "Main", all: false }))
+    setup(mut v, s, f, f.y + 43.0 * k, "Main", if d.out("Main") is .Some(k) && k.drops > 0 { status(.Some(k.clone()), "") } else { d.main_name() }, .Some(.Device { slot: "Main", all: false }))
     setup(mut v, s, f, f.y + 78.0 * k, "Headphones", status(d.out("Headphones"), "Choose output"), .Some(.Device { slot: "Headphones", all: false }))
     let names = ""
     for n in d.midi_in { names = if names == "" { n.clone() } else { "${names}, ${n}" } }

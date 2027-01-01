@@ -121,6 +121,10 @@ fn App.attend(mut s: App, mut t: Told, c: Crew) -> bool {
     let changed = false
     loop { if c.x.words.try_recv() is .Ok(w) { s.word(mut t, w); changed = true } else { break } }
     loop { if c.back.try_recv() is .Ok(b) { s.answer_back(mut t, move b); changed = true } else { break } }
+    // A take is over, and the output may have changed meanwhile.
+    if s.deck.regain == "" && s.deck.speakers.len() > 0 { s.follow() }
+    // The chosen output may be plugged in again at any time.
+    if s.now > s.deck.looked_at + 5_000_000_000 && !s.deck.recording && (s.deck.out("Main") is .Some(w) && w.usual) && s.deck.kept.any({ k => k.slot == "Main" }) { s.deck.looked_at = s.now; s.jobs.push(.Ports) }
     // Nothing may wait forever, whatever went wrong.
     if s.deck.settling && s.now > s.deck.settling_since + 10_000_000_000 { s.keep_takes([], []) }
     // A knob that has come to rest ends its step.
@@ -174,14 +178,17 @@ fn App.word(mut s: App, mut t: Told, w: Word) {
         .Lost { place } => {
             let name = s.deck.named(place)
             t.wired.retain { w => w.0 != place }
-            if place == PHONES { s.deck.paused = true }
+            if place == PHONES { s.deck.paused = true; s.deck.regain = "" }
             if place > PHONES {
                 for k in s.doc.song.tracks { if k.source == name && (k.kind == "Audio" || k.kind == "External") { s.deck.live.retain { id => id != k.id }; s.deck.armed.retain { id => id != k.id } } }
                 // With nothing left to record the engine has ended the take. What came in stays.
                 if s.deck.recording && s.deck.armed.len() == 0 { s.end_capture() }
             }
+            let was = s.deck.out(name)
             s.deck.detach(name)
-            s.tell("${name.split("  ·  ")[0]} disconnected. Check Devices.")
+            s.tell("${if was is .Some(k) { k.port.brief() } else { name.split("  ·  ")[0].clone() }} disconnected. Check Devices.")
+            // The system names another output in a moment, and Main goes on there.
+            if place == MAIN && !s.deck.phones_only && !s.deck.paused { if was is .Some(k) { s.deck.regain = k.port.brief(); s.jobs.push(.Ports) } }
         }
         .Gap { place } => {
             let name = s.deck.named(place)

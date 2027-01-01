@@ -87,6 +87,7 @@ fn App.menus(s: App) -> Vec<shell.Menu<Msg>> {
         shell.gap<Msg>()
         shell.entry("Tempo…", .None, any, Msg.Ask { aim: .Tempo })
         shell.entry("Go to Bar…", .None, any, Msg.Ask { aim: .Bar })
+        shell.option("Compare with Original", .None, any && (s.comparing || s.trying is .Some(_) || s.doc.song.finish != 0.0 || s.doc.song.finish_gain != 0.0), s.comparing, Msg.CompareKept)
         shell.option("Click", .None, any, s.deck.click, Msg.Click)
         shell.entry("Recording Options…", .None, any, Msg.Pop { pop: .Recording, x: HERE, y: HERE })
         shell.gap<Msg>()

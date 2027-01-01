@@ -69,6 +69,14 @@ pub fn encode_photo(ext: str, move p: Bitmap, quality: u64) -> Option<Vec<u8>> n
     .None
 }
 
+/// How far apart the two presses of a double click may be, in nanoseconds, as the person set it in the
+/// system. The toolkit's own count allows no more than 0.3 s and 3 points, which many people exceed.
+pub fn double_click_time() -> u64 needs { Win, Mac } {
+    if std.os.target() is .Windows { return Win.twice().to_u64() * 1_000_000 }
+    if std.os.target() is .MacOs { return (Mac.twice(Mac.event_class()) * 1.0e9).to_u64() }
+    500_000_000
+}
+
 /// What a double click on a Mac's title bar does: zoom, minimize or nothing, as the person chose in System
 /// Settings. Nothing in full screen. Other systems do this in their own title bar.
 pub fn zoom_window(window: u64) needs { Mac } { if std.os.target() is .MacOs { mac_zoom_window(window) } }

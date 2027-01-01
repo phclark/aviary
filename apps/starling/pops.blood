@@ -37,13 +37,18 @@ fn App.pop_rows(s: App, pop: Pop) -> Vec<shell.Item<Msg>> {
             out.push(shell.gap<Msg>())
             out.push(row("Remove track", Msg.RemoveTrack))
         }
-        .Clip { drawer } => if chosen is .Some(c) {
+        .Clip { drawer, at } => if chosen is .Some(c) {
             if !drawer { out.push(row("Edit clip", Msg.Open { edit: .Clip })); out.push(shell.gap<Msg>()) }
             if drawer && s.edit == .Notes { out.push(row("Octave up", Msg.Octave { by: 1 })); out.push(row("Octave down", Msg.Octave { by: -1 })); out.push(shell.gap<Msg>()) }
             out.push(row("Duplicate clip", Msg.Duplicate))
             out.push(row("Repeat clip…", Msg.Ask { aim: .Copies }))
             out.push(row("Clip length in beats…", Msg.Ask { aim: .Length }))
-            if c.start < s.deck.beat && s.deck.beat < c.end() { out.push(row("Split at playhead", Msg.Split)) }
+            let on = c.start < s.deck.beat && s.deck.beat < c.end()
+            out.push(row(if on { "Split at playhead" } else { "Split at playhead  ·  Not on this clip" }, Msg.Split, on))
+            if at is .Some(b) {
+                let to = if quarter(b) > c.start && quarter(b) < c.end() { quarter(b) } else { b }
+                if to > c.start && to < c.end() && to != s.deck.beat { out.push(row("Split here  ·  ${bar(to)}", Msg.SplitHere { beat: to })) }
+            }
             out.push(pick("Mute clip", c.muted, Msg.MuteClip))
             if c.audio != "" { out.push(row("Play in a new sampler", Msg.Sampler)) }
             if t.takes.len() > 0 { out.push(row("Choose takes", Msg.Open { edit: .Takes })) }
@@ -70,7 +75,7 @@ fn App.pop_rows(s: App, pop: Pop) -> Vec<shell.Item<Msg>> {
                 out.push(row("Octave down", Msg.Octave { by: -1 }))
                 return out
             }
-            if chosen is .Some(_) { return s.pop_rows(.Clip { drawer: true }) }
+            if chosen is .Some(_) { return s.pop_rows(.Clip { drawer: true, at: .None }) }
             out.push(if t.kind == "Audio" { row("Import audio…", Msg.Browse) } else { row("New clip at playhead", Msg.NewClip) })
         }
         .Ruler { beat } => {
@@ -177,13 +182,14 @@ fn App.pop_rows(s: App, pop: Pop) -> Vec<shell.Item<Msg>> {
             let list = if input { s.deck.microphones.clone() } else { s.deck.speakers.clone() }
             let now = if input { s.deck.source(t.source) } else { s.deck.out(slot) }
             let simple = simple_ports(list, if now is .Some(w) { w.port.id.clone() } else { "" })
+            if slot == "Main" { out.push(pick(s.deck.usual_name(), s.deck.follows(), Msg.UseUsual)) }
             for p in if all { list.clone() } else { simple.clone() } {
                 let label = port_label(p, all)
-                out.push(pick(label, if now is .Some(w) { w.port.id == p.id } else { false }, Msg.Assign { slot: slot.clone(), id: p.id.clone() }))
+                out.push(pick(label, if now is .Some(w) { w.port.id == p.id && !w.usual } else { false }, Msg.Assign { slot: slot.clone(), id: p.id.clone() }))
             }
             if !all && simple.len() < list.len() { out.push(next("Advanced · All drivers…", .Device { slot: slot.clone(), all: true })) }
             if list.len() == 0 { out.push(row(if input { "No audio inputs found" } else { "No audio outputs found" }, Msg.None, false)) }
-            if !input { out.push(row("Disconnect", Msg.Unassign { slot: slot.clone() }, now is .Some(_))) } else if t.source != "" { out.push(row("Disconnect input", Msg.Unassign { slot: t.source.clone() }, now is .Some(_))) }
+            if !input { out.push(row("Disconnect", Msg.Unassign { slot: slot.clone() }, now is .Some(_) || slot == "Main" && s.deck.follows())) } else if t.source != "" { out.push(row("Disconnect input", Msg.Unassign { slot: t.source.clone() }, now is .Some(_))) }
             out.push(row("Refresh devices", Msg.Refresh { slot: slot.clone() }))
         }
         .Through { all } => {

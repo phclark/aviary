@@ -12,6 +12,8 @@ fn Deck.listening(d: Deck) -> str {
     let muted = d.muted.clone()
     muted.sort_by { (a: str, b: str) -> Ordering => a.cmp(b) }
     let out = "{\"offset_ms\": ${d.offset}, \"main_level\": ${d.main_level}, \"head_level\": ${d.head_level}, \"count_bars\": ${d.count_bars}, \"click_gain\": ${d.click_gain}"
+    // 0.1.0 passes over this.
+    if d.main != .Auto { out = "${out}, \"main_way\": \"${if d.main == .Usual { "system" } else { "none" }}\"" }
     for k in d.kept { out = "${out}, ${quoted(k.slot)}: [${quoted(k.name)}, ${quoted(k.host)}, ${k.inputs}, ${k.outputs}]" }
     let ids = std.text.join(["${quoted(k.slot)}: ${quoted(k.id)}" for k in d.kept if k.id != ""], ", ")
     "${out}, \"midi\": [${listed(d.kept_midi)}], \"private_only\": ${d.phones_only}, \"muted\": [${listed(muted)}], \"ids\": {${ids}}}"
@@ -31,6 +33,7 @@ fn Deck.recall(mut d: Deck, text: [u8]) {
                 "head_level" => d.head_level = within(v.as_f64()?, -60.0, 0.0, d.head_level)
                 "click_gain" => d.click_gain = within(v.as_f64()?, -60.0, 0.0, d.click_gain)
                 "count_bars" => d.count_bars = within(v.as_f64()?, 0.0, 2.0, 1.0).to_u64()
+                "main_way" => d.main = match v.as_str()? { "system" => Way.Usual, "none" => .Nothing, _ => .Auto }
                 "private_only" => d.phones_only = v.as_bool()?
                 "Main" | "Headphones" => {
                     let k = Kept { slot: name.clone(), name: "", host: "", inputs: 0, outputs: 0 }
@@ -74,13 +77,21 @@ fn App.ports_came(mut s: App) {
         }
         for n in s.deck.kept_midi { if !s.deck.midi_in.contains(n) { if s.deck.keyboards.contains(n) { s.deck.midi_in.push(n.clone()) } else { missing.push(n.clone()) } } }
         s.deck.touched = true
-        if missing.len() > 0 { s.tell("Unavailable · ${std.text.join(missing, ", ")} · Check Devices") }
-        if s.deck.waiting {
-            s.deck.waiting = false
-            if s.heard() { if std.mem.replace(mut s.resume, Option<Msg>.None) is .Some(m) { s.act(m.clone()) } }
-            else if s.resume is .Some(m) { let again = m.clone(); s.resume = .None; let _ = s.hear_through(move again) }
-            return
+        let gone = [k.name.clone() for k in s.deck.kept if k.slot == "Main" && missing.contains("Main")]
+        if gone.len() > 0 && s.deck.stand_by() is .Some(w) {
+            missing.retain { m => m != "Main" }
+            let more = s.stand_in(w)
+            s.tell("${gone[0]} is missing · Playing through ${w.port.brief()}${more}")
         }
+        if missing.len() > 0 { s.tell("Unavailable · ${std.text.join(missing, ", ")} · Check Devices") }
+    }
+    s.follow()
+    if s.deck.waiting {
+        s.deck.waiting = false
+        if !s.heard() { if s.deck.stand_by() is .Some(w) { let _ = s.stand_in(w) } }
+        if s.heard() { if std.mem.replace(mut s.resume, Option<Msg>.None) is .Some(m) { s.act(m.clone()) }; return }
+        if s.deck.outputs.len() > 0 || s.deck.paused || s.deck.phones_only { if std.mem.replace(mut s.resume, Option<Msg>.None) is .Some(m) { let _ = s.hear_through(m.clone()) }; return }
+        s.ask_output()
     }
     if s.pop is .Some(.Through { .. }) && s.deck.speakers.len() == 0 {
         s.pop = .None

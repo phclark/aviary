@@ -5,6 +5,7 @@ Sound devices and MIDI ports through WASAPI and Windows MIDI, or Core Audio and 
 | To | Use |
 | --- | --- |
 | List devices, without opening one | `devices()`, `keyboards()`, `synths()` |
+| Learn which output the system uses | `usual_output()` |
 | Open a device | `Jack.open(id, input)`. With `hush` an output plays silence, whatever it is given |
 | Work with several devices at once | `Link.new(jack, now())` for each of them |
 | Send and receive MIDI | `Wires` |

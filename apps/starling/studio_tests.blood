@@ -44,9 +44,10 @@ test "a person chooses an output and an input, records, and has a take that can 
         assert s.doc.song.tracks[7].source == "Two-input interface  ·  WASAPI"
         s.act(.Arm { id: id.clone() })
         s.act(.Record)
-        // It asks where to play first.
-        assert !s.deck.recording && s.pop is .Some(.Through { .. })
-        s.act(.PlayThrough { id: "s1" })
+        // It finds where to play first.
+        assert !s.deck.recording && s.pop is .None
+        assert s.until(mut d, k, |s| s.heard())
+        assert s.deck.out("Main") is .Some(w) && w.usual && w.port.id == "s1"
         s.act(.Record)
         assert s.deck.recording
         assert s.until(mut d, k, |s| s.deck.elapsed > 24000 && s.deck.takes.len() == 1)
