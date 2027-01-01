@@ -1,0 +1,70 @@
+/// The left hand: which string and fret each note goes to. A chord is laid over the strings so that higher
+/// notes lie on higher strings and the fingers can reach them.
+namespace strings
+
+@derive(Copy) struct Place { string: u64 = 0, fret: i64 = 0 }
+
+/// Where a hand can be, and what the strings are doing.
+@derive(Copy) struct Board {
+    n: u64 = 6, open: [i64; 6] = [0i64; 6], frets: i64 = 20
+    /// Each string: the key that holds it, or -1, and whether it still sounds.
+    held: [i64; 6] = [-1i64; 6], rings: [bool; 6] = [false; 6], pitch: [i64; 6] = [0i64; 6]
+    /// The fret of the first finger.
+    hand: f64 = 2.0
+    /// Strings that do not go from low to high: the fifth of a banjo, which lies beside the lowest.
+    short: bool = false
+}
+
+/// How unwilling a player would be to play `pitch` there.
+fn Board.cost(b: Board, s: u64, pitch: i64) -> f64 {
+    let fret = pitch - b.open[s]
+    let c = if fret < 0 { 300.0 + 20.0 * (-fret).to_f64() } else if fret > b.frets { 200.0 + 10.0 * (fret - b.frets).to_f64() }
+        else if fret == 0 { 0.0 } else { 0.5 + 0.12 * fret.to_f64() + 0.45 * ((fret.to_f64() - b.hand - 1.5).abs() - 2.0).maximum(0.0) }
+    // A banjo's short string is only for the thumb, open.
+    if b.short && s + 1 == b.n && fret > 0 { c += 9.0 }
+    if b.held[s] >= 0 && b.held[s] != pitch { c += 60.0 }
+    if b.rings[s] { c += if b.pitch[s] == pitch { -1.5 } else { 2.5 } }
+    c
+}
+
+/// Lays `n` notes, from low to high, over the strings. Gives the string of each.
+fn Board.lay(b: Board, notes: [i64; 6], n: u64) -> [u64; 6] {
+    let best = 1.0e30
+    let out: [u64; 6] = [0u64; 6]
+    for mask in 1..(1u64 << b.n) {
+        if mask.popcount() != n { continue }
+        let at: [u64; 6] = [0u64; 6]
+        let (k, c): (u64, f64) = (0, 0.0)
+        let (low, high): (i64, i64) = (99, 0)
+        let first: u64 = 0
+        // The short string is the thumb's, so it may take the highest note or none.
+        for s in 0..b.n { if (mask >> s & 1) == 1 {
+            at[k] = s
+            c += b.cost(s, notes[k])
+            let fret = notes[k] - b.open[s]
+            if fret > 0 { low = std.num.min(low, fret); high = std.num.max(high, fret) }
+            k += 1
+        } }
+        if high - low > 4 { c += 4.0 * (high - low - 4).to_f64() }
+        if c < best { best = c; out = at }
+    }
+    out
+}
+
+test "chords lie where guitarists play them" {
+    let b = Board { open: [40, 45, 50, 55, 59, 64] }
+    // E major in the first position, and a bar chord at the third fret.
+    assert b.lay([40, 47, 52, 56, 59, 64], 6) == [0, 1, 2, 3, 4, 5]
+    assert b.lay([43, 50, 55, 59, 62, 67], 6) == [0, 1, 2, 3, 4, 5]
+    // C major leaves the lowest string alone.
+    let c = b.lay([48, 52, 55, 60, 64, 0], 5)
+    assert c[0] == 1 && c[4] == 5
+    // One low note and one that only the highest string has.
+    assert b.lay([41, 0, 0, 0, 0, 0], 1)[0] == 0 && b.lay([80, 0, 0, 0, 0, 0], 1)[0] == 5
+    // Notes outside the instrument go to the nearest string.
+    assert b.lay([30, 0, 0, 0, 0, 0], 1)[0] == 0 && b.lay([100, 0, 0, 0, 0, 0], 1)[0] == 5
+}
+test "a banjo's open fifth string takes the high drone" {
+    let b = Board { n: 5, open: [50, 55, 59, 62, 67, 0], frets: 22, short: true }
+    assert b.lay([67, 0, 0, 0, 0, 0], 1)[0] == 4 && b.lay([69, 0, 0, 0, 0, 0], 1)[0] == 3
+}
