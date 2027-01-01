@@ -51,6 +51,7 @@ pub enum Grab { Down { clicks: u32 }, Move, Up, Menu, Wheel { dx: f32, dy: f32, 
 pub enum Msg {
     Window { info: ui.WindowInfo }
     Menu { step: shell.MenuStep }
+    About { step: shell.AboutStep }
     Open, OpenFolder, AddAudio, OpenProject, New, Sample, Resume
     /// A newer Swift is unpacked and waiting: restart into it now, or let it wait for the next quit.
     Restart, NotNow
@@ -163,7 +164,7 @@ const UNDO: u64 = 80
 const SETTLE: u64 = 350_000_000
 
 struct App {
-    info: ui.WindowInfo = ui.WindowInfo {}, now: u64 = 0, tips: shell.Tips = shell.Tips {}
+    info: ui.WindowInfo = ui.WindowInfo {}, now: u64 = 0, tips: shell.Tips = shell.Tips {}, about: shell.About = shell.About {}
     p: Project = Project {}, starts: Vec<f64> = [0.0], length: f64 = 0.0
     /// The project's file, or nothing yet. `kept` is the project as it was last saved.
     path: str = "", name: str = "", kept: Project = Project {}
@@ -564,17 +565,19 @@ priv fn App.strip(mut s: App, g: Grab, x: f32, y: f32) {
 /// What still answers while a question or the Export window is open, or nothing is loaded.
 priv fn App.blocked(s: App, m: Msg) -> bool {
     if m is .Window { .. } | .Menu { .. } | .Snap | .Full | .NotNow { return false }
+    if s.about.open { return !(m is .About { .. } | .Escape | .Quit) }
     if s.asking is .Some(_) { return !(m is .Answer { .. } | .Escape | .Enter) }
     if s.sending.open { return !(m is .Escape | .Enter | .Send | .Tall { .. } | .Quality { .. } | .StopMaking | .Quit) }
     if s.loading is .Some(_) { return !(m is .Escape | .Quit | .StopMaking) }
     if s.crop.on { return m is .Split | .Delete | .Duplicate | .Earlier | .Later | .Step { .. } | .Jump { .. } | .Seek { .. } | .Strip { .. } | .Scroll { .. } | .Stage { .. } }
     if s.board { return m is .Split | .Delete | .Duplicate | .Use { .. } | .Settings | .Auto | .Play | .Step { .. } | .Jump { .. } | .Strip { .. } }
-    if s.ready() { return false }
+    if s.ready() || m is .About { .. } { return false }
     !(m is .Undo | .Redo | .Open | .OpenFolder | .AddAudio | .OpenProject | .New | .Sample | .Resume | .Quit | .Restart | .Escape | .StopMaking | .Board | .Mute)
 }
 
 /// Closes the project once the person has decided what happens to unsaved work.
 fn App.leave(mut s: App, move next: Next) {
+    s.about.go(.Close)
     s.pause()
     s.finish()
     if s.unsaved() { s.asking = .Some(.Save { next }) } else { s.go_on(move next) }
@@ -594,7 +597,7 @@ fn App.act(mut s: App, move msg: Msg) {
     if !(msg is .Window { .. } | .Menu { .. } | .Snap) { s.menu = shell.MenuAt {} }
     if s.blocked(msg) { return }
     // Whatever has nothing to do with cropping leaves the crop as it was.
-    if s.crop.on && !(msg is .Window { .. } | .Menu { .. } | .Snap | .Full | .NotNow | .Mute | .StopMaking | .Compare { .. } | .Turn { .. } | .Rotate { .. } | .Flip { .. } | .Ratio { .. } | .Whole | .Apply | .Frame { .. } | .Enter | .Escape) {
+    if s.crop.on && !(msg is .Window { .. } | .Menu { .. } | .About { .. } | .Snap | .Full | .NotNow | .Mute | .StopMaking | .Compare { .. } | .Turn { .. } | .Rotate { .. } | .Flip { .. } | .Ratio { .. } | .Whole | .Apply | .Frame { .. } | .Enter | .Escape) {
         s.crop.on = false
         if msg == (Msg.Use { tool: .Crop }) { return }
     }
@@ -602,6 +605,7 @@ fn App.act(mut s: App, move msg: Msg) {
     if s.playing && !(msg is .Window { .. } | .Play | .Mute | .Full | .Snap | .StopMaking | .Menu { .. }) { s.pause(); if msg is .Stage { .. } { return } }
     match msg {
         .Window { info } => s.info = info
+        .About { step } => s.about.go(step)
         .Menu { step } => { s.pause(); s.menu.go(step, shell.choices(s.menus())) }
         .Open => s.jobs.push(.Open)
         .OpenFolder => s.jobs.push(.OpenFolder)
@@ -674,7 +678,8 @@ fn App.act(mut s: App, move msg: Msg) {
         .Hide => { s.finish(); if s.ready() && !s.board { s.quiet = !s.quiet; s.side = if s.quiet { .None } else { s.side } } }
         .Full => s.full = !s.full
         .Escape => {
-            if s.asking is .Some(_) { s.asking = .None; s.restart = false }
+            if s.about.open { s.about.go(.Close) }
+            else if s.asking is .Some(_) { s.asking = .None; s.restart = false }
             else if s.sending.open { s.sending.open = false }
             else if s.loading is .Some(_) { s.stop = true }
             else if s.crop.on { s.crop.on = false }

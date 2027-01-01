@@ -375,3 +375,25 @@ test "a press on a look chooses it, and its strength has a slider" {
     h.drag(mut s, b.x + b.w - 18.0, y, b.x + b.w / 2.0, y)
     assert (s.p.clips[0].retouch.strength - 50).abs() < 4 && s.undo.len() == 4
 }
+
+test "About opens from File over everything, and closes before anything else does" {
+    for empty in [true, false] {
+        let s = if empty { App {} } else { sample_app() }
+        s.info = ui.WindowInfo { w: 780.0, h: 500.0 }
+        let menus = s.menus()
+        for it in menus[0].items { if it.label == "About Swift" { s.act(it.msg.clone() ?? Msg.Escape) } }
+        assert s.about.open
+        let h = Hand.new(s)
+        // A file dialog behind it stays closed, and its own button answers.
+        s.act(.Open)
+        assert s.jobs.len() == 0
+        let a = shell.about_area(780.0, 500.0)
+        h.click(mut s, a.x + 100.0, a.y + a.h - 40.0)
+        assert s.about.take() == .Some(shell.AboutStep.Site)
+        s.act(.Escape)
+        assert !s.about.open
+        s.act(.About { step: .Show })
+        s.act(.Quit)
+        assert !s.about.open
+    }
+}

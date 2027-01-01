@@ -44,6 +44,7 @@ Compact starts below 930 wide or 520 high. Rows are shorter when the panel has l
 - I shows or hides details, Escape closes, H shows the work alone and Tab moves between controls.
 - Pointing at, focusing and disabling a control each look different.
 - Resting the pointer on a button shows its name and its shortcut, written as the system writes it. The shortcut comes from the menu row that does the same, so it is never written twice. A button that already says what it does and has no shortcut needs no note. Notes are for buttons that are switched off as well. Use `shell.hint`, and draw `shell.tip` last.
+- **About** is a row in the File menu, and on a Mac also in the menu with the app's name. Draw it with `shell.about`. It shows the version, the system it was made for, updates with a way to check now, the page on GitHub and the licenses. The version comes from the packaged app, so never write it in a second place. While the card is open, nothing behind it takes a click or a key.
 - The person's original file is never changed. Export makes a new file from the full-size original.
 
 ## Look at it

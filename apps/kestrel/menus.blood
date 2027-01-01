@@ -21,6 +21,8 @@ fn App.menus(s: App) -> Vec<shell.Menu<Msg>> {
         shell.entry(if plural { "Close Selected" } else { "Close Photo" }, shell.Keys.Main { ch: key("w") }, some, Msg.Close)
         shell.entry("Close All", shell.Keys.MainShift { ch: key("w") }, any, Msg.CloseAll)
     ]
+    file.push(shell.gap<Msg>())
+    file.push(shell.entry("About Kestrel", .None, true, Msg.About { step: .Show }))
     if !mac {
         file.push(shell.gap<Msg>())
         file.push(shell.entry("Exit", .None, true, Msg.Quit))
@@ -98,5 +100,5 @@ test "every action has a menu row, and no shortcut is used twice" {
         assert !used.contains(name)
         used.push(name)
     } }
-    for need in ["Open Photos…", "Open Folder…", "Export…", "Crop", "Resize", "Auto", "Looks", "Warmth", "All Photos", "Hide Controls"] { assert labels.contains(need) }
+    for need in ["Open Photos…", "Open Folder…", "Export…", "Crop", "Resize", "Auto", "Looks", "Warmth", "All Photos", "Hide Controls", "About Kestrel"] { assert labels.contains(need) }
 }

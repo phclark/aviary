@@ -28,6 +28,8 @@ fn App.menus(s: App) -> Vec<shell.Menu<Msg>> {
         shell.entry("Export Video…", shell.Keys.Main { ch: key("e") }, s.p.clips.len() > 0 && !s.making, Msg.Export)
     ]
     file.push(shell.gap<Msg>())
+    file.push(shell.entry("About Swift", .None, true, Msg.About { step: .Show }))
+    file.push(shell.gap<Msg>())
     file.push(shell.entry(if mac { "Close Window" } else { "Exit" }, shell.Keys.Main { ch: key("w") }, true, Msg.Quit))
     let edit: Vec<shell.Item<Msg>> = [
         shell.entry("Undo", shell.Keys.Main { ch: key("z") }, s.undo.len() > 0 || s.draft is .Some(_), Msg.Undo)

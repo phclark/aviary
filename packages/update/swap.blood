@@ -13,6 +13,9 @@ pub struct Place {
     main: str
     /// What to start afterwards.
     start: str
+    /// A folder in `base` that holds everything but the programs, or nothing. Its entries are replaced
+    /// one by one, because Windows won't move a folder while a library in it is in use.
+    within: str = ""
 }
 
 /// What the packaged app says about itself, from `assets/release.json`.
@@ -29,10 +32,15 @@ fn release(home: str) -> Option<Release> needs { std.sys.Fs } {
     } catch { std.json.Bad { .. } => .None }
 }
 
+/// The name that Starling 0.1.0 gave such a folder. Later versions have to keep it.
+const WITHIN: str = "_internal"
+
 fn windows_place(home: str, name: str) -> Place {
     let h = home.replace("\\", "/")
     while h.ends_with("/") { h = h[0..h.len() - 1].clone() }
-    Place { base: h.clone(), side: "${h}/.update", main: "${name}.exe", start: "${h}/${name}.exe" }
+    let within = ""
+    if h.ends_with("/${WITHIN}") { within = WITHIN; h = h[0..h.len() - WITHIN.len() - 1].clone() }
+    Place { base: h.clone(), side: "${h}/.update", main: "${name}.exe", start: "${h}/${name}.exe", within }
 }
 
 /// Where the app at `home` lives. `home` ends with a slash and holds `assets`.
@@ -54,7 +62,8 @@ priv fn there(path: str) -> bool needs { std.sys.Fs } { std.sys.Fs.exists(path) 
 
 /// The parts of the unpacked version, with the program last.
 fn parts(p: Place) -> Vec<str> needs { std.sys.Fs } fails { std.sys.IoError } {
-    let out = [e.name.clone() for e in std.sys.Fs.list("${p.side}/new")? if e.name != p.main]
+    let out = [e.name.clone() for e in std.sys.Fs.list("${p.side}/new")? if e.name != p.main && (p.within == "" || e.name != p.within)]
+    if p.within != "" && there("${p.side}/new/${p.within}") { for e in std.sys.Fs.list("${p.side}/new/${p.within}")? { out.push("${p.within}/${e.name}") } }
     out.push(p.main.clone())
     out
 }
@@ -110,7 +119,8 @@ fn swap(p: Place, stop: u64 = std.u64.MAX) -> bool needs { std.sys.Fs } {
     try {
         let names = parts(p)?
         for n in names { marked.push(if there("${p.base}/${n}") { n.clone() } else { "+${n}" }) }
-        std.sys.Fs.make_dir_all("${p.side}/old")?
+        std.sys.Fs.make_dir_all("${p.side}/old/${p.within}")?
+        if p.within != "" { std.sys.Fs.make_dir_all("${p.base}/${p.within}")? }
         std.sys.Fs.write("${p.side}/swap", std.bytes.of_str(std.text.join(marked, "\n")))?
         for i in 0..names.len() {
             if i == stop { return false }
@@ -139,6 +149,19 @@ fn settle(p: Place) needs { std.sys.Fs, std.sys.Process, std.sys.Clock } {
     if busy(p) { return }
     // The old program may still be closing. Then the next start clears it.
     let _ = try std.sys.Fs.remove_tree(p.side)
+}
+
+/// Empties a folder in the side folder. A program in it that still runs can't be deleted, only moved out
+/// of the way, and a later start deletes it.
+fn make_room(p: Place, name: str) needs { std.sys.Fs } fails { std.sys.IoError } {
+    let at = "${p.side}/${name}"
+    if (try std.sys.Fs.remove_tree(at)) is .Ok(_) { return }
+    let n: u64 = 0
+    for e in std.sys.Fs.list(at)? {
+        while there("${p.side}/left-${n}") { n += 1 }
+        std.sys.Fs.rename("${at}/${e.name}", "${p.side}/left-${n}")?
+    }
+    std.sys.Fs.remove_tree(at)?
 }
 
 /// Says that this window is updating. Repeated while it is, so a window that crashed stops counting.

@@ -32,6 +32,7 @@ fn draw(_id: ui.app.Main, s: App, mut v: ui.View<Msg>) {
             let (dark, a) = (s.backdrop is .None, s.sheet_area(menus, i, p))
             shell.menu_sheet(mut v, menus[i], a, s.menu, if dark { ui.ImageId.none() } else { s.glass[4].id }, ACCENT, p.w, p.h, |step| Msg.Menu { step })
         }
+        shell.about(mut v, s.about, "Kestrel", "Crops, adjusts and exports photos", s.art.get("bird large"), s.art.get("x"), ACCENT, 0x17130a, p.w, p.h, |step| Msg.About { step })
         shell.tip(mut v, s.tips, p.w, p.h)
     }
 }

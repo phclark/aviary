@@ -1,0 +1,115 @@
+namespace shell
+
+/// A window with one button and one shortcut behind the card. 1 to 5 are the card's own steps.
+priv struct Front { card: About = About { version: "2.1.0", system: "macos-arm64", news: "You have the newest version", look: true }, got: Vec<u64> = [], w: f32 = 780.0, h: f32 = 500.0 }
+
+priv fn step_of(n: u64) -> AboutStep { [AboutStep.Show, .Close, .Look, .Site, .Notices][n - 1] }
+
+priv fn paint_front(s: Front, mut v: ui.View<u64>) {
+    v.stack("root", ui.Box { w: .Fill, h: .Fill }) { mut v =>
+        v.key(.Char { ch: 122u32 }, ui.Mods {}, 90)
+        v.key(.Escape, ui.Mods {}, 91)
+        press(mut v, "behind", "Behind", Area { x: 10.0, y: 10.0, w: 80.0, h: 30.0 }, 13.0, ink(DARK), TEXT, 92)
+        press(mut v, "under", "Under", Area { x: s.w / 2.0 - 40.0, y: s.h / 2.0 - 15.0, w: 80.0, h: 30.0 }, 13.0, ink(DARK), TEXT, 93)
+        about(mut v, s.card, "Wren", "Sings", ui.ImageId.none(), ui.ImageId.none(), 0xffc052, 0x17130a, s.w, s.h, |step| match step { .Show => 1u64, .Close => 2, .Look => 3, .Site => 4, .Notices => 5 })
+    }
+}
+
+priv struct Desk3 { scene: ui.Scene<u64>, screen: ui.Window }
+
+priv fn Desk3.new(s: Front) -> Desk3 {
+    let scene = ui.Scene.open<u64>(256u64, s.w, s.h)
+    scene.prefer(.Instant)
+    let d = Desk3 { scene: move scene, screen: ui.Window.headless(.Dark) }
+    d.frame(s)
+    move d
+}
+priv fn Desk3.frame(mut d: Desk3, s: Front) { d.scene.invalidate(); let _ = d.scene.step_with(s, mut d.screen, ui.OutlineText {}, paint_front) }
+priv fn Desk3.send(mut d: Desk3, mut s: Front, ev: ui.Input) {
+    d.scene.input_with(mut s, ev, paint_front, |mut s: Front, move m: u64, move c: ui.Cmds<u64>| -> ui.Cmds<u64> { s.got.push(m); if m < 6 { s.card.go(step_of(m)) }; c })
+    d.frame(s)
+}
+priv fn Desk3.click(mut d: Desk3, mut s: Front, x: f32, y: f32) { for ev in [ui.Input.Move { x, y }, .Down { x, y }, .Up { x, y }] { d.send(mut s, ev) } }
+/// What a screen reader can reach, one line each.
+priv fn Desk3.heard(d: Desk3) -> str {
+    let a = ui.engine.Access.new(256)
+    a.begin()
+    a.sync(d.scene.slab.v.decl, d.scene.slab.shown, d.scene.eph, true)
+    let out = ""
+    for id in d.scene.slab.v.decl.id { let said = a.speak(id); if said != "" { out.push("${said}\n") } }
+    move out
+}
+
+test "the card's buttons each ask for their own thing, once" {
+    let s = Front {}
+    s.card.go(.Show)
+    let d = Desk3.new(s)
+    let a = about_area(s.w, s.h)
+    let spots: [(f32, f32, AboutStep); 3] = [(a.w - 70.0, 166.0, .Look), (100.0, a.h - 40.0, .Site), (300.0, a.h - 40.0, .Notices)]
+    for (x, y, want) in spots {
+        d.click(mut s, a.x + x, a.y + y)
+        assert s.card.open && s.card.take() == .Some(want) && s.card.take() is .None
+    }
+    d.click(mut s, a.x + a.w - 27.0, a.y + 27.0)
+    assert !s.card.open && s.got == [3, 4, 5, 2]
+}
+
+test "nothing behind the open card answers, and Escape closes it" {
+    let s = Front {}
+    let d = Desk3.new(s)
+    d.click(mut s, 50.0, 25.0)
+    d.send(mut s, .Key { key: .Char { ch: 122u32 } })
+    assert s.got == [92, 90]
+    s.card.go(.Show)
+    s.got = []
+    d.frame(s)
+    d.send(mut s, .Key { key: .Char { ch: 122u32 } })
+    d.click(mut s, s.w / 2.0, s.h / 2.0)
+    d.click(mut s, 50.0, 25.0)
+    assert s.got.len() == 0 && s.card.open
+    d.send(mut s, .Key { key: .Escape })
+    assert s.got == [2] && !s.card.open
+}
+
+test "Tab stays on the card and Enter presses what it reached" {
+    let s = Front {}
+    s.card.go(.Show)
+    let d = Desk3.new(s)
+    d.send(mut s, .Key { key: .Tab })
+    for _ in 0..4u64 {
+        d.send(mut s, .Key { key: .Tab })
+        d.send(mut s, .Key { key: .Enter })
+    }
+    // The close button comes first, so it is also where the round ends.
+    assert s.got == [3, 4, 5, 2] && !s.card.open
+}
+
+test "a screen reader hears the card and nothing behind it" {
+    let s = Front {}
+    let d = Desk3.new(s)
+    assert d.heard().contains("Behind, button")
+    s.card.go(.Show)
+    d.frame(s)
+    let text = d.heard()
+    for want in ["About Wren", "2.1.0", "macOS, Apple silicon", "You have the newest version", "Check now, button", "Open on GitHub, button", "Licenses and notices, button", "Close, button", "MIT License", "without support"] { assert text.contains(want) }
+    assert !text.contains("Behind") && !text.contains("Under")
+}
+
+test "the card fits the smallest window, and the update button goes while there is nothing to ask" {
+    let a = about_area(780.0, 500.0)
+    assert a.x >= 12.0 && a.y >= 12.0 && a.x + a.w <= 768.0 && a.y + a.h <= 488.0
+    let s = Front {}
+    s.card.go(.Show)
+    assert s.card.hear("Looking for a newer version…", false) && !s.card.hear("Looking for a newer version…", false)
+    let d = Desk3.new(s)
+    assert !d.heard().contains("Check now")
+    s.card.go(.Close)
+    assert !s.card.hear("You have the newest version", true)
+    s.card.go(.Site)
+    assert s.card.take() is .None
+}
+
+test "systems are named the way people say them" {
+    assert spoken_system("windows-x64") == "Windows, 64-bit (x64)" && spoken_system("macos-arm64") == "macOS, Apple silicon" && spoken_system("plan9-mips") == "plan9-mips"
+    assert spoken_system("") != ""
+}

@@ -59,6 +59,7 @@ pub enum Ask { Remove, CloseAll, Quit }
 pub enum Msg {
     Window { info: ui.WindowInfo }
     Menu { step: shell.MenuStep }
+    About { step: shell.AboutStep }
     Use { tool: Tool }
     Rule { key: darkroom.Key }
     Turn { key: darkroom.Key, slide: shell.Slide }
@@ -138,7 +139,7 @@ struct Sending {
 
 pub struct App {
     info: ui.WindowInfo = ui.WindowInfo { w: 1376.0, h: 862.0 }
-    now: u64 = 0, tips: shell.Tips = shell.Tips {}
+    now: u64 = 0, tips: shell.Tips = shell.Tips {}, about: shell.About = shell.About {}
     photos: Vec<Photo> = [], at: u64 = 0, next_id: u64 = 1
     undo: Vec<Vec<Change>> = [], redo: Vec<Vec<Change>> = []
     /// The photo being opened, and the one whose pixels are in `full`.
@@ -572,6 +573,7 @@ fn blocked(s: App, msg: Msg) -> bool {
     if msg is .Window { .. } { return false }
     if msg is .Menu { .. } { return false }
     if msg is .Snap { return false }
+    if s.about.open { return !(msg is .About { .. } | .Escape | .Quit) }
     if s.asking is .Some(_) { return match msg { .Answer { .. } | .Escape | .Enter => false, _ => true } }
     if s.sending.open {
         return match msg {
@@ -580,7 +582,7 @@ fn blocked(s: App, msg: Msg) -> bool {
         }
     }
     if s.ready() || s.board { return false }
-    match msg { .Open | .OpenFolder | .Quit | .Restart | .Later | .Escape | .Board | .StopSending | .Close | .CloseAll => false, _ => true }
+    match msg { .About { .. } | .Open | .OpenFolder | .Quit | .Restart | .Later | .Escape | .Board | .StopSending | .Close | .CloseAll => false, _ => true }
 }
 
 fn update(mut s: App, move msg: Msg, mut _cmds: ui.Cmds<Msg>) { s.tips.hush(); s.act(move msg) }
@@ -603,6 +605,7 @@ fn App.act(mut s: App, move msg: Msg) {
         .Window { info } => { s.info = info; s.hold_pan(); if s.board { s.scroll = std.num.clamp(s.scroll, 0.0, s.grid().longest) } }
         .Restart => { s.newer = ""; s.restart = true; s.act(.Quit) }
         .Later => s.newer = ""
+        .About { step } => { s.tap = 0; s.about.go(step) }
         .Menu { step } => { s.tap = 0; s.menu.go(step, shell.choices(s.menus())) }
         .Use { tool } => {
             s.quiet = false
@@ -639,7 +642,8 @@ fn App.act(mut s: App, move msg: Msg) {
         .CloseAdjust => s.adjust = false
         .Hide => if !s.board { s.leave_tray(); s.quiet = !s.quiet }
         .Escape => {
-            if s.asking is .Some(_) { s.asking = .None; s.restart = false }
+            if s.about.open { s.about.go(.Close) }
+            else if s.asking is .Some(_) { s.asking = .None; s.restart = false }
             else if s.sending.open { s.reset_sending([]) }
             else if s.tray == .Crop || s.tray == .Size { s.leave_tray(); if s.board { s.tray = .None } }
             else if s.comparing || s.quiet { s.comparing = false; s.quiet = false }
@@ -691,7 +695,7 @@ fn App.act(mut s: App, move msg: Msg) {
         }
         .Close => if s.targets().len() > 0 { s.request(.Remove) }
         .CloseAll => if s.photos.len() > 0 { s.request(.CloseAll) }
-        .Quit => { s.reset_sending([]); s.request(.Quit) }
+        .Quit => { s.about.go(.Close); s.reset_sending([]); s.request(.Quit) }
         .Answer { yes } => if s.asking is .Some(a) { if yes { s.discard(a) } else { s.asking = .None; s.restart = false } }
         .Open => s.jobs.push(.Open)
         .OpenFolder => s.jobs.push(.OpenFolder)
