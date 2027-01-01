@@ -63,11 +63,10 @@ fn App.pull_crop(mut s: App, g: Grab, x: f32, y: f32) {
     }
 }
 
-/// The room for the picture while cropping, clear of the tools, the header and the tray.
+/// The room for the picture while cropping, clear of the header and the tray.
 fn App.crop_room(s: App) -> shell.Area {
     let p = s.plan()
-    let x = p.rail.x + p.rail.w + 26.0
-    shell.Area { x, y: p.header + 12.0, w: p.w - x - 30.0, h: s.crop_tray().y - p.header - 26.0 }
+    shell.Area { x: 30.0, y: p.header + 12.0, w: p.w - 60.0, h: s.crop_tray().y - p.header - 26.0 }
 }
 /// Where the whole picture lies while cropping.
 fn App.crop_screen(s: App) -> shell.Area { let f = s.crop.shape.frame(); shell.fit(f.w, f.h, s.crop_room()) }
@@ -81,7 +80,7 @@ fn App.crop_tray(s: App) -> shell.Area {
     shell.Area { x: ((p.w - w) / 2.0).round(), y: (box.y + box.h - h).round(), w, h }
 }
 
-/// What the window asks for while cropping: the whole picture with its light and color, and no title.
+/// What the window asks for while cropping: the whole picture with its light and color, and no texts.
 fn App.crop_sight(s: App, c: Clip) -> Sight {
     let whole = s.cropped(c)
     whole.retouch.x = 0.0
@@ -90,7 +89,7 @@ fn App.crop_sight(s: App, c: Clip) -> Sight {
     whole.retouch.h = 1.0
     whole.fill = false
     whole.zoom = 1.0
-    whole.title = ""
+
     whole.fade_in = 0.0
     whole.fade_out = 0.0
     let f = s.crop.shape.frame()
@@ -117,7 +116,7 @@ fn crop_tools(mut v: ui.View<Msg>, s: App) {
         x += w + gap
     }
     let y = t.y + 50.0
-    let n = match s.setting(.Tilt, false) { .Some(n) => move n, .None => { return } }
+    let n = match s.setting(.Tilt) { .Some(n) => move n, .None => { return } }
     shell.words(mut v, "straighten name", shell.Area { x: t.x + 18.0, y, w: 90.0, h: 32.0 }, "Straighten", 13.0, .Semi, shell.ink(shell.TEXT), .Left)
     shell.slider(mut v, "straighten", "Straighten", shell.Area { x: t.x + 104.0, y, w: t.w - 182.0, h: 32.0 }, 16.0, shell.Range { low: n.low, high: n.high, value: n.value }, ACCENT, |slide| Msg.Turn { dial: .Tilt, slide })
     shell.words(mut v, "straighten value", shell.Area { x: t.x + t.w - 74.0, y, w: 56.0, h: 32.0 }, n.text, 13.0, .Semi, shell.ink(ACCENT), .Right)

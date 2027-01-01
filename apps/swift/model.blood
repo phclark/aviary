@@ -39,6 +39,8 @@ pub struct Clip {
     fade: f64 = 0.0
     fade_in: f64 = 0.0
     fade_out: f64 = 0.0
+    /// The title and its size, height and color are only in files of versions before 2.2. They become a
+    /// text when a file is read.
     title: str = ""
     size: u64 = 7
     position: u64 = 75
@@ -55,6 +57,7 @@ pub struct Project {
     clips: Vec<Clip> = []
     tracks: Vec<Clip> = []
     shape: str = "Wide"
+    texts: Vec<Text> = []
 }
 
 const SHORTEST: f64 = 0.04
@@ -62,6 +65,8 @@ const LONGEST: f64 = 86400.0
 
 fn Clip.seconds(c: Clip) -> f64 { (c.end - c.begin) / c.rate }
 fn Clip.photo(c: Clip) -> bool { c.kind == "photo" }
+/// How long a photo is on screen.
+fn Clip.stay(mut c: Clip, seconds: f64) { c.length = std.num.clamp(seconds, SHORTEST, LONGEST); c.begin = 0.0; c.end = c.length; c.rate = 1.0 }
 
 fn Clip.settle(mut c: Clip) {
     c.rate = std.num.clamp(c.rate, 0.5, 2.0)
@@ -121,12 +126,11 @@ fn Clip.flip(mut c: Clip) {
     c.retouch.tilt = 0.0 - c.retouch.tilt
 }
 
-/// The clip in the same place and shape with its own light and color, and nothing written on it.
+/// The clip in the same place and shape with its own light and color.
 fn Clip.original(c: Clip) -> Clip {
     let out = c.clone()
     out.retouch.take(darkroom.Edit {})
     out.look = "Natural"
-    out.title = ""
     out.fade_in = 0.0
     out.fade_out = 0.0
     move out
@@ -138,6 +142,7 @@ fn Clip.newer(c: Clip) -> bool { c.retouch != (Retouch {}) || c.zoom < 1.0 }
 /// The oldest kind of file that holds all of this work: 0 opens in every version, 3 from 2.1 on and 4
 /// from 2.2 on.
 fn Project.era(p: Project) -> u64 {
+    if p.texts.len() > 0 { return 4 }
     for c in p.clips { if c.fade_in != c.fade_out { return 4 } }
     for c in p.tracks { if c.fade_in != c.fade_out { return 4 } }
     for c in p.clips { if c.newer() { return 3 } }
@@ -167,6 +172,7 @@ priv fn Project.renew(mut p: Project) {
     p.settle()
     for c in mut p.clips { c.renew() }
     for c in mut p.tracks { c.renew() }
+    p.lift_titles()
 }
 priv fn Clip.renew(mut c: Clip) { if c.fade > 0.0 { c.fade_in = c.fade; c.fade_out = c.fade }; c.fade = 0.0 }
 
@@ -187,6 +193,7 @@ fn read_movie(text: str) -> Option<Project> {
 fn Project.settle(mut p: Project) {
     for c in mut p.clips { c.settle() }
     for c in mut p.tracks { c.settle() }
+    for t in mut p.texts { t.settle() }
 }
 
 /// When each clip starts, then the length of the whole movie.
@@ -267,13 +274,14 @@ fn Project.edit(mut p: Project, track: bool, i: u64, move act: Act) -> Option<u6
             items = placed(items, i + 1, move right)
             to = i + 1
         }
-        .TrimStart { by } => {
+        // A photo has no more or less of it to show, so its edges only say how long it stays.
+        .TrimStart { by } => if items[i].photo() { items[i].stay(items[i].seconds() - by) } else {
             // The end stays where it is, however far the pointer went.
             let step = std.num.clamp(by, -items[i].begin / items[i].rate, items[i].seconds() - SHORTEST)
             items[i].begin += step * items[i].rate
             if track { items[i].offset += step }
         }
-        .TrimEnd { by } => items[i].end += by * items[i].rate
+        .TrimEnd { by } => if items[i].photo() { items[i].stay(items[i].seconds() + by) } else { items[i].end += by * items[i].rate }
     }
     if track { p.tracks = move items } else { p.clips = move items }
     p.settle()

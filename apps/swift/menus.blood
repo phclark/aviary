@@ -6,10 +6,15 @@ priv fn key(c: str) -> u32 { c.byte(0).to_u32() }
 fn App.menus(s: App) -> Vec<shell.Menu<Msg>> {
     let mac = std.os.target() is .MacOs
     let any = s.ready()
-    let some = s.selected() is .Some(_) && !s.board && !s.crop.on
-    let film = some && !s.track
+    let some = s.any() && !s.board && !s.crop.on
+    let film = some && s.lane == .Clip
     // What still works while cropping.
-    let pic = s.selected() is .Some(_) && !s.board && !s.track
+    let pic = s.any() && !s.board && s.lane == .Clip
+    let text = s.live_text()
+    let write = some && text is .Some(_)
+    let t = text ?? Text {}
+    // Which tab of the sidebar is in sight.
+    let tab = if s.beside() { s.side() } else { Side.None }
     let clips = s.p.clips.len() > 0 && !s.board
     let steps = clips && !s.crop.on
     let c = s.selected() ?? Clip {}
@@ -32,7 +37,7 @@ fn App.menus(s: App) -> Vec<shell.Menu<Msg>> {
     file.push(shell.gap<Msg>())
     file.push(shell.entry(if mac { "Close Window" } else { "Exit" }, shell.Keys.Main { ch: key("w") }, true, Msg.Quit))
     let edit: Vec<shell.Item<Msg>> = [
-        shell.entry("Undo", shell.Keys.Main { ch: key("z") }, s.undo.len() > 0 || s.draft is .Some(_), Msg.Undo)
+        shell.entry("Undo", shell.Keys.Main { ch: key("z") }, s.undo.len() > 0 || s.changing(), Msg.Undo)
         shell.entry("Redo", if mac { shell.Keys.MainShift { ch: key("z") } } else { shell.Keys.Main { ch: key("y") } }, s.redo.len() > 0, Msg.Redo)
         shell.gap<Msg>()
         shell.entry("Split", shell.Keys.Plain { ch: key("s") }, some, Msg.Split)
@@ -49,18 +54,18 @@ fn App.menus(s: App) -> Vec<shell.Menu<Msg>> {
         shell.entry("Move Later", .None, film && s.index + 1 < s.p.clips.len(), Msg.Later)
     ]
     let clip: Vec<shell.Item<Msg>> = [
-        shell.option("Clip Settings", shell.Keys.Plain { ch: key("i") }, some, s.side == .Clip, Msg.Settings)
-        shell.option(if c.photo() { "Duration" } else { "Speed" }, .None, some, s.ruled() == .Some(Dial.Speed) || s.ruled() == .Some(Dial.Duration), Msg.Use { tool: .Speed })
-        shell.option("Volume", .None, some && c.audio, s.ruled() == .Some(Dial.Volume), Msg.Use { tool: .Volume })
-        shell.option("Fade", .None, some, s.ruled() == .Some(Dial.FadeIn), Msg.Use { tool: .Fade })
+        shell.option("Clip Settings", shell.Keys.Plain { ch: key("i") }, clips && !s.crop.on || some, tab == .Clip, Msg.Show { side: .Clip, flip: true })
+        shell.entry("Reset Clip", .None, some && !write, Msg.ResetClip)
         shell.gap<Msg>()
-        shell.option("Text", shell.Keys.Plain { ch: key("t") }, film, s.side == .Text, Msg.Use { tool: .Text })
-        shell.gap<Msg>()
-        shell.entry("Reset Clip", .None, some, Msg.ResetClip)
+        shell.entry("Add Text", shell.Keys.Plain { ch: key("t") }, steps, Msg.AddText)
+        shell.option("Bold", shell.Keys.Main { ch: key("b") }, write, write && t.bold, Msg.Style { mark: .Bold })
+        shell.option("Italic", shell.Keys.Main { ch: key("i") }, write, write && t.italic, Msg.Style { mark: .Italic })
+        shell.option("Underline", shell.Keys.Main { ch: key("u") }, write, write && t.underline, Msg.Style { mark: .Underline })
+        shell.option("Strikethrough", .None, write, write && t.strike, Msg.Style { mark: .Strike })
     ]
     let picture: Vec<shell.Item<Msg>> = [
-        shell.option("Crop", shell.Keys.Plain { ch: key("c") }, pic, s.crop.on, Msg.Use { tool: .Crop })
-        shell.option("Resize", shell.Keys.Plain { ch: key("z") }, pic, s.side == .Resize, Msg.Use { tool: .Resize })
+        shell.option("Crop", shell.Keys.Plain { ch: key("c") }, pic, s.crop.on, Msg.Crop)
+        shell.option("Resize", shell.Keys.Plain { ch: key("z") }, clips, tab == .Picture, Msg.Show { side: .Picture, flip: true })
         shell.option("Fill Frame", shell.Keys.Plain { ch: key("g") }, pic, pic && c.fill, Msg.Cover { on: !c.fill })
         shell.gap<Msg>()
         shell.entry("Rotate Right", shell.Keys.Plain { ch: key("r") }, pic, Msg.Rotate { by: 1 })
@@ -69,8 +74,8 @@ fn App.menus(s: App) -> Vec<shell.Menu<Msg>> {
         shell.entry("Flip Upside Down", shell.Keys.Plain { ch: key("v") }, pic, Msg.Flip { down: true })
         shell.gap<Msg>()
         shell.entry("Auto", shell.Keys.Plain { ch: key("u") }, pic, Msg.Auto)
-        shell.option("Adjust", shell.Keys.Plain { ch: key("a") }, pic, s.side == .Adjust, Msg.Use { tool: .Adjust })
-        shell.option("Looks", shell.Keys.Plain { ch: key("l") }, pic, s.side == .Looks, Msg.Use { tool: .Looks })
+        shell.option("Adjust", shell.Keys.Plain { ch: key("a") }, clips, tab == .Adjust, Msg.Show { side: .Adjust, flip: true })
+        shell.option("Styles", shell.Keys.Plain { ch: key("l") }, clips, tab == .Styles, Msg.Show { side: .Styles, flip: true })
     ]
     let look: Vec<shell.Item<Msg>> = [
         shell.entry(if s.playing { "Pause" } else { "Play" }, shell.Keys.Named { key: .Space }, clips, Msg.Play)
@@ -80,6 +85,7 @@ fn App.menus(s: App) -> Vec<shell.Menu<Msg>> {
         shell.entry("Next Clip", .None, steps && s.p.clips.len() > 1, Msg.Jump { by: 1 })
         shell.option("Mute Preview", shell.Keys.Plain { ch: key("m") }, true, s.muted, Msg.Mute)
         shell.gap<Msg>()
+        shell.option("Sidebar", shell.Keys.Plain { ch: key("b") }, s.any() && !s.board && !s.crop.on, s.beside(), Msg.Sidebar)
         shell.option("All Media", .None, s.media.len() > 0, s.board, Msg.Board)
         shell.option("Compare with Original", shell.Keys.Plain { ch: key("o") }, clips, s.comparing, Msg.Compare { on: !s.comparing })
         shell.option("Hide Controls", shell.Keys.Plain { ch: key("h") }, any && !s.board, s.quiet, Msg.Hide)
@@ -126,5 +132,5 @@ test "every action has a menu row, and no name or shortcut is used twice" {
         assert !used.contains(it.keys.label())
         used.push(it.keys.label())
     } }
-    for need in ["Open Media…", "Open Folder…", "Add Audio…", "Open Project…", "Try Sample", "Resume Draft", "Save Project As…", "Export Video…", "Split", "Clip Settings", "Text", "Crop", "Resize", "Auto", "Adjust", "Looks", "Flip Upside Down", "Match All Clips", "Reset Picture", "All Media", "Full Screen", "Portrait Movie"] { assert labels.contains(need) }
+    for need in ["Open Media…", "Open Folder…", "Add Audio…", "Open Project…", "Try Sample", "Resume Draft", "Save Project As…", "Export Video…", "Split", "Clip Settings", "Add Text", "Bold", "Crop", "Resize", "Auto", "Adjust", "Styles", "Sidebar", "Compare with Original", "Previous Clip", "Flip Upside Down", "Match All Clips", "Reset Picture", "All Media", "Full Screen", "Portrait Movie"] { assert labels.contains(need) }
 }

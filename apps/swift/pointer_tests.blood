@@ -55,7 +55,7 @@ priv fn Hand.key(mut h: Hand, mut s: App, key: ui.KeyIn) { h.send(mut s, .Key { 
 priv fn letter(c: u8) -> ui.KeyIn { .Char { ch: c.to_u32() } }
 
 /// The timeline as it is drawn now, and a height inside the film.
-priv fn lanes(s: App) -> (Foot, Reach, f32) { let f = foot(s.plan(), s.p.tracks.len()); (f, reach(s.view, f, s.length), f.lane + f.tall / 2.0) }
+priv fn lanes(s: App) -> (Foot, Reach, f32) { let f = s.foot(); (f, s.reach(), f.lane + f.tall / 2.0) }
 priv fn about(a: f64, b: f64) -> bool { (a - b).abs() < 0.03 }
 
 test "a press on the film selects, its edges trim, its middle moves it and Escape lets go" {
@@ -86,10 +86,10 @@ test "a sound slides along its own track, and the ruler seeks even over the play
     let h = Hand.new(s)
     let (f, r, _y) = lanes(s)
     h.drag(mut s, r.x(2.0), f.low + 8.0, r.x(4.0), f.low + 8.0)
-    assert s.track && about(s.p.tracks[0].offset, 3.0)
-    h.drag(mut s, r.x(2.0), f.lane - 20.0, r.x(7.0), f.lane - 20.0)
+    assert s.lane == .Track && about(s.p.tracks[0].offset, 3.0)
+    h.drag(mut s, r.x(2.0), f.texts - 20.0, r.x(7.0), f.texts - 20.0)
     assert about(s.t, 7.0)
-    h.drag(mut s, r.x(s.t), f.lane - 12.0, r.x(5.0), f.lane - 12.0)
+    h.drag(mut s, r.x(s.t), f.texts - 12.0, r.x(5.0), f.texts - 12.0)
     assert about(s.t, 5.0) && s.undo.len() == 3
 }
 
@@ -114,70 +114,79 @@ test "a right press on a clip opens its menu, which stays while the pointer move
     assert s.menu.open is .Some(_)
 }
 
-test "the slider under the picture is one edit for each drag, and a double click resets it" {
+/// Where a slider of the sidebar is, by its place among the rows.
+priv fn slide_area(s: App, name: str) -> shell.Area {
+    let Option.Some(a) = s.panel() else { return shell.Area { x: 0.0, y: 0.0, w: 0.0, h: 0.0 } }
+    let y = a.y + HEAD - s.scroll
+    for r in s.rows() { if r is .Slide { name: n, .. } { if n == name { return shell.Area { x: a.x + 16.0, y: y + 20.0, w: a.w - 32.0, h: 22.0 } } }; y += r.tall(s) }
+    shell.Area { x: 0.0, y: 0.0, w: 0.0, h: 0.0 }
+}
+
+test "a slider in the sidebar is one edit for each drag, and a double click resets it" {
     let s = sample_app()
-    s.side = .None
-    s.act(.Use { tool: .Speed })
     let h = Hand.new(s)
-    let a = s.plan().ruler
-    let y = a.y + 36.0
-    h.drag(mut s, a.x + 15.0 + (a.w - 30.0) / 3.0, y, a.x + a.w - 15.0, y)
+    let a = slide_area(s, "Speed")
+    let y = a.y + 10.0
+    h.drag(mut s, a.x + a.w / 3.0, y, a.x + a.w, y)
     assert s.p.clips[0].rate == 2.0 && s.undo.len() == 3
     h.click(mut s, a.x + 60.0, y)
     h.press(mut s, a.x + 60.0, y, .Left, false)
     assert s.p.clips[0].rate == 1.0
 }
 
-test "the handles in Clip settings trim both ends" {
-    let s = sample_app()
-    s.side = .Clip
+test "the tabs change what the sidebar shows" {
+    let s = picture_app()
     let h = Hand.new(s)
     let Option.Some(a) = s.panel() else { assert false; return }
-    let y = a.y + HEAD + 42.0 + 20.0
+    let labels: Vec<str> = []
+    for t in TABS { labels.push(t.1.clone()) }
+    let places = shell.tab_areas(labels, shell.Area { x: a.x + 8.0, y: a.y + 8.0, w: a.w - 16.0, h: 32.0 })
+    for k in [3u64, 1, 2, 0] { h.click(mut s, places[k].x + places[k].w / 2.0, places[k].y + 16.0); assert s.tab == TABS[k].0 && s.undo.len() == 2 }
+}
+
+test "the handles in Clip settings trim both ends" {
+    let s = sample_app()
+    let h = Hand.new(s)
+    let Option.Some(a) = s.panel() else { assert false; return }
+    let y = a.y + HEAD + 20.0
     let (x, w) = (a.x + 16.0, a.w - 32.0)
     h.drag(mut s, x + 2.0, y, x + w / 4.0, y)
     h.drag(mut s, x + w - 2.0, y, x + w * 0.75, y)
     assert about(s.p.clips[0].begin, 1.0) && about(s.p.clips[0].end, 3.0) && s.undo.len() == 4
 }
 
-test "holding Compare shows the original only until it is let go" {
+test "typing a text never sets off a shortcut" {
     let s = sample_app()
     let h = Hand.new(s)
-    let (x, y) = (s.plan().w - 242.0, s.plan().header / 2.0)
-    h.time += 1_000_000_000
-    h.move_to(mut s, x, y)
-    h.send(mut s, .Down { x, y }, .Left, false)
-    h.move_to(mut s, x + 8.0, y)
-    assert s.comparing
-    h.send(mut s, .Up { x: x + 8.0, y }, .Left, false)
-    assert !s.comparing
-}
-
-test "typing a title never sets off a shortcut" {
-    let s = sample_app()
-    s.act(.Use { tool: .Text })
-    let h = Hand.new(s)
+    h.key(mut s, letter('t'))
+    assert s.p.texts.len() == 1 && s.lane == .Text && s.typing && s.field.value == NEW_WORDS
     let Option.Some(a) = s.panel() else { assert false; return }
-    h.click(mut s, a.x + 60.0, a.y + HEAD + 24.0)
+    // The window's loop puts the keyboard in the field, with everything in it selected.
+    assert h.scene.slab.v.decl.id.contains(field_id())
+    let _ = h.scene.eph.focus_to(field_id())
+    h.frame(s)
     for key in [letter('s'), letter('h'), letter('i'), letter('m'), ui.KeyIn.Space] { h.key(mut s, key) }
     h.key(mut s, .Backspace)
-    assert s.live() is .Some(c) && c.title == "shim"
-    assert s.p.clips.len() == 2 && !s.quiet && !s.muted && !s.playing && s.side == .Text
+    assert s.live_text() is .Some(t) && t.words == "shim"
+    assert s.p.clips.len() == 2 && !s.quiet && !s.muted && !s.playing && s.side() == .Text && s.index == 0
+    // A click in the field puts the keyboard there as well.
+    h.click(mut s, a.x + 120.0, a.y + HEAD + 22.0)
+    h.key(mut s, letter('y'))
+    assert s.live_text() is .Some(u) && u.words.len() == 5 && s.p.clips.len() == 2
     // Outside the field the same keys work again.
     let (_f, r, y) = lanes(s)
     h.click(mut s, r.x(1.0), y)
     h.key(mut s, letter('s'))
-    assert s.p.clips.len() == 3 && s.p.clips[0].title == "shim"
+    assert s.p.clips.len() == 3 && s.p.texts[0].words.len() == 5
 }
 
 test "a press on the picture hides the controls, and one on a panel never does" {
     let s = sample_app()
-    s.side = .Clip
     let h = Hand.new(s)
     let Option.Some(a) = s.panel() else { assert false; return }
     h.click(mut s, a.x + 6.0, a.y + a.h - 5.0)
-    h.click(mut s, s.plan().rail.x + 4.0, s.plan().rail.y + 3.0)
-    assert !s.quiet && s.side == .Clip
+    h.click(mut s, s.plan().icons.x + 1.0, s.plan().icons.y + 3.0)
+    assert !s.quiet && s.side() == .Clip
     h.click(mut s, 600.0, 300.0)
     assert s.quiet
     h.click(mut s, 600.0, 300.0)
@@ -187,7 +196,7 @@ test "a press on the picture hides the controls, and one on a panel never does" 
 test "a tall panel scrolls under the pointer in a small window" {
     let s = sample_app()
     s.info = ui.WindowInfo { w: 780.0, h: 500.0 }
-    s.act(.Use { tool: .Text })
+    s.act(.AddText)
     let h = Hand.new(s)
     let Option.Some(a) = s.panel() else { assert false; return }
     h.wheel(mut s, a.x + 100.0, a.y + 150.0, 80.0)
@@ -237,13 +246,19 @@ test "every icon button has a note with the shortcut of its menu row" {
     let h = Hand.new(s)
     let all = shell.hints(h.scene)
     let menus = s.menus()
-    for want in [("Undo", shell.Keys.Main { ch: key("z") }), ("Split", shell.Keys.Plain { ch: key("s") }), ("Clip settings", shell.Keys.Plain { ch: key("i") }), ("Duplicate", shell.Keys.Main { ch: key("d") }), ("Fit timeline", shell.Keys.Plain { ch: key("0") }), ("Play", shell.Keys.Named { key: .Space }), ("Add media", shell.Keys.Main { ch: key("o") }), ("Text", shell.Keys.Plain { ch: key("t") }), ("Crop", shell.Keys.Plain { ch: key("c") }), ("Adjust", shell.Keys.Plain { ch: key("a") }), ("Looks", shell.Keys.Plain { ch: key("l") }), ("Resize", shell.Keys.Plain { ch: key("z") }), ("Hold to compare", shell.Keys.Plain { ch: key("o") })] {
+    for want in [("Undo", shell.Keys.Main { ch: key("z") }), ("Split", shell.Keys.Plain { ch: key("s") }), ("Duplicate", shell.Keys.Main { ch: key("d") }), ("Fit timeline", shell.Keys.Plain { ch: key("0") }), ("Play", shell.Keys.Named { key: .Space }), ("Add media", shell.Keys.Main { ch: key("o") }), ("Add text", shell.Keys.Plain { ch: key("t") }), ("Hide sidebar", shell.Keys.Plain { ch: key("b") })] {
         let found = false
         for n in all { if n.0 == want.0 { found = true; assert (shell.keys_of(menus, n.1) ?? "") == want.1.label() } }
         assert found
     }
-    // The pointer finds the same note through the clear layer that holds a comparison.
-    for n in all { if n.0 == "Hold to compare" {
+    // The tabs say their own names, so their notes only have the shortcut.
+    for (row, c) in [("Clip Settings", "i"), ("Resize", "z"), ("Adjust", "a"), ("Styles", "l")] {
+        let found = false
+        for n in all { if n.0 == "" && n.1 == row { found = true; assert (shell.keys_of(menus, n.1) ?? "") == (shell.Keys.Plain { ch: key(c) }).label() } }
+        assert found
+    }
+    // The pointer finds the note of an edge of the timeline's buttons too, and one that is switched off.
+    for n in all { if n.0 == "Redo" {
         h.move_to(mut s, n.2.x + n.2.w / 2.0, n.2.y + n.2.h / 2.0)
         let (first, _) = s.tips.watch(h.scene, 1_000_000_000, || s.menus())
         let (note, drawn) = first.watch(h.scene, 2_000_000_000, || s.menus())
@@ -255,7 +270,6 @@ test "every icon button has a note with the shortcut of its menu row" {
 priv fn picture_app() -> App {
     let s = sample_app()
     for c in s.p.clips { s.media.push(Media { item: c.clone(), picture: shell.Pixels.new(0, 0), size: Size { w: 1600, h: 900 } }) }
-    s.side = .None
     move s
 }
 /// The crop view as it stands once its picture has come.
@@ -320,16 +334,16 @@ test "keys for other things don't throw away a crop, and undo takes back the edi
     // Another tool leaves the crop too.
     let _ = h.crop_view(mut s)
     h.key(mut s, letter('a'))
-    assert !s.crop.on && s.side == .Adjust
+    assert !s.crop.on && s.side() == .Adjust
 }
 
 test "a slider in Adjust is one edit for each drag, and Undo or another clip in the middle ends it" {
     let s = picture_app()
-    s.act(.Use { tool: .Adjust })
+    s.act(.Show { side: .Adjust, flip: false })
     let h = Hand.new(s)
     let Option.Some(a) = s.panel() else { assert false; return }
     // Exposure is the first slider below the first heading.
-    let (x, w, y) = (a.x + 16.0, a.w - 32.0, a.y + HEAD + 41.0 + 30.0)
+    let (x, w, y) = (a.x + 16.0, a.w - 32.0, a.y + HEAD + 38.0 + 41.0 + 30.0)
     let n = s.undo.len()
     h.drag(mut s, x + w / 2.0, y, x + w * 0.75, y)
     assert (s.p.clips[0].retouch.edit().values.get(.Exposure) - 150).abs() < 4 && s.undo.len() == n + 1
@@ -356,15 +370,15 @@ test "a slider in Adjust is one edit for each drag, and Undo or another clip in 
     // The button in the heading resets the group.
     s.act(.Jump { by: -1 })
     h.frame(s)
-    h.click(mut s, x + w - 34.0, a.y + HEAD + 21.0)
+    h.click(mut s, x + w - 34.0, a.y + HEAD + 38.0 + 21.0)
     assert !s.p.clips[0].newer() && s.section == 0
-    h.click(mut s, x + 40.0, a.y + HEAD + 21.0)
+    h.click(mut s, x + 40.0, a.y + HEAD + 38.0 + 21.0)
     assert s.section == 3
 }
 
-test "a press on a look chooses it, and its strength has a slider" {
+test "a press on a style chooses it, and its strength has a slider" {
     let s = picture_app()
-    s.act(.Use { tool: .Looks })
+    s.act(.Show { side: .Styles, flip: false })
     let h = Hand.new(s)
     let Option.Some(a) = s.panel() else { assert false; return }
     let (_, each, high) = s.sample_cell(a.w - 32.0)
@@ -408,7 +422,7 @@ test "a double click on the empty header zooms the window on a Mac, a drag moves
         let p = s.plan()
         let y = p.header / 2.0
         // Between the middle and the buttons, or beside the last one. Near the top edge and near the bottom one.
-        let x = if w > 1000.0 { w * 0.55 } else { w - 9.0 }
+        let x = if w > 1000.0 { w * 0.6 } else { w - 9.0 }
         for at in [4.0f32, p.header - 4.0] {
             h.click(mut s, x, at)
             assert s.grip.take() is .None
@@ -491,4 +505,151 @@ test "with the controls hidden, the top edge still moves the window on a Mac and
     h.frame(s)
     h.drag(mut s, 700.0, 10.0, 740.0, 20.0)
     assert !s.playing && s.grip.take() == .Some(shell.GripAsk.Drag)
+}
+
+/// The sample with a text in the picture, as the helper reports it.
+priv fn text_app() -> App {
+    let s = sample_app()
+    s.seek(1.0, true)
+    s.act(.AddText)
+    s.finish()
+    s.shown.spots = [Spot { i: 0, x: 0.4, y: 0.45, w: 0.2, h: 0.1 }]
+    move s
+}
+
+test "a text is dragged to another place in the picture, as one edit, and the middle pulls it in" {
+    let s = text_app()
+    s.choose(.Clip, 0)
+    let h = Hand.new(s)
+    let m = s.stage()
+    let n = s.undo.len()
+    let (x, y) = (m.x + m.w * 0.5, m.y + m.h * 0.5)
+    h.drag(mut s, x, y, x + m.w * 0.2, y - m.h * 0.3)
+    assert s.lane == .Text && s.carry is .None && s.undo.len() == n + 1
+    assert about(s.p.texts[0].x, 0.7) && about(s.p.texts[0].y, 0.2)
+    // Close to the middle it jumps there, and the line shows while it is held.
+    s.shown.spots = [Spot { i: 0, x: 0.6, y: 0.15, w: 0.2, h: 0.1 }]
+    h.frame(s)
+    h.time += 1_000_000_000
+    let (fx, fy) = (m.x + m.w * 0.7, m.y + m.h * 0.2)
+    h.move_to(mut s, fx, fy)
+    h.send(mut s, .Down { x: fx, y: fy }, .Left, false)
+    h.move_to(mut s, fx - m.w * 0.2 + 5.0, fy)
+    assert s.carry is .Some(c) && c.across && !c.down && s.live_text() is .Some(t) && t.x == 0.5 && s.undo.len() == n + 1
+    // Escape puts it back.
+    h.key(mut s, .Escape)
+    h.send(mut s, .Up { x: fx - m.w * 0.2, y: fy }, .Left, false)
+    assert about(s.p.texts[0].x, 0.7) && s.wording is .None && s.undo.len() == n + 1
+    // It can't leave the frame.
+    h.drag(mut s, fx, fy, m.x + m.w + 60.0, 4.0)
+    assert about(s.p.texts[0].x, 0.9) && s.p.texts[0].y < 0.06
+    s.act(.Undo)
+    s.act(.Undo)
+    assert about(s.p.texts[0].x, 0.5) && about(s.p.texts[0].y, 0.5)
+}
+
+test "a click on a text selects it, a double click starts typing, and a click beside it lets go" {
+    let s = text_app()
+    s.choose(.Clip, 0)
+    s.open = false
+    let h = Hand.new(s)
+    let m = s.stage()
+    let (x, y) = (m.x + m.w * 0.5, m.y + m.h * 0.5)
+    h.move_to(mut s, x, y)
+    assert s.hover == .Some((Lane.Text, 0, Hold.Move)) && s.pointer() == .Pointer
+    h.click(mut s, x, y)
+    assert s.lane == .Text && !s.typing && !s.quiet && !s.open
+    h.press(mut s, x, y, .Left, false)
+    assert s.typing && s.open && s.field.value == NEW_WORDS
+    h.frame(s)
+    let a = s.stage()
+    h.click(mut s, a.x + 30.0, a.y + a.h * 0.8)
+    assert s.lane == .Clip && !s.quiet && !s.typing
+    h.click(mut s, a.x + 30.0, a.y + a.h * 0.8)
+    assert s.quiet
+}
+
+test "an edge in the timeline shows arrows, and dragging a photo's edge changes how long it stays" {
+    let s = App { info: ui.WindowInfo { w: 1376.0, h: 862.0 } }
+    s.append([Clip { path: "a.jpg", kind: "photo", audio: false }, Clip { path: "b.mp4", length: 6.0, end: 6.0 }])
+    s.choose(.Clip, 0)
+    let h = Hand.new(s)
+    let (f, r, y) = lanes(s)
+    h.move_to(mut s, r.x(5.0) - 4.0, y)
+    assert s.hover == .Some((Lane.Clip, 0, Hold.TrimEnd)) && s.pointer() == .ResizeEW
+    h.move_to(mut s, r.x(2.0), y)
+    assert s.pointer() == .Default
+    // Longer than the five seconds it came with, which the drag shows while it goes on.
+    h.time += 1_000_000_000
+    let from = r.x(5.0) - 4.0
+    h.move_to(mut s, from, y)
+    h.send(mut s, .Down { x: from, y }, .Left, false)
+    h.move_to(mut s, r.x(8.0) - 4.0, y)
+    assert s.pull_note() == "8 s" && s.staged() is .Some(p) && about(p.starts()[1], 8.0) && s.p.clips[0].seconds() == 5.0
+    h.send(mut s, .Up { x: r.x(8.0) - 4.0, y }, .Left, false)
+    assert about(s.p.clips[0].seconds(), 8.0) && s.undo.len() == 2 && about(s.length, 14.0)
+    // From its start it gets shorter, and what follows moves up.
+    r = s.reach()
+    h.frame(s)
+    h.drag(mut s, r.x(0.0) + 3.0, y, r.x(6.0) + 3.0, y)
+    assert about(s.p.clips[0].seconds(), 2.0) && about(s.starts[1], 2.0) && s.undo.len() == 3
+    s.act(.Undo)
+    s.act(.Undo)
+    assert s.p.clips[0].seconds() == 5.0 && f.tall > 40.0
+}
+
+test "a video stops at the end of its file, and says so" {
+    let s = sample_app()
+    s.choose(.Clip, 1)
+    let h = Hand.new(s)
+    let (_f, r, y) = lanes(s)
+    h.drag(mut s, r.x(10.0) - 4.0, y, r.x(8.0) - 4.0, y)
+    assert about(s.p.clips[1].end, 4.0)
+    h.frame(s)
+    r = s.reach()
+    h.time += 1_000_000_000
+    h.move_to(mut s, r.x(8.0) - 4.0, y)
+    h.send(mut s, .Down { x: r.x(8.0) - 4.0, y }, .Left, false)
+    h.move_to(mut s, r.x(8.0) + 900.0, y)
+    assert s.pull_note() == "6 s, all of it"
+    h.send(mut s, .Up { x: r.x(8.0) + 900.0, y }, .Left, false)
+    assert s.p.clips[1].end == 6.0
+}
+
+test "texts are moved, shortened and lengthened on the timeline, one edit for each drag" {
+    let s = text_app()
+    let h = Hand.new(s)
+    let (f, r, _y) = lanes(s)
+    let y = f.texts + 6.0
+    let n = s.undo.len()
+    h.drag(mut s, r.x(3.0), y, r.x(4.0), y)
+    assert about(s.p.texts[0].start, 2.0) && about(s.p.texts[0].length, 4.0) && s.undo.len() == n + 1
+    h.drag(mut s, r.x(6.0) - 4.0, y, r.x(9.0) - 4.0, y)
+    assert about(s.p.texts[0].length, 7.0) && s.undo.len() == n + 2
+    h.drag(mut s, r.x(2.0) + 3.0, y, r.x(1.0) + 3.0, y)
+    assert about(s.p.texts[0].start, 1.0) && about(s.p.texts[0].length, 8.0) && s.undo.len() == n + 3
+    // A second one at the same time gets a row of its own, and the first stays within reach.
+    s.seek(2.0, true)
+    s.act(.AddText)
+    h.frame(s)
+    assert s.foot().rows == 2 && text_rows(s.p.texts) == [0u64, 1]
+    let (g, q, _z) = lanes(s)
+    h.click(mut s, q.x(8.0), g.texts + g.line + 6.0)
+    assert s.lane == .Text && s.index == 0
+    h.click(mut s, q.x(3.0), g.texts + 6.0)
+    assert s.index == 1
+}
+
+test "a drag past the end of the timeline scrolls it, and the length keeps growing" {
+    let s = App { info: ui.WindowInfo { w: 1376.0, h: 862.0 } }
+    s.append([Clip { path: "a.jpg", kind: "photo", audio: false }])
+    let (f, r, y) = lanes(s)
+    s.act(.Strip { grab: .Down { clicks: 1u32 }, x: r.x(5.0) - 4.0, y })
+    s.act(.Strip { grab: .Move, x: f.end + 30.0, y })
+    s.now = 1_000_000_000
+    let _ = s.creep()
+    for _ in 0..40u64 { s.now += 40_000_000; assert s.creep() }
+    assert s.view.left > 3.0 && s.staged() is .Some(p) && p.clips[0].seconds() > 8.0
+    s.act(.Strip { grab: .Up, x: f.end + 30.0, y })
+    assert s.p.clips[0].seconds() > 8.0 && s.undo.len() == 2 && s.pull.more == 0.0
 }

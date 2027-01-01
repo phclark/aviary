@@ -5,29 +5,32 @@ namespace swift
 pub const ACCENT: u32 = 0x70edf5
 const DEEP: u32 = 0x0b2426
 
+/// The three rows of the timeline that hold something, and what an item is.
 @derive(Copy, Eq)
-pub enum Tool { None, Crop, Adjust, Looks, Resize, Text, Speed, Volume, Fade }
-const TOOLS: [(Tool, str, str); 8] = [
-    (.Crop, "Crop", "crop"), (.Adjust, "Adjust", "sliders-horizontal"), (.Looks, "Looks", "copy"), (.Resize, "Resize", "scaling")
-    (.Text, "Text", "type"), (.Speed, "Speed", "timer"), (.Volume, "Volume", "volume-2"), (.Fade, "Fade", "contrast")
-]
+pub enum Lane { Clip, Track, Text }
 const SHAPES: [str; 3] = ["Wide", "Portrait", "Square"]
 const COLORS: [str; 8] = ["#ffffff", "#111318", "#ffd84d", "#ff8a4c", "#ff5c7a", "#b38bff", "#70edf5", "#7ee08a"]
 
+/// What the sidebar shows. A clip has the first four as tabs.
 @derive(Copy, Eq)
-pub enum Side { None, Clip, Adjust, Looks, Resize, Text }
+pub enum Side { None, Clip, Picture, Adjust, Styles, Text }
 
 /// Everything a slider can change.
 @derive(Copy, Eq)
 pub enum Dial {
-    Begin, End, Start, Duration, Speed, Volume, FadeIn, FadeOut, Letters, Height, Scale, Across, Down, Hue, Depth, Light
+    Begin, End, Start, Duration, Speed, Volume, FadeIn, FadeOut, Letters, Scale, Across, Down, Hue, Depth, Light
     Tune { key: darkroom.Key }
     /// How strong the look is, and how far the picture in the crop view is straightened.
     Grade, Tilt
 }
 
+/// The ways a text can be written that are on or off.
 @derive(Copy, Eq)
-pub enum Group { Trim, Playback, Sound }
+pub enum Mark { Bold, Italic, Underline, Strike }
+
+/// What was typed into a field. No two are ever the same press.
+pub struct Typing { change: ui.FieldChange }
+impl std.Eq for Typing { fn eq(_a: Typing, _b: Typing) -> bool { false } }
 
 /// What to do once an unsaved project has been dealt with.
 @derive(Eq)
@@ -61,11 +64,19 @@ pub enum Msg {
     Quit
     Undo, Redo, Split, Duplicate, Delete
     Earlier, Later
-    Use { tool: Tool }
-    Settings, HideSide, ResetClip
-    Fold { group: Group }
+    /// Opens the sidebar at a tab. `flip` closes it when that tab is already there.
+    Show { side: Side, flip: bool }
+    Sidebar, Crop, ResetClip
     Turn { dial: Dial, slide: shell.Slide }
-    Title { text: str }
+    AddText
+    /// The whole text at once, for checks, and what a key or a paste did to it.
+    Write { text: str }
+    Typed { what: Typing }
+    Style { mark: Mark }
+    Align { to: str }
+    /// Opens or closes the list of fonts, and takes one from it.
+    Fonts
+    Font { name: str }
     Paint { color: str }
     /// The sliders and the look of the selected clip.
     Section { i: u64 }
@@ -77,7 +88,7 @@ pub enum Msg {
     Flip { down: bool }
     /// Whether the picture covers the movie's frame or fits inside it.
     Cover { on: bool }
-    ResetPlace, ClearText
+    ResetPlace
     /// While cropping.
     Ratio { i: u64 }
     Whole, Apply
@@ -93,7 +104,10 @@ pub enum Msg {
     Magnify { slide: shell.Slide }
     Fit
     Strip { grab: Grab, x: f32, y: f32 }
-    Stage { right: bool, x: f32, y: f32 }
+    /// What lies under the pointer on the timeline, when that has changed.
+    Hover { at: Option<(Lane, u64, Hold)> }
+    /// The movie itself, and the texts on it.
+    Stage { grab: Grab, x: f32, y: f32 }
     Scroll { by: f32 }
     Board
     Tile { i: u64, clicks: u32, extend: bool }
@@ -121,11 +135,17 @@ enum Job {
 struct Media { item: Clip, picture: shell.Pixels, size: Size = Size { w: 0, h: 0 }, art: ui.ImageId = ui.ImageId.none(), peaks: Vec<f32> = [], picked: bool = false }
 
 @derive(Copy, Eq)
-enum Hold { None, Seek, Move, TrimStart, TrimEnd }
+pub enum Hold { None, Seek, Move, TrimStart, TrimEnd }
 
-/// A press on the timeline that hasn't been let go.
+/// A press on the timeline that hasn't been let go. `at` is the moment that was taken hold of. `moved` says
+/// that it is a drag, and `more` how far past its end the timeline has been pulled.
 @derive(Copy)
-struct Pull { hold: Hold = .None, from: f32 = 0.0, to: f32 = 0.0 }
+struct Pull { hold: Hold = .None, from: f32 = 0.0, to: f32 = 0.0, at: f64 = 0.0, moved: bool = false, more: f64 = 0.0 }
+
+/// A text in the picture that is being dragged: where the press was, where the text was and the room it
+/// took. The guides show while it sits exactly in the middle.
+@derive(Copy)
+struct Carry { from: (f32, f32), x: f64, y: f64, spot: Spot, moved: bool = false, across: bool = false, down: bool = false }
 
 struct Sending { open: bool = false, short: u64 = 1080, quality: i64 = 2 }
 
@@ -135,7 +155,7 @@ struct Tile { id: ui.ImageId = ui.ImageId.none(), area: shell.Area = shell.Area 
 
 /// A picture the preview needs. `whole` is the crop view, which shows what the crop leaves out too.
 @derive(Eq)
-struct Sight { clip: Clip, t: f64, size: Size, original: bool, whole: bool = false }
+struct Sight { clip: Clip, t: f64, size: Size, original: bool, whole: bool = false, words: Vec<Word> = [], at: f64 = 0.0 }
 
 /// What the looks were painted from.
 @derive(Eq)
@@ -157,6 +177,8 @@ struct Shown {
     trim: ui.ImageId = ui.ImageId.none(), trim_key: Option<TrimKey> = .None
     /// What the picture on screen is: its size, and whether it is the crop view.
     size: Size = Size { w: 0, h: 0 }, whole: bool = false
+    /// Where the texts on it stand.
+    spots: Vec<Spot> = []
     /// The clip's own picture, small and without adjustments, for Auto and the looks.
     small: shell.Pixels = shell.Pixels { w: 0, h: 0, rgba: [] }
     looks: Vec<ui.ImageId> = [], looks_key: Option<LooksKey> = .None
@@ -173,10 +195,14 @@ struct App {
     undo: Vec<Project> = [], redo: Vec<Project> = []
     /// Set when the draft on disk is behind.
     stale: bool = false
-    t: f64 = 0.0, track: bool = false, index: u64 = 0
-    /// The selected clip as sliders and typing are changing it. It becomes one edit when they stop.
-    draft: Option<Clip> = .None, draft_at: u64 = 0, sliding: bool = false
-    tool: Tool = .None, side: Side = .None, folded: [bool; 3] = [false, false, false], only: Option<u64> = .None, scroll: f32 = 0.0
+    t: f64 = 0.0, lane: Lane = .Clip, index: u64 = 0
+    /// The selected clip or text as sliders and typing are changing it. It becomes one edit when they stop.
+    draft: Option<Clip> = .None, wording: Option<Text> = .None, draft_at: u64 = 0, sliding: bool = false
+    /// The sidebar, the tab it has for clips, and whether it lists the fonts.
+    open: bool = true, tab: Side = .Clip, listing: bool = false, scroll: f32 = 0.0
+    /// The field with the selected text, and whether it is about to take the keyboard.
+    field: ui.TextField = ui.TextField {}, typing: bool = false
+    fonts: Vec<Family> = [], carry: Option<Carry> = .None
     tint: [f64; 3] = [0.0, 0.0, 1.0]
     /// The open group of adjustments, or 3 when all are closed.
     section: u64 = 0
@@ -189,7 +215,7 @@ struct App {
     skipping: bool = false
     quiet: bool = false, comparing: bool = false, full: bool = false, muted: bool = false
     playing: bool = false, round: u64 = 0
-    view: View = View {}, follow: bool = false, pull: Pull = Pull {}
+    view: View = View {}, follow: bool = false, pull: Pull = Pull {}, crept: u64 = 0, hover: Option<(Lane, u64, Hold)> = .None
     media: Vec<Media> = [], media_round: u64 = 0
     menu: shell.MenuAt = shell.MenuAt {}
     asking: Option<Ask> = .None
@@ -207,21 +233,30 @@ struct App {
 
 fn App.say(mut s: App, text: str) { s.note = text.clone(); s.note_until = s.now + 3_000_000_000 }
 fn App.ready(s: App) -> bool { s.p.clips.len() + s.p.tracks.len() > 0 }
-fn App.plan(s: App) -> Plan { plan(s.info.w, s.info.h, s.quiet) }
+fn App.plan(s: App) -> Plan { plan(s.info.w, s.info.h, s.quiet, rows_in(text_rows(s.p.texts))) }
+fn App.foot(s: App) -> Foot { foot(s.plan(), s.p.tracks.len()) }
 fn App.unsaved(s: App) -> bool { s.ready() && s.p != s.kept }
 fn App.still(s: App) -> bool { s.ready() && !s.playing && !s.board }
 
+/// The selected clip or sound. Nothing while a text is selected.
 fn App.selected(s: App) -> Option<Clip> {
-    if s.track { if s.index < s.p.tracks.len() { return .Some(s.p.tracks[s.index].clone()) } }
-    else if s.index < s.p.clips.len() { return .Some(s.p.clips[s.index].clone()) }
-    .None
+    match s.lane {
+        .Track => if s.index < s.p.tracks.len() { .Some(s.p.tracks[s.index].clone()) } else { .None }
+        .Clip => if s.index < s.p.clips.len() { .Some(s.p.clips[s.index].clone()) } else { .None }
+        .Text => .None
+    }
 }
+/// Whether anything is selected, be it a clip, a sound or a text.
+fn App.any(s: App) -> bool { s.index < (match s.lane { .Clip => s.p.clips.len(), .Track => s.p.tracks.len(), .Text => s.p.texts.len() }) }
 /// The selected clip as it looks right now, in the middle of a change.
 fn App.live(s: App) -> Option<Clip> { if s.draft is .Some(d) { return .Some(d.clone()) }; s.selected() }
 fn App.active(s: App) -> u64 { at_time(s.starts, s.t) }
 fn App.start(s: App) -> f64 {
-    if s.track { if s.index < s.p.tracks.len() { s.p.tracks[s.index].offset } else { 0.0 } }
-    else if s.index < s.starts.len() { s.starts[s.index] } else { 0.0 }
+    match s.lane {
+        .Track => if s.index < s.p.tracks.len() { s.p.tracks[s.index].offset } else { 0.0 }
+        .Text => if s.index < s.p.texts.len() { s.p.texts[s.index].start } else { 0.0 }
+        .Clip => if s.index < s.starts.len() { s.starts[s.index] } else { 0.0 }
+    }
 }
 fn App.known(s: App, path: str) -> Option<u64> { for i in 0..s.media.len() { if s.media[i].item.path == path { return .Some(i) } }; .None }
 
@@ -230,8 +265,18 @@ fn App.settle(mut s: App) {
     s.starts = s.p.starts()
     s.length = s.starts[s.starts.len() - 1]
     s.t = std.num.clamp(s.t, 0.0, s.length)
-    if s.selected() is .None { s.track = s.p.clips.len() == 0 && s.p.tracks.len() > 0; s.index = 0 }
-    if !s.ready() { s.side = .None; s.quiet = false }
+    if !s.any() { s.fall_back() }
+    if !s.ready() { s.quiet = false }
+    s.fill_field()
+}
+
+/// Selects the clip under the playhead, or a sound when there are no clips.
+fn App.fall_back(mut s: App) {
+    s.lane = if s.p.clips.len() == 0 && s.p.tracks.len() > 0 { .Track } else { .Clip }
+    s.index = if s.lane == .Clip { s.active() } else { 0 }
+    s.listing = false
+    s.typing = false
+    s.scroll = 0.0
 }
 
 /// Puts another project in the window. Nothing of the old one remains.
@@ -244,11 +289,13 @@ fn App.take(mut s: App, move p: Project, path: str) {
     s.undo = []
     s.redo = []
     s.draft = .None
+    s.wording = .None
+    s.carry = .None
     s.t = 0.0
-    s.track = false
+    s.lane = .Clip
     s.index = 0
-    s.tool = .None
-    s.side = .None
+    s.tab = .Clip
+    s.listing = false
     s.quiet = false
     s.comparing = false
     s.crop = Cropping {}
@@ -265,22 +312,24 @@ fn App.seek(mut s: App, t: f64, select: bool) {
     if select { s.finish() }
     s.t = std.num.clamp(t, 0.0, s.length)
     s.follow = true
-    if select && s.p.clips.len() > 0 {
-        s.choose(false, s.active())
-    }
+    // A selected sound or text stays selected, so that it can be split where the playhead goes.
+    if select && s.lane == .Clip && s.p.clips.len() > 0 { s.choose(.Clip, s.active()) }
 }
 
-/// Selects an item, keeping a tool that means something for it.
-fn App.choose(mut s: App, track: bool, i: u64) {
-    if s.track != track || s.index != i { s.scroll = 0.0 }
-    s.track = track
+/// Selects an item. The sidebar keeps its tab from clip to clip.
+fn App.choose(mut s: App, lane: Lane, i: u64) {
+    if s.lane != lane { s.scroll = 0.0 }
+    if s.lane != lane || s.index != i { s.listing = false }
+    s.lane = lane
     s.index = i
-    if track { s.tool = .Volume; if s.side != .None && s.side != .Clip { s.side = .None } }
-    else if s.tool == .Volume { if s.selected() is .Some(c) { if !c.audio { s.tool = .Speed } } }
+    s.typing = false
+    s.fill_field()
     s.match_tint()
+    s.reveal()
 }
 
 fn App.record(mut s: App, move before: Project) {
+    s.comparing = false
     s.undo.push(move before)
     if s.undo.len() > UNDO { let _ = try s.undo.remove(0) }
     s.redo = []
@@ -294,9 +343,10 @@ fn App.edit(mut s: App, move act: Act) {
 }
 
 priv fn App.apply(mut s: App, move act: Act) {
+    if s.lane == .Text && !(act is .Shape { .. }) { return }
     let jump = act is .Duplicate | .Delete | .Move { .. } | .TrimStart { .. } | .TrimEnd { .. }
     let before = s.p.clone()
-    match s.p.edit(s.track, s.index, move act) {
+    match s.p.edit(s.lane == .Track, s.index, move act) {
         .None => ()
         .Some(i) => {
             if s.p == before { return }
@@ -310,14 +360,17 @@ priv fn App.apply(mut s: App, move act: Act) {
 }
 
 /// Changes the selected clip while the person is still deciding.
-fn App.preview(mut s: App, move c: Clip) { s.draft = .Some(move c); s.draft_at = s.now }
+fn App.preview(mut s: App, move c: Clip) { s.comparing = false; s.draft = .Some(move c); s.draft_at = s.now }
 
 /// Turns what sliders and typing did into one edit.
 fn App.finish(mut s: App) {
     // A drag that is still going on must not reach whatever is selected next.
     s.sliding = false
     match std.mem.replace(mut s.draft, Option<Clip>.None) { .None => (), .Some(c) => if s.selected() is .Some(old) { if old != c { s.apply(.Update { item: c.clone() }) } } }
+    match std.mem.replace(mut s.wording, Option<Text>.None) { .None => (), .Some(t) => if s.lane == .Text && s.index < s.p.texts.len() { if s.p.texts[s.index] != t { s.apply_text(.Update { item: t.clone() }) } } }
 }
+/// Whether something is being changed that is no edit yet.
+fn App.changing(s: App) -> bool { s.draft is .Some(_) || s.wording is .Some(_) }
 
 fn App.modify(mut s: App, change: |mut Clip| -> ()) {
     s.pause()
@@ -335,9 +388,7 @@ fn App.history(mut s: App, back: bool) {
             let old = std.mem.replace(mut s.p, p.clone())
             if back { s.redo.push(move old) } else { s.undo.push(move old) }
             s.settle()
-            s.track = s.p.clips.len() == 0 && s.p.tracks.len() > 0
-            s.index = if s.track { 0 } else { s.active() }
-            if s.side != .None && s.side != .Clip && s.track { s.side = .None }
+            if s.lane == .Clip { s.fall_back() }
             s.stale = true
             s.match_tint()
         }
@@ -363,14 +414,10 @@ fn App.append(mut s: App, items: Vec<Clip>) {
     s.record(move before)
     s.settle()
     let only_sound = s.p.clips.len() == clips
-    s.track = only_sound
-    s.index = if only_sound { tracks } else { clips }
-    s.tool = if only_sound { .Volume } else { .None }
-    s.view.first = if only_sound { tracks } else { 0 }
+    s.choose(if only_sound { .Track } else { .Clip }, if only_sound { tracks } else { clips })
     if !only_sound { s.t = s.starts[clips] }
     s.follow = true
     s.board = false
-    if s.info.w >= 1100.0 { s.side = .Clip } else if s.side != .Clip { s.side = .None }
 }
 
 /// How a slider stands: its limits, its value and where double-clicking takes it.
@@ -379,7 +426,8 @@ struct Setting { low: i64, high: i64, value: i64, plain: i64, text: str }
 fn hundredth(v: f64) -> i64 { (v * 100.0).round().to_i64() }
 fn fade_text(v: f64) -> str { if v <= 0.0 { "Off" } else { "${plain(hundredth(v))} s" } }
 
-fn App.setting(s: App, d: Dial, ruler: bool) -> Option<Setting> {
+fn App.setting(s: App, d: Dial) -> Option<Setting> {
+    if s.lane == .Text { return s.text_setting(d) }
     let c = match s.live() { .Some(c) => c.clone(), .None => { return .None } }
     let most = hundredth(c.length)
     let half = std.num.max(1, (c.seconds() * 50.0).to_i64())
@@ -387,27 +435,25 @@ fn App.setting(s: App, d: Dial, ruler: bool) -> Option<Setting> {
         .Begin => Setting { low: 0, high: most, value: hundredth(c.begin), plain: 0, text: clock(c.begin) }
         .End => Setting { low: 0, high: most, value: hundredth(c.end), plain: most, text: clock(c.end) }
         .Start => Setting { low: 0, high: hundredth(std.num.max(std.num.max(s.length, c.offset), 1.0)), value: hundredth(c.offset), plain: 0, text: "${plain(hundredth(c.offset))} s" }
-        .Duration => { let n = (c.seconds() * 10.0).round().to_i64(); Setting { low: 1, high: std.num.max(if ruler { 150 } else { 600 }, n), value: n, plain: 50, text: "${plain(n * 10)} s" } }
+        .Duration => { let n = (c.seconds() * 10.0).round().to_i64(); Setting { low: 1, high: std.num.max(300, n), value: n, plain: 50, text: "${plain(n * 10)} s" } }
         .Speed => Setting { low: 50, high: 200, value: hundredth(c.rate), plain: 100, text: "${plain(hundredth(c.rate))}×" }
         .Volume => Setting { low: 0, high: 200, value: hundredth(c.volume), plain: 100, text: "${hundredth(c.volume)}%" }
         .FadeIn => Setting { low: 0, high: half, value: hundredth(c.fade_in), plain: 0, text: fade_text(c.fade_in) }
         .FadeOut => Setting { low: 0, high: half, value: hundredth(c.fade_out), plain: 0, text: fade_text(c.fade_out) }
-        .Letters => Setting { low: 2, high: 20, value: c.size.to_i64(), plain: 7, text: "${c.size}%" }
-        .Height => Setting { low: 0, high: 95, value: c.position.to_i64(), plain: 75, text: "${c.position}%" }
+
         .Scale => Setting { low: 10, high: 400, value: hundredth(c.zoom), plain: 100, text: "${hundredth(c.zoom)}%" }
         .Across => Setting { low: 0, high: 100, value: hundredth(c.x), plain: 50, text: "${hundredth(c.x)}%" }
         .Down => Setting { low: 0, high: 100, value: hundredth(c.y), plain: 50, text: "${hundredth(c.y)}%" }
-        .Hue => { let n = s.tint[0].round().to_i64(); Setting { low: 0, high: 359, value: n, plain: 0, text: "${n}°" } }
-        .Depth => { let n = hundredth(s.tint[1]); Setting { low: 0, high: 100, value: n, plain: 0, text: "${n}%" } }
-        .Light => { let n = hundredth(s.tint[2]); Setting { low: 0, high: 100, value: n, plain: 100, text: "${n}%" } }
+
         .Tune { key } => { let n = c.retouch.edit().values.get(key); Setting { low: key.low(), high: key.high(), value: n, plain: 0, text: key.shown(n) } }
         .Grade => Setting { low: 0, high: 100, value: c.retouch.strength, plain: 100, text: "${c.retouch.strength}%" }
         .Tilt => { let n = (s.crop.tilt * 10.0).round().to_i64(); Setting { low: -450, high: 450, value: n, plain: 0, text: "${if n > 0 { "+" } else { "" }}${plain(n * 10)}°" } }
+        .Letters | .Hue | .Depth | .Light => { return .None }
     })
 }
 
 fn App.turn(mut s: App, d: Dial, slide: shell.Slide) {
-    let now = match s.setting(d, false) { .Some(v) => move v, .None => { return } }
+    let now = match s.setting(d) { .Some(v) => move v, .None => { return } }
     match slide {
         .End => if s.sliding { s.finish() }
         .Begin { n } => { s.dial(d, n); s.sliding = true }
@@ -418,31 +464,30 @@ fn App.turn(mut s: App, d: Dial, slide: shell.Slide) {
 }
 
 priv fn App.dial(mut s: App, d: Dial, n: i64) {
-    let set = match s.setting(d, false) { .Some(v) => move v, .None => { return } }
+    let set = match s.setting(d) { .Some(v) => move v, .None => { return } }
+    let k = std.num.clamp(n, set.low, set.high)
+    if s.lane == .Text { s.pause(); s.text_dial(d, k); return }
     let c = match s.live() { .Some(c) => c.clone(), .None => { return } }
     s.pause()
-    let k = std.num.clamp(n, set.low, set.high)
     let v = k.to_f64() / 100.0
     match d {
         .Begin => c.begin = std.num.clamp(v, 0.0, c.end - 0.04)
         .End => c.end = std.num.clamp(if k == set.high { c.length } else { v }, c.begin + 0.04, c.length)
         .Start => c.offset = v
-        .Duration => { c.length = k.to_f64() / 10.0; c.begin = 0.0; c.end = c.length; c.rate = 1.0 }
+        .Duration => c.stay(k.to_f64() / 10.0)
         .Speed => c.rate = v
         .Volume => c.volume = v
         .FadeIn => c.fade_in = v
         .FadeOut => c.fade_out = v
-        .Letters => c.size = k.to_u64()
-        .Height => c.position = k.to_u64()
+
         .Scale => c.zoom = v
         .Across => c.x = v
         .Down => c.y = v
-        .Hue => { s.tint[0] = k.to_f64(); c.color = mixed(s.tint) }
-        .Depth => { s.tint[1] = v; c.color = mixed(s.tint) }
-        .Light => { s.tint[2] = v; c.color = mixed(s.tint) }
+
         .Tune { key } => { let e = c.retouch.edit(); e.values = e.values.with(key, k); c.retouch.take(e) }
         .Grade => c.retouch.strength = k
         .Tilt => { s.crop.tilt = k.to_f64() / 10.0; return }
+        .Letters | .Hue | .Depth | .Light => { return }
     }
     c.fade_in = std.num.min(c.fade_in, c.seconds() / 2.0)
     c.fade_out = std.num.min(c.fade_out, c.seconds() / 2.0)
@@ -473,99 +518,12 @@ fn unmixed(color: str) -> [f64; 3] {
 }
 
 /// Keeps the color sliders where they were when a gray or black has no hue of its own.
-priv fn App.match_tint(mut s: App) {
-    if s.live() is .Some(c) { if mixed(s.tint) != c.color {
+fn App.match_tint(mut s: App) {
+    if s.live_text() is .Some(c) { if mixed(s.tint) != c.color {
         let t = unmixed(c.color)
         if t[1] == 0.0 { t[0] = s.tint[0] }
         s.tint = t
     } }
-}
-
-/// The slider under the picture, for tools that have only one.
-fn App.ruled(s: App) -> Option<Dial> {
-    if s.side != .None || s.playing || s.crop.on { return .None }
-    if s.selected() is .Some(c) {
-        return match s.tool { .Speed => .Some(if c.photo() { Dial.Duration } else { .Speed }), .Volume => if c.audio { .Some(Dial.Volume) } else { .None }, .Fade => .Some(Dial.FadeIn), _ => .None }
-    }
-    .None
-}
-
-/// Whether a tool can do anything to the selected clip.
-fn App.fits(s: App, tool: Tool) -> bool {
-    match s.selected() { .None => false, .Some(c) => !(s.track && (tool is .Crop | .Adjust | .Looks | .Resize | .Text)) && (tool != .Volume || c.audio) }
-}
-
-fn App.zoom_to(mut s: App, n: f64) {
-    s.view.zoom = std.num.clamp(n, 1.0, 64.0)
-    s.view.left = std.num.max(0.0, s.t - s.length / s.view.zoom * 0.5)
-}
-
-/// Which item is at a point of the timeline, and where it starts and ends on screen.
-fn App.under(s: App, x: f32, y: f32) -> Option<(bool, u64, f32, f32)> {
-    let f = foot(s.plan(), s.p.tracks.len())
-    let r = reach(s.view, f, s.length)
-    if y >= f.lane && y < f.lane + f.tall {
-        for i in 0..s.p.clips.len() {
-            let (a, b) = (r.x(s.starts[i]), r.x(s.starts[i + 1]))
-            if x >= std.num.max(a, f.pad) && x < std.num.max(b, a + 2.0) && x <= f.end { return .Some((false, i, a, b)) }
-        }
-    }
-    let first = s.first(f)
-    for i in first..std.num.min(s.p.tracks.len(), first + f.seen) {
-        let top = f.low + (i - first).to_f32() * f.each
-        if y < top || y >= top + f.each - 3.0 { continue }
-        let c = s.p.tracks[i]
-        let (a, b) = (r.x(c.offset), r.x(c.offset + c.seconds()))
-        if x >= std.num.max(a, f.pad) && x < std.num.max(b, a + 2.0) && x <= f.end { return .Some((true, i, a, b)) }
-    }
-    .None
-}
-fn App.first(s: App, f: Foot) -> u64 { std.num.min(s.view.first, s.p.tracks.len() - std.num.min(s.p.tracks.len(), f.seen)) }
-
-priv fn App.strip(mut s: App, g: Grab, x: f32, y: f32) {
-    let f = foot(s.plan(), s.p.tracks.len())
-    let r = reach(s.view, f, s.length)
-    match g {
-        .Down { clicks: _ } | .Menu => {
-            s.pause()
-            s.finish()
-            match s.under(x, y) {
-                .Some(hit) => {
-                    s.choose(hit.0, hit.1)
-                    s.seek(r.seconds(x, s.length), false)
-                    s.pull = Pull { hold: if (x - hit.2).abs() < 7.0 { .TrimStart } else if (x - hit.3).abs() < 7.0 { .TrimEnd } else { .Move }, from: x, to: x }
-                }
-                .None => { s.pull = Pull { hold: .Seek, from: x, to: x }; s.seek(r.seconds(x, s.length), true) }
-            }
-            if g == .Menu {
-                s.pull = Pull {}
-                if s.selected() is .Some(_) { s.menu.go(.Place { i: 1, x, y }, shell.choices(s.menus())) }
-            }
-        }
-        .Move => {
-            if s.pull.hold == .None { return }
-            s.pull.to = x
-            if s.pull.hold == .Seek { s.seek(r.seconds(x, s.length), true) }
-        }
-        .Up => {
-            let p = s.pull
-            s.pull = Pull {}
-            if p.hold == .None || p.hold == .Seek || (p.to - p.from).abs() < 3.0 { return }
-            let by = (p.to - p.from).to_f64() / r.scale
-            match p.hold {
-                .TrimStart => s.edit(.TrimStart { by })
-                .TrimEnd => s.edit(.TrimEnd { by })
-                _ => if s.track { s.modify(|mut c| { c.offset = std.num.max(0.0, c.offset + by) }); s.t = std.num.min(s.start(), s.length) } else { s.edit(.Move { to: at_time(s.starts, r.seconds(p.to, s.length)) }) }
-            }
-        }
-        .Wheel { dx, dy, shift } => {
-            let by = if shift { dy } else { dx }
-            if by != 0.0 { s.view.left = std.num.clamp(r.left + by.to_f64() * r.span * 0.12, 0.0, std.num.max(0.0, s.length - r.span)) }
-            if shift || dy == 0.0 { return }
-            if y >= f.low && s.p.tracks.len() > f.seen { s.view.first = std.num.clamp(s.first(f).to_i64() + (if dy > 0.0 { 1 } else { -1 }), 0, (s.p.tracks.len() - f.seen).to_i64()).to_u64() }
-            else { s.zoom_to(s.view.zoom * (1.3f64).pow(0.0 - dy.to_f64())) }
-        }
-    }
 }
 
 /// What still answers while a question or the Export window is open, or nothing is loaded.
@@ -575,8 +533,8 @@ priv fn App.blocked(s: App, m: Msg) -> bool {
     if s.asking is .Some(_) { return !(m is .Answer { .. } | .Escape | .Enter) }
     if s.sending.open { return !(m is .Escape | .Enter | .Send | .Tall { .. } | .Quality { .. } | .StopMaking | .Quit) }
     if s.loading is .Some(_) { return !(m is .Escape | .Quit | .StopMaking) }
-    if s.crop.on { return m is .Split | .Delete | .Duplicate | .Earlier | .Later | .Step { .. } | .Jump { .. } | .Seek { .. } | .Strip { .. } | .Scroll { .. } | .Stage { .. } }
-    if s.board { return m is .Split | .Delete | .Duplicate | .Use { .. } | .Settings | .Auto | .Play | .Step { .. } | .Jump { .. } | .Strip { .. } }
+    if s.crop.on { return m is .Split | .Delete | .Duplicate | .Earlier | .Later | .Step { .. } | .Jump { .. } | .Seek { .. } | .Strip { .. } | .Scroll { .. } | .Stage { .. } | .AddText | .Hover { .. } }
+    if s.board { return m is .Split | .Delete | .Duplicate | .Show { .. } | .Sidebar | .Crop | .Auto | .Play | .Step { .. } | .Jump { .. } | .Strip { .. } | .Stage { .. } | .AddText | .Hover { .. } }
     if s.ready() || m is .About { .. } { return false }
     !(m is .Undo | .Redo | .Open | .OpenFolder | .AddAudio | .OpenProject | .New | .Sample | .Resume | .Quit | .Restart | .Escape | .StopMaking | .Board | .Mute)
 }
@@ -600,15 +558,15 @@ fn App.go_on(mut s: App, move next: Next) {
 }
 
 fn App.act(mut s: App, move msg: Msg) {
-    if !(msg is .Window { .. } | .Menu { .. } | .Snap) { s.menu = shell.MenuAt {} }
+    if !(msg is .Window { .. } | .Menu { .. } | .Snap | .Hover { .. }) { s.menu = shell.MenuAt {} }
     if s.blocked(msg) { return }
     // Whatever has nothing to do with cropping leaves the crop as it was.
     if s.crop.on && !(msg is .Window { .. } | .Menu { .. } | .About { .. } | .Snap | .Full | .NotNow | .Mute | .StopMaking | .Compare { .. } | .Turn { .. } | .Rotate { .. } | .Flip { .. } | .Ratio { .. } | .Whole | .Apply | .Frame { .. } | .Enter | .Escape) {
         s.crop.on = false
-        if msg == (Msg.Use { tool: .Crop }) { return }
+        if msg == Msg.Crop { return }
     }
-    // Everything except playing itself stops the movie first.
-    if s.playing && !(msg is .Window { .. } | .Play | .Mute | .Full | .Snap | .StopMaking | .Menu { .. }) { s.pause(); if msg is .Stage { .. } { return } }
+    // Everything except playing itself stops the movie first. Only the press itself does something to the picture then.
+    if s.playing && !(msg is .Window { .. } | .Play | .Mute | .Full | .Snap | .StopMaking | .Menu { .. } | .Hover { .. }) { s.pause(); if msg is .Stage { .. } { return } }
     match msg {
         .Window { info } => s.info = info
         .Grip { step } => {
@@ -631,25 +589,21 @@ fn App.act(mut s: App, move msg: Msg) {
         .NotNow => s.newer = ""
         .Undo => s.history(true)
         .Redo => s.history(false)
-        .Split => { s.finish(); let at = s.t - s.start(); let n = s.undo.len(); s.edit(.Split { at }); if s.undo.len() == n { s.say("Move the playhead inside the clip to split it") } }
-        .Duplicate => s.edit(.Duplicate)
-        .Delete => s.edit(.Delete)
-        .Earlier => if !s.track && s.index > 0 { s.edit(.Move { to: s.index - 1 }) }
-        .Later => if !s.track && s.index + 1 < s.p.clips.len() { s.edit(.Move { to: s.index + 1 }) }
-        .Use { tool } => {
+        .Split => {
             s.finish()
-            if !s.fits(tool) { return }
-            s.quiet = false
-            match tool {
-                .None => ()
-                .Crop => s.open_crop()
-                .Adjust | .Looks | .Resize | .Text => { let side = match tool { .Adjust => Side.Adjust, .Looks => Side.Looks, .Resize => Side.Resize, _ => Side.Text }; s.side = if s.side == side { .None } else { side }; s.scroll = 0.0; s.match_tint() }
-                _ => { s.tool = tool; s.side = .None }
-            }
+            let at = s.t - s.start()
+            let n = s.undo.len()
+            if s.lane == .Text { s.edit_text(.Split { at }) } else { s.edit(.Split { at }) }
+            if s.undo.len() == n { s.say("Move the playhead inside the ${match s.lane { .Clip => "clip", .Track => "sound", .Text => "text" }} to split it") }
         }
-        .Settings => { s.finish(); s.quiet = false; s.side = if s.side == .Clip || s.selected() is .None { .None } else { .Clip }; s.scroll = 0.0 }
-        .HideSide => { s.finish(); s.side = .None }
-        .ResetClip => { let track = s.track; s.modify(|mut c| {
+        .Duplicate => if s.lane == .Text { s.edit_text(.Duplicate) } else { s.edit(.Duplicate) }
+        .Delete => if s.lane == .Text { s.edit_text(.Delete) } else { s.edit(.Delete) }
+        .Earlier => if s.lane == .Clip && s.index > 0 { s.edit(.Move { to: s.index - 1 }) }
+        .Later => if s.lane == .Clip && s.index + 1 < s.p.clips.len() { s.edit(.Move { to: s.index + 1 }) }
+        .Show { side, flip } => s.show(side, flip)
+        .Sidebar => { s.finish(); let was = s.open && !s.quiet; s.quiet = false; s.open = !was }
+        .Crop => { s.finish(); s.quiet = false; if s.lane == .Clip { s.open_crop() } }
+        .ResetClip => { let track = s.lane == .Track; s.modify(|mut c| {
             c.fade_in = 0.0
             c.fade_out = 0.0
             c.rate = 1.0
@@ -657,22 +611,21 @@ fn App.act(mut s: App, move msg: Msg) {
             if c.photo() { c.length = 5.0 } else { c.volume = 1.0; if track { c.offset = 0.0 } }
             c.end = c.length
         }) }
-        .Fold { group } => { let k = match group { .Trim => 0u64, .Playback => 1, .Sound => 2 }; s.fold(k) }
         .Turn { dial, slide } => s.turn(dial, slide)
-        .Title { text } => if s.live() is .Some(o) { let c = o.clone(); c.title = clipped(text, 500); s.preview(move c) }
-        .Paint { color } => { let v = color.clone(); s.modify(|mut c| { c.color = v.clone() }); s.match_tint() }
+        .AddText => s.add_text()
+        .Write { .. } | .Typed { .. } | .Style { .. } | .Align { .. } | .Font { .. } | .Paint { .. } => s.write(move msg)
+        .Fonts => if s.lane == .Text { s.finish(); s.listing = !s.listing; s.scroll = if s.listing { s.font_row() } else { 0.0 } }
         .Section { i } => { s.section = if s.section == i { 3 } else { i }; s.scroll = 0.0 }
-        .Pick { .. } | .Auto | .CopyEdit | .PasteEdit | .MatchAll | .ResetEdit | .ResetSection { .. } | .ResetPicture => if !s.track { s.retouch(msg) }
+        .Pick { .. } | .Auto | .CopyEdit | .PasteEdit | .MatchAll | .ResetEdit | .ResetSection { .. } | .ResetPicture => if s.lane == .Clip { s.retouch(msg) }
         .Shape { name } => s.edit(.Shape { name: name.clone() })
-        .Rotate { by } => if s.crop.on { s.crop.step(.Turn { n: by }) } else if !s.track { s.edit(.Turn { by }) }
-        .Flip { down } => if s.crop.on { s.crop.step(if down { .Down } else { .Across }) } else if !s.track { s.modify(|mut c| { c.flip(); if down { c.turn(2) } }) }
-        .Cover { on } => if !s.track { s.modify(|mut c| { c.fill = on; c.zoom = 1.0 }) }
-        .ResetPlace => if !s.track { s.modify(|mut c| { c.fill = false; c.zoom = 1.0; c.x = 0.5; c.y = 0.5 }) }
+        .Rotate { by } => if s.crop.on { s.crop.step(.Turn { n: by }) } else if s.lane == .Clip { s.edit(.Turn { by }) }
+        .Flip { down } => if s.crop.on { s.crop.step(if down { .Down } else { .Across }) } else if s.lane == .Clip { s.modify(|mut c| { c.flip(); if down { c.turn(2) } }) }
+        .Cover { on } => if s.lane == .Clip { s.modify(|mut c| { c.fill = on; c.zoom = 1.0 }) }
+        .ResetPlace => if s.lane == .Clip { s.modify(|mut c| { c.fill = false; c.zoom = 1.0; c.x = 0.5; c.y = 0.5 }) }
         .Ratio { i } => if s.crop.on && i < darkroom.RATIOS.len { s.crop.ratio = i; let (_, a, b) = darkroom.RATIOS[i]; s.crop.step(.Ratio { a, b }) }
         .Whole => if s.crop.on { s.crop.ratio = 0; s.crop.step(.Full) }
         .Apply => if s.crop.on { s.apply_crop() }
         .Frame { grab, x, y } => if s.crop.on && !s.comparing { s.pull_crop(grab, x, y) }
-        .ClearText => s.modify(|mut c| { c.title = "" })
         .Play => {
             if s.playing { s.pause(); return }
             s.finish()
@@ -684,10 +637,10 @@ fn App.act(mut s: App, move msg: Msg) {
         }
         .Step { by } => { let k = (s.t * FPS + HAIR).floor() + by.to_f64(); s.seek(std.num.min(k / FPS, std.num.max(0.0, s.length - HAIR)), true) }
         .Seek { t } => s.seek(t, true)
-        .Jump { by } => if s.p.clips.len() > 0 { let n = s.p.clips.len().to_i64(); let i = ((s.active().to_i64() + by) % n + n) % n; s.seek(s.starts[i.to_u64()], true) }
+        .Jump { by } => if s.p.clips.len() > 0 { let n = s.p.clips.len().to_i64(); let i = ((s.active().to_i64() + by) % n + n) % n; s.seek(s.starts[i.to_u64()], false); s.finish(); s.choose(.Clip, i.to_u64()) }
         .Mute => { s.muted = !s.muted; s.say(if s.muted { "Preview muted. Exported movies keep their sound." } else { "Preview sound on" }) }
         .Compare { on } => s.comparing = on
-        .Hide => { s.finish(); if s.ready() && !s.board { s.quiet = !s.quiet; s.side = if s.quiet { .None } else { s.side } } }
+        .Hide => { s.finish(); if s.ready() && !s.board { s.quiet = !s.quiet } }
         .Full => s.full = !s.full
         .Escape => {
             if s.about.open { s.about.go(.Close) }
@@ -696,9 +649,11 @@ fn App.act(mut s: App, move msg: Msg) {
             else if s.loading is .Some(_) { s.stop = true }
             else if s.crop.on { s.crop.on = false }
             else if s.pull.hold != .None { s.pull = Pull {} }
+            else if s.carry is .Some(_) { s.carry = .None; s.wording = .None; s.sliding = false }
             else if s.board { s.board = false }
             else if s.quiet { s.quiet = false }
-            else if s.side != .None { s.finish(); s.side = .None }
+            else if s.listing { s.listing = false; s.scroll = 0.0 }
+            else if s.lane == .Text { s.finish(); s.fall_back() }
             else if s.full { s.full = false }
         }
         .Enter => {
@@ -715,10 +670,8 @@ fn App.act(mut s: App, move msg: Msg) {
         }
         .Fit => s.zoom_to(1.0)
         .Strip { grab, x, y } => s.strip(grab, x, y)
-        .Stage { right, x, y } => {
-            if right { s.menu.go(.Place { i: 3, x, y }, shell.choices(s.menus())) }
-            else { s.finish(); if s.side == .None || s.side == .Clip { s.quiet = !s.quiet; if s.quiet { s.side = .None } } }
-        }
+        .Hover { at } => s.hover = at
+        .Stage { grab, x, y } => s.stage_press(grab, x, y)
         .Scroll { by } => if s.board { s.board_scroll = std.num.clamp(s.board_scroll + by, 0.0, s.grid().longest) } else { s.scroll = std.num.clamp(s.scroll + by, 0.0, s.panel_most()) }
         .Board => { s.finish(); if s.board { s.board = false } else if s.media.len() > 0 { s.board = true; s.quiet = false; for i in 0..s.media.len() { s.media[i].picked = false }; s.cursor = 0; s.board_scroll = 0.0 } }
         .Tile { i, clicks, extend } => if i < s.media.len() {
@@ -754,12 +707,20 @@ fn App.act(mut s: App, move msg: Msg) {
     }
 }
 
-/// Opens or closes one group of clip settings. Short windows have room for one at a time.
-priv fn App.fold(mut s: App, k: u64) {
-    if s.narrow() { s.only = .Some(k) } else { s.folded[k] = !s.folded[k] }
+/// Opens the sidebar at a tab, and selects a clip when that tab is only for clips.
+fn App.show(mut s: App, side: Side, flip: bool) {
+    s.finish()
+    if side == .Text || s.p.clips.len() == 0 && side != .Clip { return }
+    if flip && s.open && !s.quiet && s.side() == side { s.open = false; return }
+    if s.lane == .Text || s.lane == .Track && side != .Clip { s.fall_back() }
+    s.tab = side
+    s.quiet = false
+    s.open = true
     s.scroll = 0.0
 }
-fn App.narrow(s: App) -> bool { let p = s.plan(); p.stage < 425.0 || (s.track && p.stage < 460.0) }
+/// What the sidebar has for the selected item.
+fn App.side(s: App) -> Side { if !s.any() { .None } else { match s.lane { .Text => .Text, .Track => .Clip, .Clip => s.tab } } }
+fn App.narrow(s: App) -> bool { s.plan().stage < 425.0 }
 
 fn App.picks(s: App) -> u64 { let n: u64 = 0; for m in s.media { if m.picked { n += 1 } }; n }
 fn App.grid(s: App) -> Grid {
@@ -768,7 +729,7 @@ fn App.grid(s: App) -> Grid {
 }
 
 /// At most `n` characters of `text`.
-priv fn clipped(text: str, n: u64) -> str {
+fn clipped(text: str, n: u64) -> str {
     let seen: u64 = 0
     for i in 0..text.len() { if (text.byte(i) & 0xC0u8) != 0x80u8 { if seen == n { return text[0..i].clone() }; seen += 1 } }
     text.clone()

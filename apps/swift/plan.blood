@@ -1,44 +1,47 @@
 /// Where everything goes, in points, for any window size.
 namespace swift
 
-const RAIL: u64 = 8
-
 struct Plan {
-    w: f32, h: f32, compact: bool, header: f32
+    w: f32, h: f32
+    /// `compact` has a lower header, and `tight` a lower timeline.
+    compact: bool, tight: bool, header: f32
     /// The bottom edge of the picture and the top edge of the timeline.
     stage: f32
-    cell: f32, rail: shell.Area, ruler: shell.Area, export: shell.Area
-    /// The widest and tallest the side panel may be.
+    /// How many rows of texts the timeline shows at once, and how high each is.
+    rows: u64, line: f32
+    /// The glass behind the icons at the top right, and the Export button beside it.
+    icons: shell.Area, export: shell.Area
+    /// The sidebar.
     side: shell.Area
 }
 
-fn plan(w: f32, h: f32, quiet: bool) -> Plan {
-    let foot: f32 = if quiet { 0.0 } else if w < 930.0 || h < 680.0 { 156.0 } else { 208.0 }
+/// `rows` is how many rows of texts the movie has.
+fn plan(w: f32, h: f32, quiet: bool, rows: u64) -> Plan {
+    let tight = w < 930.0 || h < 680.0
+    let seen = std.num.clamp(rows, 1, if tight { 2 } else { 3 })
+    let line: f32 = if tight { 18.0 } else { 21.0 }
+    let foot: f32 = if quiet { 0.0 } else { (if tight { 156.0 } else { 208.0 }) + seen.to_f32() * line + 4.0 }
     let stage = h - foot
-    let compact = w < 930.0 || stage < 520.0
+    let compact = w < 930.0 || stage < 500.0
     let header: f32 = if compact { 52.0 } else { 62.0 }
-    let cell = std.num.min(if compact { 44.0 } else { 48.0 }, (stage - 72.0) / RAIL.to_f32())
-    let tall = cell * RAIL.to_f32() + 12.0
-    let wide = std.num.min(w - 36.0, if compact { 254.0 } else { 304.0 })
     let side: f32 = if w < 930.0 { 224.0 } else { 244.0 }
-    let bottom = stage - 12.0
-    let top = std.num.max(header + 6.0, std.num.min(std.num.max(64.0, h * 0.116), std.num.max(60.0, bottom - 550.0)))
+    let top = header + (if compact { 2.0 } else { 6.0 })
     Plan {
-        w, h, compact, header, stage, cell
-        rail: shell.Area { x: if compact { 10.0 } else { 18.0 }, y: std.num.max(header, (stage - tall) / 2.0).round(), w: if compact { 48.0 } else { 56.0 }, h: tall }
-        ruler: shell.Area { x: ((w - wide) / 2.0).round(), y: stage - 68.0, w: wide, h: 54.0 }
+        w, h, compact, tight, header, stage, rows: seen, line
+        icons: shell.Area { x: w - 304.0, y: header / 2.0 - 18.0, w: 162.0, h: 36.0 }
         export: shell.Area { x: w - 132.0, y: header / 2.0 - 16.0, w: 114.0, h: 32.0 }
-        side: shell.Area { x: w - side - (if compact { 12.0 } else { 21.0 }), y: top.round(), w: side, h: bottom - top.round() }
+        side: shell.Area { x: w - side - (if compact { 12.0 } else { 18.0 }), y: top, w: side, h: stage - 12.0 - top }
     }
 }
 
-test "the tools, side panel and timeline stay apart at every size" {
-    for size in [(780.0f32, 500.0f32), (810.0, 565.0), (930.0, 680.0), (1376.0, 862.0), (1920.0, 1080.0)] {
-        let p = plan(size.0, size.1, false)
-        assert p.rail.y >= p.header && p.rail.y + p.rail.h <= p.stage && p.cell >= 34.0
-        assert p.side.y > p.header && p.side.y + p.side.h < p.stage && p.side.h > 230.0
-        assert p.ruler.y + p.ruler.h < p.stage && p.export.x + p.export.w < p.w
-    }
+test "the header, sidebar and timeline stay apart at every size" {
+    for size in [(780.0f32, 500.0f32), (810.0, 565.0), (930.0, 680.0), (1376.0, 862.0), (1920.0, 1080.0)] { for rows in [0u64, 1, 2, 9] {
+        let p = plan(size.0, size.1, false, rows)
+        assert p.side.y > p.header && p.side.y + p.side.h < p.stage && p.side.h > 225.0
+        assert p.icons.x + p.icons.w < p.export.x && p.export.x + p.export.w < p.w
+        let f = foot(p, 3)
+        assert f.texts + f.line * f.rows.to_f32() <= f.lane && f.lane + f.tall < f.low && f.low + f.each * f.seen.to_f32() < f.box.y + f.box.h
+    } }
 }
 
 /// The panel along the bottom. `tight` is its lower form for short windows.
@@ -46,42 +49,48 @@ struct Foot {
     tight: bool, box: shell.Area
     /// Left and right ends of the film, the middle of the button row and the line under it.
     pad: f32, end: f32, row: f32, top: f32
+    /// Where the rows of texts start, how high one is and how many there is room for.
+    texts: f32, line: f32, rows: u64
     /// Where clips start, how tall they are, and the same for each sound track.
     lane: f32, tall: f32, low: f32, each: f32, seen: u64
 }
 
 fn foot(p: Plan, tracks: u64) -> Foot {
-    let h = p.h - p.stage
-    let tight = h < 170.0
+    let tight = p.tight
     let margin: f32 = if tight { 10.0 } else { 22.0 }
     let pad = margin + (if tight { 12.0 } else { 20.0 })
     let bottom = p.h - (if tight { 9.0 } else { 16.0 })
     let row = p.stage + (if tight { 18.0 } else { 22.0 })
     let top = row + (if tight { 18.0 } else { 22.0 })
-    let lane = top + (if tight { 27.0 } else { 39.0 })
+    let texts = top + (if tight { 27.0 } else { 39.0 })
+    let lane = texts + p.line * p.rows.to_f32() + 4.0
     let tall: f32 = if tight { 43.0 } else { 57.0 }
     let low = lane + tall + 6.0
     let seen = std.num.clamp(tracks, 1, 2)
     Foot {
         tight, box: shell.Area { x: margin, y: p.stage, w: p.w - margin * 2.0, h: bottom - p.stage }
-        pad, end: p.w - pad - 26.0, row, top, lane, tall, low, each: (bottom - low - (if tight { 4.0 } else { 9.0 })) / seen.to_f32(), seen
+        pad, end: p.w - pad - 26.0, row, top, texts, line: p.line, rows: p.rows, lane, tall, low, each: (bottom - low - (if tight { 4.0 } else { 9.0 })) / seen.to_f32(), seen
     }
 }
 
-/// How the timeline is scrolled and magnified.
+/// How the timeline is scrolled and magnified. `first` is the sound track on top, and `up` the row of texts
+/// right above the film.
 @derive(Copy)
-struct View { zoom: f64 = 1.0, left: f64 = 0.0, first: u64 = 0 }
+struct View { zoom: f64 = 1.0, left: f64 = 0.0, first: u64 = 0, up: u64 = 0 }
 
 /// The visible stretch of the movie, in seconds, and points per second.
 @derive(Copy)
 struct Reach { left: f64, span: f64, scale: f64, pad: f64 }
 
-fn reach(v: View, f: Foot, length: f64) -> Reach {
+/// `length` is what fits at once without magnifying, and `more` what can be scrolled to after it.
+fn reach(v: View, f: Foot, length: f64, more: f64 = 0.0) -> Reach {
     let span = std.num.max(0.08, length / v.zoom)
-    Reach { left: std.num.clamp(v.left, 0.0, std.num.max(0.0, length - span)), span, scale: (f.end - f.pad).to_f64() / span, pad: f.pad.to_f64() }
+    Reach { left: std.num.clamp(v.left, 0.0, std.num.max(0.0, length + more - span)), span, scale: (f.end - f.pad).to_f64() / span, pad: f.pad.to_f64() }
 }
 fn Reach.x(r: Reach, t: f64) -> f32 { (r.pad + (t - r.left) * r.scale).to_f32() }
-fn Reach.seconds(r: Reach, x: f32, length: f64) -> f64 { std.num.clamp((x.to_f64() - r.pad) / r.scale + r.left, 0.0, length) }
+/// The moment at a place, also before the start and after the end.
+fn Reach.at(r: Reach, x: f32) -> f64 { (x.to_f64() - r.pad) / r.scale + r.left }
+fn Reach.seconds(r: Reach, x: f32, length: f64) -> f64 { std.num.clamp(r.at(x), 0.0, length) }
 
 const STEPS: [f64; 18] = [0.05, 0.1, 0.2, 0.5, 1.0, 2.0, 5.0, 10.0, 15.0, 30.0, 60.0, 120.0, 300.0, 600.0, 1800.0, 3600.0, 7200.0, 21600.0]
 
@@ -92,14 +101,14 @@ fn Reach.step(r: Reach) -> f64 {
 }
 
 test "the timeline maps time to places and back" {
-    let p = plan(1376.0, 862.0, false)
+    let p = plan(1376.0, 862.0, false, 0)
     let f = foot(p, 1)
     let r = reach(View { zoom: 4.0, left: 10.0 }, f, 40.0)
     assert r.span == 10.0 && (r.seconds(r.x(13.0), 40.0) - 13.0).abs() < 0.001
     assert r.x(10.0) == f.pad && (r.x(20.0) - f.end).abs() < 0.01 && r.step() == 1.0
     // The view never runs past the end.
     assert reach(View { zoom: 4.0, left: 99.0 }, f, 40.0).left == 30.0
-    assert f.low + f.each * f.seen.to_f32() < f.box.y + f.box.h && f.low > f.lane + f.tall
+    assert reach(View { zoom: 4.0, left: 99.0 }, f, 40.0, 5.0).left == 35.0
 }
 
 /// The All media board.

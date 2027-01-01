@@ -1,8 +1,6 @@
 /// The helpers, tried on media made here: a movie whose brightness counts its frames, a photo and a tone.
 namespace swift
 
-const FONT: str = "assets/fonts/Manrope-700.ttf"
-
 /// A folder of its own for each test, emptied first.
 priv fn space(name: str) -> str needs { std.sys.Fs } {
     let f = "out/tests/${name}/"
@@ -118,8 +116,8 @@ test "an exported movie has every frame, title and sound where the project puts 
         }
         let progress = Progress { part: std.sync.Atomic.new(0u64), stop: std.sync.Atomic.new(false) }
         let made = "${folder}movie.mp4"
-        assert export(Order { project: p.clone(), path: "${folder}count.mp4", short: 720, kbps: 3500 }, progress, FONT) is .Failed { .. }
-        assert export(Order { project: p.clone(), path: made.clone(), short: 720, kbps: 3500 }, progress, FONT) is .Done { .. }
+        assert export(Order { project: p.clone(), path: "${folder}count.mp4", short: 720, kbps: 3500 }, progress) is .Failed { .. }
+        assert export(Order { project: p.clone(), path: made.clone(), short: 720, kbps: 3500 }, progress) is .Done { .. }
         assert progress.part.load(.Relaxed) == 1000
         let i = reel.probe(made)
         assert i.w == 1280 && i.h == 720 && i.picture && i.sound && (i.length - 2.0).abs() < 0.03
@@ -141,7 +139,7 @@ test "an exported movie has every frame, title and sound where the project puts 
         assert loudness(pcm, 1.25, 1.28) < 0.05 && (loudness(pcm, 1.46, 1.74) - 0.345).abs() < 0.02 && loudness(pcm, 1.77, 1.95) < 0.01
         // Stopping removes everything it had written.
         progress.stop.store(true, .Relaxed)
-        assert export(Order { project: p.clone(), path: "${folder}no.mp4", short: 720, kbps: 3500 }, progress, FONT) is .Stopped
+        assert export(Order { project: p.clone(), path: "${folder}no.mp4", short: 720, kbps: 3500 }, progress) is .Stopped
         assert (std.sys.Fs.list(folder) ?? []).len() == 4
     } }
 }
@@ -157,7 +155,7 @@ test "playing follows the clock and skips pictures it can no longer show in time
         let (stills, shots) = (std.sync.Channel.unbounded<Shot>(), std.sync.Channel.new<Shot>(QUEUE + 1))
         let clock = Clock.new()
         scope {
-            let a = fork { watch(sees, stills, shots, clock, FONT) }
+            let a = fork { watch(sees, stills, shots, clock) }
             let b = fork { listen(hears, clock) }
             let _ = sees.try_send(.Show { round: 1, clip: p.clips[0].clone(), t: 1.0, size: Size { w: 320, h: 180 }, original: false })
             match stills.recv_timeout(5_000_000_000) { .Ok(s) => assert s.round == 1 && s.picture.w == 320, .Err(_) => assert false }

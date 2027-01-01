@@ -1,12 +1,12 @@
-/// The timeline's film, sound and ruler, painted as one picture so that a long movie costs no more to
+/// The timeline's film, sound, texts and ruler, painted as one picture so that a long movie costs no more to
 /// show than a short one.
 namespace swift
 
 /// Everything the painted timeline depends on. When this changes, it is painted again.
 @derive(Eq)
 struct FilmKey {
-    w: f32, h: f32, scale: f32, p: Project, view_left: f64, span: f64, first: u64
-    track: bool, index: u64, media: u64, quiet: bool
+    w: f32, h: f32, scale: f32, p: Project, view_left: f64, span: f64, first: u64, up: u64
+    lane: Lane, index: u64, media: u64, quiet: bool, hold: Hold
 }
 
 /// The area the picture covers.
@@ -81,12 +81,16 @@ priv fn Sheet.wave(mut s: Sheet, peaks: Vec<f32>, length: f64, begin: f64, rate:
 }
 
 fn App.film_key(s: App, f: Foot, r: Reach) -> FilmKey {
-    FilmKey { w: s.info.w, h: s.info.h, scale: s.info.scale, p: s.p.clone(), view_left: r.left, span: r.span, first: s.first(f), track: s.track, index: s.index, media: s.media_round, quiet: s.quiet }
+    let p = if s.staged() is .Some(q) { q.clone() } else { s.p.clone() }
+    // What only the picture shows doesn't repaint the timeline.
+    for t in mut p.texts { t = Text { start: t.start, length: t.length } }
+    FilmKey { w: s.info.w, h: s.info.h, scale: s.info.scale, p: move p, view_left: r.left, span: r.span, first: s.first(f), up: s.view.up, lane: s.lane, index: s.index, media: s.media_round, quiet: s.quiet, hold: if s.pull.moved { s.pull.hold } else { .None } }
 }
 
 fn App.film(s: App, f: Foot, r: Reach) -> shell.Pixels {
     let k = s.info.scale
     let a = film_area(f)
+    let p = if s.staged() is .Some(q) { q.clone() } else { s.p.clone() }
     let sheet = Sheet { p: shell.Pixels.new((a.w * k).round().to_u64(), (a.h * k).round().to_u64()) }
     // The ruler: ten marks for each label.
     let step = r.step()
@@ -94,8 +98,8 @@ fn App.film(s: App, f: Foot, r: Reach) -> shell.Pixels {
     let n = (r.left / step).ceil().to_i64() * 10 - 10
     loop {
         let t = n.to_f64() * step / 10.0
-        if t > r.left + r.span + 0.00001 || t > s.length + step { break }
-        if t >= r.left - 0.00001 && t <= s.length + 0.00001 {
+        if t > r.left + r.span + 0.00001 { break }
+        if t >= r.left - 0.00001 && t >= 0.0 {
             let high: f32 = if n % 10 == 0 { 7.0 } else if n % 5 == 0 { 4.0 } else { 2.0 }
             let x = ((r.x(t) - a.x) * k).round()
             sheet.box(x, (base - high) * k, x + std.num.max(1.0, k.floor()), base * k, 0.0, if n % 10 == 0 { shell.MUTED } else { 0x74767b }, 1.0)
@@ -111,30 +115,43 @@ fn App.film(s: App, f: Foot, r: Reach) -> shell.Pixels {
         let wide = std.num.max(22.0 * k, (tall * m.picture.w.to_f32() / m.picture.h.to_f32()).round())
         small.push(shell.cover(m.picture, wide.to_u64(), tall.to_u64(), 0.0))
     }
+    // The texts, in rows of their own above the film.
+    for row in 0..f.rows { let y = (f.texts + row.to_f32() * f.line - a.y) * k; sheet.box(from, y, to, y + (f.line - 2.0) * k, 4.0 * k, 0x22222f, 1.0) }
+    let rows = text_rows(p.texts)
+    for i in 0..p.texts.len() {
+        let y = if s.text_top(f, rows, i) is .Some(y) { (y - a.y) * k } else { continue }
+        let (left, right) = (std.num.max(from, (r.x(p.texts[i].start) - a.x) * k), std.num.min(to, (r.x(p.texts[i].end()) - a.x - 2.0) * k))
+        if right <= left { continue }
+        let on = s.lane == .Text && s.index == i
+        let edge = (if on { 2.0f32 } else { 1.0 }) * k
+        let low = y + (f.line - 2.0) * k
+        sheet.box(left, y, right, low, 4.0 * k, if on { ACCENT } else { 0x8f86c9 }, 1.0)
+        if right - left > edge * 2.0 { sheet.box(left + edge, y + edge, right - edge, low - edge, 3.0 * k, 0x4b4580, 1.0) }
+    }
     let top = (f.lane - a.y) * k
-    for i in 0..s.p.clips.len() {
-        let (x0, x1) = ((r.x(s.starts[i]) - a.x) * k, (r.x(s.starts[i + 1]) - a.x - 2.0) * k)
+    let laid = s.laid(p)
+    for i in 0..p.clips.len() {
+        let (x0, x1) = ((r.x(laid[i].0) - a.x) * k, (r.x(laid[i].1) - a.x - 2.0) * k)
         let (left, right) = (std.num.max(from, x0), std.num.min(to, x1))
         if right <= left { continue }
-        let on = !s.track && s.index == i
+        let on = s.lane == .Clip && s.index == i
         let edge = (if on { 3.0f32 } else { 1.0 }) * k
         sheet.box(left, top, right, top + tall, 5.0 * k, if on { ACCENT } else { 0x38494d }, 1.0)
         if right - left > edge * 2.0 {
-            if s.known(s.p.clips[i].path) is .Some(m) { if small[m].w > 0 { sheet.film(small[m], x0, left + edge, top + edge, right - edge, top + tall - edge, 3.0 * k) } }
+            if s.known(p.clips[i].path) is .Some(m) { if small[m].w > 0 { sheet.film(small[m], x0, left + edge, top + edge, right - edge, top + tall - edge, 3.0 * k) } }
         }
-        if on && right - left > 20.0 * k { for x in [left + 1.0 * k, right - 3.0 * k] { sheet.box(x, top + tall * 0.32, x + 2.0 * k, top + tall * 0.68, k, 0x11282c, 1.0) } }
     }
     let first = s.first(f)
     for i in first..(first + f.seen) {
         let y0 = (f.low + (i - first).to_f32() * f.each - a.y) * k
         let y1 = y0 + (f.each - 3.0) * k
         sheet.box(from, y0, to, y1, 5.0 * k, 0x18282d, 1.0)
-        if i >= s.p.tracks.len() { continue }
-        let c = s.p.tracks[i]
+        if i >= p.tracks.len() { continue }
+        let c = p.tracks[i]
         let (x0, x1) = ((r.x(c.offset) - a.x) * k, (r.x(c.offset + c.seconds()) - a.x - 2.0) * k)
         let (left, right) = (std.num.max(from, x0), std.num.min(to, x1))
         if right <= left { continue }
-        let on = s.track && s.index == i
+        let on = s.lane == .Track && s.index == i
         let edge = (if on { 3.0f32 } else { 1.0 }) * k
         sheet.box(left, y0, right, y1, 5.0 * k, if on { ACCENT } else { 0x38494d }, 1.0)
         if right - left > edge * 2.0 { sheet.box(left + edge, y0 + edge, right - edge, y1 - edge, 3.0 * k, 0x17292d, 1.0) }
@@ -142,7 +159,7 @@ fn App.film(s: App, f: Foot, r: Reach) -> shell.Pixels {
             let rate = c.rate / (r.scale * k.to_f64())
             sheet.wave(s.media[m].peaks, c.length, c.begin + (left + edge - x0).to_f64() * rate, rate, left + edge, y0 + edge, right - edge, y1 - edge, 3.0 * k, std.num.max(1.0, k), 0x8ae3eb)
         }
-        if on && right - left > 20.0 * k { for x in [left + 1.0 * k, right - 3.0 * k] { sheet.box(x, y0 + (y1 - y0) * 0.32, x + 2.0 * k, y0 + (y1 - y0) * 0.68, k, 0x11282c, 1.0) } }
+
     }
     sheet.p
 }
@@ -181,12 +198,14 @@ test "the timeline paints clips where they are and marks the selected one" {
     for i in 0..(48 * 27u64) { red.rgba[i * 4] = 200u8; red.rgba[i * 4 + 3] = 255u8 }
     s.media = [Media { item: Clip { path: "a" }, picture: move red }, Media { item: Clip { path: "c", kind: "audio" }, picture: shell.Pixels.new(0, 0), peaks: Vec.filled<f32>(100, 1.0) }]
     s.settle()
-    let f = foot(s.plan(), 1)
-    let r = reach(s.view, f, s.length)
+    s.p.texts.push(Text { words: "Hi", start: 1.0, length: 2.0 })
+    let f = s.foot()
+    let r = s.reach()
     let p = s.film(f, r)
     let a = film_area(f)
     assert dot(p, a, r, 2.0, f.lane + 20.0) == [200u8, 0u8, 0u8]
     assert dot(p, a, r, 2.0, f.lane + 1.0) == [0x70u8, 0xedu8, 0xf5u8]
     assert dot(p, a, r, 6.0, f.lane + 20.0) == [0x38u8, 0x49u8, 0x4du8]
     assert dot(p, a, r, 1.0, f.low + 8.0) == [0x18u8, 0x28u8, 0x2du8]
+    assert dot(p, a, r, 2.0, f.texts + 8.0) == [0x4bu8, 0x45u8, 0x80u8] && dot(p, a, r, 5.0, f.texts + 8.0) == [0x22u8, 0x22u8, 0x2fu8]
 }

@@ -18,20 +18,20 @@ test "a square covers exactly its own area" {
     assert (total - 5.625).abs() < 0.001 && c[6] == 1.0 && c[0] == 0.0 && (c[8] - 0.25).abs() < 0.001 && (c[16] - 0.5).abs() < 0.001
 }
 
-test "titles are centered, wrapped and kept inside the frame" { provide { std.sys.Host } {
+test "texts are centered, wrapped and kept inside the frame" { provide { std.sys.Host } {
     let f = face()?
     assert f.count > 100
     let z = Size { w: 1920, h: 1080 }
-    let one = f.title(Clip { title: "Alpine Escape" }, z)
+    let one = f.text(Text { words: "Alpine Escape", y: 0.75 }, Pen {}, z)
     assert one.w > 300 && one.h > 60 && one.h < 120
     let mid = one.x.to_i64() * 2 + one.w.to_i64()
     assert (mid - 1920).abs() < 30
     assert (one.y.to_i64() * 2 + one.h.to_i64() - 1620).abs() < 20
-    let low = f.title(Clip { title: "Alpine gypsy", position: 95, size: 20 }, z)
+    let low = f.text(Text { words: "Alpine gypsy", y: 0.95, size: 20 }, Pen {}, z)
     assert low.y + low.h <= 1080
-    let long = f.title(Clip { title: "A much longer title that cannot fit on one line at this size", size: 12 }, z)
+    let long = f.text(Text { words: "A much longer title that cannot fit on one line at this size", size: 12, y: 0.75 }, Pen {}, z)
     assert long.w <= 1920 && long.h > one.h * 3
-    assert f.title(Clip { title: "  " }, z).w == 0
+    assert f.text(Text { words: "  ", y: 0.75 }, Pen {}, z).w == 0
     let ink: u64 = 0
     for i in 0..(one.w * one.h) { if one.rgba[i * 4 + 3] == 255u8 && one.rgba[i * 4] == 255u8 { ink += 1 } }
     assert ink > one.w * one.h / 8 && ink < one.w * one.h / 2

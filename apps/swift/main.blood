@@ -45,9 +45,9 @@ test "command-line options are read in any order" {
     assert o.w == 780.0 && o.files == ["a b.mp4", "c.png"] && o.steps == ["Seek 3.2", "Split"] && o.time
 }
 
-const DIALS: [(str, Dial); 16] = [
+const DIALS: [(str, Dial); 15] = [
     ("In", .Begin), ("Out", .End), ("Start", .Start), ("Duration", .Duration), ("Speed", .Speed), ("Volume", .Volume), ("Fade in", .FadeIn), ("Fade out", .FadeOut), ("Text size", .Letters)
-    ("Position", .Height), ("Scale", .Scale), ("Horizontal", .Across), ("Vertical", .Down), ("Hue", .Hue), ("Strength", .Depth), ("Brightness", .Light)
+    ("Scale", .Scale), ("Horizontal", .Across), ("Vertical", .Down), ("Hue", .Hue), ("Strength", .Depth), ("Brightness", .Light)
 ]
 
 /// Finds what a check asked for: a menu row by its label, or one of a few others.
@@ -59,20 +59,44 @@ fn App.named(s: App, step: str) -> Vec<Msg> {
     }
     for d in DIALS { if step.starts_with("Set ${d.0}=") { let n = step[(d.0.len() + 5)..step.len()].parse_i64() ?? 0; return [Msg.Turn { dial: d.1, slide: .Begin { n } }, Msg.Turn { dial: d.1, slide: .End }] } }
     if step.starts_with("Adjust ") { for k in darkroom.KEYS { if step.starts_with("Adjust ${k.name()}=") { let n = step[(k.name().len() + 8)..step.len()].parse_i64() ?? 0; return [Msg.Turn { dial: .Tune { key: k }, slide: .Begin { n } }, Msg.Turn { dial: .Tune { key: k }, slide: .End }] } } }
-    if step.starts_with("Look Strength=") { return [Msg.Turn { dial: .Grade, slide: .Begin { n: step[14..step.len()].parse_i64() ?? 100 } }, Msg.Turn { dial: .Grade, slide: .End }] }
+    if step.starts_with("Style Strength=") { return [Msg.Turn { dial: .Grade, slide: .Begin { n: step[15..step.len()].parse_i64() ?? 100 } }, Msg.Turn { dial: .Grade, slide: .End }] }
     if step.starts_with("Straighten=") { return [Msg.Turn { dial: .Tilt, slide: .Begin { n: ((std.num.parse_f64(step[11..step.len()]) ?? 0.0) * 10.0).round().to_i64() } }, Msg.Turn { dial: .Tilt, slide: .End }] }
-    for l in darkroom.LOOKS { if step == "Look ${l.name()}" { return [Msg.Pick { look: l }] } }
+    for l in darkroom.LOOKS { if step == "Style ${l.name()}" { return [Msg.Pick { look: l }] } }
     for i in 0..darkroom.RATIOS.len { if step == "Ratio ${darkroom.RATIOS[i].0}" { return [Msg.Ratio { i }] } }
     for i in 0..3u64 { if step == "Fold ${darkroom.GROUPS[i]}" { return [Msg.Section { i }] } }
     if step.starts_with("Seek ") { return [Msg.Seek { t: std.num.parse_f64(step[5..step.len()]) ?? 0.0 }] }
-    if step.starts_with("Title ") { return [Msg.Title { text: step[6..step.len()].clone() }] }
+    if step.starts_with("Words ") { return [Msg.Write { text: step[6..step.len()].clone() }] }
+    if step.starts_with("Font ") { return [Msg.Font { name: step[5..step.len()].clone() }] }
+    for a in ALIGNS { if step == "Align ${a}" { return [Msg.Align { to: a.clone() }] } }
+    // A press on the timeline that isn't let go until "Let Go": "Pull End=1.5", "Pull Start=-1" or "Pull Middle=2".
+    for (name, hold) in [("End", Hold.TrimEnd), ("Start", .TrimStart), ("Middle", .Move)] { if step.starts_with("Pull ${name}=") {
+        let by = std.num.parse_f64(step[(name.len() + 6)..step.len()]) ?? 0.0
+        if s.grip_at(hold) is .Some(at) { return [Msg.Strip { grab: .Down { clicks: 1u32 }, x: at.0, y: at.1 }, Msg.Strip { grab: .Move, x: at.0 + (by * s.reach().scale).to_f32(), y: at.1 }] }
+    } }
+    if step.starts_with("Select ") { let part = step.split(" "); if part.len() == 3 { for (name, lane) in [("Clip", Lane.Clip), ("Sound", .Track), ("Text", .Text)] { if part[1] == name { if s.press_at(lane, (part[2].parse_i64() ?? 0).to_u64()) is .Some(at) { return [Msg.Strip { grab: .Down { clicks: 1u32 }, x: at.0, y: at.1 }, Msg.Strip { grab: .Up, x: at.0, y: at.1 }] } } } } }
     if step.starts_with("Color ") { return [Msg.Paint { color: step[6..step.len()].clone() }] }
     if step.starts_with("Tile ") { return [Msg.Tile { i: (step[5..step.len()].parse_i64() ?? 0).to_u64(), clicks: 1u32, extend: false }] }
     match step {
-        "Fold Trim" => [Msg.Fold { group: .Trim }], "Fold Playback" => [Msg.Fold { group: .Playback }], "Fold Sound" => [Msg.Fold { group: .Sound }]
+        "Fonts" => [Msg.Fonts], "Let Go" => [Msg.Strip { grab: .Up, x: s.pull.to, y: 0.0 }], "Scroll" => [Msg.Scroll { by: 300.0 }]
         "Apply" => [Msg.Apply], "Full Picture" => [Msg.Whole], "Escape" => [Msg.Escape], "Enter" => [Msg.Enter], "Check Now" => [Msg.About { step: .Look }], "Add Selected" => [Msg.AddPicked], "Save" => [Msg.Answer { reply: .Yes }], "Discard" => [Msg.Answer { reply: .No }]
         _ => []
     }
+}
+
+/// Where on the timeline to press for an item, and for an edge of the selected one.
+priv fn App.press_at(s: App, lane: Lane, i: u64) -> Option<(f32, f32)> {
+    let (f, r) = (s.foot(), s.reach())
+    match lane {
+        .Clip => if i < s.p.clips.len() { .Some((r.x((s.starts[i] + s.starts[i + 1]) / 2.0), f.lane + 8.0)) } else { .None }
+        .Track => if i < s.p.tracks.len() { .Some((r.x(s.p.tracks[i].offset + s.p.tracks[i].seconds() / 2.0), f.low + (i - std.num.min(i, s.first(f))).to_f32() * f.each + 5.0)) } else { .None }
+        .Text => if i < s.p.texts.len() { .Some((r.x(s.p.texts[i].start + s.p.texts[i].length / 2.0), (s.text_top(f, text_rows(s.p.texts), i) ?? f.texts) + 5.0)) } else { .None }
+    }
+}
+priv fn App.grip_at(s: App, hold: Hold) -> Option<(f32, f32)> {
+    let at = s.press_at(s.lane, s.index) ?? { return .None }
+    let r = s.reach()
+    let long = if s.lane == .Text { s.p.texts[s.index].length } else { (s.selected() ?? Clip {}).seconds() }
+    .Some((match hold { .TrimStart => r.x(s.start()) + 3.0, .TrimEnd => r.x(s.start() + long) - 4.0, _ => at.0 }, at.1))
 }
 
 /// Why files are being looked at.
@@ -218,6 +242,7 @@ priv fn App.know(mut s: App, mut d: Desk, k: Desks, move a: Asset) {
 fn App.hear(mut s: App, mut d: Desk, k: Desks, move found: Found) -> bool {
     match found {
         .One { round, done, of } => { if round == d.round && s.loading is .Some(_) { s.loading = .Some((done, of)) } }
+        .Fonts { all } => { d.waves -= 1; s.fonts = all.clone(); if s.ready() { s.warn_fonts() } }
         .Wave { path, peaks } => { d.waves -= 1; if s.known(path) is .Some(i) { s.media[i].peaks = peaks.clone(); s.media_round += 1 } }
         .All { round, assets, failed } => {
             if round != d.round { return false }
@@ -256,9 +281,9 @@ fn App.hear(mut s: App, mut d: Desk, k: Desks, move found: Found) -> bool {
                     s.take(p.clone(), if draft { "" } else { path })
                     for a in assets { s.know(mut d, k, Asset { item: a.item.clone(), picture: shell.Pixels { w: a.picture.w, h: a.picture.h, rgba: a.picture.rgba.clone() }, size: a.size }) }
                     if !draft { s.kept = s.p.clone() }
-                    if s.info.w >= 1100.0 { s.side = .Clip }
                     s.stale = true
                     s.seek(0.0, true)
+                    s.warn_fonts()
                 }
             }
         }
@@ -281,6 +306,7 @@ fn App.roll_on(mut s: App, mut d: Desk, k: Desks) -> bool {
                 if time is .Some(_) { let gap = now - n.at; d.shown += 1; if n.simple { d.simple += 1 }; d.late += gap; d.worst = std.num.max(d.worst, gap) }
                 s.shown.size = Size { w: n.picture.w, h: n.picture.h }
                 s.shown.fresh = .Some(move n.picture)
+                s.shown.spots = move n.spots
                 s.shown.whole = false
                 s.skipping = n.simple
                 changed = true
@@ -288,20 +314,20 @@ fn App.roll_on(mut s: App, mut d: Desk, k: Desks) -> bool {
         }
     }
     if time is .None { return changed }
-    if now >= s.length { s.t = s.length; s.pause(); s.choose(false, s.active()); return true }
-    if now > s.t { s.t = now }
-    s.track = false
-    s.index = s.active()
+    let over = now >= s.length
+    if over { s.t = s.length; s.pause() } else if now > s.t { s.t = now }
+    // The clip that plays is the selected one, unless a sound or a text is.
+    if s.lane == .Clip && s.index != s.active() { s.choose(.Clip, s.active()) }
     s.follow = true
     true
 }
 
 /// Keeps the playhead inside the visible part of the timeline.
 fn App.keep_up(mut s: App) {
-    if !s.follow || s.pull.hold == .Seek { return }
+    if !s.follow || s.pull.hold != .None { return }
     s.follow = false
-    let span = std.num.max(0.08, s.length / s.view.zoom)
-    if s.t < s.view.left || s.t > s.view.left + span { s.view.left = std.num.clamp(s.t - span * 0.15, 0.0, std.num.max(0.0, s.length - span)) }
+    let r = s.reach()
+    if s.t < r.left || s.t > r.left + r.span { s.view.left = std.num.clamp(s.t - r.span * 0.15, 0.0, std.num.max(0.0, s.span() - r.span)) }
 }
 
 /// Does what the About card asks for and keeps its line about updates true. True when that has to be drawn.
@@ -397,7 +423,7 @@ fn App.work(mut s: App, mut d: Desk, k: Desks, move job: Job) needs { std.sys.Fs
             s.skipping = false
             d.late = 0.0
             d.worst = 0.0
-            let _ = k.sees.try_send(.Play { round: s.round, project: s.p.clone(), from: s.t, size: s.fine() })
+            let _ = k.sees.try_send(.Play { round: s.round, project: s.p.clone(), from: s.t, size: s.fine(), pens: pens_of(s.p.texts, s.fonts) })
             let _ = k.hears.try_send(.Play { round: s.round, project: s.p.clone(), from: s.t })
         }
         .Rest => {
@@ -433,7 +459,7 @@ priv fn App.order(mut s: App, k: Desks, path: str, short: u64) {
     s.stop = false
     k.progress.part.store(0, .Relaxed)
     k.progress.stop.store(false, .Relaxed)
-    let _ = k.orders.try_send(Order { project: s.p.clone(), path: path.clone(), short, kbps: s.kbps() })
+    let _ = k.orders.try_send(Order { project: s.p.clone(), path: path.clone(), short, kbps: s.kbps(), pens: pens_of(s.p.texts, s.fonts) })
 }
 
 fn say(s: str) needs { std.sys.Stdio } { std.sys.Stdio.write_out("${s}\n") ?? () }
@@ -447,6 +473,9 @@ fn run(k: Desks, mut u: update.Updater, mut bad: bool) -> (bool, str) needs { st
     std.sys.Fs.make_dir_all(d.home) ?? ()
     let s = App { info: ui.WindowInfo { w: o.w, h: o.h } }
     s.about = shell.About { version: u.have(), system: u.system() }
+    s.fonts = [own_family(d.folder)]
+    d.waves += 1
+    let _ = k.waves.try_send(.Fonts { own: d.folder.clone(), folders: font_folders() })
     s.can_resume = draft_path(d.home) is .Some(_)
     let documents = desk.watch_documents()
     let _ = desk.own_title_bar()
@@ -474,7 +503,7 @@ fn run(k: Desks, mut u: update.Updater, mut bad: bool) -> (bool, str) needs { st
         sh.on_close(Msg.Quit)
         sh.on_change(|info| Msg.Window { info })
         sh.on_quit(Msg.Quit)
-    }, draw, |mut s, move msg, mut c| { s.tips.hush(); let was = s.full; s.act(move msg); if s.full != was { c.fullscreen() } }) {
+    }, draw, |mut s, move msg, mut c| { if !(msg is .Hover { .. }) { s.tips.hush() }; let was = s.full; s.act(move msg); if s.full != was { c.fullscreen() } }) {
         r.sample_clock()
         s.now = r.now_ns()
         let changed = false
@@ -496,7 +525,7 @@ fn run(k: Desks, mut u: update.Updater, mut bad: bool) -> (bool, str) needs { st
         let dropped = desk.take_drops(d.handle)
         if dropped.len() > 0 && s.asking is .None && !s.sending.open { s.bring(mut d, k, dropped); changed = true }
         loop { if k.found.try_recv() is .Ok(found) { if s.hear(mut d, k, move found) { changed = true } } else { break } }
-        loop { if k.stills.try_recv() is .Ok(shot) { s.shown.got = shot.round; if o.time { say("picture of ${shot.picture.w} by ${shot.picture.h} in ${plain(hundredth(shot.took.to_f64() / 1.0e6))} ms") }; if !s.playing && s.ready() { s.shown.size = Size { w: shot.picture.w, h: shot.picture.h }; s.shown.whole = shot.whole; s.shown.fresh = .Some(move shot.picture); s.shown.small = move shot.small; changed = true } } else { break } }
+        loop { if k.stills.try_recv() is .Ok(shot) { s.shown.got = shot.round; if o.time { say("picture of ${shot.picture.w} by ${shot.picture.h} in ${plain(hundredth(shot.took.to_f64() / 1.0e6))} ms") }; if !s.playing && s.ready() { s.shown.size = Size { w: shot.picture.w, h: shot.picture.h }; s.shown.whole = shot.whole; s.shown.fresh = .Some(move shot.picture); s.shown.small = move shot.small; s.shown.spots = move shot.spots; changed = true } } else { break } }
         loop {
             if k.made.try_recv() is .Ok(m) {
                 s.making = false
@@ -520,7 +549,8 @@ fn run(k: Desks, mut u: update.Updater, mut bad: bool) -> (bool, str) needs { st
         }
         if s.grip.take() is .Some(ask) { match ask { .Zoom => desk.zoom_window(d.handle), .Drag => desk.drag_window(d.handle) } }
         if s.playing { if s.roll_on(mut d, k) { changed = true } }
-        if s.draft is .Some(_) && s.now - s.draft_at > SETTLE && s.pull.hold == .None && !s.sliding { s.finish(); changed = true }
+        if s.changing() && s.now - s.draft_at > SETTLE && s.pull.hold == .None && !s.sliding { s.finish(); changed = true }
+        if s.creep() { changed = true }
         s.keep_up()
         let size = (s.info.w, s.info.h, s.info.scale)
         if size != sized { sized = size; sized_at = s.now }
@@ -529,7 +559,7 @@ fn run(k: Desks, mut u: update.Updater, mut bad: bool) -> (bool, str) needs { st
             let late = if s.shown.asked is .Some(a) { a != want } else { true }
             if late && (settled || s.shown.asked is .None) {
                 s.shown.sent += 1
-                let _ = k.sees.try_send(.Show { round: s.shown.sent, clip: want.clip.clone(), t: want.t, size: want.size, original: want.original, whole: want.whole })
+                let _ = k.sees.try_send(.Show { round: s.shown.sent, clip: want.clip.clone(), t: want.t, size: want.size, original: want.original, whole: want.whole, words: want.words.clone(), at: want.at })
                 s.shown.asked = .Some(want.clone())
             } else if s.auto && !late && s.shown.got == s.shown.sent { s.auto_now(); changed = true }
         }
@@ -553,11 +583,19 @@ fn run(k: Desks, mut u: update.Updater, mut bad: bool) -> (bool, str) needs { st
         // The note beside the button under the pointer.
         if r.find_slot(id) is .Some(at) {
             let leased = r.take_slot(at)
-            if move leased is .Some(w) { let (t, drawn) = s.tips.watch(w.session.scene, s.now, || s.menus()); s.tips = move t; if drawn { changed = true }; r.restore_slot(at, move w) }
+            if move leased is .Some(o) {
+                let w = move o
+                let (t, drawn) = s.tips.watch(w.session.scene, s.now, || s.menus())
+                s.tips = move t
+                if drawn { changed = true }
+                // The field takes the keyboard as soon as it is there.
+                if s.typing && w.session.scene.slab.v.decl.id.contains(field_id()) { s.typing = false; let _ = w.session.scene.eph.focus_to(field_id()); changed = true }
+                r.restore_slot(at, move w)
+            }
         }
         if changed { r.invalidate(id) }
         let waiting = s.loading is .Some(_) || s.making || d.waves > 0 || s.shown.got != s.shown.sent
-        r.set_idle_wait_ms(if s.playing || s.shown.got != s.shown.sent { 3 } else if waiting { 8 } else { 40 })
+        r.set_idle_wait_ms(if s.playing || s.shown.got != s.shown.sent { 3 } else if waiting || s.typing || s.pull.moved { 8 } else { 40 })
         if d.leaving && !s.making { r.request_quit() }
         if s.snap && !changed {
             s.snap = false
@@ -607,15 +645,15 @@ fn work_and_run() -> u8 needs { update.WinStart, update.MacStart, std.Unsafe, st
         orders: std.sync.Channel.unbounded<Order>(), made: std.sync.Channel.unbounded<Made>()
         progress: Progress { part: std.sync.Atomic.new(0u64), stop: std.sync.Atomic.new(false) }
     }
-    let font = "${desk.home()}assets/fonts/Manrope-700.ttf"
+
     let u = update.Updater.open(desk.home())
     let (restart, project, bad) = (false, "", false)
     scope {
-        let a = fork { watch(k.sees, k.stills, k.shots, k.clock, font) }
+        let a = fork { watch(k.sees, k.stills, k.shots, k.clock) }
         let b = fork { listen(k.hears, k.clock) }
         let c = fork { fetch(k.fetches, k.found, k.halt) }
         let e = fork { fetch(k.waves, k.found, k.halt) }
-        let f = fork { write_movies(k.orders, k.made, k.progress, font) }
+        let f = fork { write_movies(k.orders, k.made, k.progress) }
         let (again, path) = run(k, mut u, mut bad)
         restart = again
         project = move path

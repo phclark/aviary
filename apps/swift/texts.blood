@@ -1,0 +1,238 @@
+/// Writing, placing and dragging the texts of the movie.
+namespace swift
+
+const NEW_WORDS: str = "Your text"
+const NEW_LENGTH: f64 = 4.0
+
+/// The selected text as it looks right now, in the middle of a change.
+fn App.live_text(s: App) -> Option<Text> {
+    if s.lane != .Text || s.index >= s.p.texts.len() { return .None }
+    if s.wording is .Some(t) { return .Some(t.clone()) }
+    .Some(s.p.texts[s.index].clone())
+}
+
+/// Every text as the picture should show it now.
+fn App.live_texts(s: App) -> Vec<Text> {
+    let out = s.p.texts.clone()
+    if s.wording is .Some(t) { if s.lane == .Text && s.index < out.len() { out[s.index] = t.clone() } }
+    move out
+}
+
+/// Gives the field the words of the selected text, unless it has them.
+fn App.fill_field(mut s: App) {
+    let words = if s.live_text() is .Some(t) { t.words.clone() } else { "" }
+    if s.field.value != words { s.field.set(words) }
+}
+
+fn App.edit_text(mut s: App, move act: TextAct) {
+    s.pause()
+    s.finish()
+    s.apply_text(move act)
+}
+
+fn App.apply_text(mut s: App, move act: TextAct) {
+    let show = act is .Duplicate | .Split { .. }
+    let added = act is .Add { .. }
+    let before = s.p.clone()
+    match s.p.edit_text(if added { 0 } else { s.index }, move act) {
+        .None => ()
+        .Some(i) => {
+            if s.p == before { return }
+            s.record(move before)
+            s.lane = .Text
+            s.index = i
+            s.settle()
+            if show && s.any() { s.t = std.num.min(s.start(), s.length) }
+            s.follow = true
+            s.match_tint()
+        }
+    }
+}
+
+/// Changes the selected text while the person is still deciding.
+priv fn App.reword(mut s: App, move t: Text) { s.wording = .Some(move t); s.draft_at = s.now }
+
+/// Makes one edit of a change to the selected text.
+priv fn App.change_text(mut s: App, change: |mut Text| -> ()) {
+    s.pause()
+    s.finish()
+    if s.live_text() is .Some(o) { let t = o.clone(); change(mut t); s.apply_text(.Update { item: move t }) }
+}
+
+/// A new text where the playhead is, ready to be typed over.
+fn App.add_text(mut s: App) {
+    s.pause()
+    s.finish()
+    if s.p.clips.len() == 0 { s.say("Add a video or photo first"); return }
+    let length = std.num.min(NEW_LENGTH, s.length)
+    let start = std.num.min(s.t, s.length - length)
+    let like = Text {}
+    if s.live_text() is .Some(t) { like = t.face() }
+    like.words = NEW_WORDS.clone()
+    like.start = start
+    like.length = length
+    like.x = 0.5
+    like.align = "center"
+    // Lower than the one before it, as long as there is room, so that both can be seen.
+    like.y = 0.5
+    for t in s.p.texts { if t.start < start + length && start < t.end() && (t.y - like.y).abs() < 0.05 { like.y = if like.y + 0.12 > 0.9 { 0.14 } else { like.y + 0.12 } } }
+    s.apply_text(.Add { item: move like })
+    s.open = true
+    s.quiet = false
+    s.listing = false
+    s.scroll = 0.0
+    s.type_over()
+}
+
+/// Puts the keyboard in the field, with all of its words selected.
+fn App.type_over(mut s: App) { s.open = true; s.quiet = false; s.listing = false; s.scroll = 0.0; s.fill_field(); s.field.select_all(); s.typing = true }
+
+/// What the field and the buttons below it do to the selected text.
+fn App.write(mut s: App, move msg: Msg) {
+    if s.lane != .Text { return }
+    match msg {
+        .Write { text } => { s.field.set(clipped(text, 500)); s.take_words() }
+        .Typed { what } => if s.field.apply_change(what.change) is .Changed {
+            if clipped(s.field.value, 500) != s.field.value { s.field.set(clipped(s.field.value, 500)) }
+            s.take_words()
+        }
+        .Style { mark } => s.change_text(|mut t| match mark { .Bold => t.bold = !t.bold, .Italic => t.italic = !t.italic, .Underline => t.underline = !t.underline, .Strike => t.strike = !t.strike })
+        .Align { to } => {
+            // The lines stay where they are. Only the end that later words grow from changes.
+            let wide = if s.spot(s.index) is .Some(p) { p.w.to_f64() } else { 0.0 }
+            s.change_text(|mut t| { t.x += wide * (share_of(to) - share_of(t.align)); t.align = to.clone() })
+        }
+        .Font { name } => s.change_text(|mut t| { t.font = name.clone() })
+        .Paint { color } => { s.change_text(|mut t| { t.color = color.clone() }); s.match_tint() }
+        _ => ()
+    }
+}
+priv fn share_of(align: str) -> f64 { match align { "left" => 0.0, "right" => 1.0, _ => 0.5 } }
+priv fn App.take_words(mut s: App) { s.pause(); if s.live_text() is .Some(o) { let t = o.clone(); t.words = s.field.value.clone(); s.reword(move t) } }
+
+fn App.text_setting(s: App, d: Dial) -> Option<Setting> {
+    let t = s.live_text() ?? { return .None }
+    let half = std.num.max(1, (t.length * 50.0).to_i64())
+    .Some(match d {
+        .Start => Setting { low: 0, high: hundredth(std.num.max(std.num.max(s.length, t.start), 1.0)), value: hundredth(t.start), plain: 0, text: "${plain(hundredth(t.start))} s" }
+        .Duration => { let n = (t.length * 10.0).round().to_i64(); Setting { low: 1, high: std.num.max((s.length * 10.0).round().to_i64(), n), value: n, plain: 40, text: "${plain(n * 10)} s" } }
+        .FadeIn => Setting { low: 0, high: half, value: hundredth(t.fade_in), plain: 0, text: fade_text(t.fade_in) }
+        .FadeOut => Setting { low: 0, high: half, value: hundredth(t.fade_out), plain: 0, text: fade_text(t.fade_out) }
+        .Letters => Setting { low: SMALLEST, high: BIGGEST, value: t.size.to_i64(), plain: 7, text: "${t.size}%" }
+        .Hue => { let n = s.tint[0].round().to_i64(); Setting { low: 0, high: 359, value: n, plain: 0, text: "${n}°" } }
+        .Depth => { let n = hundredth(s.tint[1]); Setting { low: 0, high: 100, value: n, plain: 0, text: "${n}%" } }
+        .Light => { let n = hundredth(s.tint[2]); Setting { low: 0, high: 100, value: n, plain: 100, text: "${n}%" } }
+        _ => { return .None }
+    })
+}
+
+/// Moves a slider of the Text tab to `k`.
+fn App.text_dial(mut s: App, d: Dial, k: i64) {
+    let t = s.live_text() ?? { return }
+    let v = k.to_f64() / 100.0
+    match d {
+        .Start => { t.start = v; t.dark = false }
+        .Duration => { t.length = k.to_f64() / 10.0; t.dark = false }
+        .FadeIn => { t.fade_in = v; t.dark = false }
+        .FadeOut => { t.fade_out = v; t.dark = false }
+        .Letters => t.size = k.to_u64()
+        .Hue => { s.tint[0] = k.to_f64(); t.color = mixed(s.tint) }
+        .Depth => { s.tint[1] = v; t.color = mixed(s.tint) }
+        .Light => { s.tint[2] = v; t.color = mixed(s.tint) }
+        _ => { return }
+    }
+    t.settle()
+    s.reword(move t)
+}
+
+/// Where a text stands in the picture on screen.
+fn App.spot(s: App, i: u64) -> Option<Spot> { for p in s.shown.spots { if p.i == i { return .Some(p) } }; .None }
+/// The same in the window.
+fn App.spot_area(s: App, p: Spot) -> shell.Area { let m = s.stage(); shell.Area { x: m.x + p.x * m.w, y: m.y + p.y * m.h, w: p.w * m.w, h: p.h * m.h } }
+
+/// The text at a point of the window, the front one first.
+fn App.text_at(s: App, x: f32, y: f32) -> Option<u64> {
+    if s.comparing || s.playing { return .None }
+    let n = s.shown.spots.len()
+    for k in 0..n { let p = s.shown.spots[n - 1 - k]; if p.i < s.p.texts.len() && s.spot_area(p).inset(-6.0).contains(x, y) { return .Some(p.i) } }
+    .None
+}
+
+/// How near to the middle a dragged text jumps there, in points.
+const PULL: f32 = 7.0
+
+/// A press on the movie: on a text it selects and drags it, elsewhere it lets go of the text or hides the
+/// controls.
+fn App.stage_press(mut s: App, g: Grab, x: f32, y: f32) {
+    match g {
+        .Down { clicks } => {
+            s.finish()
+            if s.quiet { s.quiet = false; return }
+            match s.text_at(x, y) {
+                .Some(i) => {
+                    s.choose(.Text, i)
+                    if clicks == 2u32 { s.carry = .None; s.type_over(); return }
+                    let t = s.p.texts[i].clone()
+                    s.carry = .Some(Carry { from: (x, y), x: t.x, y: t.y, spot: s.spot(i) ?? Spot { i, x: 0.0, y: 0.0, w: 0.0, h: 0.0 } })
+                }
+                .None => if s.lane == .Text { s.fall_back() } else if s.p.clips.len() > 0 { s.quiet = true }
+            }
+        }
+        .Menu => {
+            if s.text_at(x, y) is .Some(i) { s.finish(); s.choose(.Text, i) }
+            s.menu.go(.Place { i: if s.lane == .Text { 2 } else { 3 }, x, y }, shell.choices(s.menus()))
+        }
+        .Move => s.carry_to(x, y)
+        .Up => { let moved = if s.carry is .Some(c) { c.moved } else { false }; s.carry = .None; if moved { s.finish() } }
+        .Wheel { .. } => ()
+    }
+}
+
+priv fn App.carry_to(mut s: App, x: f32, y: f32) {
+    let c = s.carry ?? { return }
+    let m = s.stage()
+    let (dx, dy) = (x - c.from.0, y - c.from.1)
+    if !c.moved && dx.abs() < 3.0 && dy.abs() < 3.0 { return }
+    let t = s.live_text() ?? { return }
+    c.moved = true
+    let p = c.spot
+    // It stays inside the frame, and is pulled to the middle gently.
+    let left = if p.w < 1.0 { std.num.clamp(p.x + dx / m.w, 0.0, 1.0 - p.w) } else { p.x + dx / m.w }
+    let mid = left + p.w / 2.0
+    c.across = (mid - 0.5).abs() * m.w < PULL
+    if c.across { left = 0.5 - p.w / 2.0 }
+    let low = if p.h < 1.0 { std.num.clamp(p.y + dy / m.h, 0.0, 1.0 - p.h) } else { p.y + dy / m.h }
+    let high = low + p.h / 2.0
+    c.down = (high - 0.5).abs() * m.h < PULL
+    if c.down { low = 0.5 - p.h / 2.0 }
+    t.x = std.num.clamp(c.x + (left - p.x).to_f64(), 0.0, 1.0)
+    t.y = std.num.clamp(c.y + (low - p.y).to_f64(), 0.0, 1.0)
+    // A text that was centered by the numbers stays exactly so.
+    if c.across && t.align == "center" { t.x = 0.5 }
+    if c.down && p.h > 0.0 && (c.y - (p.y + p.h / 2.0).to_f64()).abs() < 0.02 { t.y = 0.5 }
+    s.sliding = true
+    s.carry = .Some(c)
+    s.reword(move t)
+}
+
+/// What is wrong with the font of the selected text, if anything.
+fn App.font_missing(s: App) -> Option<str> {
+    let t = s.live_text() ?? { return .None }
+    if s.fonts.len() == 0 || family_of(s.fonts, t.font) is .Some(_) { return .None }
+    .Some(t.font.clone())
+}
+
+/// The fonts that the project names and this computer doesn't have.
+fn App.fonts_missing(s: App) -> Vec<str> {
+    let out: Vec<str> = []
+    if s.fonts.len() == 0 { return move out }
+    for t in s.p.texts { if family_of(s.fonts, t.font) is .None && !out.contains(t.font) { out.push(t.font.clone()) } }
+    move out
+}
+/// Says which of them are missing.
+fn App.warn_fonts(mut s: App) {
+    let gone = s.fonts_missing()
+    if gone.len() == 0 { return }
+    s.say(if gone.len() == 1 { "The font ${gone[0]} isn't on this computer. Its text shows in ${OWN_FONT}." } else { "${gone.len()} fonts aren't on this computer. Their texts show in ${OWN_FONT}." })
+    s.note_until = s.now + 8_000_000_000
+}

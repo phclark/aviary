@@ -7,7 +7,7 @@ priv fn sample_frame(turn: u64) -> Still {
     Still { frame: reel.Frame { w: 64, h: 32, y: move y, uv: Vec.filled<u8>(64 * 16, 128u8), turn } }
 }
 priv fn at(p: shell.Pixels, x: u64, y: u64) -> u8 { p.rgba[(y * p.w + x) * 4 + 1] }
-priv fn make(s: Still, c: Clip, w: u64, h: u64, t: f64) -> shell.Pixels needs { std.tasks.Tasks } { let lab = Lab {}; compose(s, c, Size { w, h }, t, false, Layer {}, mut lab) }
+priv fn make(s: Still, c: Clip, w: u64, h: u64, t: f64) -> shell.Pixels needs { std.tasks.Tasks } { let lab = Lab {}; compose(s, c, Size { w, h }, t, false, mut lab) }
 
 test "video brightness runs from black to white" { provide { std.tasks.PoolTasks } {
     let p = make(sample_frame(0), Clip {}, 64, 32, 0.0)
