@@ -1,0 +1,117 @@
+/// Core MIDI. Messages come in on a thread of the system's, which puts them into a ring in plain memory
+/// for the thread that reads them.
+namespace jacks
+
+/// The ring holds this many messages, each its port, its time and its bytes, a word apiece.
+priv const MESSAGES: u64 = 2048
+
+priv fn part(object: u32) -> str needs { Mac } {
+    let t: u64 = 0
+    if Mac.text(object, words("name"), mut t) != 0i32 || t == 0 { return "" }
+    let s = said_by(t)
+    Mac.let_go(t)
+    s
+}
+
+/// A port's name with its device's in front, unless it says so already.
+priv fn full_name(endpoint: u32) -> str needs { Mac } {
+    let own = part(endpoint)
+    let (entity, device): (u32, u32) = (0u32, 0u32)
+    if Mac.entity(endpoint, mut entity) != 0i32 || entity == 0u32 { return own }
+    if own == "" { own = part(entity) }
+    if Mac.device(entity, mut device) != 0i32 || device == 0u32 { return own }
+    let box = part(device)
+    if own == "" { box } else if own.starts_with(box) { own } else { "${box} ${own}" }
+}
+
+fn mac_ports(input: bool) -> Vec<str> needs { Mac } {
+    let token = Mac.pool()
+    defer Mac.drain(token)
+    // News about what was plugged in comes through this thread's own loop.
+    let _ = Mac.turn(words("kCFRunLoopDefaultMode"), 0.0, false)
+    [full_name(if input { Mac.in_at(i) } else { Mac.out_at(i) }) for i in 0..(if input { Mac.ins() } else { Mac.outs() })]
+}
+
+fn mac_wires(mut w: Wires) needs { Mac } {
+    let token = Mac.pool()
+    defer Mac.drain(token)
+    w.store = Mac.memory(RING + MESSAGES * 24, 1)
+    w.thread = Mac.flag(0)
+    set_at(w.store + FLAG, w.thread)
+    let (client, inlet, outlet): (u32, u32, u32) = (0u32, 0u32, 0u32)
+    let _ = Mac.client(words("Hobby"), 0, 0, mut client)
+    let _ = Mac.inlet(client, words("In"), Mac.arrives().raw(), w.store, mut inlet)
+    let _ = Mac.outlet(client, words("Out"), mut outlet)
+    w.client = client.to_u64()
+    w.inlet = inlet.to_u64()
+    w.outlet = outlet.to_u64()
+}
+
+fn mac_unwire(mut w: Wires) needs { Mac } {
+    if w.store == 0 { return }
+    let _ = Mac.drop_client(w.client.to_u32())
+    Mac.drop_flag(w.thread)
+    Mac.free(w.store)
+    w.store = 0
+}
+
+fn mac_plug(w: Wires, i: u64, input: bool) -> u64 needs { Mac } {
+    let port = if input { Mac.in_at(i) } else { Mac.out_at(i) }
+    if input && Mac.join(w.inlet.to_u32(), port, port.to_u64()) != 0i32 { return 0 }
+    port.to_u64()
+}
+fn mac_unplug(w: Wires, h: u64, input: bool) needs { Mac } { if input { let _ = Mac.part(w.inlet.to_u32(), h.to_u32()) } }
+
+/// A list of packets: how many, then for each its time, its length and its bytes, from the next multiple of 4.
+@c_fn("jacks_midi")
+pub fn midi_block(list: u64, store: u64, port: u64) needs { Mac } {
+    if !(std.os.target() is .MacOs) { return }
+    let count: u64 = 0
+    let _ = Mac.word(mut count, list, 4)
+    let at = list + 4
+    for _ in 0..count {
+        let (time, len): (u64, u64) = (word_at(at), 0)
+        let _ = Mac.word(mut len, at + 8, 2)
+        let i: u64 = 0
+        while i < len {
+            let v: u64 = 0
+            let _ = Mac.word(mut v, at + 10 + i, std.num.min(3, len - i))
+            let status = (v & 255).to_u8()
+            // Long messages and what is left of them are skipped.
+            if status < 0x80u8 || status == 0xF0u8 || status == 0xF7u8 { i += 1; continue }
+            let n = bytes_of(status)
+            if i + n > len { break }
+            let written = shared_at(store + WRITTEN)
+            if written - shared_at(store + READ) < MESSAGES {
+                let to = store + RING + written % MESSAGES * 24
+                set_at(to, port)
+                set_at(to + 8, if time == 0 { Mac.ticks(8u32) } else { Mac.nanos(time) })
+                set_at(to + 16, if n == 3 { v } else { v & 0xffff })
+                let _ = Mac.add(1, store + WRITTEN)
+            }
+            i += n
+        }
+        at = (at + 10 + len + 3) / 4 * 4
+    }
+    let _ = Mac.raise(word_at(store + FLAG))
+}
+
+fn mac_next(w: Wires) -> Option<(u64, [u8; 3], u64)> needs { Mac } {
+    let read = shared_at(w.store + READ)
+    if shared_at(w.store + WRITTEN) == read { return .None }
+    let from = w.store + RING + read % MESSAGES * 24
+    let (port, time, v) = (word_at(from), word_at(from + 8), word_at(from + 16))
+    let _ = Mac.add(1, w.store + READ)
+    .Some((port, [(v & 255).to_u8(), ((v >> 8) & 255).to_u8(), ((v >> 16) & 255).to_u8()], time))
+}
+
+fn mac_send(w: Wires, h: u64, b: [u8; 3]) -> bool needs { Mac } {
+    // One packet, to go at once.
+    let list = w.store + LIST
+    set_at(list, 1)
+    set_at(list + 8, bytes_of(b[0]) << 32 | b[0].to_u64() << 48 | b[1].to_u64() << 56)
+    set_at(list + 16, b[2].to_u64())
+    Mac.send(w.outlet.to_u32(), h.to_u32(), list) == 0i32
+}
+
+fn mac_rest(w: Wires, ms: u64) needs { Mac } { let _ = Mac.wait(w.thread, Mac.until(0, ms.to_i64() * 1_000_000)) }

@@ -1,0 +1,99 @@
+/// Where sound goes in and out. A `Jack` is one open device: it says how many frames it can take or has
+/// ready, and when each is heard. Using one waits for no lock, asks for no memory and never calls back
+/// into the app, so the thread that works out the sound can do it directly.
+namespace jacks
+
+pub struct Fault { why: str }
+
+/// A device the computer offers. Its `id` stays the same when it is unplugged and comes back.
+@derive(Eq) pub struct Device { id: str, name: str, host: str, inputs: u64 = 0, outputs: u64 = 0, usual: bool = false }
+
+/// Every sound device. Looking opens none of them.
+pub fn devices() -> Vec<Device> needs { Win, Mac, std.Unsafe } {
+    if std.os.target() is .Windows { return win_devices() }
+    if std.os.target() is .MacOs { return mac_devices() }
+    []
+}
+
+/// The time in nanoseconds, by the clock that devices stamp their sound with.
+pub fn now() -> u64 needs { Win, Mac } {
+    if std.os.target() is .Windows { return win_now() }
+    if std.os.target() is .MacOs { return mac_now() }
+    0
+}
+
+/// Puts this thread ahead of everything that isn't sound.
+pub fn hurry() needs { Win, Mac } { if std.os.target() is .Windows { win_hurry() } else if std.os.target() is .MacOs { mac_hurry() } }
+
+@derive(Copy, Eq) enum Kind { Sim, Win, Mac }
+
+pub struct Jack {
+    priv kind: Kind
+    input: bool, rate: u64, channels: u64
+    /// Frames the device handles at once, and the most it holds.
+    block: u64, most: u64
+    /// Frames given to it or taken from it so far.
+    priv passed: u64 = 0
+    /// Plays silence, whatever it is given.
+    priv hush: bool = false
+    priv client: u64 = 0, priv feed: u64 = 0, priv clock: u64 = 0, priv event: u64 = 0, priv pace: u64 = 0
+    /// When the frame at `mark_at` was made, in nanoseconds.
+    priv mark: i64 = 0, priv mark_at: u64 = 0
+    /// What a pretended device does, for tests.
+    sim: Sim = Sim {}
+}
+
+/// Opens a device and starts it. It may take a while, so it is not for the thread that makes the sound.
+/// With `hush` an output plays silence, whatever it is given.
+pub fn Jack.open(id: str, input: bool, hush: bool = false) -> Jack needs { Win, Mac, std.Unsafe } fails { Fault } {
+    if std.os.target() is .Windows { return win_open(id, input, hush)? }
+    if std.os.target() is .MacOs { return mac_open(id, input, hush)? }
+    fail Fault { why: "No sound devices here." }
+}
+
+pub fn Jack.close(move j: Jack) needs { Win, Mac, std.Unsafe } {
+    if j.kind is .Sim { return }
+    if std.os.target() is .Windows { win_close(move j); return }
+    if std.os.target() is .MacOs { mac_close(move j); return }
+}
+
+/// Waits until the device wants more, or `ms` have gone by.
+pub fn Jack.rest(j: Jack, ms: u64) needs { Win, Mac } {
+    if j.kind is .Sim { return }
+    if std.os.target() is .Windows { let _ = Win.wait(j.event, ms.to_u32()); return }
+    if std.os.target() is .MacOs { mac_wait(j, ms); return }
+}
+
+/// Frames that an output can take now, or an input has ready. None once the device is gone.
+pub fn Jack.room(mut j: Jack, now: u64) -> Option<u64> needs { Win, Mac, std.Unsafe } {
+    if j.kind is .Sim { return j.sim_room(now) }
+    if std.os.target() is .Windows { return win_room(j) }
+    if std.os.target() is .MacOs { return mac_room(j) }
+    .None
+}
+
+/// Frames an output still has to play.
+pub fn Jack.waiting(mut j: Jack, now: u64) -> u64 needs { Win, Mac, std.Unsafe } { j.most - std.num.min(j.most, j.room(now) ?? j.most) }
+
+/// Hands `n` frames to an output. There must be room for them.
+pub fn Jack.give(mut j: Jack, pcm: [f32], n: u64) needs { Win, Mac, std.Unsafe } {
+    if j.kind is .Sim { j.sim_give(pcm, n); return }
+    if std.os.target() is .Windows { win_give(mut j, pcm, n); return }
+    if std.os.target() is .MacOs { mac_give(mut j, pcm, n); return }
+}
+
+/// Takes what an input has ready, as much as fits, and says how many frames that was. There may be more.
+pub fn Jack.take(mut j: Jack, mut to: [f32], now: u64) -> u64 needs { Win, Mac, std.Unsafe } {
+    if j.kind is .Sim { return j.sim_take(mut to, now) }
+    if std.os.target() is .Windows { return win_take(mut j, mut to) }
+    if std.os.target() is .MacOs { return mac_take(mut j, mut to) }
+    0
+}
+
+/// When the next frame given is heard, or the next one taken was made, in nanoseconds.
+pub fn Jack.when(j: Jack, now: u64) -> i64 needs { Win, Mac, std.Unsafe } {
+    if j.kind is .Sim { return j.sim_when(now) }
+    if std.os.target() is .Windows { return win_when(j, now) }
+    if std.os.target() is .MacOs { return mac_when(j, now) }
+    now.to_i64()
+}

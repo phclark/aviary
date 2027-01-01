@@ -1,0 +1,83 @@
+/// A device that doesn't exist. It takes and gives sound at the pace of a clock of its own, which the
+/// caller moves, and nobody hears it. Tests use it in place of hardware.
+namespace jacks
+
+pub struct Sim {
+    /// How far its clock runs ahead of true time, in millionths.
+    ppm: f64 = 0.0
+    /// When it began, and how long sound takes outside it, in nanoseconds.
+    from: u64 = 0, outside: u64 = 0
+    /// It hands over whole blocks, each up to `late` nanoseconds after it was due.
+    late: u64 = 0
+    /// A microphone hears this, over and over. Its frames hold `channels` samples.
+    hears: Vec<f32> = []
+    /// What a speaker has played. Nothing more is kept once `room` runs out.
+    played: Vec<f32> = [], room: u64 = 0
+    /// Unplugged from this moment on, or stuck between two moments.
+    gone: u64 = 0xffffffffffffffff, stuck_from: u64 = 0, stuck_to: u64 = 0
+    /// Frames that were due when there was nothing to play.
+    starved: u64 = 0, done: u64 = 0
+    priv ring: Vec<f32> = []
+}
+
+/// Frames the device has got through at `now`, as its own exact clock has it.
+fn Sim.clock(s: Sim, rate: f64, now: u64) -> f64 {
+    let t = if now >= s.stuck_from && now < s.stuck_to { s.stuck_from } else { now }
+    if t <= s.from { 0.0 } else { (t - s.from).to_f64() / 1.0e9 * rate * (1.0 + s.ppm / 1.0e6) }
+}
+
+/// The same, as far as whole blocks have been handed over.
+fn Sim.passed(s: Sim, rate: f64, block: u64, now: u64) -> u64 {
+    let n = s.clock(rate, now).to_u64() / block
+    if s.late == 0 || n == 0 { return n * block }
+    // Which blocks are late, and by how much, is always the same.
+    let wait = (n * 7919 % 97).to_f64() / 97.0 * s.late.to_f64()
+    let due = (n * block).to_f64()
+    if s.clock(rate, now) < due + wait / 1.0e9 * rate { (n - 1) * block } else { n * block }
+}
+
+pub fn simulate(input: bool, rate: u64, channels: u64, block: u64, move s: Sim) -> Jack {
+    s.ring = Vec.filled<f32>(block * 64 * channels, 0.0)
+    s.played = Vec.with_capacity<f32>(s.room)
+    Jack { kind: .Sim, input, rate, channels, block, most: block * 64, sim: move s }
+}
+
+/// Moves an output on to `now`.
+priv fn Jack.advance(mut j: Jack, now: u64) {
+    let past = j.sim.passed(j.rate.to_f64(), j.block, now)
+    while j.sim.done < past {
+        let has = j.sim.done < j.passed
+        if !has { j.sim.starved += 1 }
+        let at = j.sim.done % j.most * j.channels
+        for c in 0..j.channels { if j.sim.played.len() < j.sim.room { j.sim.played.push(if has { j.sim.ring[at + c] } else { 0.0 }) } }
+        j.sim.done += 1
+    }
+    j.passed = std.num.max(j.passed, j.sim.done)
+}
+
+fn Jack.sim_room(mut j: Jack, now: u64) -> Option<u64> {
+    if now >= j.sim.gone { return .None }
+    if j.input { return .Some(std.num.min(j.most, j.sim.passed(j.rate.to_f64(), j.block, now) - j.passed)) }
+    j.advance(now)
+    .Some(j.most - (j.passed - j.sim.done))
+}
+
+fn Jack.sim_give(mut j: Jack, pcm: [f32], n: u64) {
+    for i in 0..n { let at = (j.passed + i) % j.most * j.channels; for c in 0..j.channels { j.sim.ring[at + c] = pcm[i * j.channels + c] } }
+    j.passed += n
+}
+
+fn Jack.sim_take(mut j: Jack, mut to: [f32], now: u64) -> u64 {
+    let n = std.num.min(j.sim_room(now) ?? 0, to.len / j.channels)
+    let all = j.sim.hears.len() / j.channels
+    for i in 0..n { let at = if all == 0 { 0 } else { (j.passed + i) % all * j.channels }; for c in 0..j.channels { to[i * j.channels + c] = if all == 0 { 0.0 } else { j.sim.hears[at + c] } } }
+    j.passed += n
+    n
+}
+
+/// When the next frame of an output is heard, or the next one of an input was made.
+fn Jack.sim_when(j: Jack, now: u64) -> i64 {
+    let rate = j.rate.to_f64() * (1.0 + j.sim.ppm / 1.0e6)
+    let at = now.to_i64() + ((j.passed.to_f64() - j.sim.clock(j.rate.to_f64(), now)) / rate * 1.0e9).to_i64()
+    if j.input { at - j.sim.outside.to_i64() } else { at + j.sim.outside.to_i64() }
+}

@@ -1,0 +1,309 @@
+/// Joins a device to an app that works in stereo at one rate. Every device has a clock of its own, and
+/// no two agree. One output sets the pace. A `Link` follows it with every other device: it compares when
+/// sound is really heard or made, and stretches it by a few millionths so that the distance stays the
+/// same, however long it runs.
+namespace jacks
+
+/// The rate the app works in.
+pub const RATE: u64 = 48000
+/// The most frames in one go.
+pub const MOST: u64 = 2048
+priv const HZ: f64 = 48000.0
+
+/// Frames in waiting, a stretch for each channel. `at` is the first, and may lie between two of them.
+/// Every frame is kept twice, `size` apart, so that any run of frames is in one piece.
+struct Queue { data: Vec<f32>, channels: u64, size: u64, at: f64, end: u64 }
+
+fn Queue.new(size: u64, channels: u64) -> Queue {
+    Queue { data: Vec.filled<f32>(size * channels * 2, 0.0), channels, size, at: (size * 2).to_f64(), end: size * 2 }
+}
+/// Keeps the numbers small, without moving any sound. There is always room to go back.
+priv fn Queue.trim(mut q: Queue) { while q.at > (q.size * 4).to_f64() { q.at -= q.size.to_f64(); q.end -= q.size } }
+/// Adds `n` frames, whose channels take turns.
+fn Queue.add(mut q: Queue, pcm: [f32], n: u64) {
+    let (c, size) = (q.channels, q.size)
+    for k in 0..c {
+        let at = q.end % size
+        for i in 0..n { let v = pcm[i * c + k]; q.data[k * size * 2 + at] = v; q.data[k * size * 2 + size + at] = v; at = if at + 1 == size { 0 } else { at + 1 } }
+    }
+    q.end += n
+}
+/// Frames that haven't been read.
+fn Queue.left(q: Queue) -> f64 { q.end.to_f64() - q.at }
+
+/// A filter that reads a sound between its samples: 256 places between two samples, and a straight line
+/// between those.
+struct Sieve { table: Vec<f32>, reach: u64, plain: bool }
+priv const PLACES: u64 = 256
+
+/// The zeroth Bessel function, which shapes the filter's edges.
+priv fn bessel(x: f64) -> f64 {
+    let (sum, part, k): (f64, f64, f64) = (1.0, 1.0, 1.0)
+    while part > 1.0e-12 * sum { part *= x * x / (4.0 * k * k); sum += part; k += 1.0 }
+    sum
+}
+
+/// `step` is how many samples of the source make one of the result.
+fn Sieve.new(step: f64) -> Sieve {
+    let edge = std.num.min(1.0, 1.0 / step)
+    let reach = (24.0 / edge / 4.0).ceil().to_u64() * 4
+    let width = reach.to_f64()
+    let s = Sieve { table: Vec.filled<f32>((PLACES + 1) * reach * 2, 0.0), reach, plain: step == 1.0 }
+    let low = edge * (if step > 1.0 { 0.91 } else { 0.95 })
+    let most = bessel(9.0)
+    for p in 0..(PLACES + 1) {
+        let part = p.to_f64() / PLACES.to_f64()
+        let sum = 0.0
+        for k in 0..reach * 2 {
+            let x = k.to_f64() - (reach - 1).to_f64() - part
+            let y = std.f64.PI * x * low
+            let sinc = if y.abs() < 1.0e-9 { 1.0 } else { y.sin() / y }
+            let edge_ = 1.0 - (x / width) * (x / width)
+            let v = if edge_ <= 0.0 { 0.0 } else { sinc * bessel(9.0 * edge_.sqrt()) / most }
+            sum += v
+            s.table[p * reach * 2 + k] = v.to_f32()
+        }
+        for k in 0..reach * 2 { s.table[p * reach * 2 + k] = (s.table[p * reach * 2 + k].to_f64() / sum).to_f32() }
+    }
+    move s
+}
+
+/// Frames that can be read from `q`, `step` apart.
+fn Sieve.ready(s: Sieve, q: Queue, step: f64) -> u64 {
+    let last = q.end.to_f64() - s.reach.to_f64()
+    if q.at >= last { 0 } else { ((last - q.at) / step).ceil().to_u64() }
+}
+
+/// Reads `n` frames and moves on. The caller has made sure that they are there.
+fn Sieve.read(s: Sieve, mut q: Queue, step: f64, mut to: [f32], n: u64) {
+    let taps = s.reach * 2
+    let (size, channels) = (q.size, q.channels)
+    let table = s.table.view_of()
+    let data = q.data.view_of()
+    let at = q.at
+    for i in 0..n {
+        let base = at.to_u64()
+        let place = (at - base.to_f64()) * PLACES.to_f64()
+        let p = place.to_u64()
+        let part = std.simd.f32x8.splat((place - p.to_f64()).to_f32())
+        let a = p * taps
+        let first = (base + size - (s.reach - 1)) % size
+        for c in 0..channels {
+            let from = c * size * 2 + first
+            let sum = std.simd.f32x8.splat(0.0)
+            let k: u64 = 0
+            while k < taps {
+                let w = std.simd.f32x8.load_slice(table, a + k)
+                sum += std.simd.f32x8.load_slice(data, from + k) * (w + (std.simd.f32x8.load_slice(table, a + taps + k) - w) * part)
+                k += 8
+            }
+            to[i * channels + c] = std.simd.f32x8.reduce_add(sum)
+        }
+        at += step
+    }
+    q.at = at
+    q.trim()
+}
+
+/// Keeps a distance in time the same by bending a rate. Errors are in seconds.
+@derive(Copy) struct Keeper { smooth: f64 = 0.0, sum: f64 = 0.0, age: f64 = 0.0, bend: f64 = 0.0 }
+
+/// `error` is how much too long the distance is, and `dt` the time since the last look.
+fn Keeper.look(mut k: Keeper, error: f64, dt: f64) -> f64 {
+    k.age += dt
+    k.smooth += (error - k.smooth) * std.num.min(1.0, dt / 0.25)
+    // It finds the other clock's pace quickly, and then follows it calmly.
+    let pull = if k.age < 12.0 { 1.0 } else { 0.125 }
+    // A long way to go says nothing about the pace.
+    if (k.smooth * pull).abs() < 0.001 { k.sum = std.num.clamp(k.sum + k.smooth * pull * pull / 4.0 * dt, -0.001, 0.001) }
+    k.bend = std.num.clamp(k.sum + k.smooth * pull, -0.002, 0.002)
+    k.bend
+}
+
+/// A device and everything between it and the app.
+pub struct Link {
+    jack: Jack
+    /// Times sound was missing or had to be skipped.
+    drops: u64 = 0
+    /// How loud the last block was.
+    peak: f32 = 0.0
+    /// When the device last moved on.
+    alive: u64 = 0
+    priv queue: Queue, priv sieve: Sieve, priv base: f64, priv keeper: Keeper = Keeper {}
+    /// The distance to keep, in seconds. None until the first sound has gone through. `slack` is added to
+    /// it, and grows when sound comes later than the device promised.
+    priv goal: Option<f64> = .None, priv slack: f64 = 0.0
+    /// The shortest and longest that sound has been on its way in, and the longest that the other output
+    /// has had in waiting.
+    priv brisk: f64 = 1.0, priv stale: f64 = 0.0, priv ahead: f64 = 0.0, priv known: bool = false
+    priv looked: i64 = 0, priv moved: u64 = 0
+    priv work: Vec<f32>, priv begun: bool = false
+}
+
+pub fn Link.new(move jack: Jack, now: u64) -> Link {
+    let base = if jack.input { jack.rate.to_f64() / HZ } else { HZ / jack.rate.to_f64() }
+    let wide = if jack.input { jack.channels } else { 2 }
+    let sieve = Sieve.new(base)
+    let size = (MOST.to_f64() * 8.0 * std.num.max(1.0, base)).to_u64() + jack.block * 8 + sieve.reach * 2
+    let l = Link { jack: move jack, alive: now, queue: Queue.new(size, wide), sieve: move sieve, base, work: [] }
+    l.work = Vec.filled<f32>(std.num.max(size, l.jack.most) * std.num.max(l.jack.channels, 2), 0.0)
+    move l
+}
+
+pub fn Link.close(move l: Link) needs { Win, Mac, std.Unsafe } { let Link { jack, .. } = move l; jack.close() }
+
+/// False once the device is gone, or hasn't moved for two seconds.
+pub fn Link.lives(mut l: Link, now: u64) -> bool needs { Win, Mac, std.Unsafe } {
+    match l.jack.room(now) {
+        .None => false
+        .Some(n) => {
+            let at = if l.jack.input { n + l.jack.passed } else { n + l.jack.passed + 1 }
+            if at != l.moved { l.moved = at; l.alive = now }
+            now < l.alive + 2_000_000_000
+        }
+    }
+}
+
+/// The distance an output keeps between what it is given and what is heard: two blocks.
+priv fn Link.depth(l: Link) -> u64 { std.num.min(l.jack.most, l.jack.block * 2) }
+
+/// How many frames the output that sets the pace needs now.
+pub fn Link.wants(mut l: Link, now: u64) -> u64 needs { Win, Mac, std.Unsafe } {
+    let has = l.jack.waiting(now)
+    let deep = l.depth()
+    if has >= deep { return 0 }
+    let short = deep - has
+    if l.sieve.plain { return std.num.min(MOST, short) }
+    let n = (short.to_f64() * l.base + l.sieve.reach.to_f64() - l.queue.left()).ceil().to_i64()
+    std.num.clamp(n, 0, MOST.to_i64()).to_u64()
+}
+
+/// When the next frame pushed is heard.
+pub fn Link.heard(l: Link, now: u64) -> i64 needs { Win, Mac, std.Unsafe } { l.jack.when(now) + (l.queue.left() / HZ * 1.0e9).to_i64() }
+
+priv fn Link.hand_over(mut l: Link, n: u64) needs { Win, Mac, std.Unsafe } {
+    // `work` holds stereo. Most devices take just that.
+    let c = l.jack.channels
+    if c == 1 { for i in 0..n { l.work[i] = (l.work[i * 2] + l.work[i * 2 + 1]) * 0.5 } }
+    if c > 2 { for k in 0..n { let i = n - 1 - k; let (a, b) = (l.work[i * 2], l.work[i * 2 + 1]); for j in 0..c { l.work[i * c + j] = if j == 0 { a } else if j == 1 { b } else { 0.0 } } } }
+    l.jack.give(l.work.view_of(), n)
+}
+
+priv fn Link.queue_up(mut l: Link, pcm: [f32], n: u64) {
+    l.queue.add(pcm, n)
+}
+
+/// Gives `n` frames of stereo to the output that sets the pace.
+pub fn Link.lead(mut l: Link, pcm: [f32], n: u64, now: u64) needs { Win, Mac, std.Unsafe } {
+    l.goal = .None
+    if l.begun && l.jack.waiting(now) == 0 { l.drops += 1 }
+    l.begun = true
+    if l.sieve.plain && l.queue.left() == 0.0 {
+        let m = std.num.min(n, l.jack.room(now) ?? 0)
+        for i in 0..m * 2 { l.work[i] = pcm[i] }
+        l.hand_over(m)
+        return
+    }
+    l.queue_up(pcm, n)
+    let m = std.num.min(l.sieve.ready(l.queue, l.base), l.jack.room(now) ?? 0)
+    l.sieve.read(mut l.queue, l.base, mut l.work, m)
+    l.hand_over(m)
+}
+
+/// Gives `n` frames to an output that follows another. `heard` is when the other one plays them.
+pub fn Link.follow(mut l: Link, pcm: [f32], n: u64, heard: i64, now: u64) needs { Win, Mac, std.Unsafe } {
+    let free = match l.jack.room(now) { .None => { return }, .Some(r) => r }
+    let apart = (l.heard(now) - heard).to_f64() / 1.0e9
+    // Enough to last until the next time, whichever of the two is late.
+    let need = (n + 240).to_f64() / HZ + l.jack.block.to_f64() / l.jack.rate.to_f64() + l.slack
+    let ran_out = l.goal is .Some(_) && l.jack.waiting(now) == 0 && l.queue.left() < l.sieve.reach.to_f64() + 1.0
+    if l.goal is .Some(g) { if (apart - g).abs() > 0.02 || ran_out { l.drops += 1; l.goal = .None; if ran_out { l.slack = std.num.min(0.06, l.slack + 0.003) } } }
+    let goal = match l.goal {
+        .Some(g) => g
+        .None => {
+            // Begins with silence, as much as should be waiting.
+            let has = l.jack.waiting(now).to_f64() / l.jack.rate.to_f64() + l.queue.left() / HZ
+            let fill = (std.num.max(0.0, need - has) * HZ).to_u64()
+            for i in 0..fill * 2 { l.work[i] = 0.0 }
+            l.queue_up(std.buf.slice(l.work.items, 0, fill * 2), fill)
+            l.keeper = Keeper { sum: l.keeper.sum, age: l.keeper.age }
+            l.looked = now.to_i64()
+            let g = apart + fill.to_f64() / HZ
+            l.goal = .Some(g)
+            g
+        }
+    }
+    let now_apart = (l.heard(now) - heard).to_f64() / 1.0e9
+    let dt = (now.to_i64() - l.looked).to_f64() / 1.0e9
+    l.looked = now.to_i64()
+    // Too much in waiting: read a little faster.
+    let step = l.base * (1.0 + l.keeper.look(now_apart - goal, dt))
+    l.queue_up(pcm, n)
+    let m = std.num.min(l.sieve.ready(l.queue, step), free)
+    l.sieve.read(mut l.queue, step, mut l.work, m)
+    l.hand_over(m)
+}
+
+/// Fetches what an input has made.
+priv fn Link.fetch(mut l: Link, now: u64) needs { Win, Mac, std.Unsafe } {
+    loop {
+        let n = l.jack.take(mut l.work, now)
+        if n == 0 { break }
+        l.queue_up(std.buf.slice(l.work.items, 0, n * l.queue.channels), n)
+    }
+    // What has waited so long that it was written over is skipped.
+    l.queue.at = std.num.max(l.queue.at, (l.queue.end + l.sieve.reach).to_f64() - l.queue.size.to_f64())
+}
+
+/// The next `n` frames of an input into `to`, in as many channels as it has. `heard` is when what plays
+/// along with them is heard. Gives how long before that they were made, in frames. What the device hasn't
+/// delivered is silence.
+pub fn Link.pull(mut l: Link, mut to: [f32], n: u64, heard: i64, now: u64) -> i64 needs { Win, Mac, std.Unsafe } {
+    let c = l.queue.channels
+    l.fetch(now)
+    let rate = l.jack.rate.to_f64()
+    let apart = (heard - l.jack.when(now)).to_f64() / 1.0e9 + l.queue.left() / rate
+    let stale = (now.to_i64() - l.jack.when(now)).to_f64() / 1.0e9
+    // A device that has stopped says nothing about its habits.
+    if stale < 0.1 { l.stale = std.num.max(l.stale, stale); l.brisk = std.num.min(l.brisk, stale) }
+    l.ahead = std.num.max(l.ahead, (heard - now.to_i64()).to_f64() / 1.0e9)
+    // Which of a block's frames arrives just in time changes slowly when two clocks differ.
+    let wait = std.num.max(l.stale, l.brisk + l.jack.block.to_f64() / rate + 0.002) + (n + 96 + l.sieve.reach).to_f64() / HZ + l.slack
+    // After two seconds the device's habits are known, and the distance glides to what they need.
+    if !l.known && l.keeper.age > 2.0 { l.known = true; l.goal = .Some(l.ahead + wait) }
+    let fresh = match l.goal { .None => true, .Some(g) => (apart - g).abs() > 0.02 }
+    if fresh {
+        if l.goal is .Some(_) { l.drops += 1 } else {
+            // The newest frames may be a block old, and the next time may come late.
+            l.goal = .Some(wait + (if l.known { l.ahead } else { (heard - now.to_i64()).to_f64() / 1.0e9 + 0.003 }))
+        }
+        // Skips or waits, so that the distance is right at once.
+        l.queue.at = std.num.max(l.queue.at + (apart - (l.goal ?? 0.0)) * rate, l.sieve.reach.to_f64())
+        l.keeper = Keeper { sum: l.keeper.sum, age: l.keeper.age }
+        l.looked = now.to_i64()
+        apart = l.goal ?? 0.0
+    }
+    let dt = (now.to_i64() - l.looked).to_f64() / 1.0e9
+    l.looked = now.to_i64()
+    let step = l.base * (1.0 + l.keeper.look(apart - (l.goal ?? 0.0), dt))
+    let m = std.num.min(n, l.sieve.ready(l.queue, step))
+    l.sieve.read(mut l.queue, step, mut to, m)
+    if m < n {
+        for i in m * c..n * c { to[i] = 0.0 }
+        l.queue.at += (n - m).to_f64() * step
+        if l.keeper.age > 0.5 { l.drops += 1 }
+        // The distance was too short, or the device has stopped. The next time uses a new one.
+        l.goal = .None
+        if !l.known && now.to_i64() - l.jack.when(now) < 200_000_000 { l.slack = std.num.min(0.06, l.slack + (n - m).to_f64() / HZ + 0.001) }
+    }
+    let top: f32 = 0.0
+    for i in 0..n * c { top = std.num.max(top, to[i].abs()) }
+    l.peak = std.num.max(l.peak, top)
+    (apart * HZ).round_ties_even().to_i64()
+}
+
+/// Another output sets the pace from now on, so the distance has to be found again.
+pub fn Link.again(mut l: Link) { l.goal = .None; l.known = false; l.ahead = 0.0; l.slack = 0.0; l.keeper = Keeper {} }
+
+/// How much faster or slower than its name this device runs, in millionths, as far as it is known.
+pub fn Link.pace(l: Link) -> f64 { l.keeper.bend * 1.0e6 }

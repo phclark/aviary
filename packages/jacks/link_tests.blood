@@ -1,0 +1,111 @@
+namespace jacks
+
+/// A soft click whose middle can lie between two samples.
+priv fn click(mut to: [f32], middle: f64, channels: u64) {
+    let n = to.len / channels
+    for i in std.num.max(0.0, middle - 40.0).to_u64()..std.num.min(n.to_f64(), middle + 41.0).to_u64() {
+        let x = (i.to_f64() - middle) / 8.0
+        for c in 0..channels { to[i * channels + c] = (-x * x).exp().to_f32() }
+    }
+}
+
+/// Collects clicks from a sound that comes in pieces, by where their middles are.
+priv struct Finder { at: u64 = 0, sum: f64 = 0.0, weight: f64 = 0.0, found: Vec<f64> = [] }
+priv fn Finder.add(mut f: Finder, v: f32) {
+    if v > 0.01 { f.sum += f.at.to_f64() * v.to_f64(); f.weight += v.to_f64() }
+    else if f.weight > 0.0 { f.found.push(f.sum / f.weight); f.sum = 0.0; f.weight = 0.0 }
+    f.at += 1
+}
+
+test "a sound keeps its pitch, level and place at another rate" {
+    for (from, to) in [(48000.0f64, 44100.0f64), (44100.0, 48000.0), (96000.0, 48000.0), (48000.0, 47990.4)] {
+        let step = from / to
+        let s = Sieve.new(step)
+        let q = Queue.new(8192, 1)
+        q.add([(std.f64.TAU * 1000.0 / from * i.to_f64()).sin().to_f32() for i in 0..8000u64], 8000)
+        let n = s.ready(q, step)
+        assert ((8000 - s.reach).to_f64() / step - n.to_f64()).abs() < 2.0
+        let out = Vec.filled<f32>(n, 0.0)
+        s.read(mut q, step, mut out, n)
+        let worst = 0.0
+        for i in 200..n - 200 { worst = std.num.max(worst, (out[i].to_f64() - (std.f64.TAU * 1000.0 / to * i.to_f64()).sin()).abs()) }
+        assert worst < 1.0e-4
+    }
+}
+
+test "two outputs stay together for ten minutes when one clock is 200 millionths fast" { provide { std.sys.Host, std.Unsafe } { provide { Win, Mac } { outputs(48000, 2, 200.0) } } }
+test "two outputs stay together for ten minutes when one is mono at 44.1 kHz and 200 millionths slow" { provide { std.sys.Host, std.Unsafe } { provide { Win, Mac } { outputs(44100, 1, -200.0) } } }
+
+priv fn outputs(rate: u64, channels: u64, ppm: f64) needs { Win, Mac, std.Unsafe, std.sys.Stdio } {
+    let a = Link.new(simulate(false, 48000, 2, 480, Sim {}), 0)
+    let b = Link.new(simulate(false, rate, channels, 441, Sim { ppm, room: 100000, late: 2_000_000 }), 0)
+    let f = Finder {}
+    let pcm = Vec.filled<f32>(MOST * 2, 0.0)
+    let (at, tick): (u64, u64) = (0, 0)
+    let (low, high): (f64, f64) = (1.0, 0.0)
+    while at < 48000 * 600 {
+        // The thread wakes up to 3 ms after the device asked.
+        let now = tick * 10_000_000 + tick * 7919 % 3_000_000
+        tick += 1
+        let n = a.wants(now)
+        if n == 0 { continue }
+        for i in 0..n * 2 { pcm[i] = 0.0 }
+        let next = (at + n - 1) / 48000 * 48000
+        for m in [next, next + 48000] { if m == 0 { continue }; let x = m.to_f64() - at.to_f64(); if x > -41.0 && x < n.to_f64() + 40.0 { click(mut pcm.items.slice_mut(0, n * 2), x, 2) } }
+        let heard = a.heard(now)
+        b.follow(pcm, n, heard, now)
+        a.lead(pcm, n, now)
+        let apart = (b.heard(now) - a.heard(now)).to_f64() / 1.0e9
+        if at > 48000 { low = std.num.min(low, apart); high = std.num.max(high, apart) }
+        at += n
+        let i: u64 = 0
+        while i < b.jack.sim.played.len() { f.add(b.jack.sim.played[i]); i += channels }
+        b.jack.sim.played.clear()
+    }
+    assert a.drops == 0 && b.drops == 0 && a.jack.sim.starved == 0
+    // True time between what was heard as the same click, from first to last.
+    let pace = rate.to_f64() * (1.0 + ppm / 1.0e6)
+    let (least, most): (f64, f64) = (1.0e9, -1.0e9)
+    for i in 2..f.found.len() { let t = f.found[i] / pace - (i + 1).to_f64(); least = std.num.min(least, t); most = std.num.max(most, t) }
+    std.sys.Stdio.eprintln("${rate} Hz: ${f.found.len()} clicks, within ${((most - least) * 1.0e6).round_ties_even()} us, distance ${(low * 1000.0)} to ${(high * 1000.0)} ms")
+    assert f.found.len() >= 597
+    assert most - least < 0.0006
+    assert (b.pace() + ppm).abs() < 20.0
+}
+
+test "a recording stays in place for ten minutes when the microphone's clock is 200 millionths fast" { provide { std.sys.Host, std.Unsafe } { provide { Win, Mac } { recording(48000, 480, 200.0) } } }
+test "a recording stays in place for ten minutes at 44.1 kHz when the microphone's clock is 200 millionths slow" { provide { std.sys.Host, std.Unsafe } { provide { Win, Mac } { recording(44100, 64, -200.0) } } }
+
+priv fn recording(rate: u64, block: u64, ppm: f64) needs { Win, Mac, std.Unsafe, std.sys.Stdio } {
+    let pace = rate.to_f64() * (1.0 + ppm / 1.0e6)
+    let hears = Vec.filled<f32>((pace * 5.0).round_ties_even().to_u64(), 0.0)
+    for k in 0..5u64 { click(mut hears, (k.to_f64() + 0.5) * pace, 1) }
+    let a = Link.new(simulate(false, 48000, 2, 480, Sim { outside: 3_000_000 }), 0)
+    let b = Link.new(simulate(true, rate, 1, block, Sim { ppm, hears: move hears, outside: 5_000_000, late: 2_000_000 }), 0)
+    let f = Finder {}
+    let pcm = Vec.filled<f32>(MOST * 2, 0.0)
+    let (at, tick): (u64, u64) = (0, 0)
+    let lag: Option<i64> = .None
+    let origin: i64 = 0
+    while at < 48000 * 600 {
+        let now = tick * 10_000_000 + tick * 7919 % 3_000_000
+        tick += 1
+        let n = a.wants(now)
+        if n == 0 { continue }
+        let heard = a.heard(now)
+        let l = b.pull(mut pcm, n, heard, now)
+        // The first seconds are for getting to know each other.
+        if at < 48000 * 12 { f.at += n; for i in 0..n * 2 { pcm[i] = 0.0 }; a.lead(pcm, n, now); at += n; continue }
+        if lag is .None { lag = .Some(l); origin = heard - at.to_i64() * 1_000_000_000 / 48000 }
+        for i in 0..n { f.add(pcm[i]) }
+        for i in 0..n * 2 { pcm[i] = 0.0 }
+        a.lead(pcm, n, now)
+        at += n
+    }
+    // A click made at some moment must be written where the song was heard at that moment.
+    let (least, most): (f64, f64) = (1.0e9, -1.0e9)
+    for c in f.found { let t = c / 48000.0 + origin.to_f64() / 1.0e9 - (lag ?? 0).to_f64() / 48000.0 - 0.495; let d = t - t.round_ties_even(); least = std.num.min(least, d); most = std.num.max(most, d) }
+    std.sys.Stdio.eprintln("${rate} Hz in blocks of ${block}: ${f.found.len()} clicks, ${(least * 1.0e6).round_ties_even()} to ${(most * 1.0e6).round_ties_even()} us from their place, ${b.drops} drops")
+    assert f.found.len() >= 587 && b.drops == 0
+    assert least > -0.0003 && most < 0.0003
+}

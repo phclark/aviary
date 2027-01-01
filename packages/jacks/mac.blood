@@ -1,0 +1,353 @@
+/// Core Audio. The system calls back on a thread of its own for every block. Those calls only move
+/// samples between the device and a ring in plain memory, count them, and wake whoever waits. They ask
+/// for no memory and take no lock.
+namespace jacks
+
+@derive(Copy)
+@repr(transparent) struct Thing { priv raw: u64 }
+/// AudioObjectPropertyAddress.
+@repr(C) @derive(Copy) struct Ask { what: u32, scope: u32, element: u32 }
+/// AudioComponentDescription.
+@repr(C) @derive(Copy) struct Sort { kind: u32, sub: u32, maker: u32, flags: u32, mask: u32 }
+/// AudioStreamBasicDescription.
+@repr(C) @derive(Copy) struct Form { hz: f64, id: u32, flags: u32, packet: u32, frames: u32, frame: u32, channels: u32, bits: u32, reserved: u32 }
+/// AURenderCallbackStruct.
+@repr(C) @derive(Copy) struct Back { call: u64, with: u64 }
+/// thread_time_constraint_policy.
+@repr(C) @derive(Copy) struct Rush { period: u32, work: u32, limit: u32, yields: u32 }
+
+@target(os: "macos")
+pub shareable extern service Mac {
+    fn pool() -> u64 = "objc_autoreleasePoolPush"
+    fn drain(token: u64) = "objc_autoreleasePoolPop"
+    fn find(where_: i64, name: std.ffi.CStr) -> u64 = "dlsym"
+    fn word(mut to: u64, from: u64, bytes: u64) -> u64 = "memmove"
+    fn put_word(to: u64, mut from: u64, bytes: u64) -> u64 = "memmove"
+    fn copy(to: u64, from: u64, bytes: u64) -> u64 = "memmove"
+    fn grab(@ptr mut to: [f32], from: u64, bytes: u64) -> u64 = "memmove"
+    fn put(to: u64, @ptr from: [f32], bytes: u64) -> u64 = "memmove"
+    fn blank(to: u64, with: i32, bytes: u64) -> u64 = "memset"
+    fn memory(n: u64, size: u64) -> u64 = "calloc"
+    fn free(at: u64) = "free"
+    fn let_go(thing: u64) = "CFRelease"
+    /// Adds to a number that two threads share, and gives the sum. Everything written before it is seen
+    /// by whoever reads the sum.
+    fn add(n: i64, at: u64) -> i64 = "OSAtomicAdd64Barrier"
+    fn flag(from: i64) -> u64 = "dispatch_semaphore_create"
+    fn raise(flag: u64) -> i64 = "dispatch_semaphore_signal"
+    fn until(from: u64, ns: i64) -> u64 = "dispatch_time"
+    fn wait(flag: u64, until: u64) -> i64 = "dispatch_semaphore_wait"
+    fn drop_flag(flag: u64) = "dispatch_release"
+    fn ticks(clock: u32) -> u64 = "clock_gettime_nsec_np"
+    fn nanos(host: u64) -> u64 = "AudioConvertHostTimeToNanos"
+    fn host(nanos: u64) -> u64 = "AudioConvertNanosToHostTime"
+    fn me() -> u64 = "pthread_self"
+    fn port(thread: u64) -> u32 = "pthread_mach_thread_np"
+    fn policy(port: u32, kind: u32, rush: Rush, count: u32) -> i32 = "thread_policy_set"
+
+    @objc_class("NSString") fn string_class() -> Thing
+    @objc("stringWithUTF8String:") fn string(cls: Thing, text: std.ffi.CStr) -> Thing
+    @objc("UTF8String") fn utf8(text: Thing) -> std.ffi.CStr
+    @objc_class("AVCaptureDevice") fn capture_class() -> Thing
+    @objc("authorizationStatusForMediaType:") fn allowed(cls: Thing, kind: Thing) -> i64
+    @objc("requestAccessForMediaType:completionHandler:") fn request(cls: Thing, kind: Thing, then: u64)
+
+    fn size_of(id: u32, ask: Ask, n: u32, with: u64, mut out: u32) -> i32 = "AudioObjectGetPropertyDataSize"
+    fn get(id: u32, ask: Ask, n: u32, with: u64, mut size: u32, to: u64) -> i32 = "AudioObjectGetPropertyData"
+    fn get_word(id: u32, ask: Ask, n: u32, with: u64, mut size: u32, mut to: u64) -> i32 = "AudioObjectGetPropertyData"
+    fn get_rate(id: u32, ask: Ask, n: u32, with: u64, mut size: u32, mut to: f64) -> i32 = "AudioObjectGetPropertyData"
+    fn set_word(id: u32, ask: Ask, n: u32, with: u64, size: u32, mut from: u32) -> i32 = "AudioObjectSetPropertyData"
+    fn component(after: u64, sort: Sort) -> u64 = "AudioComponentFindNext"
+    fn unit(component: u64, mut out: u64) -> i32 = "AudioComponentInstanceNew"
+    fn drop_unit(unit: u64) -> i32 = "AudioComponentInstanceDispose"
+    fn set(unit: u64, what: u32, scope: u32, element: u32, mut from: u32, size: u32) -> i32 = "AudioUnitSetProperty"
+    fn set_form(unit: u64, what: u32, scope: u32, element: u32, from: Form, size: u32) -> i32 = "AudioUnitSetProperty"
+    fn set_back(unit: u64, what: u32, scope: u32, element: u32, from: Back, size: u32) -> i32 = "AudioUnitSetProperty"
+    fn ready(unit: u64) -> i32 = "AudioUnitInitialize"
+    fn unready(unit: u64) -> i32 = "AudioUnitUninitialize"
+    fn start(unit: u64) -> i32 = "AudioOutputUnitStart"
+    fn stop(unit: u64) -> i32 = "AudioOutputUnitStop"
+    fn render(unit: u64, flags: u64, time: u64, bus: u32, frames: u32, list: u64) -> i32 = "AudioUnitRender"
+    @c_symbol("jacks_wants") fn wants() -> std.ffi.CFn<fn(u64, u64, u64, u32, u32, u64) -> i32>
+    @c_symbol("jacks_brings") fn brings() -> std.ffi.CFn<fn(u64, u64, u64, u32, u32, u64) -> i32>
+    @c_symbol("jacks_answered") fn answered() -> std.ffi.CFn<fn(u64, bool)>
+
+    fn ins() -> u64 = "MIDIGetNumberOfSources"
+    fn outs() -> u64 = "MIDIGetNumberOfDestinations"
+    fn in_at(i: u64) -> u32 = "MIDIGetSource"
+    fn out_at(i: u64) -> u32 = "MIDIGetDestination"
+    fn entity(endpoint: u32, mut out: u32) -> i32 = "MIDIEndpointGetEntity"
+    fn device(entity: u32, mut out: u32) -> i32 = "MIDIEntityGetDevice"
+    fn text(object: u32, key: Thing, mut out: u64) -> i32 = "MIDIObjectGetStringProperty"
+    fn client(name: Thing, notify: u64, with: u64, mut out: u32) -> i32 = "MIDIClientCreate"
+    fn drop_client(client: u32) -> i32 = "MIDIClientDispose"
+    fn inlet(client: u32, name: Thing, call: u64, with: u64, mut out: u32) -> i32 = "MIDIInputPortCreate"
+    fn outlet(client: u32, name: Thing, mut out: u32) -> i32 = "MIDIOutputPortCreate"
+    fn join(port: u32, source: u32, with: u64) -> i32 = "MIDIPortConnectSource"
+    fn part(port: u32, source: u32) -> i32 = "MIDIPortDisconnectSource"
+    fn send(port: u32, to: u32, list: u64) -> i32 = "MIDISend"
+    fn turn(mode: Thing, seconds: f64, once: bool) -> i32 = "CFRunLoopRunInMode"
+    @c_symbol("jacks_midi") fn arrives() -> std.ffi.CFn<fn(u64, u64, u64)>
+}
+
+/// A four-letter code as the system's headers write it.
+priv fn code(s: str) -> u32 { s.byte(0).to_u32() << 24u32 | s.byte(1).to_u32() << 16u32 | s.byte(2).to_u32() << 8u32 | s.byte(3).to_u32() }
+fn words(s: str) -> Thing needs { Mac } { provide { std.mem.Arena } { let c = std.ffi.CStr.from_str(s.replace("\u{0}", "")) ?? c""; Mac.string(Mac.string_class(), c) } }
+fn said_by(t: u64) -> str needs { Mac } { if t == 0 { "" } else { (Mac.utf8(Thing { raw: t }).to_str() ?? "").clone() } }
+
+fn mac_now() -> u64 needs { Mac } { Mac.ticks(8u32) }
+
+/// Core Audio's own threads run under this policy, and so does the one that feeds them.
+fn mac_hurry() needs { Mac } {
+    let ms = Mac.host(1_000_000).to_u32()
+    let _ = Mac.policy(Mac.port(Mac.me()), 2u32, Rush { period: ms * 5u32, work: ms * 3u32, limit: ms * 5u32, yields: 1u32 }, 4u32)
+}
+
+priv fn fact(id: u32, what: str, scope: str) -> u64 needs { Mac } {
+    let (v, size): (u64, u32) = (0, 4u32)
+    if Mac.get_word(id, Ask { what: code(what), scope: code(scope), element: 0u32 }, 0u32, 0, mut size, mut v) != 0i32 { 0 } else { v }
+}
+priv fn label(id: u32, what: str) -> str needs { Mac } {
+    let (v, size): (u64, u32) = (0, 8u32)
+    if Mac.get_word(id, Ask { what: code(what), scope: code("glob"), element: 0u32 }, 0u32, 0, mut size, mut v) != 0i32 || v == 0 { return "" }
+    let s = said_by(v)
+    Mac.let_go(v)
+    s
+}
+/// Counts a device's channels one way.
+priv fn channels_of(id: u32, scope: str) -> u64 needs { Mac } {
+    let ask = Ask { what: code("slay"), scope: code(scope), element: 0u32 }
+    let size: u32 = 0u32
+    if Mac.size_of(id, ask, 0u32, 0, mut size) != 0i32 || size < 8u32 { return 0 }
+    let at = Mac.memory(size.to_u64() + 16, 1)
+    defer Mac.free(at)
+    if Mac.get(id, ask, 0u32, 0, mut size, at) != 0i32 { return 0 }
+    let (n, all): (u64, u64) = (0, 0)
+    let _ = Mac.word(mut n, at, 4)
+    for i in 0..n { let c: u64 = 0; let _ = Mac.word(mut c, at + 8 + i * 16, 4); all += c }
+    all
+}
+
+priv fn device_ids() -> Vec<u32> needs { Mac } {
+    let out: Vec<u32> = []
+    let ask = Ask { what: code("dev#"), scope: code("glob"), element: 0u32 }
+    let size: u32 = 0u32
+    if Mac.size_of(1u32, ask, 0u32, 0, mut size) != 0i32 || size == 0u32 { return move out }
+    let at = Mac.memory(size.to_u64(), 1)
+    defer Mac.free(at)
+    if Mac.get(1u32, ask, 0u32, 0, mut size, at) != 0i32 { return move out }
+    for i in 0..size.to_u64() / 4 { let id: u64 = 0; let _ = Mac.word(mut id, at + i * 4, 4); out.push(id.to_u32()) }
+    move out
+}
+
+fn mac_devices() -> Vec<Device> needs { Mac } {
+    let token = Mac.pool()
+    defer Mac.drain(token)
+    let (usual_in, usual_out) = (fact(1u32, "dIn ", "glob"), fact(1u32, "dOut", "glob"))
+    let out: Vec<Device> = []
+    for id in device_ids() {
+        let (ins, outs) = (channels_of(id, "inpt"), channels_of(id, "outp"))
+        let (name, uid) = (label(id, "lnam").trim(), label(id, "uid "))
+        // One that does both is offered once for each.
+        if outs > 0 { out.push(Device { id: uid.clone(), name: name.clone(), host: "Core Audio", outputs: outs, usual: id.to_u64() == usual_out }) }
+        if ins > 0 { out.push(Device { id: uid, name, host: "Core Audio", inputs: ins, usual: id.to_u64() == usual_in }) }
+    }
+    move out
+}
+
+// The memory a stream shares with the system's thread, in words of 8 bytes: how many frames were written
+// and read, the ring's length in frames, a frame's bytes, the unit, the flag to raise, and the time of one
+// frame with a count that is odd while it changes. A list for the system follows at byte 128, and the ring
+// at byte 4096. An input has a second piece of memory behind its ring for what the system brings.
+const WRITTEN: u64 = 0
+const READ: u64 = 8
+const LENGTH: u64 = 16
+const FRAME: u64 = 24
+const UNIT: u64 = 32
+const FLAG: u64 = 40
+const TURN: u64 = 48
+const SPOT: u64 = 56
+const TIME: u64 = 64
+const SCRATCH: u64 = 72
+const LIST: u64 = 128
+const RING: u64 = 4096
+/// The most frames that the system hands over at once.
+const SLICE: u64 = 4096
+
+fn word_at(at: u64) -> u64 needs { Mac } { let v: u64 = 0; let _ = Mac.word(mut v, at, 8); v }
+fn set_at(at: u64, v: u64) needs { Mac } { let w = v; let _ = Mac.put_word(at, mut w, 8) }
+fn shared_at(at: u64) -> u64 needs { Mac } { Mac.add(0, at).to_u64() }
+
+priv fn stamp(store: u64, frame: u64, time: u64) needs { Mac } {
+    let _ = Mac.add(1, store + TURN)
+    set_at(store + SPOT, frame)
+    set_at(store + TIME, word_at(time + 8))
+    let _ = Mac.add(1, store + TURN)
+}
+
+/// Core Audio wants the next block of an output.
+@c_fn("jacks_wants")
+pub fn output_block(store: u64, _flags: u64, time: u64, _bus: u32, frames: u32, list: u64) -> i32 needs { Mac } {
+    if !(std.os.target() is .MacOs) { return 0i32 }
+    let (size, frame, read) = (word_at(store + LENGTH), word_at(store + FRAME), shared_at(store + READ))
+    let n = frames.to_u64()
+    let has = std.num.min(n, shared_at(store + WRITTEN) - read)
+    let to = word_at(list + 16)
+    let at = read % size
+    let first = std.num.min(has, size - at)
+    let _ = Mac.copy(to, store + RING + at * frame, first * frame)
+    let _ = Mac.copy(to + first * frame, store + RING, (has - first) * frame)
+    if has < n { let _ = Mac.blank(to + has * frame, 0i32, (n - has) * frame) }
+    stamp(store, read, time)
+    let _ = Mac.add(has.to_i64(), store + READ)
+    let _ = Mac.raise(word_at(store + FLAG))
+    0i32
+}
+
+/// Core Audio has the next block of an input.
+@c_fn("jacks_brings")
+pub fn input_block(store: u64, flags: u64, time: u64, bus: u32, frames: u32, _list: u64) -> i32 needs { Mac } {
+    if !(std.os.target() is .MacOs) { return 0i32 }
+    let (size, frame, written) = (word_at(store + LENGTH), word_at(store + FRAME), shared_at(store + WRITTEN))
+    let n = frames.to_u64()
+    if n > SLICE || size - (written - shared_at(store + READ)) < n { return 0i32 }
+    let from = word_at(store + SCRATCH)
+    set_at(store + LIST, 1)
+    set_at(store + LIST + 8, frame / 4 | (n * frame) << 32)
+    set_at(store + LIST + 16, from)
+    let r = Mac.render(word_at(store + UNIT), flags, time, bus, frames, store + LIST)
+    if r != 0i32 { return r }
+    let at = written % size
+    let first = std.num.min(n, size - at)
+    let _ = Mac.copy(store + RING + at * frame, from, first * frame)
+    let _ = Mac.copy(store + RING, from + first * frame, (n - first) * frame)
+    stamp(store, written, time)
+    let _ = Mac.add(n.to_i64(), store + WRITTEN)
+    let _ = Mac.raise(word_at(store + FLAG))
+    0i32
+}
+
+fn mac_open(id: str, input: bool, hush: bool) -> Jack needs { Mac } fails { Fault } {
+    let token = Mac.pool()
+    defer Mac.drain(token)
+    let scope = if input { "inpt" } else { "outp" }
+    let device: u32 = 0u32
+    for d in device_ids() { if label(d, "uid ") == id && channels_of(d, scope) > 0 { device = d; break } }
+    if device == 0u32 { fail Fault { why: "Device changed or disconnected. Refresh devices and choose again." } }
+    let (rate, size): (f64, u32) = (48000.0, 8u32)
+    let _ = Mac.get_rate(device, Ask { what: code("nsrt"), scope: code("glob"), element: 0u32 }, 0u32, 0, mut size, mut rate)
+    // Short blocks, so that playing along feels right. The device may choose others.
+    let wish: u32 = 256u32
+    let _ = Mac.set_word(device, Ask { what: code("fsiz"), scope: code(scope), element: 0u32 }, 0u32, 0, 4u32, mut wish)
+    let block = std.num.clamp(fact(device, "fsiz", scope), 16, SLICE)
+    let channels = std.num.min(channels_of(device, scope), if input { 8 } else { 2 })
+    let length = std.num.max(block * 8, if input { 16384 } else { 2048 })
+    let store = Mac.memory(RING + (length + SLICE) * channels * 4, 1)
+    let j = Jack { kind: .Mac, input, rate: rate.to_u64(), channels, block, most: length, hush, feed: store }
+    set_at(store + LENGTH, length)
+    set_at(store + FRAME, channels * 4)
+    set_at(store + SCRATCH, store + RING + length * channels * 4)
+    j.event = Mac.flag(0)
+    set_at(store + FLAG, j.event)
+    // How long sound takes in the device and its driver, outside the blocks.
+    j.clock = (fact(device, "ltnc", scope) + fact(device, "saft", scope)) * 1_000_000_000 / std.num.max(1, j.rate)
+    let found = Mac.component(0, Sort { kind: code("auou"), sub: code("ahal"), maker: code("appl"), flags: 0u32, mask: 0u32 })
+    let r = Mac.unit(found, mut j.client)
+    if r == 0i32 {
+        set_at(store + UNIT, j.client)
+        let (on, off, most): (u32, u32, u32) = (1u32, 0u32, SLICE.to_u32())
+        if input { r = Mac.set(j.client, 2003u32, 1u32, 1u32, mut on, 4u32); if r == 0i32 { r = Mac.set(j.client, 2003u32, 2u32, 0u32, mut off, 4u32) } }
+        if r == 0i32 { r = Mac.set(j.client, 2000u32, 0u32, 0u32, mut device, 4u32) }
+        let frame = (channels * 4).to_u32()
+        let form = Form { hz: rate, id: code("lpcm"), flags: 9u32, packet: frame, frames: 1u32, frame, channels: channels.to_u32(), bits: 32u32, reserved: 0u32 }
+        if r == 0i32 { r = Mac.set_form(j.client, 8u32, if input { 2u32 } else { 1u32 }, if input { 1u32 } else { 0u32 }, form, 40u32) }
+        if r == 0i32 { r = Mac.set(j.client, 14u32, 0u32, 0u32, mut most, 4u32) }
+        let back = Back { call: if input { Mac.brings().raw() } else { Mac.wants().raw() }, with: store }
+        if r == 0i32 { r = Mac.set_back(j.client, if input { 2005u32 } else { 23u32 }, if input { 0u32 } else { 1u32 }, 0u32, back, 16u32) }
+        if r == 0i32 { r = Mac.ready(j.client) }
+        if r == 0i32 { r = Mac.start(j.client) }
+    }
+    if r != 0i32 { mac_close(move j); fail Fault { why: "This device could not be opened (Core Audio error ${r})." } }
+    move j
+}
+
+fn mac_close(move j: Jack) needs { Mac } {
+    if j.client != 0 { let _ = Mac.stop(j.client); let _ = Mac.unready(j.client); let _ = Mac.drop_unit(j.client) }
+    // No call comes in once the unit is gone, so its memory can go too.
+    if j.event != 0 { Mac.drop_flag(j.event) }
+    if j.feed != 0 { Mac.free(j.feed) }
+}
+
+fn mac_wait(j: Jack, ms: u64) needs { Mac } { let _ = Mac.wait(j.event, Mac.until(0, ms.to_i64() * 1_000_000)) }
+
+fn mac_room(j: Jack) -> Option<u64> needs { Mac } {
+    let used = shared_at(j.feed + WRITTEN) - shared_at(j.feed + READ)
+    .Some(if j.input { used } else { j.most - used })
+}
+
+fn mac_give(mut j: Jack, pcm: [f32], n: u64) needs { Mac } {
+    let (frame, at) = (j.channels * 4, j.passed % j.most)
+    let first = std.num.min(n, j.most - at)
+    let ring = j.feed + RING
+    if j.hush { let _ = Mac.blank(ring + at * frame, 0i32, first * frame); let _ = Mac.blank(ring, 0i32, (n - first) * frame) }
+    else {
+        let _ = Mac.put(ring + at * frame, pcm[0..first * j.channels], first * frame)
+        if first < n { let _ = Mac.put(ring, pcm[first * j.channels..n * j.channels], (n - first) * frame) }
+    }
+    j.passed += n
+    let _ = Mac.add(n.to_i64(), j.feed + WRITTEN)
+}
+
+fn mac_take(mut j: Jack, mut to: [f32]) -> u64 needs { Mac } {
+    let n = std.num.min(shared_at(j.feed + WRITTEN) - j.passed, to.len / j.channels)
+    let (frame, at) = (j.channels * 4, j.passed % j.most)
+    let first = std.num.min(n, j.most - at)
+    if n == 0 { return 0 }
+    let _ = Mac.grab(mut to[0..first * j.channels], j.feed + RING + at * frame, first * frame)
+    if first < n { let _ = Mac.grab(mut to[first * j.channels..n * j.channels], j.feed + RING, (n - first) * frame) }
+    j.passed += n
+    let _ = Mac.add(n.to_i64(), j.feed + READ)
+    n
+}
+
+fn mac_when(j: Jack, now: u64) -> i64 needs { Mac } {
+    let (spot, time): (u64, u64) = (0, 0)
+    for _ in 0..8u64 {
+        let turn = shared_at(j.feed + TURN)
+        spot = word_at(j.feed + SPOT)
+        time = word_at(j.feed + TIME)
+        if turn % 2 == 0 && turn == shared_at(j.feed + TURN) { if turn == 0 { return now.to_i64() }; break }
+    }
+    let at = Mac.nanos(time).to_i64() + ((j.passed.to_i64() - spot.to_i64()).to_f64() / j.rate.to_f64() * 1.0e9).to_i64()
+    if j.input { at - j.clock.to_i64() } else { at + j.clock.to_i64() }
+}
+
+/// Whether this app may use the microphone.
+@derive(Copy, Eq) pub enum Leave { Given, Refused, Open }
+
+/// What the person has answered so far. Looking asks nothing.
+pub fn microphone() -> Leave needs { Mac } {
+    if !(std.os.target() is .MacOs) { return .Given }
+    let token = Mac.pool()
+    defer Mac.drain(token)
+    match Mac.allowed(Mac.capture_class(), words("soun")) { 3 => .Given, 0 => .Open, _ => .Refused }
+}
+
+@c_fn("jacks_answered")
+pub fn answered(_block: u64, _yes: bool) needs { Mac } {}
+
+/// Has the system ask for the microphone. `microphone` tells the answer later.
+pub fn ask_microphone() needs { Mac } {
+    if !(std.os.target() is .MacOs) { return }
+    let token = Mac.pool()
+    defer Mac.drain(token)
+    // A block without anything of its own: what it is, its flags, its function, and its size. The system
+    // may keep it for as long as it likes, so it is never freed.
+    let b = Mac.memory(8, 8)
+    set_at(b, Mac.find(-2, c"_NSConcreteGlobalBlock"))
+    set_at(b + 8, 1 << 28)
+    set_at(b + 16, Mac.answered().raw())
+    set_at(b + 24, b + 32)
+    set_at(b + 40, 32)
+    Mac.request(Mac.capture_class(), words("soun"), b)
+}

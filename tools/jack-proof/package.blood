@@ -1,0 +1,8 @@
+/// A small program that shows what sound devices and MIDI ports there are, and how well they keep time.
+Package {
+    name: "jackproof"
+    version: "0.1.0"
+    entry: "jackproof.main"
+    ffi: Ffi {}
+    deps: [Dep { name: "jacks", allow_ffi: true }]
+}

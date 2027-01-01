@@ -1,0 +1,271 @@
+/// WASAPI in shared mode, so other programs keep their sound. The objects are COM: each is an address
+/// whose first word points at a table of functions. `slot` reads that table.
+namespace jacks
+
+@repr(C) @derive(Copy) struct Guid { lo: u64, hi: u64 }
+/// WAVEFORMATEXTENSIBLE, whose parts after the first 18 bytes don't fall on even places.
+@repr(C) @derive(Copy) struct Wave { tag: u16, channels: u16, hz: u32, bytes: u32, block: u16, bits: u16, extra: u16, valid: u16, mask: [u16; 2], form: [u16; 8] }
+/// PROPERTYKEY and PROPVARIANT.
+@repr(C) @derive(Copy) struct Key { lo: u64, hi: u64, id: u32 }
+@repr(C) @derive(Copy) struct Prop { kind: u64, a: u64, b: u64 }
+/// MSG.
+@repr(C) @derive(Copy) struct Note { window: u64, kind: u64, from: u64, data: u64, time: u32, x: i32, y: i32, rest: u32 }
+
+@target(os: "windows")
+pub shareable extern service Win {
+    fn com(reserved: u64, mode: u32) -> i32 = "CoInitializeEx"
+    fn create(cls: Guid, outer: u64, context: u32, iid: Guid, mut out: u64) -> i32 = "CoCreateInstance"
+    fn free(at: u64) = "CoTaskMemFree"
+    fn clear(mut p: Prop) -> i32 = "PropVariantClear"
+    fn word(mut to: u64, from: u64, bytes: u64) -> u64 = "memmove"
+    fn letters(@ptr mut to: [u16], from: u64, bytes: u64) -> u64 = "memmove"
+    fn grab(@ptr mut to: [f32], from: u64, bytes: u64) -> u64 = "memmove"
+    fn put(to: u64, @ptr from: [f32], bytes: u64) -> u64 = "memmove"
+    fn length(at: u64) -> u64 = "wcslen"
+    fn event(security: u64, manual: i32, set: i32, name: u64) -> u64 = "CreateEventW"
+    fn wait(event: u64, ms: u32) -> u32 = "WaitForSingleObject"
+    fn close(handle: u64) -> i32 = "CloseHandle"
+    fn ticks(mut out: i64) -> i32 = "QueryPerformanceCounter"
+    fn pace(mut out: i64) -> i32 = "QueryPerformanceFrequency"
+    fn hurry(@ptr task: [u16], mut index: u32) -> u64 = "AvSetMmThreadCharacteristicsW"
+
+    fn thread() -> u32 = "GetCurrentThreadId"
+    fn peek(mut out: Note, window: u64, from: u32, to: u32, remove: u32) -> i32 = "PeekMessageW"
+    fn rest(count: u32, handles: u64, ms: u32, kinds: u32, flags: u32) -> u32 = "MsgWaitForMultipleObjectsEx"
+    fn finer(ms: u32) -> u32 = "timeBeginPeriod"
+    fn coarser(ms: u32) -> u32 = "timeEndPeriod"
+    fn ins() -> u32 = "midiInGetNumDevs"
+    fn in_name(i: u64, @ptr mut out: [u16], bytes: u32) -> u32 = "midiInGetDevCapsW"
+    fn in_open(mut h: u64, i: u32, to: u64, with: u64, how: u32) -> u32 = "midiInOpen"
+    fn in_start(h: u64) -> u32 = "midiInStart"
+    fn in_stop(h: u64) -> u32 = "midiInReset"
+    fn in_close(h: u64) -> u32 = "midiInClose"
+    fn outs() -> u32 = "midiOutGetNumDevs"
+    fn out_name(i: u64, @ptr mut out: [u16], bytes: u32) -> u32 = "midiOutGetDevCapsW"
+    fn out_open(mut h: u64, i: u32, to: u64, with: u64, how: u32) -> u32 = "midiOutOpen"
+    fn out_send(h: u64, message: u32) -> u32 = "midiOutShortMsg"
+    fn out_reset(h: u64) -> u32 = "midiOutReset"
+    fn out_close(h: u64) -> u32 = "midiOutClose"
+
+    @indirect fn call(at: u64, me: u64) -> i32
+    @indirect fn call_n(at: u64, me: u64, a: u64) -> i32
+    @indirect fn call_nn(at: u64, me: u64, a: u64, b: u64) -> i32
+    @indirect fn call_o(at: u64, me: u64, mut out: u64) -> i32
+    @indirect fn call_oo(at: u64, me: u64, mut a: u64, mut b: u64) -> i32
+    @indirect fn call_no(at: u64, me: u64, a: u64, mut out: u64) -> i32
+    @indirect fn call_nno(at: u64, me: u64, a: u64, b: u64, mut out: u64) -> i32
+    @indirect fn call_g(at: u64, me: u64, key: Guid, mut out: u64) -> i32
+    @indirect fn named(at: u64, me: u64, @ptr id: [u16], mut out: u64) -> i32
+    @indirect fn value(at: u64, me: u64, key: Key, mut out: Prop) -> i32
+    @indirect fn activate(at: u64, me: u64, iid: Guid, context: u32, params: u64, mut out: u64) -> i32
+    @indirect fn begin(at: u64, me: u64, mode: u32, flags: u32, span: i64, period: i64, wave: Wave, session: u64) -> i32
+    @indirect fn packet(at: u64, me: u64, mut data: u64, mut n: u64, mut flags: u64, mut place: u64, mut time: u64) -> i32
+}
+
+const DEVICES: Guid = Guid { lo: 0x467ce52fbcde0395, hi: 0x2e69919257c43d8e }
+const DEVICES_FACE: Guid = Guid { lo: 0x4f359614a95664d2, hi: 0xe61736b68dde46a7 }
+const CLIENT_FACE: Guid = Guid { lo: 0x4c32dbfa1cb9ad4c, hi: 0xb203a768f5c278b1 }
+const FEED_FACE: Guid = Guid { lo: 0x44833146f294acfc, hi: 0xe260c2a7dcadbfa7 }
+const TAKE_FACE: Guid = Guid { lo: 0x48a0e71ec8adbd64, hi: 0x17d35c395c18dea4 }
+const CLOCK_FACE: Guid = Guid { lo: 0x4a1b3fbacd63314f, hi: 0xe728873596ef2c81 }
+/// A device's own name, and the format it runs at.
+const NAME: Key = Key { lo: 0x4efddf1ca45c254e, hi: 0xe050a846d1672080, id: 14u32 }
+const FORM: Key = Key { lo: 0x4e27082cf19f064d, hi: 0x4c8ebba1826873bc, id: 0u32 }
+
+priv fn slot(me: u64, i: u64) -> u64 needs { Win } {
+    let (table, at): (u64, u64) = (0, 0)
+    let _ = Win.word(mut table, me, 8)
+    let _ = Win.word(mut at, table + i * 8, 8)
+    at
+}
+priv fn let_go(me: u64) needs { Win, std.Unsafe } { if me != 0 { let _ = Win.call(slot(me, 2), me) } }
+
+priv fn wide(s: str) -> Vec<u16> {
+    let out: Vec<u16> = []
+    for c in s.chars() {
+        if c < 0x10000u32 { out.push(c.to_u16()) } else {
+            let v = c - 0x10000u32
+            out.push((0xD800u32 + (v >> 10u32)).to_u16())
+            out.push((0xDC00u32 + (v & 1023u32)).to_u16())
+        }
+    }
+    out.push(0u16)
+    move out
+}
+
+/// Text up to its closing zero.
+priv fn narrow(w: [u16]) -> str {
+    let out = ""
+    let i: u64 = 0
+    while i < w.len && w[i] != 0u16 {
+        let c = w[i].to_u32()
+        i += 1
+        if c >= 0xD800u32 && c < 0xDC00u32 && i < w.len && w[i] >= 0xDC00u16 && w[i] < 0xE000u16 { c = 0x10000u32 + ((c - 0xD800u32) << 10u32) + (w[i].to_u32() - 0xDC00u32); i += 1 }
+        if std.text.Char.check(c) is .Some(one) { out.push_char(one) }
+    }
+    out
+}
+
+priv fn copied(at: u64) -> str needs { Win } {
+    if at == 0 { return "" }
+    let n = Win.length(at)
+    let w = Vec.filled<u16>(n + 1, 0u16)
+    let _ = Win.letters(mut w, at, n * 2)
+    narrow(w)
+}
+
+fn win_now() -> u64 needs { Win } {
+    let (n, per): (i64, i64) = (0, 1)
+    let _ = Win.ticks(mut n)
+    let _ = Win.pace(mut per)
+    (n / per * 1_000_000_000 + n % per * 1_000_000_000 / per).to_u64()
+}
+
+/// Windows' own scheduler for sound keeps this thread ahead of everything else.
+fn win_hurry() needs { Win } { let task: u32 = 0u32; let _ = Win.hurry(wide("Pro Audio"), mut task) }
+
+priv fn enumerator() -> u64 needs { Win } {
+    // Another part of the program may have set this thread up already, which is fine.
+    let _ = Win.com(0, 0u32)
+    let all: u64 = 0
+    if Win.create(DEVICES, 0, 1u32, DEVICES_FACE, mut all) < 0i32 { 0 } else { all }
+}
+
+priv fn id_of(device: u64) -> str needs { Win, std.Unsafe } {
+    let at: u64 = 0
+    if Win.call_o(slot(device, 5), device, mut at) < 0i32 { return "" }
+    let s = copied(at)
+    Win.free(at)
+    s
+}
+
+fn win_devices() -> Vec<Device> needs { Win, std.Unsafe } {
+    let out: Vec<Device> = []
+    let all = enumerator()
+    if all == 0 { return move out }
+    defer let_go(all)
+    for flow in [0u64, 1u64] {
+        let (usual, device, list, n): (str, u64, u64, u64) = ("", 0, 0, 0)
+        if Win.call_nno(slot(all, 4), all, flow, 0, mut device) >= 0i32 { usual = id_of(device); let_go(device) }
+        if Win.call_nno(slot(all, 3), all, flow, 1, mut list) < 0i32 { continue }
+        defer let_go(list)
+        let _ = Win.call_o(slot(list, 3), list, mut n)
+        for i in 0..n & 0xffffffff {
+            let one: u64 = 0
+            if Win.call_no(slot(list, 4), list, i, mut one) < 0i32 { continue }
+            defer let_go(one)
+            let facts: u64 = 0
+            if Win.call_no(slot(one, 4), one, 0, mut facts) < 0i32 { continue }
+            defer let_go(facts)
+            let p = Prop { kind: 0, a: 0, b: 0 }
+            let name = if Win.value(slot(facts, 5), facts, NAME, mut p) >= 0i32 && p.kind & 0xffff == 31 { copied(p.a) } else { "Unnamed device" }
+            let _ = Win.clear(mut p)
+            let channels: u64 = 2
+            if Win.value(slot(facts, 5), facts, FORM, mut p) >= 0i32 && p.kind & 0xffff == 65 && p.b != 0 { let w: u64 = 0; let _ = Win.word(mut w, p.b, 4); channels = (w >> 16) & 0xffff }
+            let _ = Win.clear(mut p)
+            let id = id_of(one)
+            out.push(Device { usual: id == usual, id, name: name.trim(), host: "Windows WASAPI", outputs: if flow == 0 { channels } else { 0 }, inputs: if flow == 1 { channels } else { 0 } })
+        }
+    }
+    move out
+}
+
+priv fn said(code: i32, input: bool) -> str {
+    match code.to_u32() {
+        0x80070005u32 => if input { "Microphone access is off. In Windows Settings → Privacy & security → Microphone, allow desktop apps and select the input again." } else { "Windows doesn't allow this device." }
+        0x8889000Au32 => "Another program is using this device on its own."
+        0x88890004u32 | 0x80070490u32 => "Device changed or disconnected. Refresh devices and choose again."
+        c => "This device could not be opened (Windows error ${hex(c)})."
+    }
+}
+priv fn hex(n: u32) -> str { let out = ""; for i in 0..8u32 { let d = (n >> (28u32 - i * 4u32)) & 15u32; out.push("0123456789ABCDEF"[d.to_u64()..d.to_u64() + 1]) }; out }
+
+/// Opens a device and starts it. With `hush` an output plays silence, whatever it is given.
+fn win_open(id: str, input: bool, hush: bool) -> Jack needs { Win, std.Unsafe } fails { Fault } {
+    let all = enumerator()
+    if all == 0 { fail Fault { why: "Windows has no sound service running." } }
+    defer let_go(all)
+    let device: u64 = 0
+    let r = Win.named(slot(all, 5), all, wide(id), mut device)
+    if r < 0i32 { fail Fault { why: said(r, input) } }
+    defer let_go(device)
+    let client: u64 = 0
+    r = Win.activate(slot(device, 3), device, CLIENT_FACE, 23u32, 0, mut client)
+    if r < 0i32 { fail Fault { why: said(r, input) } }
+    let j = Jack { kind: .Win, input, rate: RATE, channels: 2, block: 480, most: 0, hush, client }
+    // The device's own rate and channels. Everything else here is made to fit them.
+    let (form, first, rate): (u64, u64, u64) = (0, 0, 0)
+    if Win.call_o(slot(client, 8), client, mut form) >= 0i32 && form != 0 {
+        let _ = Win.word(mut first, form, 4)
+        let _ = Win.word(mut rate, form + 4, 4)
+        Win.free(form)
+        j.channels = std.num.clamp((first >> 16) & 0xffff, 1, 32)
+        j.rate = std.num.clamp(rate, 8000, 768000)
+    }
+    let frame = (j.channels * 4).to_u16()
+    let wave = Wave { tag: 0xFFFEu16, channels: j.channels.to_u16(), hz: j.rate.to_u32(), bytes: j.rate.to_u32() * frame.to_u32(), block: frame, bits: 32u16, extra: 22u16, valid: 32u16, mask: [0u16; 2], form: [3u16, 0u16, 0u16, 16u16, 128u16, 43520u16, 14336u16, 29083u16] }
+    // Wakes this program each time a block is through, and converts the numbers should they not be floats.
+    let flags: u32 = if input { 0x8800_0000u32 } else { 0x8804_0000u32 }
+    r = Win.begin(slot(client, 3), client, 0u32, flags, if input { 2_000_000 } else { 1_000_000 }, 0, wave, 0)
+    if r < 0i32 { win_close(move j); fail Fault { why: said(r, input) } }
+    let (size, period, least): (u64, u64, u64) = (0, 0, 0)
+    let _ = Win.call_o(slot(client, 4), client, mut size)
+    let _ = Win.call_oo(slot(client, 9), client, mut period, mut least)
+    j.most = size & 0xffffffff
+    j.block = std.num.clamp((period * j.rate + 9_999_999) / 10_000_000, 16, std.num.max(j.most / 2, 16))
+    if input { r = Win.call_g(slot(client, 14), client, TAKE_FACE, mut j.feed) } else {
+        r = Win.call_g(slot(client, 14), client, FEED_FACE, mut j.feed)
+        if r >= 0i32 { r = Win.call_g(slot(client, 14), client, CLOCK_FACE, mut j.clock) }
+        let _ = if r >= 0i32 { Win.call_o(slot(j.clock, 3), j.clock, mut j.pace) } else { 0i32 }
+        j.event = Win.event(0, 0i32, 0i32, 0)
+        if r >= 0i32 { r = Win.call_n(slot(client, 13), client, j.event) }
+    }
+    if r >= 0i32 { r = Win.call(slot(client, 10), client) }
+    if r < 0i32 { win_close(move j); fail Fault { why: said(r, input) } }
+    j.mark = win_now().to_i64()
+    move j
+}
+
+fn win_close(move j: Jack) needs { Win, std.Unsafe } {
+    if j.client != 0 { let _ = Win.call(slot(j.client, 11), j.client) }
+    let_go(j.feed)
+    let_go(j.clock)
+    let_go(j.client)
+    if j.event != 0 { let _ = Win.close(j.event) }
+}
+
+fn win_room(j: Jack) -> Option<u64> needs { Win, std.Unsafe } {
+    let n: u64 = 0
+    if j.input { return if Win.call_o(slot(j.feed, 5), j.feed, mut n) < 0i32 { .None } else { .Some(n & 0xffffffff) } }
+    if Win.call_o(slot(j.client, 6), j.client, mut n) < 0i32 { return .None }
+    .Some(j.most - std.num.min(j.most, n & 0xffffffff))
+}
+
+fn win_give(mut j: Jack, pcm: [f32], n: u64) needs { Win, std.Unsafe } {
+    let to: u64 = 0
+    if n == 0 || Win.call_no(slot(j.feed, 3), j.feed, n, mut to) < 0i32 { return }
+    if !j.hush { let _ = Win.put(to, pcm[0..n * j.channels], n * j.channels * 4) }
+    let _ = Win.call_nn(slot(j.feed, 4), j.feed, n, if j.hush { 2 } else { 0 })
+    j.passed += n
+}
+
+/// Takes one packet, which comes with the time its first frame was made.
+fn win_take(mut j: Jack, mut to: [f32]) -> u64 needs { Win, std.Unsafe } {
+    let (data, n, flags, place, time): (u64, u64, u64, u64, u64) = (0, 0, 0, 0, 0)
+    // A status above zero says that there was nothing.
+    if Win.packet(slot(j.feed, 3), j.feed, mut data, mut n, mut flags, mut place, mut time) != 0i32 { return 0 }
+    n = n & 0xffffffff
+    let m = std.num.min(n, to.len / j.channels)
+    if flags & 2 != 0 { for i in 0..m * j.channels { to[i] = 0.0 } } else { let _ = Win.grab(mut to[0..m * j.channels], data, m * j.channels * 4) }
+    let _ = Win.call_n(slot(j.feed, 4), j.feed, n)
+    if flags & 4 == 0 && time != 0 { j.mark = (time * 100).to_i64(); j.mark_at = j.passed }
+    j.passed += m
+    m
+}
+
+fn win_when(j: Jack, now: u64) -> i64 needs { Win, std.Unsafe } {
+    if j.input { return j.mark + ((j.passed - j.mark_at).to_f64() / j.rate.to_f64() * 1.0e9).to_i64() }
+    let (at, time): (u64, u64) = (0, 0)
+    if Win.call_oo(slot(j.clock, 4), j.clock, mut at, mut time) < 0i32 || j.pace == 0 { return now.to_i64() }
+    (time * 100).to_i64() + ((j.passed.to_f64() / j.rate.to_f64() - at.to_f64() / j.pace.to_f64()) * 1.0e9).to_i64()
+}

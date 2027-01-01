@@ -1,0 +1,47 @@
+/// Windows MIDI. Messages arrive in the queue of the thread that listens, so nothing calls back.
+namespace jacks
+
+priv const ARRIVED: u64 = 0x3C3
+priv const TO_THREAD: u32 = 0x20000u32
+
+/// Every port's name. Windows gives several ports the same one, so each ends with its number.
+fn win_ports(input: bool) -> Vec<str> needs { Win } {
+    let out: Vec<str> = []
+    for i in 0..(if input { Win.ins() } else { Win.outs() }).to_u64() {
+        let caps = Vec.filled<u16>(64, 0u16)
+        let r = if input { Win.in_name(i, mut caps, 76u32) } else { Win.out_name(i, mut caps, 84u32) }
+        out.push("${if r == 0u32 { narrow(caps.view_of()[4..36]) } else { "Unnamed port" }} ${i}")
+    }
+    move out
+}
+
+fn win_wires(mut w: Wires) needs { Win } {
+    w.thread = Win.thread().to_u64()
+    // Asking for a message gives the thread a queue, which a port needs before it opens.
+    let m = Note { window: 0, kind: 0, from: 0, data: 0, time: 0u32, x: 0i32, y: 0i32, rest: 0u32 }
+    let _ = Win.peek(mut m, 0, 0x400u32, 0x400u32, 0u32)
+}
+
+fn win_plug(w: Wires, i: u64, input: bool) -> u64 needs { Win } {
+    let h: u64 = 0
+    if input {
+        if Win.in_open(mut h, i.to_u32(), w.thread, 0, TO_THREAD) != 0u32 { return 0 }
+        if Win.in_start(h) != 0u32 { let _ = Win.in_close(h); return 0 }
+    } else if Win.out_open(mut h, i.to_u32(), 0, 0, 0u32) != 0u32 { return 0 }
+    h
+}
+
+fn win_unplug(h: u64, input: bool) needs { Win } { let _ = if input { Win.in_stop(h); Win.in_close(h) } else { Win.out_reset(h); Win.out_close(h) } }
+
+/// The next message that has arrived: the port's handle and up to three bytes.
+fn win_next() -> Option<(u64, [u8; 3])> needs { Win } {
+    let m = Note { window: 0, kind: 0, from: 0, data: 0, time: 0u32, x: 0i32, y: 0i32, rest: 0u32 }
+    while Win.peek(mut m, 0, 0x3C1u32, 0x3C6u32, 1u32) != 0i32 {
+        if m.kind & 0xffffffff == ARRIVED { return .Some((m.from, [(m.data & 255).to_u8(), ((m.data >> 8) & 255).to_u8(), ((m.data >> 16) & 255).to_u8()])) }
+    }
+    .None
+}
+
+fn win_send(h: u64, b: [u8; 3]) -> bool needs { Win } { Win.out_send(h, b[0].to_u32() | b[1].to_u32() << 8u32 | b[2].to_u32() << 16u32) == 0u32 }
+/// Until a message arrives, or `ms` have gone by.
+fn win_rest(ms: u64) needs { Win } { let _ = Win.rest(0u32, 0, ms.to_u32(), 0x4FFu32, 4u32) }

@@ -1,0 +1,56 @@
+/// `blood run tools/jack-proof` lists what there is and opens nothing. With `silence` it keeps an output
+/// open for some seconds and plays nothing through it. With `microphone` it also listens to the input in
+/// use: only for a person who wants that.
+namespace jackproof
+
+fn say(s: str) needs { std.sys.Stdio } { try { std.sys.Stdio.write_out("${s}\n")? } catch { _ => () } }
+fn ms(ns: i64) -> str { "${(ns / 10000).to_f64() / 100.0} ms" }
+
+/// Plays silence, and hears the microphone if there is one, for `seconds`.
+fn run(speaker: str, ear: Option<str>, seconds: u64) needs { jacks.Win, jacks.Mac, std.Unsafe, std.sys.Stdio } fails { jacks.Fault } {
+    jacks.hurry()
+    let out = jacks.Link.new(jacks.Jack.open(speaker, false, true)?, jacks.now())
+    let mic: Vec<jacks.Link> = []
+    if ear is .Some(id) { mic.push(jacks.Link.new(jacks.Jack.open(id, true)?, jacks.now())) }
+    say("${out.jack.rate} Hz, ${out.jack.channels} channels, blocks of ${out.jack.block}, holds ${out.jack.most}")
+    let pcm = Vec.filled<f32>(jacks.MOST * 2, 0.0)
+    let heard_pcm = Vec.filled<f32>(jacks.MOST * 32, 0.0)
+    let begun = jacks.now()
+    let (rounds, frames, longest, last): (u64, u64, u64, u64) = (0, 0, 0, begun)
+    let (least, most, lag): (i64, i64, i64) = (1_000_000_000, 0, 0)
+    while jacks.now() - begun < seconds * 1_000_000_000 {
+        let now = jacks.now()
+        if !out.lives(now) { say("The output is gone."); break }
+        let n = out.wants(now)
+        if n == 0 { out.jack.rest(20); continue }
+        let heard = out.heard(now)
+        for m in mut mic { if m.lives(now) { lag = m.pull(mut heard_pcm, n, heard, now) } else { say("The input is gone.") } }
+        out.lead(pcm, n, now)
+        rounds += 1
+        frames += n
+        if rounds > 20 { longest = std.num.max(longest, now - last); least = std.num.min(least, heard - now.to_i64()); most = std.num.max(most, heard - now.to_i64()) }
+        last = now
+    }
+    let took = (jacks.now() - begun).to_f64() / 1.0e9
+    say("${rounds} blocks, ${(frames.to_f64() / took).round_ties_even()} frames a second, longest wait ${ms(longest.to_i64())}, ${out.drops} gaps")
+    say("sound is heard ${ms(least)} to ${ms(most)} after it is made")
+    for m in mic { say("input: ${m.jack.rate} Hz, ${m.jack.channels} channels, blocks of ${m.jack.block}, ${m.drops} gaps, loudest ${m.peak}, ${(lag.to_f64() / 48.0).round_ties_even()} ms after what was heard, pace ${m.pace().round_ties_even()} millionths") }
+    out.close()
+    for m in move mic { m.close() }
+}
+
+pub fn main() -> u8 {
+    provide { std.sys.Host, std.Unsafe } { provide { jacks.Win, jacks.Mac } {
+        let words = std.os.args()
+        let all = jacks.devices()
+        for d in all { say("${if d.inputs > 0 { "in  " } else { "out " }} ${if d.usual { "*" } else { " " }} ${d.name}  ·  ${d.host}  ·  ${d.inputs + d.outputs} channels") }
+        for n in jacks.keyboards() { say("MIDI in   ${n}") }
+        for n in jacks.synths() { say("MIDI out  ${n}") }
+        let listen = words.contains("microphone")
+        if !listen && !words.contains("silence") { return 0u8 }
+        let (speaker, ear): (str, Option<str>) = ("", .None)
+        for d in all { if d.usual { if d.outputs > 0 { speaker = d.id.clone() } else if listen { ear = .Some(d.id.clone()) } } }
+        if speaker == "" { say("There is no output."); return 1u8 }
+        try { run(speaker, ear, 10)?; 0u8 } catch { jacks.Fault { why } => { say(why); 1u8 } }
+    } }
+}

@@ -1,0 +1,31 @@
+/// Sound devices and MIDI through the operating system: WASAPI and Windows MIDI, Core Audio and Core
+/// MIDI. Nothing else.
+Package {
+    name: "jacks"
+    version: "0.1.0"
+    ffi: Ffi {
+        symbols: [
+            "@indirect", "memmove", "CoInitializeEx", "CoCreateInstance", "CoTaskMemFree", "PropVariantClear", "wcslen"
+            "CreateEventW", "WaitForSingleObject", "CloseHandle", "QueryPerformanceCounter", "QueryPerformanceFrequency"
+            "AvSetMmThreadCharacteristicsW", "GetCurrentThreadId", "PeekMessageW", "MsgWaitForMultipleObjectsEx"
+            "timeBeginPeriod", "timeEndPeriod", "midiInGetNumDevs", "midiInGetDevCapsW", "midiInOpen", "midiInStart"
+            "midiInReset", "midiInClose", "midiOutGetNumDevs", "midiOutGetDevCapsW", "midiOutOpen", "midiOutShortMsg"
+            "midiOutReset", "midiOutClose"
+            "objc_autoreleasePoolPush", "objc_autoreleasePoolPop", "dlsym", "memset", "calloc", "free", "CFRelease"
+            "OSAtomicAdd64Barrier", "dispatch_semaphore_create", "dispatch_semaphore_signal", "dispatch_time"
+            "dispatch_semaphore_wait", "dispatch_release", "clock_gettime_nsec_np", "AudioConvertHostTimeToNanos"
+            "AudioConvertNanosToHostTime", "pthread_self", "pthread_mach_thread_np", "thread_policy_set", "NSString"
+            "stringWithUTF8String:", "UTF8String", "AVCaptureDevice", "authorizationStatusForMediaType:"
+            "requestAccessForMediaType:completionHandler:", "AudioObjectGetPropertyDataSize", "AudioObjectGetPropertyData"
+            "AudioObjectSetPropertyData", "AudioComponentFindNext", "AudioComponentInstanceNew"
+            "AudioComponentInstanceDispose", "AudioUnitSetProperty", "AudioUnitInitialize", "AudioUnitUninitialize"
+            "AudioOutputUnitStart", "AudioOutputUnitStop", "AudioUnitRender", "jacks_wants", "jacks_brings"
+            "jacks_answered", "jacks_midi", "MIDIGetNumberOfSources", "MIDIGetNumberOfDestinations", "MIDIGetSource"
+            "MIDIGetDestination", "MIDIEndpointGetEntity", "MIDIEntityGetDevice", "MIDIObjectGetStringProperty"
+            "MIDIClientCreate", "MIDIClientDispose", "MIDIInputPortCreate", "MIDIOutputPortCreate"
+            "MIDIPortConnectSource", "MIDIPortDisconnectSource", "MIDISend", "CFRunLoopRunInMode"
+        ]
+        macos: Link { frameworks: ["Foundation", "AVFoundation", "AudioToolbox", "AudioUnit", "CoreAudio", "CoreMIDI", "CoreFoundation"] }
+        windows: Link { libs: ["ole32", "avrt", "winmm", "user32"] }
+    }
+}

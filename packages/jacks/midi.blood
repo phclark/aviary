@@ -1,0 +1,89 @@
+/// MIDI ports. One thread opens, reads, writes and closes them all.
+namespace jacks
+
+/// A message as it arrived. `from` is the number its port was given when it was opened.
+@derive(Copy) pub struct Message { from: u64, bytes: [u8; 3], at: u64 }
+
+priv struct Plug { name: str, key: u64, handle: u64, input: bool }
+pub struct Wires { priv plugs: Vec<Plug> = [], priv thread: u64 = 0, priv client: u64 = 0, priv inlet: u64 = 0, priv outlet: u64 = 0, priv store: u64 = 0 }
+
+/// The ports there are now, by name.
+pub fn keyboards() -> Vec<str> needs { Win, Mac, std.Unsafe } { if std.os.target() is .Windows { return win_ports(true) }; if std.os.target() is .MacOs { return mac_ports(true) }; [] }
+pub fn synths() -> Vec<str> needs { Win, Mac, std.Unsafe } { if std.os.target() is .Windows { return win_ports(false) }; if std.os.target() is .MacOs { return mac_ports(false) }; [] }
+
+/// Call it on the thread that will use them.
+pub fn Wires.new() -> Wires needs { Win, Mac, std.Unsafe } {
+    let w = Wires {}
+    if std.os.target() is .Windows { win_wires(mut w) } else if std.os.target() is .MacOs { mac_wires(mut w) }
+    move w
+}
+
+/// Opens a port by its name. Its messages carry `key`.
+pub fn Wires.open(mut w: Wires, name: str, key: u64, input: bool) needs { Win, Mac, std.Unsafe } fails { Fault } {
+    for p in w.plugs { if p.name == name && p.input == input { return } }
+    let all = if input { keyboards() } else { synths() }
+    for i in 0..all.len() {
+        if all[i] != name { continue }
+        let handle: u64 = 0
+        if std.os.target() is .Windows { handle = win_plug(w, i, input) } else if std.os.target() is .MacOs { handle = mac_plug(w, i, input) }
+        if handle == 0 { fail Fault { why: "${name} could not be opened. Another program may be using it." } }
+        w.plugs.push(Plug { name: name.clone(), key, handle, input })
+        return
+    }
+    fail Fault { why: "${name} is not connected." }
+}
+
+priv fn Wires.unplug(w: Wires, h: u64, input: bool) needs { Win, Mac } { if std.os.target() is .Windows { win_unplug(h, input) } else if std.os.target() is .MacOs { mac_unplug(w, h, input) } }
+
+pub fn Wires.close(mut w: Wires, name: str, input: bool) needs { Win, Mac } {
+    let i: u64 = 0
+    while i < w.plugs.len() {
+        if w.plugs[i].name != name || w.plugs[i].input != input { i += 1; continue }
+        w.unplug(w.plugs[i].handle, input)
+        let _ = w.plugs.try_remove(i)
+    }
+}
+
+pub fn Wires.close_all(mut w: Wires) needs { Win, Mac } {
+    for p in w.plugs { w.unplug(p.handle, p.input) }
+    w.plugs.clear()
+    if std.os.target() is .MacOs { mac_unwire(mut w) }
+}
+
+/// Ports in use that are no longer there. They are closed.
+pub fn Wires.gone(mut w: Wires) -> Vec<str> needs { Win, Mac, std.Unsafe } {
+    let out: Vec<str> = []
+    if w.plugs.len() == 0 { return move out }
+    for input in [true, false] {
+        let now = [bare(n) for n in (if input { keyboards() } else { synths() })]
+        for p in w.plugs { if p.input == input && !now.contains(bare(p.name)) { out.push(p.name.clone()) } }
+    }
+    for n in out { w.close(n, true); w.close(n, false) }
+    move out
+}
+
+/// A name without the number that Windows' ports end with, which changes when another one is unplugged.
+priv fn bare(name: str) -> str {
+    if !(std.os.target() is .Windows) { return name.clone() }
+    let part = name.split(" ")
+    std.text.join([part[i].clone() for i in 0..part.len() - 1], " ")
+}
+
+/// The next message, if one has arrived.
+pub fn Wires.next(mut w: Wires) -> Option<Message> needs { Win, Mac } {
+    if std.os.target() is .Windows { if win_next() is .Some(m) { for p in w.plugs { if p.handle == m.0 && p.input { return .Some(Message { from: p.key, bytes: m.1, at: win_now() }) } } } }
+    if std.os.target() is .MacOs { if mac_next(w) is .Some(m) { for p in w.plugs { if p.handle == m.0 && p.input { return .Some(Message { from: p.key, bytes: m.1, at: m.2 }) } } } }
+    .None
+}
+
+/// Sends a message out. False if the port no longer takes any.
+pub fn Wires.send(w: Wires, name: str, b: [u8; 3]) -> bool needs { Win, Mac } {
+    for p in w.plugs { if p.name == name && !p.input { return if std.os.target() is .Windows { win_send(p.handle, b) } else if std.os.target() is .MacOs { mac_send(w, p.handle, b) } else { false } } }
+    true
+}
+
+/// Waits until a message arrives, or `ms` have gone by.
+pub fn Wires.rest(w: Wires, ms: u64) needs { Win, Mac } { if std.os.target() is .Windows { win_rest(ms) } else if std.os.target() is .MacOs { mac_rest(w, ms) } }
+
+/// How many bytes a message has, from its first.
+pub fn bytes_of(status: u8) -> u64 { if (status >= 0xC0u8 && status < 0xE0u8) || status == 0xF1u8 || status == 0xF3u8 { 2 } else if status >= 0xF4u8 { 1 } else { 3 } }
