@@ -1,0 +1,22 @@
+namespace desk
+
+@target(os: "macos")
+extern service TestView {
+    fn subclass(parent: u64, name: std.ffi.CStr, extra: u64) -> u64 = "objc_allocateClassPair"
+    fn register(cls: u64) = "objc_registerClassPair"
+    @objc("mouseDownCanMoveWindow") fn can_move(view: Cocoa) -> bool
+}
+
+@target(os: "macos")
+test "the view refuses automatic window drags before the first press" { provide { std.Unsafe } { provide { Mac, TestView } {
+    // The desk tests do not link Blood's window host. Give its view the same inherited NSView behaviour.
+    let token = Mac.pool()
+    defer Mac.drain(token)
+    let cls = TestView.subclass(Mac.view_class(c"NSView"), c"UiMetalView", 0)
+    assert cls != 0
+    TestView.register(cls)
+    assert own_title_bar() && own_title_bar()
+    let view = Mac.later(Mac.fresh(Cocoa { raw: cls }))
+    assert !TestView.can_move(view)
+    assert Mac.implementation(cls, Mac.selector(c"mouseDown:")) == Mac.title_press().raw()
+} } }

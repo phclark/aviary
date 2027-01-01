@@ -37,6 +37,7 @@ Package {
             "timestamp", "NSEvent", "doubleClickInterval", "pressedMouseButtons", "postEvent:atStart:", "NSDate", "dateWithTimeIntervalSinceNow:"
             "nextEventMatchingMask:untilDate:inMode:dequeue:", "retain", "hobby_title_press"
             "class_replaceMethod", "isMovable", "setMovable:", "hobbyMouseDown:"
+            "hobby_can_move", "objc_allocateClassPair", "objc_registerClassPair", "mouseDownCanMoveWindow"
             "mouseEventWithType:location:modifierFlags:timestamp:windowNumber:context:eventNumber:clickCount:pressure:"
             "@indirect"
         ]
