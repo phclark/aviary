@@ -25,6 +25,7 @@ Some parts come from others and keep their own licenses:
 
 - The [Manrope](assets/fonts/Manrope-LICENSE.txt) font, under the SIL Open Font License.
 - The [icons](assets/icons/LICENSE), from Lucide, under the ISC License.
+- The VST3 interfaces in [packages/guests](packages/guests), written after the SDK from Steinberg, under the [MIT License](packages/guests/VST3-LICENSE.txt). VST is a registered trademark of Steinberg Media Technologies GmbH.
 - The coding agent skills in `.agents`, except `verify-*`, under the [MIT License](.agents/LICENSE-pstack) of their author.
 
 ## Developing
