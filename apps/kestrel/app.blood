@@ -143,7 +143,7 @@ struct Sending {
 
 pub struct App {
     info: ui.WindowInfo = ui.WindowInfo { w: 1376.0, h: 862.0 }
-    now: u64 = 0, tips: shell.Tips = shell.Tips {}, about: shell.About = shell.About {}, grip: shell.Grip = shell.Grip {}
+    now: u64 = 0, tips: shell.Tips = shell.Tips {}, about: shell.About = shell.About {}, grip: shell.Grip = shell.Grip {}, taps: shell.Taps = shell.Taps {}
     photos: Vec<Photo> = [], at: u64 = 0, next_id: u64 = 1
     undo: Vec<Vec<Change>> = [], redo: Vec<Vec<Change>> = []
     /// The photo being opened, and the one whose pixels are in `full`.
@@ -526,7 +526,8 @@ fn App.touch(mut s: App, touch: Touch, x: f32, y: f32) {
                 s.tap = 0
                 if s.zoom > 1.0 { s.fit_view() } else { s.zoom_to(std.num.max(s.actual(), 1.6), x - p.w / 2.0, y - p.h / 2.0) }
             } else {
-                s.tap = s.now + 330_000_000
+                // A second press may still come, so one click waits a little longer than that.
+                s.tap = s.now + s.taps.limit + 30_000_000
                 s.grab = .Pan { x, y, from_x: s.pan_x, from_y: s.pan_y }
             }
         }

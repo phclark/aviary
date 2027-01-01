@@ -22,7 +22,7 @@ fn strip(mut v: ui.View<Msg>, s: App, p: Plan) {
     if wide {
         tool(mut v, s, "mute", if s.muted { "Unmute preview" } else { "Mute preview" }, edge - 227.0, y, 32.0, if s.muted { "volume-x" } else { "volume-2" }, false, true, .Mute, "Mute Preview")
         tool(mut v, s, "fit", "Fit timeline", edge - 191.0, y, 32.0, "square-dashed", false, true, .Fit)
-        shell.slider(mut v, "magnify", "Timeline zoom", shell.Area { x: edge - 136.0, y: y - 11.0, w: 72.0, h: 22.0 }, 11.0, shell.Range { low: 0, high: 600, value: hundredth(s.view.zoom.log2()) }, ACCENT, |slide| Msg.Magnify { slide })
+        shell.slider(mut v, "magnify", "Timeline zoom", shell.Area { x: edge - 136.0, y: y - 11.0, w: 72.0, h: 22.0 }, 11.0, shell.Range { low: 0, high: 600, value: hundredth(s.view.zoom.log2()) }, ACCENT, |slide| Msg.Magnify { slide }, s.taps)
     }
     tool(mut v, s, "zoom out", "Zoom out", edge - (if wide { 155.0 } else { 102.0 }), y, 32.0, "zoom-out", false, true, .Zoom { by: 0.5 }, "Zoom Out Timeline")
     tool(mut v, s, "zoom in", "Zoom in", edge - (if wide { 47.0 } else { 66.0 }), y, 32.0, "zoom-in", false, true, .Zoom { by: 2.0 }, "Zoom In Timeline")
@@ -55,10 +55,11 @@ fn strip(mut v: ui.View<Msg>, s: App, p: Plan) {
     let clear = v.style(ui.Style { bg: .Some(ui.Color.clear()) })
     let touch = shell.Area { x: f.box.x, y: f.top + 1.0, w: f.box.w, h: f.box.y + f.box.h - f.top - 1.0 }
     v.stack("strip touch", shell.at(touch)) { mut v =>
+        let on = v.scope_id().child("area")
         v.col("area", ui.Box { w: shell.pt(touch.w), h: shell.pt(touch.h), style: clear }) { mut _v => }
         v.on_input_masked(ui.InputMask.pointer().with(.Wheel), |move ev| {
             let grab: Option<Grab> = match ev.kind {
-                .Down { button, clicks } => if button == .Left { .Some(Grab.Down { clicks }) } else if button == .Right { .Some(Grab.Menu) } else { .None }
+                .Down { button, clicks } => if button == .Left { .Some(Grab.Down { clicks: s.taps.clicks(on, ev, clicks) }) } else if button == .Right { .Some(Grab.Menu) } else { .None }
                 .Move => if s.pull.hold == .None { return over(s, s.under(touch.x + ev.x, touch.y + ev.y)) } else { .Some(Grab.Move) }
                 .Leave => { return over(s, .None) }
                 .Up { button } => if button == .Left { .Some(Grab.Up) } else { .None }

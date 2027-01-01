@@ -13,7 +13,7 @@ fn draw(_id: ui.app.Main, s: App, mut v: ui.View<Msg>) {
         // While the movie plays, only it, the sidebar and the timeline stay on screen.
         if !s.playing && !s.quiet {
             header(mut v, s, p, menus)
-        } else { shell.grip(mut v, s.grip, p.w, shell.TITLE_BAR, [], |step| Msg.Grip { step }) }
+        } else { shell.grip(mut v, s.grip, p.w, shell.TITLE_BAR, [], |step| Msg.Grip { step }, s.taps) }
         sidebar(mut v, s)
         if s.crop.on { if !s.comparing { crop_tools(mut v, s) } } else if s.ready() && !s.board && !s.quiet { strip(mut v, s, p) }
         if s.sending.open { export_sheet(mut v, s, p) }
@@ -81,10 +81,11 @@ priv fn movie(mut v: ui.View<Msg>, s: App, p: Plan) {
     marks(mut v, s, room)
     let clear = v.style(ui.Style { bg: .Some(ui.Color.clear()) })
     v.stack("stage touch", ui.Box { w: .Fill, h: .Fill }) { mut v =>
+        let on = v.scope_id().child("area")
         v.col("area", ui.Box { w: shell.pt(p.w), h: shell.pt(p.stage), style: clear }) { mut _v => }
         v.on_input_masked(ui.InputMask.pointer(), |move ev| {
             let grab: Option<Grab> = match ev.kind {
-                .Down { button, clicks } => if button == .Left { .Some(Grab.Down { clicks }) } else if button == .Right { .Some(Grab.Menu) } else { .None }
+                .Down { button, clicks } => if button == .Left { .Some(Grab.Down { clicks: s.taps.clicks(on, ev, clicks) }) } else if button == .Right { .Some(Grab.Menu) } else { .None }
                 .Move => {
                     if s.carry is .Some(_) { return ui.Reply<Msg>.Send(Msg.Stage { grab: .Move, x: ev.x, y: ev.y }) }
                     return over(s, if s.text_at(ev.x, ev.y) is .Some(i) { .Some((Lane.Text, i, Hold.Move)) } else { .None })
@@ -157,7 +158,7 @@ priv fn header(mut v: ui.View<Msg>, s: App, p: Plan, menus: Vec<shell.Menu<Msg>>
     let bird = bird_at(p)
     // The glass and everything on it is no empty header, also where a button is switched off.
     let taken: Vec<shell.Area> = if s.ready() { [p.icons] } else { [] }
-    shell.grip(mut v, s.grip, p.w, p.header, taken, |step| Msg.Grip { step })
+    shell.grip(mut v, s.grip, p.w, p.header, taken, |step| Msg.Grip { step }, s.taps)
     shell.picture(mut v, "header bird", shell.Area { x: bird, y: y - 14.5, w: 29.0, h: 29.0 }, s.shown.art.get("bird"))
     shell.words(mut v, "header name", shell.Area { x: bird + 35.0, y: y - 15.0, w: 60.0, h: 30.0 }, "Swift", 19.0, .Semi, shell.ink(shell.TEXT), .Left)
     if !(std.os.target() is .MacOs) { shell.menu_bar(mut v, menus, shell.titles(menus, menu_left(p), y), s.menu, |step| Msg.Menu { step }) }

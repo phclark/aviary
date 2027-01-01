@@ -118,7 +118,7 @@ fn crop_tools(mut v: ui.View<Msg>, s: App) {
     let y = t.y + 50.0
     let n = match s.setting(.Tilt) { .Some(n) => move n, .None => { return } }
     shell.words(mut v, "straighten name", shell.Area { x: t.x + 18.0, y, w: 90.0, h: 32.0 }, "Straighten", 13.0, .Semi, shell.ink(shell.TEXT), .Left)
-    shell.slider(mut v, "straighten", "Straighten", shell.Area { x: t.x + 104.0, y, w: t.w - 182.0, h: 32.0 }, 16.0, shell.Range { low: n.low, high: n.high, value: n.value }, ACCENT, |slide| Msg.Turn { dial: .Tilt, slide })
+    shell.slider(mut v, "straighten", "Straighten", shell.Area { x: t.x + 104.0, y, w: t.w - 182.0, h: 32.0 }, 16.0, shell.Range { low: n.low, high: n.high, value: n.value }, ACCENT, |slide| Msg.Turn { dial: .Tilt, slide }, s.taps)
     shell.words(mut v, "straighten value", shell.Area { x: t.x + t.w - 74.0, y, w: 56.0, h: 32.0 }, n.text, 13.0, .Semi, shell.ink(ACCENT), .Right)
     let low = t.y + 94.0
     x = t.x + 12.0
@@ -143,7 +143,7 @@ fn crop_overlay(mut v: ui.View<Msg>, s: App) {
         v.col("area", ui.Box { w: shell.pt(p.w), h: shell.pt(p.h), style: clear }) { mut _v => }
         v.on_input_masked(ui.InputMask.pointer().without(.Leave), |move ev| {
             let grab: Option<Grab> = match ev.kind {
-                .Down { button, clicks } => if button == .Left { .Some(Grab.Down { clicks }) } else { .None }
+                .Down { button, .. } => if button == .Left { .Some(Grab.Down { clicks: 1u32 }) } else { .None }
                 .Move => if s.crop.grip == .None { .None } else { .Some(Grab.Move) }
                 .Up { button } => if button == .Left { .Some(Grab.Up) } else { .None }
                 .Cancel => .Some(Grab.Up)

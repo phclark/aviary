@@ -1,0 +1,80 @@
+/// Double clicks as people make them. The toolkit counts two presses only within 400 ms and 4 points, and
+/// most hands are slower. An app keeps one counter and sets `limit` once, from `desk.double_click_time()`.
+/// Its loop calls `watch` on every turn, and each place that takes presses asks `clicks`.
+namespace shell
+
+/// The last press of the left button: when, where in the window, and on what.
+@derive(Copy, Eq)
+struct Tap { at: u64 = 0, x: f32 = 0.0, y: f32 = 0.0, on: u64 = 0 }
+
+/// `last` may still become the first of two. `seen` is when the newest press came.
+@derive(Copy, Eq)
+pub struct Taps { limit: u64 = 500_000_000, last: Option<Tap> = .None, seen: u64 = 0 }
+
+/// How far apart the two presses may be, in points.
+const NEARBY: f32 = 6.0
+/// How long the toolkit's own count waits.
+const TOOLKIT: u64 = 400_000_000
+
+priv fn near(a: f32, b: f32) -> bool { (a - b).abs() <= NEARBY }
+priv fn Taps.second(t: Taps, p: Tap) -> bool {
+    if t.last is .Some(l) { l.on == p.on && p.at > l.at && p.at - l.at <= t.limit && near(l.x, p.x) && near(l.y, p.y) } else { false }
+}
+
+/// Keeps one press. Two that belong together are used up, so a third one starts again.
+fn Taps.keep(mut t: Taps, p: Tap) {
+    if p.at == t.seen { return }
+    t.seen = p.at
+    t.last = if t.second(p) { Option<Tap>.None } else { .Some(p) }
+}
+
+/// Follows the presses of a window. The toolkit remembers the newest one, also when a slider or a button
+/// took it. One that becomes a drag is no first press.
+pub fn Taps.watch<Msg>(mut t: Taps, scene: ui.Scene<Msg>) {
+    let e = scene.eph
+    let c = e.input_clicks
+    if !c.has_last || c.last_button != .Left { t.last = .None; return }
+    t.keep(Tap { at: c.last_ns, x: c.last_x, y: c.last_y, on: c.last_owner.key })
+    let held = !e.press.is_none() || e.drag is .Some(_) || e.input_grip is .Some(_)
+    if held && !(near(c.last_x, e.pointer_x) && near(c.last_y, e.pointer_y)) { t.last = .None }
+}
+
+/// Whether the press `ev` on the node `on` is the second of two (2) or not (1). `counted` is the toolkit's
+/// own count, for the case that both presses came within one turn of the loop.
+pub fn Taps.clicks(t: Taps, on: ui.Id, ev: ui.InputEvent, counted: u32) -> u32 {
+    let second = t.second(Tap { at: ev.time_ns, x: ev.rect.x + ev.x, y: ev.rect.y + ev.y, on: on.bits })
+    if second || counted == 2u32 && ev.time_ns > t.seen + TOOLKIT { 2u32 } else { 1u32 }
+}
+
+/// The count for each press of a list: milliseconds, place and node. The toolkit's own count comes too.
+priv fn counts(presses: [(u64, f32, u64)], limit: u64) -> Vec<u32> {
+    let t = Taps { limit: limit * 1_000_000 }
+    let own = ui.engine.InputClickTracker {}
+    let out: Vec<u32> = []
+    for (ms, x, on) in presses {
+        let at = 5_000_000_000 + ms * 1_000_000
+        let node = own.last_owner
+        node.key = on
+        let counted = own.record(node, 0, .Left, x, 20.0, at)
+        let ev = ui.InputEvent { kind: .Down { button: .Left, clicks: counted }, x: x - 30.0, y: 5.0, rect: ui.Rect { x: 30.0, y: 15.0, w: 90.0, h: 30.0 }, mods: ui.Mods {}, time_ns: at }
+        out.push(t.clicks(ui.Id { bits: on }, ev, counted))
+        t.keep(Tap { at, x, y: 20.0, on })
+    }
+    move out
+}
+
+test "two presses count up to the limit and in one place only" {
+    for gap in [60u64, 300, 399, 400, 401, 450, 500] { assert counts([(0, 50.0, 1), (gap, 50.0, 1)], 500) == [1u32, 2] }
+    assert counts([(0, 50.0, 1), (501, 50.0, 1)], 500) == [1u32, 1]
+    // The person's own setting decides, also below the toolkit's.
+    assert counts([(0, 50.0, 1), (800, 50.0, 1)], 900) == [1u32, 2] && counts([(0, 50.0, 1), (300, 50.0, 1)], 200) == [1u32, 1]
+    // A hand may move a little. Another place or another control is not the same.
+    assert counts([(0, 50.0, 1), (450, 56.0, 1)], 500) == [1u32, 2] && counts([(0, 50.0, 1), (200, 57.0, 1)], 500) == [1u32, 1]
+    assert counts([(0, 50.0, 1), (200, 50.0, 2)], 500) == [1u32, 1]
+}
+
+test "a third press is no second double click, whatever the toolkit counts" {
+    for gap in [100u64, 250, 390, 450] { assert counts([(0, 50.0, 1), (gap, 50.0, 1), (gap * 2, 50.0, 1), (gap * 3, 50.0, 1)], 500) == [1u32, 2, 1, 2] }
+    // Slow, then fast: the toolkit counts its first two here.
+    assert counts([(0, 50.0, 1), (450, 50.0, 1), (600, 50.0, 1)], 500) == [1u32, 2, 1]
+}

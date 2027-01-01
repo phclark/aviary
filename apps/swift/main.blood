@@ -483,6 +483,7 @@ fn run(k: Desks, mut u: update.Updater, mut bad: bool) -> (bool, str) needs { st
     s.recents = read_recents(d.home)
     s.look_around(mut d, k)
     let documents = desk.watch_documents()
+    s.taps.limit = desk.double_click_time()
     let _ = desk.own_title_bar()
     let r = ui.app.Runner<ui.app.Main, Msg>.open()
     defer r.close()
@@ -595,6 +596,7 @@ fn run(k: Desks, mut u: update.Updater, mut bad: bool) -> (bool, str) needs { st
             let leased = r.take_slot(at)
             if move leased is .Some(o) {
                 let w = move o
+                s.taps.watch(w.session.scene)
                 let (t, drawn) = s.tips.watch(w.session.scene, s.now, || s.menus())
                 s.tips = move t
                 if drawn { changed = true }

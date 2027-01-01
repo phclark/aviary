@@ -20,7 +20,7 @@ fn board(mut v: ui.View<Msg>, s: App, p: Plan) {
     if g.room.w > 480.0 {
         // A small and a large picture at the ends say what the slider changes.
         shell.tool(mut v, "tile smaller", "Smaller thumbnails", shell.Area { x: right - 180.0, y, w: 30.0, h: 30.0 }, s.art.get("image small"), 13.0, false, ACCENT, .Zoom { by: 0.8 }, "Zoom Out")
-        shell.slider(mut v, "tile size", "Thumbnail size", shell.Area { x: right - 146.0, y: y + 1.0, w: 110.0, h: 28.0 }, 14.0, shell.Range { low: 138, high: 380, value: s.tile }, ACCENT, |m| Msg.TileSize { slide: m })
+        shell.slider(mut v, "tile size", "Thumbnail size", shell.Area { x: right - 146.0, y: y + 1.0, w: 110.0, h: 28.0 }, 14.0, shell.Range { low: 138, high: 380, value: s.tile }, ACCENT, |m| Msg.TileSize { slide: m }, s.taps)
         shell.tool(mut v, "tile larger", "Larger thumbnails", shell.Area { x: right - 32.0, y, w: 30.0, h: 30.0 }, s.art.get("image"), 20.0, false, ACCENT, .Zoom { by: 1.25 }, "Zoom In")
     }
     let clip = v.style(ui.Style { clip_children: true, bg: .Some(ui.Color.clear()) })
@@ -43,10 +43,12 @@ priv fn tile(mut v: ui.View<Msg>, s: App, g: Grid, i: u64) {
     let area = shell.Area { x: 0.0, y: 0.0, w: g.w, h }
     let back = v.style(ui.Style { radius: 9.0, bg: .Some(shell.veil(0xffffff, if p.picked { 0.1 } else { 0.05 })), hover_bg: .Some(shell.veil(0xffffff, 0.13)) })
     v.stack("press", ui.Box { w: .Fill, h: .Fill }) { mut v =>
+        let on = v.scope_id().child("press")
         v.button_box("press", "", shell.pt(g.w), shell.pt(g.h), back, .Tile { i, clicks: 1u32, extend: false })
         v.describe_label("${p.name}${if p.picked { ", selected" } else { "" }}")
         v.on_input_masked(ui.InputMask.of(.Down), |move ev| {
-            if ev.kind is .Down { button, clicks } {
+            if ev.kind is .Down { button, clicks: counted } {
+                let clicks = if ev.mods == (ui.Mods {}) { s.taps.clicks(on, ev, counted) } else { counted }
                 if button == .Left && (clicks == 2u32 || ev.mods.shift) { return ui.Reply<Msg>.Send(Msg.Tile { i, clicks, extend: ev.mods.shift }) }
             }
             ui.Reply<Msg>.Pass
@@ -88,7 +90,7 @@ fn sheet(mut v: ui.View<Msg>, s: App) {
         }
         shell.picture(mut v, "proof", a, art)
     } else { shell.words(mut v, "proof wait", room, if e.trouble.len() > 0 { "No preview" } else { "Making a preview…" }, 15.0, .Medium, shell.ink(shell.MUTED), .Center) }
-    touchable(mut v, "proof touch", room)
+    touchable(mut v, "proof touch", room, s.taps)
     let n = e.ids.len()
     let cy = room.y + room.h - 32.0
     let wide = 252.0 + (if n > 1 { 128.0f32 } else { 0.0 })
@@ -131,7 +133,7 @@ priv fn options(mut v: ui.View<Msg>, s: App, a: shell.Area) {
         shell.words(mut v, "quality name", shell.Area { x, y, w: 130.0, h: 20.0 }, "Quality", 13.0, .Semi, shell.ink(shell.TEXT), .Left)
         let auto = e.kind == .Jpeg && number(e.target) > 0
         shell.words(mut v, "quality value", shell.Area { x: x + w - 90.0, y, w: 90.0, h: 20.0 }, if auto { if e.used > 0 && !e.working() { "Auto, ${e.used}" } else { "Auto" } } else { "${e.quality}" }, 13.0, .Semi, shell.ink(ACCENT), .Right)
-        shell.slider(mut v, "quality", "Quality", shell.Area { x, y, w, h: 38.0 }, 28.0, shell.Range { low: 1, high: 100, value: if auto { std.num.max(1, e.used) } else { e.quality } }, ACCENT, |m| Msg.Quality { slide: m })
+        shell.slider(mut v, "quality", "Quality", shell.Area { x, y, w, h: 38.0 }, 28.0, shell.Range { low: 1, high: 100, value: if auto { std.num.max(1, e.used) } else { e.quality } }, ACCENT, |m| Msg.Quality { slide: m }, s.taps)
     } else {
         shell.words(mut v, "quality text", shell.Area { x, y, w, h: 30.0 }, if e.kind == .Gif { "Up to 256 colors" } else if e.kind == .Ico { "A square icon, up to 256 pixels" } else { "Keeps every pixel exactly" }, 13.0, .Medium, shell.ink(shell.MUTED), .Left)
     }

@@ -15,7 +15,7 @@ fn board(mut v: ui.View<Msg>, s: App, p: Plan) {
     shell.words(mut v, "board count", shell.Area { x: g.room.x + 2.0, y, w: 150.0, h: 30.0 }, if some > 0 { "${some} of ${n} selected" } else { "${n} ${if n == 1 { "file" } else { "files" }}" }, 15.0, .Semi, shell.ink(shell.TEXT), .Left)
     shell.chip(mut v, "board all", if some == n { "Select none" } else { "Select all" }, shell.Area { x: g.room.x + 156.0, y: y + 1.0, w: 92.0, h: 28.0 }, false, ACCENT, .PickAll)
     if some > 0 { shell.press(mut v, "board add", "Add ${some} to movie", shell.Area { x: g.room.x + 258.0, y, w: 142.0, h: 30.0 }, 13.5, shell.ink(ACCENT), DEEP, .AddPicked) }
-    shell.slider(mut v, "tile size", "Size of the pictures", shell.Area { x: right - 130.0, y: y + 1.0, w: 126.0, h: 28.0 }, 14.0, shell.Range { low: 138, high: 380, value: s.tile }, ACCENT, |slide| Msg.Tiles { slide })
+    shell.slider(mut v, "tile size", "Size of the pictures", shell.Area { x: right - 130.0, y: y + 1.0, w: 126.0, h: 28.0 }, 14.0, shell.Range { low: 138, high: 380, value: s.tile }, ACCENT, |slide| Msg.Tiles { slide }, s.taps)
     let clip = v.style(ui.Style { clip_children: true, bg: .Some(ui.Color.clear()) })
     v.stack("board", shell.at(g.room)) { mut v =>
         v.stack("room", ui.Box { w: shell.pt(g.room.w), h: shell.pt(g.room.h), style: clip }) { mut v =>
@@ -35,10 +35,14 @@ priv fn tile(mut v: ui.View<Msg>, s: App, g: Grid, i: u64) {
     let area = shell.Area { x: 0.0, y: 0.0, w: g.w, h: g.h - CAPTION }
     let back = v.style(ui.Style { radius: 9.0, bg: .Some(shell.veil(0xffffff, if m.picked { 0.1 } else { 0.05 })), hover_bg: .Some(shell.veil(0xffffff, 0.13)) })
     v.stack("press", ui.Box { w: .Fill, h: .Fill }) { mut v =>
+        let on = v.scope_id().child("press")
         v.button_box("press", "", shell.pt(g.w), shell.pt(g.h), back, .Tile { i, clicks: 1u32, extend: false })
         v.describe_label("${name}${if m.picked { ", selected" } else { "" }}")
         v.on_input_masked(ui.InputMask.of(.Down), |move ev| {
-            if ev.kind is .Down { button, clicks } { if button == .Left && (clicks == 2u32 || ev.mods.shift) { return ui.Reply<Msg>.Send(Msg.Tile { i, clicks, extend: ev.mods.shift }) } }
+            if ev.kind is .Down { button, clicks: counted } {
+                let clicks = if ev.mods == (ui.Mods {}) { s.taps.clicks(on, ev, counted) } else { counted }
+                if button == .Left && (clicks == 2u32 || ev.mods.shift) { return ui.Reply<Msg>.Send(Msg.Tile { i, clicks, extend: ev.mods.shift }) }
+            }
             ui.Reply<Msg>.Pass
         })
     }
@@ -87,7 +91,7 @@ fn export_sheet(mut v: ui.View<Msg>, s: App, p: Plan) {
     }
     shell.words(mut v, "send quality", shell.Area { x, y: a.y + 154.0, w, h: 22.0 }, "Quality", 13.0, .Semi, shell.ink(shell.TEXT), .Left)
     shell.words(mut v, "send level", shell.Area { x, y: a.y + 154.0, w, h: 22.0 }, QUALITIES[s.sending.quality.to_u64()], 13.0, .Semi, shell.ink(ACCENT), .Right)
-    shell.slider(mut v, "send slide", "Quality", shell.Area { x, y: a.y + 176.0, w, h: 26.0 }, 12.0, shell.Range { low: 0, high: 3, value: s.sending.quality }, ACCENT, |slide| Msg.Quality { slide })
+    shell.slider(mut v, "send slide", "Quality", shell.Area { x, y: a.y + 176.0, w, h: 26.0 }, 12.0, shell.Range { low: 0, high: 3, value: s.sending.quality }, ACCENT, |slide| Msg.Quality { slide }, s.taps)
     shell.words(mut v, "send weight", shell.Area { x, y: a.y + 208.0, w, h: 22.0 }, "${clock(s.length)}, about ${tenth(megabytes(s.length, s.kbps()))} MB", 13.0, .Medium, shell.ink(shell.MUTED), .Left)
     shell.press(mut v, "send no", "Cancel", shell.Area { x, y: a.y + a.h - 56.0, w: half, h: 36.0 }, 14.0, shell.veil(0xffffff, 0.1), shell.TEXT, .Escape)
     shell.press(mut v, "send yes", "Export…", shell.Area { x: x + half + 8.0, y: a.y + a.h - 56.0, w: half, h: 36.0 }, 14.0, shell.ink(ACCENT), DEEP, .Send)
