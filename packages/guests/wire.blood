@@ -1,0 +1,76 @@
+/// How the host and a plug-in's process talk about everything but sound: short messages over the line
+/// that the process was started with. A message is its kind, its length, and pieces that each begin with
+/// theirs.
+namespace guests
+
+struct Message { kind: u8, parts: Vec<Vec<u8>> = [] }
+
+// From the host.
+/// The file, the plug-in's name or nothing, `1` for an instrument, its state, `1` for an export, and the
+/// three words that let it into the room.
+const OPEN: u8 = 1u8
+const GIVE: u8 = 2u8
+/// Asks for the state. The answer carries the same word.
+const FETCH: u8 = 3u8
+/// With the window's title.
+const SHOW: u8 = 4u8
+const HIDE: u8 = 5u8
+const END: u8 = 6u8
+// From the plug-in.
+/// Its name and its delay in samples.
+const READY: u8 = 11u8
+/// Why it can't be used.
+const FAILED: u8 = 12u8
+/// A word, and the state.
+const STATE: u8 = 13u8
+/// Its window was closed, and its state.
+const SHUT_BY_HAND: u8 = 14u8
+/// The names of those to choose from.
+const CHOOSE: u8 = 15u8
+/// A person changed something in its window.
+const TURNED: u8 = 16u8
+/// Why its window can't be shown.
+const NO_WINDOW: u8 = 17u8
+
+fn bytes_of(s: str) -> Vec<u8> { [s.byte(i) for i in 0..s.len()] }
+fn text_of(b: [u8]) -> str { std.text.from_utf8(b.to_vec()) ?? "" }
+fn Message.text(m: Message, i: u64) -> str { if i < m.parts.len() { text_of(m.parts[i]) } else { "" } }
+
+priv fn push_size(mut out: Vec<u8>, n: u64) { for k in 0..4u64 { out.push((n >> k * 8 & 255).to_u8()) } }
+priv fn size_at(b: [u8], at: u64) -> u64 { b[at].to_u64() | b[at + 1].to_u64() << 8 | b[at + 2].to_u64() << 16 | b[at + 3].to_u64() << 24 }
+
+fn packed_message(kind: u8, parts: [Vec<u8>]) -> Vec<u8> {
+    let out: Vec<u8> = [kind]
+    let size: u64 = 0
+    for p in parts { size += 4 + p.len() }
+    push_size(mut out, size)
+    for p in parts { push_size(mut out, p.len()); out.append_copy(p) }
+    move out
+}
+
+/// Takes the next whole message from what has arrived, if there is one.
+fn next_message(mut b: Vec<u8>) -> Option<Message> {
+    if b.len() < 5 { return .None }
+    let end = 5 + size_at(b, 1)
+    if b.len() < end { return .None }
+    let m = Message { kind: b[0] }
+    let at: u64 = 5
+    while at + 4 <= end {
+        let n = size_at(b, at)
+        if at + 4 + n > end { break }
+        m.parts.push(b.view_of()[at + 4..at + 4 + n].to_vec())
+        at += 4 + n
+    }
+    b = b.view_of()[end..b.len()].to_vec()
+    .Some(move m)
+}
+
+test "messages arrive whole, however they are cut" {
+    let all = packed_message(OPEN, [bytes_of("C:/Ü.vst3"), [], [0u8, 255u8]])
+    all.append_copy(packed_message(END, []))
+    let got: Vec<u8> = []
+    let out: Vec<Message> = []
+    for b in all { got.push(b); while next_message(mut got) is .Some(m) { out.push(Message { kind: m.kind, parts: m.parts.clone() }) } }
+    assert out.len() == 2 && got.len() == 0 && out[1].kind == END
+    assert out[0].text(0) == "C:/Ü.vst3" && out[0].parts.len() == 3 && out[0].parts[1].len() == 0 && out[0].parts[2] == [0u8, 255u8]
+}

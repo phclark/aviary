@@ -1,0 +1,142 @@
+/// `guest-proof play <plug-in> <name> <state or -> <sound> [instrument]` works out a second of sound.
+/// `guest-proof pace <plug-in> <name> <how many> [instrument]` plays for two seconds and measures.
+/// `guest-proof trouble <test plug-in>` has it crash, hang, be late and end.
+/// `guest-proof show <plug-in> <name> [instrument]` opens its window for five seconds.
+/// `guest-proof hold <plug-in> <name> [instrument]` keeps it until this program is ended.
+namespace guestproof
+
+priv fn say(s: str) needs { std.sys.Stdio } { std.sys.Stdio.write_out("${s}\n") ?? () }
+
+/// Starts one and waits until it is ready.
+priv fn begin(path: str, name: str, state: Vec<u8>, plays: bool, patient: bool) -> guests.Guest needs { guests.Mem, guests.WinRoom, guests.MacRoom, std.sys.Process, std.sys.Random, std.sys.Env, std.sys.Clock, std.Unsafe } fails { guests.Fault } {
+    let g = guests.Guest.start(std.sys.Process.self_path() ?? "", "--plug-in", guests.Want { path: path.clone(), name: name.clone(), plays, state: state.clone(), patient })?
+    let why = ""
+    loop {
+        match heard(mut g, 20000) { .Some(guests.Said.Ready { .. }) => break, .Some(guests.Said.Failed { why: w }) => { why = w; break }, .Some(guests.Said.Choose { names }) => { why = "several: ${names.len()}"; break }, .Some(guests.Said.Gone) => { why = "gone"; break }, .None => { why = "no answer"; break }, _ => () }
+    }
+    if why != "" { g.close(0, true); fail guests.Fault { why } }
+    move g
+}
+
+/// What it says within `ms`, or nothing.
+priv fn heard(mut g: guests.Guest, ms: u64) -> Option<guests.Said> needs { guests.Mem, guests.MacRoom, std.sys.Clock } {
+    for _ in 0..ms { if g.hear() is .Some(s) { return .Some(s.clone()) }; std.sys.Clock.sleep(std.time.millis(1)) }
+    .None
+}
+
+priv fn block(s: guests.Seat, at: u64, n: u64, plays: bool, mut pcm: Vec<f32>, until: u64) -> bool needs { guests.Mem, guests.WinRoom, guests.MacRoom } {
+    let notes: Vec<guests.Note> = []
+    for i in 0..n * 2 { pcm[i] = 0.0 }
+    if plays {
+        if at == 0 { notes.push(guests.Note { at: 0, bytes: [0x90u8, 60u8, 100u8] }) }
+        if at <= 24000 && at + n > 24000 { notes.push(guests.Note { at: 24000 - at, bytes: [0x80u8, 60u8, 64u8] }) }
+    } else { for i in 0..n { let v = (((at + i).to_f64() / 48000.0 * 2764.6).sin() * 0.3).to_f32(); pcm[i * 2] = v; pcm[i * 2 + 1] = v } }
+    s.ask(notes, guests.Place { at: at.to_i64(), playing: true }, pcm.view_of()[0..n * 2])
+    s.take(mut pcm.items.slice_mut(0, n * 2), until)
+}
+
+priv fn paced(s: guests.Seat) -> str needs { guests.Mem } { let (n, late, spent, worst) = s.pace(); "${n} blocks, ${late} late, ${spent / std.num.max(n, 1) / 1000} µs each, ${worst / 1000} µs at worst" }
+
+priv fn play(a: Vec<str>) needs { guests.Mem, guests.WinRoom, guests.MacRoom, std.sys.Process, std.sys.Random, std.sys.Env, std.sys.Clock, std.sys.Fs, std.sys.Stdio, std.Unsafe } fails { guests.Fault, std.sys.IoError } {
+    let state: Vec<u8> = if a[3] == "-" { [] } else { std.sys.Fs.read(a[3])? }
+    let plays = a.len() > 5
+    let from = std.perf.now_ns()
+    let g = begin(a[1], a[2], state, plays, true)?
+    say("ready after ${(std.perf.now_ns() - from) / 1_000_000} ms")
+    g.fetch("x")
+    if heard(mut g, 5000) is .Some(guests.Said.State { state: kept, .. }) { say("state ${kept.len()} bytes, same as given ${kept == state}") }
+    let out = std.bytes.Bytes.new()
+    let peak: f32 = 0.0
+    let at: u64 = 0
+    let pcm = Vec.filled<f32>(512, 0.0)
+    while at < 48000 {
+        let n = std.num.min(256, 48000 - at)
+        if !block(g.seat, at, n, plays, mut pcm, 0) { say("lost at ${at}"); break }
+        for i in 0..n * 2 { peak = std.num.max(peak, pcm[i].abs()); let b = pcm[i].to_bits(); for k in 0u32..4u32 { out.push_byte((b >> k * 8u32 & 255u32).to_u8()) } }
+        at += n
+    }
+    say("peak ${peak}, ${paced(g.seat)}")
+    g.part()
+    let to = std.perf.now_ns()
+    g.close(1000, true)
+    say("ended after ${(std.perf.now_ns() - to) / 1_000_000} ms")
+    std.sys.Fs.write(a[4], out.into_vec())?
+}
+
+/// Plays as a device would ask for it: 480 samples at a time, at most half of which are waited for.
+priv fn pace(a: Vec<str>) needs { guests.Mem, guests.WinRoom, guests.MacRoom, jacks.Win, jacks.Mac, std.sys.Process, std.sys.Random, std.sys.Env, std.sys.Clock, std.sys.Stdio, std.Unsafe } fails { guests.Fault } {
+    let (count, plays) = (a[3].parse_u64() ?? 1, a.len() > 4)
+    let all: Vec<guests.Seat> = []
+    let pids = ""
+    let held = Vec.new_linear<guests.Guest>()
+    for _ in 0..count { match move try begin(a[1], a[2], [], plays, false) { .Ok(g) => { let k = move g; all.push(k.seat); pids.push("${k.pid()} "); held.push_linear(move k) }, .Err(e) => say(e.why) } }
+    say("processes ${pids}")
+    jacks.hurry()
+    let pcm = Vec.filled<f32>(512, 0.0)
+    let (from, worst, busy): (u64, u64, u64) = (std.perf.now_ns(), 0, 0)
+    for k in 0..200u64 {
+        let due = from + k * 10_000_000
+        while std.perf.now_ns() < due { std.sys.Clock.sleep(std.time.nanos(200_000)) }
+        let t = std.perf.now_ns()
+        for (at, n) in [(k * 480, 256u64), (k * 480 + 256, 224u64)] { for s in all { let _ = block(s, at, n, plays, mut pcm, t + 5_000_000) } }
+        let took = std.perf.now_ns() - t
+        busy += took
+        worst = std.num.max(worst, took)
+    }
+    say("${count} plug-ins: ${busy / 200_000} µs of 10000 in the middle of a block, ${worst / 1000} at worst")
+    for s in all { say("  ${paced(s)}") }
+    if a.len() > 5 { std.sys.Clock.sleep(std.time.millis(4000)) }
+    for x in move held { let g = move x; g.part(); g.close(1000, true) }
+}
+
+priv fn trouble(a: Vec<str>) needs { guests.Mem, guests.WinRoom, guests.MacRoom, std.sys.Process, std.sys.Random, std.sys.Env, std.sys.Clock, std.sys.Stdio, std.Unsafe } fails { guests.Fault } {
+    let pcm = Vec.filled<f32>(512, 0.0)
+    let tries: [(str, f64); 4] = [("well", 0.5), ("late", 0.875), ("crash", 0.75), ("hang", 0.9375)]
+    for (what, gain) in tries {
+        let g = begin(a[1], "Test Gain", [], false, false)?
+        let at: u64 = 0
+        let (most, jump, last): (u64, f32, f32) = (0, 0.0, 0.0)
+        let from = std.perf.now_ns()
+        let said = ""
+        while std.perf.now_ns() - from < (if what == "hang" { 4_500_000_000 } else { 700_000_000 }) {
+            if at == 25600 { g.give(guests.stub_state(gain)) }
+            let t = std.perf.now_ns()
+            let on = block(g.seat, at, 256, false, mut pcm, t + 2_600_000)
+            most = std.num.max(most, std.perf.now_ns() - t)
+            if on { for i in 0..256u64 { jump = std.num.max(jump, (pcm[i * 2] - last).abs()); last = pcm[i * 2] } }
+            at += 256
+            loop { match g.hear() { .Some(guests.Said.Gone) => { said = "${said} gone at ${at}" }, .Some(_) => (), .None => break } }
+            if g.stuck() && !said.contains("stuck") { said = "${said} stuck at ${at}" }
+            while std.perf.now_ns() < t + 5_333_333 { std.sys.Clock.sleep(std.time.nanos(300_000)) }
+        }
+        say("${what}:${said}; the longest block took ${most / 1000} µs, the largest step was ${jump}; ${paced(g.seat)}")
+        let to = std.perf.now_ns()
+        g.part()
+        g.close(500, true)
+        say("  over after ${(std.perf.now_ns() - to) / 1_000_000} ms")
+    }
+}
+
+priv fn stay(a: Vec<str>, shows: bool) needs { guests.Mem, guests.WinRoom, guests.MacRoom, std.sys.Process, std.sys.Random, std.sys.Env, std.sys.Clock, std.sys.Stdio, std.Unsafe } fails { guests.Fault } {
+    let g = begin(a[1], a[2], [], a.len() > 3, false)?
+    say("process ${g.pid()}")
+    if shows { g.show("${a[2]} · Proof") }
+    let until = std.sys.Clock.now() + (if shows { 5_000_000_000 } else { 60_000_000_000 })
+    while std.sys.Clock.now() < until {
+        match heard(mut g, 50) { .Some(guests.Said.NoWindow { why }) => say(why), .Some(guests.Said.Turned) => say("turned"), .Some(guests.Said.Shut { .. }) => say("shut"), .Some(guests.Said.Gone) => { say("gone"); break }, _ => () }
+    }
+    g.part()
+    g.close(1000, true)
+}
+
+pub fn main() -> u8 {
+    let a = provide { std.sys.Host } { std.os.args() }
+    provide { std.sys.Host } { provide { std.tasks.PoolTasks } { provide { std.Unsafe } { provide { guests.Mem, guests.Calls, guests.WinFile, guests.MacFile, guests.WinRoom, guests.MacRoom, guests.WinView, guests.MacView, jacks.Win, jacks.Mac } {
+        if a.len() == 1 && a[0] == "--plug-in" { guests.serve(); return 0u8 }
+        if a.len() < 2 { return 2u8 }
+        try {
+            match a[0] { "play" => play(a)?, "pace" => pace(a)?, "trouble" => trouble(a)?, "show" => stay(a, true)?, _ => stay(a, false)? }
+            0u8
+        } catch { guests.Fault { why } => { say(why); 1u8 }, std.sys.IoError { .. } => { say("a file could not be used"); 1u8 } }
+    } } } }
+}

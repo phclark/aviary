@@ -1,0 +1,7 @@
+/// The plug-in for tests as a file that any host can load.
+Package {
+    name: "guestfile"
+    version: "0.1.0"
+    ffi: Ffi { symbols: ["GetPluginFactory", "InitDll", "ExitDll", "bundleEntry", "bundleExit"] }
+    deps: [Dep { name: "guests", allow_ffi: true }]
+}

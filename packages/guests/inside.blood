@@ -1,0 +1,114 @@
+/// What runs in a plug-in's own process. One thread owns the plug-in and its window, one works out the
+/// sound, and one listens to the host and ends the process the moment the host is gone.
+namespace guests
+
+/// After the host has set its state, changes that a plug-in reports are its own for this long.
+priv const DEAF: u64 = 1_000_000_000
+
+/// Serves one plug-in to the program at the other end of standard input and output. Never returns while
+/// the host is there.
+pub fn serve() needs { Mem, Calls, WinFile, MacFile, WinRoom, MacRoom, WinView, MacView, jacks.Win, jacks.Mac, std.sys.Fs, std.tasks.Tasks, std.Unsafe } {
+    let (from, to) = own_line()
+    let inbox = std.sync.Channel.unbounded<Message>()
+    scope {
+        let r = fork { listen(from, inbox) }
+        open_stage()
+        let why = ""
+        loop {
+            let m = match try inbox.recv() { .Ok(m) => move m, .Err(_) => break }
+            if m.kind == END { break }
+            if m.kind != OPEN { continue }
+            try { play_for(m, to, inbox)?; break } catch { Fault { why: w } => why = w }
+            if !give_bytes(to, packed_message(FAILED, [bytes_of(why)])) { break }
+        }
+        end_now(0u32)
+        r.join_ok()
+    }
+    inbox.release()
+}
+
+priv fn listen(from: u64, inbox: std.sync.Channel<Message>) needs { WinRoom, MacRoom } {
+    let got: Vec<u8> = []
+    let some = Vec.filled<u8>(65536, 0u8)
+    loop {
+        let n = take_bytes(from, mut some)
+        // Nobody is there to hear it, so nothing is worth saving.
+        if n == 0 { end_now(1u32); return }
+        got.push_bytes(some.view_of()[0..n])
+        loop { if next_message(mut got) is .Some(m) { let _ = inbox.try_send(Message { kind: m.kind, parts: m.parts.clone() }) } else { break } }
+    }
+}
+
+/// Plays until the host wants no more.
+fn sound(r: Room, player: std.sync.Mutex<Player>, leaving: std.sync.Atomic<bool>, left: std.sync.Atomic<bool>) needs { Mem, Calls, WinRoom, MacRoom, jacks.Win, jacks.Mac, std.Unsafe } {
+    jacks.hurry()
+    let notes = Vec.with_capacity<Note>(MOST_NOTES)
+    let pcm = Vec.filled<f32>(MOST * 2, 0.0)
+    while wanted(r) && !leaving.load(.Acquire) {
+        player.with { mut p => answer(r, mut p, mut notes, mut pcm) }
+        signal(r.done)
+    }
+    left.store(true, .Release)
+}
+
+/// Loads what was asked for and looks after it until the host is done with it. When there are several to
+/// choose from it says so and returns, and the host asks again.
+priv fn play_for(m: Message, to: u64, inbox: std.sync.Channel<Message>) needs { Mem, Calls, WinFile, MacFile, WinRoom, MacRoom, WinView, MacView, jacks.Win, jacks.Mac, std.sys.Fs, std.tasks.Tasks, std.Unsafe } fails { Fault } {
+    let (name, plays) = (m.text(1), m.text(2) == "1")
+    let f = load(m.text(0))?
+    let all = [Class { name: c.name.clone(), kinds: c.kinds.clone(), id: c.id.clone() } for c in classes(f) if c.plays() == plays]
+    let pick: u64 = 0
+    if name != "" { pick = std.u64.MAX; for i in 0..all.len() { if all[i].name == name { pick = i; break } } }
+    if all.len() == 0 { fail Fault { why: if plays { "This is not an instrument." } else { "This is not an effect." } } }
+    if pick >= all.len() { fail Fault { why: "${name} is no longer in this file." } }
+    if name == "" && all.len() > 1 {
+        let _ = give_bytes(to, packed_message(CHOOSE, [bytes_of(c.name) for c in all]))
+        let next = match try inbox.recv() { .Ok(x) => move x, .Err(_) => { return } }
+        if next.kind == OPEN { play_for(next, to, inbox)? }
+        return
+    }
+    let h = hosts_things()
+    let (p, player) = Plug.open(h, f, all[pick], m.text(4) == "1")?
+    if m.parts.len() > 3 && m.parts[3].len() > 0 { let _ = p.give(m.parts[3]) }
+    let room = match enter([m.text(5), m.text(6), m.text(7)]) { .Some(r) => r, .None => { fail Fault { why: "The connection to it failed." } } }
+    let held = std.sync.Mutex.new(move player)
+    let (leaving, left) = (std.sync.Atomic.new(false), std.sync.Atomic.new(false))
+    scope {
+        let s = fork { sound(room, held, leaving, left) }
+        if give_bytes(to, packed_message(READY, [bytes_of(all[pick].name), bytes_of("${p.latency}")])) { look_after(mut p, held, to, inbox) }
+        hide(h)
+        leaving.store(true, .Release)
+        signal(room.wake)
+        // One that never comes back from a block goes the hard way.
+        for _ in 0..50u64 { if left.load(.Acquire) { break }; let _ = attend(h, 5) }
+        if left.load(.Acquire) { held.with { mut q => p.sleep(mut q) } }
+        end_now(0u32)
+        s.join_ok()
+    }
+    let _ = std.sync.Mutex.into_inner(move held)
+}
+
+priv fn look_after(mut p: Plug, held: std.sync.Mutex<Player>, to: u64, inbox: std.sync.Channel<Message>) needs { Mem, Calls, WinRoom, MacRoom, WinView, MacView, std.Unsafe } {
+    let h = p.h
+    let known = word(h + TOUCHED)
+    let deaf = std.perf.now_ns() + DEAF
+    loop {
+        loop {
+            let m = match inbox.try_recv() { .Ok(m) => move m, .Err(_) => break }
+            let ok = true
+            match m.kind {
+                GIVE => { if m.parts.len() > 0 { let _ = p.give(m.parts[0]) }; deaf = std.perf.now_ns() + DEAF }
+                FETCH => ok = give_bytes(to, packed_message(STATE, [bytes_of(m.text(0)), p.state()]))
+                SHOW => try { show(p, m.text(0))? } catch { Fault { why } => ok = give_bytes(to, packed_message(NO_WINDOW, [bytes_of(why)])) }
+                HIDE => hide(h)
+                END => { return }
+                _ => ()
+            }
+            if !ok { return }
+        }
+        if p.tend() { held.with { mut q => p.again(mut q) } }
+        let now = word(h + TOUCHED)
+        if now != known { known = now; if std.perf.now_ns() > deaf && !give_bytes(to, packed_message(TURNED, [])) { return } }
+        if attend(h, if word(h + VIEW) != 0 { 8 } else { 20 }) { hide(h); if !give_bytes(to, packed_message(SHUT_BY_HAND, [p.state()])) { return } }
+    }
+}

@@ -1,0 +1,94 @@
+/// The form in which a plug-in's state is kept in a project. Starling 0.1.0 wrote it through JUCE, and it
+/// stays the same so that songs go both ways: "VC2!", the length, and a little XML with one piece for the
+/// half with the sound and one for the half with the knobs.
+namespace guests
+
+/// JUCE's own way of writing bytes as text: how many there are, a dot, and six bits for each letter, the
+/// lowest first.
+priv const LETTERS: str = ".ABCDEFGHIJKLMNOPQRSTUVWXYZabcdefghijklmnopqrstuvwxyz0123456789+"
+
+priv fn add(mut out: Vec<u8>, s: str) { for i in 0..s.len() { out.push(s.byte(i)) } }
+
+priv fn spelled(b: [u8], mut out: Vec<u8>) {
+    add(mut out, "${b.len}.")
+    let (held, bits): (u32, u32) = (0u32, 0u32)
+    for v in b {
+        held |= v.to_u32() << bits
+        bits += 8u32
+        while bits >= 6u32 { out.push(LETTERS.byte((held & 63u32).to_u64())); held >>= 6u32; bits -= 6u32 }
+    }
+    if bits > 0u32 { out.push(LETTERS.byte((held & 63u32).to_u64())) }
+}
+
+priv fn read_back(s: [u8]) -> Option<Vec<u8>> {
+    let (i, n): (u64, u64) = (0, 0)
+    while i < s.len && s[i] >= '0' && s[i] <= '9' { n = n * 10 + (s[i] - '0').to_u64(); i += 1; if n > 0x4000_0000 { return .None } }
+    if i == 0 || i >= s.len || s[i] != '.' { return .None }
+    let out: Vec<u8> = []
+    let (held, bits): (u32, u32) = (0u32, 0u32)
+    for k in i + 1..s.len {
+        let c = s[k]
+        let v = if c == '.' { 0u8 } else if c == '+' { 63u8 } else if c >= 'A' && c <= 'Z' { c - 'A' + 1u8 } else if c >= 'a' && c <= 'z' { c - 'a' + 27u8 } else if c >= '0' && c <= '9' { c - '0' + 53u8 } else { return .None }
+        held |= v.to_u32() << bits
+        bits += 6u32
+        if bits >= 8u32 { if out.len() < n { out.push((held & 255u32).to_u8()) }; held >>= 8u32; bits -= 8u32 }
+    }
+    // A zero at the end may have been left out.
+    while out.len() < n && out.len() + 1 >= n { out.push(held.to_u8()) }
+    if out.len() == n { .Some(move out) } else { .None }
+}
+
+fn packed(sound: [u8], knobs: [u8]) -> Vec<u8> {
+    let text: Vec<u8> = []
+    add(mut text, "<?xml version=\"1.0\" encoding=\"UTF-8\"?> <VST3PluginState>")
+    for (name, b) in [("IComponent", sound), ("IEditController", knobs)] {
+        if b.len == 0 { continue }
+        add(mut text, "<${name}>")
+        spelled(b, mut text)
+        add(mut text, "</${name}>")
+    }
+    add(mut text, "</VST3PluginState>")
+    let out: Vec<u8> = ['V', 'C', '2', '!']
+    let n = text.len().to_u32()
+    for k in 0u32..4u32 { out.push((n >> k * 8u32 & 255u32).to_u8()) }
+    for v in text { out.push(v) }
+    out.push(0u8)
+    move out
+}
+
+/// The two pieces. None when these bytes are something else, such as the state of an Audio Unit.
+fn unpacked(b: [u8]) -> Option<(Option<Vec<u8>>, Option<Vec<u8>>)> {
+    if b.len < 9 || b[0] != 'V' || b[1] != 'C' || b[2] != '2' || b[3] != '!' { return .None }
+    if find(b, "<VST3PluginState", 8) is .None { return .None }
+    .Some((piece(b, "IComponent"), piece(b, "IEditController")))
+}
+priv fn piece(b: [u8], name: str) -> Option<Vec<u8>> {
+    let from = match find(b, "<${name}>", 8) { .Some(i) => i + name.len() + 2, .None => { return .None } }
+    let to = match find(b, "</${name}>", from) { .Some(i) => i, .None => { return .None } }
+    read_back(b[from..to])
+}
+priv fn find(b: [u8], what: str, from: u64) -> Option<u64> {
+    let w: Vec<u8> = []
+    add(mut w, what)
+    let i = from
+    while i + w.len() <= b.len { if b[i] == w[0] && b[i..i + w.len()] == w.view_of() { return .Some(i) }; i += 1 }
+    .None
+}
+
+test "states keep every byte, and those of 0.1.0 can be read" {
+    for n in [0u64, 1, 2, 3, 4, 5, 100, 257] {
+        let (a, b): (Vec<u8>, Vec<u8>) = ([], [])
+        for i in 0..n { a.push((i * 37 % 256).to_u8()); b.push((255 - i % 256).to_u8()) }
+        let (x, y) = unpacked(packed(a, b)) ?? (Option<Vec<u8>>.None, Option<Vec<u8>>.None)
+        if n == 0 { assert x is .None && y is .None } else { assert x == .Some(a) && y == .Some(b) }
+    }
+    // What 0.1.0 kept of Steinberg's example of a delay: the number one, and that it is not bypassed.
+    let old: Vec<u8> = ['V', 'C', '2', '!', 112u8, 0u8, 0u8, 0u8]
+    add(mut old, "<?xml version=\"1.0\" encoding=\"UTF-8\"?> <VST3PluginState><IComponent>8....f+......</IComponent></VST3PluginState>\u{0}")
+    let (x, y) = unpacked(old) ?? (Option<Vec<u8>>.None, Option<Vec<u8>>.None)
+    assert x == .Some([0u8, 0u8, 128u8, 63u8, 0u8, 0u8, 0u8, 0u8]) && y is .None
+    assert packed(x ?? [], []) == old
+    let other: Vec<u8> = []
+    add(mut other, "bplist00 something")
+    assert unpacked(other) is .None && unpacked(old.view_of()[0..40]) is .None
+}

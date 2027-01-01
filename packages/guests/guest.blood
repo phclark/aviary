@@ -1,0 +1,133 @@
+/// The host's side: starts a process for one plug-in, talks to it, and ends it. Nothing here waits for a
+/// plug-in, so one that is stuck only ever holds up itself.
+namespace guests
+
+/// What a plug-in, or the system about it, has said.
+pub enum Said {
+    /// It is ready, and `Guest.seat` is where the sound finds it.
+    Ready { name: str, latency: u64 }
+    /// The file holds several. Ask again with one of these names.
+    Choose { names: Vec<str> }
+    /// It can't be used, and why.
+    Failed { why: str }
+    State { word: str, state: Vec<u8> }
+    /// The person closed its window.
+    Shut { state: Vec<u8> }
+    /// The person changed something in its window.
+    Turned
+    NoWindow { why: str }
+    /// Its process is over.
+    Gone
+}
+
+/// Which plug-in to load, and how.
+pub struct Want {
+    path: str
+    /// One of several in a file, or nothing.
+    name: str = "", plays: bool = false
+    /// What it saved before, in the form that Starling 0.1.0 used.
+    state: Vec<u8> = []
+    /// It plays into a file, so nobody minds how long it takes.
+    patient: bool = false
+}
+
+pub linear struct Guest {
+    priv child: std.sys.IoChild, priv room: Room, priv names: Names, priv got: Vec<u8> = [], priv in_it: bool = false, priv over: bool = false
+    seat: Seat = Seat {}
+}
+
+priv fn hidden(words: str) -> str needs { std.sys.Random } fails { Fault } {
+    let b = try { std.sys.Random.bytes(15)? } catch { std.os.Errno { .. } => fail Fault { why: "The system gave no random numbers." } }
+    let s = words.clone()
+    for v in b { for k in [v >> 4u8, v & 15u8] { let i = k.to_u64(); s.push("0123456789abcdef"[i..i + 1]) } }
+    move s
+}
+
+/// Starts a process for a plug-in and tells it what to load. What becomes of it comes from `hear`.
+/// `program` is this program, whose `main` calls `serve` when its only argument is `word`.
+pub fn Guest.start(program: str, word: str, want: Want) -> Guest needs { Mem, WinRoom, MacRoom, std.sys.Process, std.sys.Random, std.sys.Env, std.Unsafe } fails { Fault } {
+    let names = Names {}
+    if std.os.target() is .MacOs {
+        // This folder is the person's own.
+        let folder = std.sys.Env.var_non_empty("TMPDIR") ?? "/tmp"
+        names = Names { section: hidden("/")?, wake: hidden("${folder}/starling-")?, done: hidden("${folder}/starling-")? }
+    }
+    let r = match room(names) { .Some(r) => r, .None => { fail Fault { why: "The system gave no memory to share." } } }
+    let c = std.sys.command(program)
+    std.sys.arg(mut c, word)
+    let started = try { Option<std.sys.IoChild>.Some(std.sys.spawn_io(c, std.sys.SpawnOptions { stdin: .Pipe, stdout: .Capture, stderr: .Null, own_group: false, reset_sigpipe: true })?) } catch { std.sys.IoError { .. } => Option<std.sys.IoChild>.None }
+    match move started {
+        .None => { forget(names); leave(r); fail Fault { why: "Its process could not be started." } }
+        .Some(k) => {
+            let g = Guest { child: move k, room: r, names: move names }
+            let words = invite(mut g.room, g.names, g.child.pid()) ?? ["", "", ""]
+            g.seat = seat(g.room, want.patient)
+            g.say(OPEN, [bytes_of(want.path), bytes_of(want.name), bytes_of(if want.plays { "1" } else { "0" }), want.state.clone(), bytes_of(if want.patient { "1" } else { "0" }), bytes_of(words[0]), bytes_of(words[1]), bytes_of(words[2])])
+            move g
+        }
+    }
+}
+
+priv fn Guest.say(mut g: Guest, kind: u8, parts: [Vec<u8>]) { if !g.over { try { g.child.write_all(packed_message(kind, parts))? } catch { std.sys.IoError { .. } => () } } }
+
+/// Gives back a state.
+pub fn Guest.give(mut g: Guest, state: [u8]) { g.say(GIVE, [state.to_vec()]) }
+/// Asks for the state, which comes as `State` with the same word.
+pub fn Guest.fetch(mut g: Guest, word: str) { g.say(FETCH, [bytes_of(word)]) }
+/// Shows its window, or brings it to the front.
+pub fn Guest.show(mut g: Guest, title: str) needs { WinRoom } {
+    // The process in front may say who comes next.
+    if std.os.target() is .Windows { let _ = WinRoom.may_come(g.child.pid()) }
+    g.say(SHOW, [bytes_of(title)])
+}
+pub fn Guest.hide(mut g: Guest) { g.say(HIDE, []) }
+/// True while it has not answered for so long that something is wrong.
+pub fn Guest.stuck(g: Guest) -> bool needs { Mem } { g.seat.trouble() == STUCK }
+pub fn Guest.pid(g: Guest) -> u32 { g.child.pid() }
+
+/// The next thing it has said, if anything. `Gone` comes last, and once.
+pub fn Guest.hear(mut g: Guest) -> Option<Said> needs { Mem, MacRoom } {
+    if g.over { return .None }
+    let gone = false
+    loop {
+        if next_message(mut g.got) is .Some(m) { if g.heard(m) is .Some(s) { return .Some(s.clone()) }; continue }
+        if gone { g.over = true; g.seat.give_up(); return .Some(.Gone) }
+        let b = std.bytes.Bytes.new()
+        // Time is up at once when there is nothing yet, and nothing at all means that the line is closed.
+        let n = try { g.child.read_stdout_within(mut b, 0)? } catch { std.sys.IoError { kind, .. } => { if kind is .TimedOut { return .None }; 0 } }
+        if n == 0 { gone = true } else { g.got.push_bytes(b.view_of()) }
+    }
+}
+
+priv fn Guest.heard(mut g: Guest, m: Message) -> Option<Said> needs { Mem, MacRoom } {
+    match m.kind {
+        READY => {
+            if !settle_in(mut g.room, g.names) { return .Some(.Failed { why: "The connection to it failed." }) }
+            g.in_it = true
+            g.seat.ready(g.room)
+            .Some(.Ready { name: m.text(0), latency: m.text(1).parse_u64() ?? 0 })
+        }
+        FAILED => .Some(.Failed { why: m.text(0) })
+        CHOOSE => .Some(.Choose { names: [text_of(p) for p in m.parts] })
+        STATE => if m.parts.len() > 1 { .Some(.State { word: m.text(0), state: m.parts[1].clone() }) } else { .None }
+        SHUT_BY_HAND => .Some(.Shut { state: if m.parts.len() > 0 { m.parts[0].clone() } else { [] } })
+        TURNED => .Some(.Turned)
+        NO_WINDOW => .Some(.NoWindow { why: m.text(0) })
+        _ => .None
+    }
+}
+
+/// Asks it to end, which gives it the chance to put its things in order.
+pub fn Guest.part(mut g: Guest) needs { Mem } { g.seat.give_up(); g.say(END, []) }
+
+/// Waits until it has ended, for `ms` at most, and then ends it. `quiet` is true when no sound can
+/// reach its seat any more, so that what they shared can go too.
+pub fn Guest.close(move g: Guest, ms: u64, quiet: bool) needs { Mem, WinRoom, MacRoom, std.sys.Process } {
+    let Guest { child, room: r, names, seat: s, in_it, over, .. } = move g
+    let k = move child
+    s.give_up()
+    if !over { let _ = try { k.wait_within(ms * 1_000_000)? } catch { std.sys.IoError { .. } => .None } }
+    std.sys.IoChild.abort(move k)
+    if !in_it { forget(names) }
+    if quiet { leave(r); s.drop() }
+}

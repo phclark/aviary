@@ -1,0 +1,397 @@
+/// What a plug-in is given to talk to its host: its name, a place for edits, notes, parameter changes,
+/// streams for its state, and letters that its two halves send each other. Each is an object as VST3
+/// wants it: an address whose first word points at a table of functions. The functions below ask for
+/// memory only for streams and letters, which are never used while sound is worked out.
+namespace guests
+
+/// The name of an interface. Windows orders its bytes as COM does, and the Mac as they are written.
+@repr(C) @derive(Copy, Eq) struct Face { lo: u64, hi: u64 }
+fn face(a: u32, b: u32, c: u32, d: u32) -> Face {
+    let hi = turned(c).to_u64() | turned(d).to_u64() << 32
+    if std.os.target() is .Windows { Face { lo: a.to_u64() | (b >> 16u32 | (b & 0xFFFFu32) << 16u32).to_u64() << 32, hi } } else { Face { lo: turned(a).to_u64() | turned(b).to_u64() << 32, hi } }
+}
+priv fn turned(v: u32) -> u32 { v >> 24u32 | (v >> 8u32 & 0xFF00u32) | (v & 0xFF00u32) << 8u32 | (v & 0xFFu32) << 24u32 }
+priv fn face_at(at: u64) -> Face needs { Mem } { Face { lo: word(at), hi: word(at + 8) } }
+
+/// The kinds of object, each with the interface it answers to.
+const APP: u64 = 0
+const HANDLER: u64 = 1
+const HANDLER2: u64 = 2
+const FRAME: u64 = 3
+const NOTES: u64 = 4
+const CHANGES: u64 = 5
+const NO_NOTES: u64 = 6
+const OUT_CHANGES: u64 = 7
+const SUPPORT: u64 = 8
+const QUEUE: u64 = 9
+const STREAM: u64 = 10
+const LETTER: u64 = 11
+const LIST: u64 = 12
+priv const KINDS: u64 = 13
+
+priv fn kind_face(kind: u64) -> Face {
+    match kind {
+        0 => face(0x58E595CCu32, 0xDB2D4969u32, 0x8B6AAF8Cu32, 0x36A664E5u32)
+        1 => face(0x93A0BEA3u32, 0x0BD045DBu32, 0x8E890B0Cu32, 0xC1E46AC6u32)
+        2 => face(0xF040B4B3u32, 0xA36045ECu32, 0xABCDC045u32, 0xB4D5A2CCu32)
+        3 => face(0x367FAF01u32, 0xAFA94693u32, 0x8D4DA2A0u32, 0xED0882A3u32)
+        4 | 6 => face(0x3A2C4214u32, 0x346349FEu32, 0xB2C4F397u32, 0xB9695A44u32)
+        5 | 7 => face(0xA4779663u32, 0x0BB64A56u32, 0xB44384A8u32, 0x466FEB9Du32)
+        8 => face(0x4FB58B9Eu32, 0x9EAA4E0Fu32, 0xAB361C1Cu32, 0xCCB56FEAu32)
+        9 => face(0x01263A18u32, 0xED074F6Fu32, 0x98C9D356u32, 0x4686F9BAu32)
+        10 => face(0xC3BF6EA2u32, 0x30994752u32, 0x9B6BF990u32, 0x1EE33E9Bu32)
+        11 => face(0x936F033Bu32, 0xC6C047DBu32, 0xBB0882F8u32, 0x13C1E613u32)
+        _ => face(0x1E5F0AEBu32, 0xCC7F4533u32, 0xA2544011u32, 0x38AD5EE4u32)
+    }
+}
+const ANY: Face = Face { lo: 0, hi: 0 }
+fn base_face() -> Face { face(0u32, 0u32, 0xC0000000u32, 0x00000046u32) }
+
+// One piece of memory holds everything that lasts as long as the plug-in. An object is four words: its
+// table, this memory, its kind, and a number of its own. Objects come first, 32 bytes apart by their kind.
+const EDITS_IN: u64 = 512
+const EDITS_OUT: u64 = 520
+const TOLD_IN: u64 = 528
+const TOLD_OUT: u64 = 536
+/// What the plug-in says has changed about itself, and how many edits a person has finished.
+const RESTART: u64 = 544
+const TOUCHED: u64 = 552
+/// The size its window should have, once `WISH` is 1.
+const WISH: u64 = 560
+const WISH_SIZE: u64 = 568
+const NOTE_COUNT: u64 = 592
+const CHANGE_COUNT: u64 = 600
+const OUT_COUNT: u64 = 608
+const EDIT_RING: u64 = 1024
+const TOLD_RING: u64 = 17408
+const NOTE_LIST: u64 = 33792
+const QUEUES: u64 = 58368
+const OUT_QUEUES: u64 = 99328
+priv const TABLES: u64 = 140288
+priv const ROOM: u64 = 144384
+const RING: u64 = 1024
+const MOST_NOTES: u64 = 512
+const MOST_CHANGES: u64 = 128
+const QUEUE_SIZE: u64 = 320
+const POINTS: u64 = 16
+/// An event's size.
+const EVENT: u64 = 48
+
+/// The results that VST3 knows.
+const YES: i32 = 0i32
+const NO: i32 = 1i32
+const NO_FACE: i32 = -2147467262i32
+const NOT_MADE: i32 = -2147467263i32
+
+priv fn put_object(at: u64, kind: u64, h: u64) needs { Mem } { set_word(at, h + TABLES + kind * 256); set_word(at + 8, h); set_word(at + 16, kind) }
+fn object(h: u64, kind: u64) -> u64 { h + kind * 32 }
+
+/// Sets everything aside and fills in the tables. What is made here stays until the process ends.
+fn hosts_things() -> u64 needs { Mem } {
+    let h = Mem.fresh(1, ROOM)
+    let (yes, count) = (Mem.yes().raw(), Mem.count().raw())
+    for kind in 0..KINDS {
+        let own: Vec<u64> = match kind {
+            0 => [Mem.name().raw(), Mem.make().raw()]
+            1 => [Mem.edit_begins().raw(), Mem.edit().raw(), Mem.edit_ends().raw(), Mem.restart().raw()]
+            2 => [Mem.dirty().raw(), yes, yes, yes]
+            3 => [Mem.resize().raw()]
+            4 | 6 => [count, Mem.event().raw(), Mem.add_event().raw()]
+            5 | 7 => [count, Mem.changes_at().raw(), Mem.changes_add().raw()]
+            8 => [Mem.supports().raw()]
+            9 => [Mem.changes_id().raw(), count, Mem.point().raw(), Mem.add_point().raw()]
+            10 => [Mem.read().raw(), Mem.write().raw(), Mem.seek().raw(), Mem.tell().raw()]
+            11 => [Mem.letter_id().raw(), Mem.set_letter_id().raw(), Mem.letter_list().raw()]
+            _ => [Mem.set_int().raw(), Mem.get_word().raw(), Mem.set_real().raw(), Mem.get_word().raw(), Mem.set_text().raw(), Mem.get_text().raw(), Mem.set_raw().raw(), Mem.get_raw().raw()]
+        }
+        let table = h + TABLES + kind * 256
+        set_word(table, Mem.ask().raw())
+        set_word(table + 8, Mem.keep().raw())
+        set_word(table + 16, Mem.drop().raw())
+        for i in 0..own.len() { set_word(table + 24 + i * 8, own[i]) }
+        if kind < QUEUE { put_object(object(h, kind), kind, h) }
+    }
+    for i in 0..MOST_CHANGES { put_object(h + QUEUES + i * QUEUE_SIZE, QUEUE, h); put_object(h + OUT_QUEUES + i * QUEUE_SIZE, QUEUE, h) }
+    h
+}
+
+/// Streams, letters and lists are counted and go when nobody holds them. All else stays.
+@c_fn("guest_ask")
+pub fn guest_ask(me: u64, want: u64, out: u64) -> i32 needs { Mem } {
+    let (f, kind) = (face_at(want), word(me + 16))
+    let h = word(me + 8)
+    let found = if f == base_face() || f == kind_face(kind) { me } else if kind == HANDLER && f == kind_face(HANDLER2) { object(h, HANDLER2) } else if kind == HANDLER2 && f == kind_face(HANDLER) { object(h, HANDLER) } else if kind == APP && f == kind_face(SUPPORT) { object(h, SUPPORT) } else { 0 }
+    set_word(out, found)
+    if found == 0 { return NO_FACE }
+    if kind >= STREAM { set_word(me + 24, word(me + 24) + 1) }
+    YES
+}
+@c_fn("guest_keep")
+pub fn guest_keep(me: u64) -> u32 needs { Mem } {
+    if word(me + 16) < STREAM { return 1000u32 }
+    set_word(me + 24, word(me + 24) + 1)
+    word(me + 24).to_u32()
+}
+@c_fn("guest_drop")
+pub fn guest_drop(me: u64) -> u32 needs { Mem } { dropped(me) }
+fn dropped(me: u64) -> u32 needs { Mem } {
+    let kind = word(me + 16)
+    if kind < STREAM { return 1000u32 }
+    let left = word(me + 24)
+    if left > 1 { set_word(me + 24, left - 1); return (left - 1).to_u32() }
+    if kind == LIST { forget_all(me) } else if kind == LETTER { Mem.free(word(me + 32)); forget_all(word(me + 40)); Mem.free(word(me + 40)) } else { Mem.free(word(me + 32)) }
+    Mem.free(me)
+    0u32
+}
+@c_fn("guest_yes")
+pub fn guest_yes(_me: u64) -> i32 { YES }
+
+@c_fn("guest_name")
+pub fn guest_name(_me: u64, out: u64) -> i32 needs { Mem } { let s = "Starling"; for i in 0..s.len() { set_short(out + i * 2, s.byte(i).to_u16()) }; set_short(out + s.len() * 2, 0u16); YES }
+
+priv fn counted(h: u64, kind: u64, size: u64) -> u64 needs { Mem } { let at = Mem.fresh(1, size); put_object(at, kind, h); set_word(at + 24, 1); at }
+
+@c_fn("guest_make")
+pub fn guest_make(me: u64, _cls: u64, want: u64, out: u64) -> i32 needs { Mem } {
+    let (f, h) = (face_at(want), word(me + 8))
+    let made: u64 = 0
+    if f == kind_face(LETTER) { made = counted(h, LETTER, 48); set_word(made + 40, counted(h, LIST, 40)) } else if f == kind_face(LIST) { made = counted(h, LIST, 40) }
+    set_word(out, made)
+    if made == 0 { NO } else { YES }
+}
+
+@c_fn("guest_supports")
+pub fn guest_supports(_me: u64, want: u64) -> i32 needs { Mem } { let f = face_at(want); for k in 0..KINDS { if f == kind_face(k) { return YES } }; NO }
+
+// Edits in the plug-in's own window. They go to the sound through a ring that one thread fills and one empties.
+
+fn push_pair(h: u64, filled: u64, read: u64, ring: u64, id: u32, v: f64) needs { Mem } {
+    let n = word(h + filled)
+    if n - word(h + read) >= RING { return }
+    let at = h + ring + n % RING * 16
+    set_word(at, id.to_u64())
+    set_real(at + 8, v)
+    set_word(h + filled, n + 1)
+}
+/// The next pair of a ring, if there is one.
+fn pop_pair(h: u64, filled: u64, read: u64, ring: u64) -> Option<(u32, f64)> needs { Mem } {
+    let n = word(h + read)
+    if n == word(h + filled) { return .None }
+    let at = h + ring + n % RING * 16
+    let pair = (word(at).to_u32(), real(at + 8))
+    set_word(h + read, n + 1)
+    .Some(pair)
+}
+
+@c_fn("guest_edit_begins")
+pub fn guest_edit_begins(_me: u64, _id: u32) -> i32 { YES }
+@c_fn("guest_edit")
+pub fn guest_edit(me: u64, id: u32, v: f64) -> i32 needs { Mem } { push_pair(word(me + 8), EDITS_IN, EDITS_OUT, EDIT_RING, id, v); YES }
+@c_fn("guest_edit_ends")
+pub fn guest_edit_ends(me: u64, _id: u32) -> i32 needs { Mem } { let h = word(me + 8); set_word(h + TOUCHED, word(h + TOUCHED) + 1); YES }
+@c_fn("guest_restart")
+pub fn guest_restart(me: u64, flags: i32) -> i32 needs { Mem } { let h = word(me + 8); set_word(h + RESTART, word(h + RESTART) | (flags.to_i64() & 0xFFFF).to_u64()); YES }
+@c_fn("guest_dirty")
+pub fn guest_dirty(me: u64, on: u8) -> i32 needs { Mem } { let h = word(me + 8); if on != 0u8 { set_word(h + TOUCHED, word(h + TOUCHED) + 1) }; YES }
+
+/// The window follows a moment later, on the thread that owns it.
+@c_fn("guest_resize")
+pub fn guest_resize(me: u64, _view: u64, size: u64) -> i32 needs { Mem } { let h = word(me + 8); let _ = Mem.copy(h + WISH_SIZE, size, 16); set_word(h + WISH, 1); YES }
+
+// Notes and parameter changes of one block.
+
+@c_fn("guest_count")
+pub fn guest_count(me: u64) -> i32 needs { Mem } {
+    let h = word(me + 8)
+    let n = match word(me + 16) { NOTES => word(h + NOTE_COUNT), CHANGES => word(h + CHANGE_COUNT), OUT_CHANGES => word(h + OUT_COUNT), QUEUE => half(me + 28).to_u64(), _ => 0 }
+    n.to_i32()
+}
+@c_fn("guest_event")
+pub fn guest_event(me: u64, i: i32, out: u64) -> i32 needs { Mem } {
+    let h = word(me + 8)
+    if word(me + 16) != NOTES || i < 0i32 || i.to_i64().to_u64() >= word(h + NOTE_COUNT) { return NO }
+    let _ = Mem.copy(out, h + NOTE_LIST + i.to_i64().to_u64() * EVENT, EVENT)
+    YES
+}
+/// Notes that a plug-in plays itself go nowhere.
+@c_fn("guest_add_event")
+pub fn guest_add_event(_me: u64, _from: u64) -> i32 { YES }
+
+@c_fn("guest_changes_at")
+pub fn guest_changes_at(me: u64, i: i32) -> u64 needs { Mem } {
+    let h = word(me + 8)
+    let out = word(me + 16) == OUT_CHANGES
+    if i < 0i32 || i.to_i64().to_u64() >= word(h + (if out { OUT_COUNT } else { CHANGE_COUNT })) { return 0 }
+    h + (if out { OUT_QUEUES } else { QUEUES }) + i.to_i64().to_u64() * QUEUE_SIZE
+}
+@c_fn("guest_changes_add")
+pub fn guest_changes_add(me: u64, id: u64, place: u64) -> u64 needs { Mem } { queue_for(me, half(id), place) }
+
+/// The queue for a parameter in this block, or none when there are too many.
+fn queue_for(me: u64, id: u32, place: u64) -> u64 needs { Mem } {
+    let h = word(me + 8)
+    let out = word(me + 16) == OUT_CHANGES
+    let (from, count) = if out { (h + OUT_QUEUES, h + OUT_COUNT) } else { (h + QUEUES, h + CHANGE_COUNT) }
+    let n = word(count)
+    for i in 0..n { if half(from + i * QUEUE_SIZE + 24) == id { say_half(place, i.to_u32()); return from + i * QUEUE_SIZE } }
+    if n >= MOST_CHANGES { return 0 }
+    let at = from + n * QUEUE_SIZE
+    set_half(at + 24, id)
+    set_half(at + 28, 0u32)
+    say_half(place, n.to_u32())
+    set_word(count, n + 1)
+    at
+}
+@c_fn("guest_changes_id")
+pub fn guest_changes_id(me: u64) -> u32 needs { Mem } { half(me + 24) }
+@c_fn("guest_point")
+pub fn guest_point(me: u64, i: i32, place: u64, out: u64) -> i32 needs { Mem } {
+    if i < 0i32 || i.to_u32() >= half(me + 28) { return NO }
+    let at = me + 32 + i.to_i64().to_u64() * 16
+    set_half(place, half(at))
+    set_real(out, real(at + 8))
+    YES
+}
+@c_fn("guest_add_point")
+pub fn guest_add_point(me: u64, place: i32, v: f64, index: u64) -> i32 needs { Mem } { say_half(index, add_point(me, std.num.max(place, 0i32).to_u32(), v)); YES }
+fn add_point(me: u64, place: u32, v: f64) -> u32 needs { Mem } {
+    let n = half(me + 28).to_u64()
+    // Of too many changes in one block the last one counts.
+    let i = std.num.min(n, POINTS - 1)
+    let at = me + 32 + i * 16
+    set_half(at, place)
+    set_real(at + 8, v)
+    if i == n { set_half(me + 28, (n + 1).to_u32()) }
+    i.to_u32()
+}
+
+// Streams: their memory, how much is filled, the place, and how much there is room for.
+
+/// A stream that begins with these bytes. It goes with `dropped`.
+fn stream(h: u64, from: [u8]) -> u64 needs { Mem } {
+    let at = counted(h, STREAM, 64)
+    let room = std.num.max(from.len, 4096)
+    set_word(at + 32, Mem.fresh(1, room))
+    if from.len > 0 { let _ = Mem.put_bytes(word(at + 32), from, from.len) }
+    set_word(at + 40, from.len)
+    set_word(at + 56, room)
+    at
+}
+fn streamed(at: u64) -> Vec<u8> needs { Mem } { bytes_at(word(at + 32), word(at + 40)) }
+
+@c_fn("guest_read")
+pub fn guest_read(me: u64, to: u64, want: i32, got: u64) -> i32 needs { Mem } {
+    let at = word(me + 48)
+    let size = word(me + 40)
+    let n = if at >= size || want <= 0i32 { 0 } else { std.num.min(size - at, want.to_i64().to_u64()) }
+    if n > 0 { let _ = Mem.copy(to, word(me + 32) + at, n) }
+    set_word(me + 48, at + n)
+    say_half(got, n.to_u32())
+    YES
+}
+@c_fn("guest_write")
+pub fn guest_write(me: u64, from: u64, want: i32, got: u64) -> i32 needs { Mem } {
+    let n = std.num.max(want, 0i32).to_i64().to_u64()
+    let at = word(me + 48)
+    if at + n > 0x4000_0000 { say_half(got, 0u32); return NO }
+    if at + n > word(me + 56) {
+        let room = (at + n) * 2
+        let more = Mem.fresh(1, room)
+        let _ = Mem.copy(more, word(me + 32), word(me + 40))
+        Mem.free(word(me + 32))
+        set_word(me + 32, more)
+        set_word(me + 56, room)
+    }
+    if n > 0 { let _ = Mem.copy(word(me + 32) + at, from, n) }
+    set_word(me + 48, at + n)
+    set_word(me + 40, std.num.max(word(me + 40), at + n))
+    say_half(got, n.to_u32())
+    YES
+}
+@c_fn("guest_seek")
+pub fn guest_seek(me: u64, by: i64, mode: i32, place: u64) -> i32 needs { Mem } {
+    if by.abs() > 0x4000_0000 { return NO }
+    let to = by + (match mode { 1 => word(me + 48).to_i64(), 2 => word(me + 40).to_i64(), _ => 0i64 })
+    if to < 0 || to > 0x4000_0000 { return NO }
+    set_word(me + 48, to.to_u64())
+    if place != 0 { set_word(place, to.to_u64()) }
+    YES
+}
+@c_fn("guest_tell")
+pub fn guest_tell(me: u64, place: u64) -> i32 needs { Mem } { set_word(place, word(me + 48)); YES }
+
+// Letters that the two halves of a plug-in send each other. A list is a chain of entries: the next one,
+// how long the value is, where it begins, and then the key and the value.
+
+priv fn kept_text(from: u64) -> u64 needs { Mem } { if from == 0 { return 0 }; let n = Mem.length(from) + 1; let at = Mem.fresh(1, n); let _ = Mem.copy(at, from, n); at }
+
+@c_fn("guest_letter_id")
+pub fn guest_letter_id(me: u64) -> u64 needs { Mem } { word(me + 32) }
+@c_fn("guest_set_letter_id")
+pub fn guest_set_letter_id(me: u64, to: u64) needs { Mem } { Mem.free(word(me + 32)); set_word(me + 32, kept_text(to)) }
+@c_fn("guest_letter_list")
+pub fn guest_letter_list(me: u64) -> u64 needs { Mem } { word(me + 40) }
+
+priv fn entry(list: u64, key: u64) -> u64 needs { Mem } { let at = word(list + 32); while at != 0 && Mem.same(at + 24, key) != 0i32 { at = word(at) }; at }
+priv fn forget_all(list: u64) needs { Mem } { let at = word(list + 32); while at != 0 { let next = word(at); Mem.free(at); at = next }; set_word(list + 32, 0) }
+priv fn keep_value(list: u64, key: u64, from: u64, n: u64) -> i32 needs { Mem } {
+    if key == 0 { return NO }
+    // Setting a key again replaces it.
+    let (before, at) = (list + 32, word(list + 32))
+    while at != 0 { if Mem.same(at + 24, key) == 0i32 { set_word(before, word(at)); Mem.free(at); break }; before = at; at = word(at) }
+    let begins = (24 + Mem.length(key) + 1 + 15) / 16 * 16
+    let new = Mem.fresh(1, begins + n + 2)
+    set_word(new, word(list + 32))
+    set_word(new + 8, n)
+    set_word(new + 16, begins)
+    let _ = Mem.copy(new + 24, key, Mem.length(key))
+    if n > 0 { let _ = Mem.copy(new + begins, from, n) }
+    set_word(list + 32, new)
+    YES
+}
+
+@c_fn("guest_set_int")
+pub fn guest_set_int(me: u64, key: u64, v: i64) -> i32 needs { Mem } {
+    let spare = Mem.fresh(1, 8)
+    set_word(spare, v.to_u64())
+    let r = keep_value(me, key, spare, 8)
+    Mem.free(spare)
+    r
+}
+@c_fn("guest_set_real")
+pub fn guest_set_real(me: u64, key: u64, v: f64) -> i32 needs { Mem } {
+    let spare = Mem.fresh(1, 8)
+    set_real(spare, v)
+    let r = keep_value(me, key, spare, 8)
+    Mem.free(spare)
+    r
+}
+/// A whole number or a fraction, as it was kept.
+@c_fn("guest_get_word")
+pub fn guest_get_word(me: u64, key: u64, out: u64) -> i32 needs { Mem } {
+    let at = entry(me, key)
+    if at == 0 || word(at + 8) != 8 { return NO }
+    set_word(out, word(at + word(at + 16)))
+    YES
+}
+@c_fn("guest_set_text")
+pub fn guest_set_text(me: u64, key: u64, from: u64) -> i32 needs { Mem } { let n: u64 = 0; while short(from + n * 2) != 0u16 { n += 1 }; keep_value(me, key, from, n * 2 + 2) }
+@c_fn("guest_set_raw")
+pub fn guest_set_raw(me: u64, key: u64, from: u64, n: u32) -> i32 needs { Mem } { keep_value(me, key, from, n.to_u64()) }
+@c_fn("guest_get_text")
+pub fn guest_get_text(me: u64, key: u64, out: u64, room: u32) -> i32 needs { Mem } {
+    let at = entry(me, key)
+    if at == 0 || room < 2u32 { return NO }
+    let n = std.num.min(word(at + 8), room.to_u64() / 2 * 2)
+    let _ = Mem.copy(out, at + word(at + 16), n)
+    if n >= 2 { set_short(out + n - 2, 0u16) }
+    YES
+}
+@c_fn("guest_get_raw")
+pub fn guest_get_raw(me: u64, key: u64, out: u64, size: u64) -> i32 needs { Mem } {
+    let at = entry(me, key)
+    if at == 0 { return NO }
+    set_word(out, at + word(at + 16))
+    set_half(size, word(at + 8).to_u32())
+    YES
+}

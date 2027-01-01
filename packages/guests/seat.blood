@@ -1,0 +1,168 @@
+/// A plug-in's place in the sound. The thread that makes the sound hands a block over and takes the
+/// result, and never waits longer than it was told to. A plug-in that isn't ready in time is left out of
+/// that block without a click. Nothing here asks for memory.
+namespace guests
+
+/// Where the sound finds a plug-in. It stays valid as long as the program runs, whatever becomes of the
+/// plug-in, so a song that still plays can hold on to it.
+@derive(Copy, Eq) pub struct Seat { priv at: u64 = 0 }
+
+// The shared memory. Each side writes only when it is its turn, and the signals between the turns make
+// sure that the other one sees all of it.
+priv const SIZE: u64 = 16
+priv const COUNT: u64 = 24
+priv const WHERE: u64 = 32
+priv const ASKED_NOTES: u64 = 128
+priv const PCM: u64 = 8448
+
+// The host's own memory, which the plug-in can't reach: the room, and then these.
+priv const WAITS: u64 = 64
+/// The request on its way belongs to this block.
+priv const FRESH: u64 = 72
+priv const SINCE: u64 = 80
+priv const TROUBLE: u64 = 88
+priv const PATIENT: u64 = 96
+priv const KEPT: u64 = 104
+priv const RISEN: u64 = 112
+priv const TAIL: u64 = 120
+priv const LEFT: u64 = 128
+priv const RIGHT: u64 = 136
+priv const ROUNDS: u64 = 144
+priv const LATE: u64 = 152
+priv const SPENT: u64 = 160
+priv const WORST: u64 = 168
+/// After how long it counts as stuck.
+const LIMIT: u64 = 176
+priv const OWN: u64 = 256
+priv const DESK: u64 = 8448
+
+/// What `TROUBLE` can be.
+const FINE: u64 = 0
+const STUCK: u64 = 1
+const GONE: u64 = 2
+
+/// A plug-in that hasn't answered for this long has stopped responding. It is heard again if it does.
+const STUCK_AFTER: u64 = 3_000_000_000
+/// An export waits longer, because nobody listens to it.
+pub const EXPORT_WAITS: u64 = 30_000_000_000
+/// How many samples a passage to silence and back takes.
+priv const FADE: f64 = 128.0
+
+/// `patient` waits for every answer as long as an export may.
+fn seat(r: Room, patient: bool) -> Seat needs { Mem } {
+    let d = Mem.fresh(1, DESK)
+    for (i, v) in [(0u64, r.at), (1u64, r.wake), (2u64, r.done), (3u64, r.process), (4u64, r.timer)] { set_word(d + i * 8, v) }
+    set_word(d + PATIENT, if patient { 1 } else { 0 })
+    set_word(d + LIMIT, STUCK_AFTER)
+    set_real(d + RISEN, if patient { 1.0 } else { 0.0 })
+    Seat { at: d }
+}
+priv fn room_of(d: u64) -> Room needs { Mem } { Room { at: word(d), wake: word(d + 8), done: word(d + 16), process: word(d + 24), timer: word(d + 32) } }
+fn Seat.trouble(s: Seat) -> u64 needs { Mem } { word(s.at + TROUBLE) }
+/// Says that the plug-in is gone. From here on it is left out.
+fn Seat.give_up(s: Seat) needs { Mem } { set_word(s.at + TROUBLE, GONE) }
+/// The plug-in has entered the room, whose signals are complete only now.
+fn Seat.ready(s: Seat, r: Room) needs { Mem } { set_word(s.at + 8, r.wake); set_word(s.at + 24, r.process) }
+fn Seat.drop(s: Seat) needs { Mem } { Mem.free(s.at) }
+/// How many blocks there were, how many came too late, and how long they took together and at worst.
+pub fn Seat.pace(s: Seat) -> (u64, u64, u64, u64) needs { Mem } { (word(s.at + ROUNDS), word(s.at + LATE), word(s.at + SPENT), word(s.at + WORST)) }
+
+priv fn put_note(list: u64, count: u64, n: Note) needs { Mem } {
+    let k = word(count)
+    if k >= MOST_NOTES { return }
+    set_word(list + k * 16, n.at)
+    set_word(list + k * 16 + 8, n.bytes[0].to_u64() | n.bytes[1].to_u64() << 8 | n.bytes[2].to_u64() << 16)
+    set_word(count, k + 1)
+}
+
+/// Hands over a block of up to 256 samples. `pcm` is what an effect works on. A plug-in that is still
+/// busy with an earlier block gets these notes with the next one.
+pub fn Seat.ask(s: Seat, notes: [Note], at: Place, pcm: [f32]) needs { Mem, WinRoom, MacRoom } {
+    let d = s.at
+    set_word(d + FRESH, 0)
+    if word(d + TROUBLE) == GONE { return }
+    let r = room_of(d)
+    if word(d + WAITS) != 0 {
+        match answered(r, 0) {
+            .Yes => { set_word(d + WAITS, 0); set_word(d + TROUBLE, FINE) }
+            .Gone => { set_word(d + TROUBLE, GONE); return }
+            .Not => {
+                if std.perf.now_ns() - word(d + SINCE) > word(d + LIMIT) { set_word(d + TROUBLE, STUCK) }
+                for n in notes { put_note(d + OWN, d + KEPT, Note { at: 0, bytes: n.bytes }) }
+                return
+            }
+        }
+    }
+    set_word(r.at + SIZE, pcm.len / 2)
+    set_word(r.at + WHERE, at.at.to_u64())
+    set_real(r.at + WHERE + 8, at.spb)
+    set_word(r.at + WHERE + 16, (if at.playing { 1 } else { 0 }) | (if at.looping { 2 } else { 0 }))
+    set_real(r.at + WHERE + 24, at.loop_in)
+    set_real(r.at + WHERE + 32, at.loop_out)
+    let kept = word(d + KEPT)
+    if kept > 0 { let _ = Mem.copy(r.at + ASKED_NOTES, d + OWN, kept * 16); set_word(d + KEPT, 0) }
+    set_word(r.at + COUNT, kept)
+    for n in notes { put_note(r.at + ASKED_NOTES, r.at + COUNT, n) }
+    let _ = Mem.put_sound(r.at + PCM, pcm, pcm.len * 4)
+    set_word(d + SINCE, std.perf.now_ns())
+    set_word(d + WAITS, 1)
+    set_word(d + FRESH, 1)
+    signal(r.wake)
+}
+
+/// Replaces `pcm` by what the plug-in made of the block it was asked for, waiting until the moment
+/// `until` at most. False when it is not to be heard at all: then `pcm` stays as it was.
+pub fn Seat.take(s: Seat, mut pcm: [f32], until: u64) -> bool needs { Mem, WinRoom, MacRoom } {
+    let d = s.at
+    let came = false
+    if word(d + FRESH) != 0 {
+        set_word(d + FRESH, 0)
+        let since = word(d + SINCE)
+        match answered(room_of(d), if word(d + PATIENT) != 0 { since + EXPORT_WAITS } else { until }) {
+            .Yes => { came = true; set_word(d + WAITS, 0) }
+            .Gone => set_word(d + TROUBLE, GONE)
+            .Not => { set_word(d + LATE, word(d + LATE) + 1); if word(d + PATIENT) != 0 { set_word(d + TROUBLE, STUCK) } }
+        }
+        let took = std.perf.now_ns() - since
+        set_word(d + ROUNDS, word(d + ROUNDS) + 1)
+        set_word(d + SPENT, word(d + SPENT) + took)
+        if took > word(d + WORST) { set_word(d + WORST, took) }
+    }
+    let (gain, tail) = (real(d + RISEN), real(d + TAIL))
+    if came {
+        let _ = Mem.get_sound(mut pcm, word(d) + PCM, pcm.len * 4)
+        if gain >= 1.0 && tail <= 0.0 && pcm.len >= 2 {
+            set_real(d + LEFT, pcm[pcm.len - 2].to_f64())
+            set_real(d + RIGHT, pcm[pcm.len - 1].to_f64())
+            return true
+        }
+    } else {
+        // Once the last of it has faded, a plug-in that is gone or stuck is as good as not connected.
+        if word(d + TROUBLE) != FINE && tail <= 0.0 && gain <= 0.0 { return false }
+        if gain > 0.0 { tail = gain; gain = 0.0 }
+    }
+    let (l, r) = (real(d + LEFT), real(d + RIGHT))
+    for i in 0..pcm.len / 2 {
+        if came { gain = std.num.min(1.0, gain + 1.0 / FADE) }
+        tail = std.num.max(0.0, tail - 1.0 / FADE)
+        for (c, last) in [(0u64, l), (1u64, r)] { pcm[i * 2 + c] = ((if came { pcm[i * 2 + c].to_f64() * gain } else { 0.0 }) + last * tail).to_f32() }
+    }
+    if came && pcm.len >= 2 { if tail <= 0.0 { set_real(d + LEFT, pcm[pcm.len - 2].to_f64()); set_real(d + RIGHT, pcm[pcm.len - 1].to_f64()) } }
+    set_real(d + RISEN, gain)
+    set_real(d + TAIL, tail)
+    true
+}
+
+/// The plug-in's side of one block. `room` is this process's view of it.
+fn answer(r: Room, mut p: Player, mut notes: Vec<Note>, mut pcm: Vec<f32>) needs { Mem, Calls, std.Unsafe } {
+    let n = std.num.min(word(r.at + SIZE), MOST)
+    notes.clear()
+    for i in 0..std.num.min(word(r.at + COUNT), MOST_NOTES) { let b = word(r.at + ASKED_NOTES + i * 16 + 8); notes.push(Note { at: std.num.min(word(r.at + ASKED_NOTES + i * 16), n), bytes: [(b & 255).to_u8(), (b >> 8 & 255).to_u8(), (b >> 16 & 255).to_u8()] }) }
+    let flags = word(r.at + WHERE + 16)
+    let at = Place { at: word(r.at + WHERE).to_i64(), spb: real(r.at + WHERE + 8), playing: (flags & 1) != 0, looping: (flags & 2) != 0, loop_in: real(r.at + WHERE + 24), loop_out: real(r.at + WHERE + 32) }
+    let _ = Mem.get_sound(mut pcm, r.at + PCM, n * 8)
+    p.play(notes, at, mut pcm.items.slice_mut(0, n * 2))
+    // Nothing that isn't a number may reach the song.
+    for i in 0..n * 2 { if !pcm[i].is_finite() { pcm[i] = 0.0 } }
+    let _ = Mem.put_sound(r.at + PCM, pcm, n * 8)
+}

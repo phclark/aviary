@@ -10,6 +10,7 @@
 | `packages/reel` | Reads, writes and plays movies and sound through Windows and macOS |
 | `packages/agent` | Lets assistants work in an open window through the Model Context Protocol |
 | `packages/jacks` | Sound devices and MIDI ports through Windows and macOS, and what keeps several of them in step |
+| `packages/guests` | VST3 plug-ins, each in a process of its own |
 | `packages/update` | Finds, checks and installs new releases |
 | `assets` | Fonts and icons every app ships |
 | `tools/nest` | The task runner: checks, tests, builds and packages. Start it with `./nest` |
@@ -17,6 +18,7 @@
 | `tools/hooks` | Git hooks |
 | `tools/release-proof` | Offers a packaged app as a newer release on this computer, to prove an update before it is out |
 | `tools/jack-proof`, `tools/reel-proof` | Small programs that show what sound devices and movie files do on this computer |
+| `tools/guest-proof`, `tools/guest-file` | Runs plug-ins the way Starling does, and a plug-in that misbehaves when asked |
 | `docs` | This page and the [design](design.md) |
 | `.agents` | Skills for coding agents. `./nest setup` links them into `.claude` |
 | `.github/workflows` | Builds after every change on `main`, and releases |

@@ -1,0 +1,108 @@
+namespace guests
+
+/// Both sides of a seat in one process. `sides` is the plug-in, its player and the room from either side.
+priv struct Sides { s: Seat, ours: Room, theirs: Room, p: Plug }
+priv fn sides(which: u64) -> (Sides, Player) needs { Mem, Calls, Stub, WinRoom, MacRoom, std.sys.Random, std.sys.Env, std.sys.Process, std.Unsafe } fails { Fault } {
+    let f = stub_factory()
+    let (p, player) = Plug.open(hosts_things(), f, classes(f)[which], false)?
+    let names = if std.os.target() is .MacOs { let t = std.sys.Env.var_non_empty("TMPDIR") ?? "/tmp"; Names { section: hidden("/")?, wake: hidden("${t}/g")?, done: hidden("${t}/g")? } } else { Names {} }
+    let ours = match room(names) { .Some(r) => r, .None => { fail Fault { why: "no room" } } }
+    let s = seat(ours, false)
+    let theirs = match enter(invite(mut ours, names, std.sys.Process.pid()) ?? ["", "", ""]) { .Some(r) => r, .None => { fail Fault { why: "no way in" } } }
+    let _ = settle_in(mut ours, names)
+    s.ready(ours)
+    (Sides { s, ours, theirs, p: move p }, move player)
+}
+
+/// A moment far enough away for any computer, and one that has passed.
+priv fn soon() -> u64 { std.perf.now_ns() + 5_000_000_000 }
+
+test "a block goes to the other side and back, notes at their samples" { provide { std.sys.Host } { provide { std.tasks.PoolTasks } { provide { std.Unsafe } { provide { Mem, Calls, Stub, WinRoom, MacRoom, jacks.Win, jacks.Mac } {
+    let (all, player) = sides(1)?
+    let s = all.s
+    let held = std.sync.Mutex.new(move player)
+    let (leaving, left) = (std.sync.Atomic.new(false), std.sync.Atomic.new(false))
+    scope {
+        // The plug-in's side works on a thread of its own.
+        let t = fork { sound(all.theirs, held, leaving, left) }
+        let pcm = Vec.filled<f32>(512, 0.0)
+        // The first block fades in.
+        s.ask([], Place {}, pcm)
+        assert s.take(mut pcm, soon())
+        s.ask([Note { at: 30, bytes: [0x90u8, 60u8, 127u8] }], Place {}, pcm)
+        assert s.take(mut pcm, soon())
+        assert pcm[59] == 0.0 && pcm[60] == 1.0 && pcm[511] == 1.0
+        let short = Vec.filled<f32>(20, 0.0)
+        s.ask([Note { at: 4, bytes: [0x80u8, 60u8, 0u8] }], Place {}, short)
+        assert s.take(mut short, soon())
+        assert short[7] == 1.0 && short[8] == 0.0
+        leaving.store(true, .Release)
+        signal(all.ours.wake)
+        t.join_ok()
+    }
+    let _ = std.sync.Mutex.into_inner(move held)
+    leave(all.ours)
+} } } } }
+
+test "a plug-in that is late is left out without a click, keeps its notes, and comes back" { provide { std.sys.Host } { provide { std.tasks.PoolTasks } { provide { std.Unsafe } { provide { Mem, Calls, Stub, WinRoom, MacRoom, jacks.Win, jacks.Mac } {
+    let (all, player) = sides(1)?
+    let s = all.s
+    let held = std.sync.Mutex.new(move player)
+    let (leaving, left) = (std.sync.Atomic.new(false), std.sync.Atomic.new(false))
+    scope {
+        // The plug-in's side works on a thread of its own.
+        let t = fork { sound(all.theirs, held, leaving, left) }
+        let pcm = Vec.filled<f32>(512, 0.0)
+        for i in 0..2u64 { s.ask([Note { at: 0, bytes: [if i == 0 { 0xB0u8 } else { 0x90u8 }, if i == 0 { 7u8 } else { 60u8 }, 127u8] }], Place {}, pcm); assert s.take(mut pcm, soon()) }
+        assert pcm[511] == 1.0
+        // From here on each block takes it 20 ms.
+        assert all.p.give(stub_state(0.875))
+        set_word(s.at + LIMIT, 1_000_000)
+        s.ask([], Place {}, pcm)
+        let from = std.perf.now_ns()
+        assert s.take(mut pcm, from + 2_000_000)
+        assert std.perf.now_ns() - from < 15_000_000
+        assert pcm[0] > 0.98 && pcm[0] < 1.0 && pcm[510] == 0.0
+        // A key goes up while nobody listens. Meanwhile it counts as stuck, and is as good as not there.
+        s.ask([Note { at: 9, bytes: [0x80u8, 60u8, 0u8] }], Place {}, pcm)
+        assert s.trouble() == STUCK && !s.take(mut pcm, 0)
+        assert all.p.give(stub_state(1.0))
+        std.sys.Clock.sleep(std.time.millis(60))
+        s.ask([Note { at: 128, bytes: [0x90u8, 62u8, 127u8] }], Place {}, pcm)
+        assert s.take(mut pcm, soon()) && s.trouble() == FINE
+        assert pcm[0] == 0.0 && pcm[250] == 0.0 && pcm[511] == 1.0
+        let (blocks, late, _, _) = s.pace()
+        assert blocks == 4 && late == 1
+        leaving.store(true, .Release)
+        signal(all.ours.wake)
+        t.join_ok()
+    }
+    let _ = std.sync.Mutex.into_inner(move held)
+    leave(all.ours)
+} } } } }
+
+test "a plug-in that is gone is left out at once" { provide { std.sys.Host } { provide { std.tasks.PoolTasks } { provide { std.Unsafe } { provide { Mem, Calls, Stub, WinRoom, MacRoom, jacks.Win, jacks.Mac } {
+    let (all, player) = sides(0)?
+    let s = all.s
+    let held = std.sync.Mutex.new(move player)
+    let (leaving, left) = (std.sync.Atomic.new(false), std.sync.Atomic.new(false))
+    scope {
+        // The plug-in's side works on a thread of its own.
+        let t = fork { sound(all.theirs, held, leaving, left) }
+        let pcm = Vec.filled<f32>(512, 0.5)
+        for _ in 0..2u64 { s.ask([], Place {}, pcm); assert s.take(mut pcm, soon()) }
+        s.give_up()
+        s.ask([], Place {}, pcm)
+        // What it played last fades, and then the sound goes past it.
+        let last = pcm[511]
+        assert s.take(mut pcm, soon()) && pcm[0] < last && pcm[0] > last * 0.98 && pcm[511] == 0.0
+        pcm[3] = 0.25
+        s.ask([], Place {}, pcm)
+        assert !s.take(mut pcm, soon()) && pcm[3] == 0.25
+        leaving.store(true, .Release)
+        signal(all.ours.wake)
+        t.join_ok()
+    }
+    let _ = std.sync.Mutex.into_inner(move held)
+    leave(all.ours)
+} } } } }

@@ -1,0 +1,29 @@
+/// VST3 plug-ins, each in a process of its own, through nothing but what Windows and macOS provide.
+Package {
+    name: "guests"
+    version: "0.1.0"
+    deps: [Dep { name: "jacks", allow_ffi: true }]
+    ffi: Ffi {
+        symbols: [
+            "@indirect", "memmove", "memset", "calloc", "free", "strcmp", "strlen", "guest_*"
+            "LoadLibraryExW", "GetProcAddress", "GetLastError", "SetErrorMode", "OleInitialize"
+            "CFURLCreateFromFileSystemRepresentation", "CFBundleCreate", "CFBundleLoadExecutableAndReturnError"
+            "AllowSetForegroundWindow", "CreateFileMappingW", "MapViewOfFile", "UnmapViewOfFile", "CreateEventW", "SetEvent", "WaitForMultipleObjects", "CreateWaitableTimerExW", "SetWaitableTimer"
+            "CloseHandle", "GetCurrentProcess", "OpenProcess", "DuplicateHandle", "TerminateProcess", "GetStdHandle", "SetStdHandle"
+            "CreateFileW", "ReadFile", "WriteFile", "_open_osfhandle", "_dup2"
+            "shm_open", "shm_unlink", "ftruncate", "mmap", "munmap", "mkfifo", "unlink", "open", "fcntl", "select", "read", "write", "close", "dup", "dup2", "_exit"
+            "GetModuleHandleW", "RegisterClassExW", "CreateWindowExW", "DefWindowProcW", "DestroyWindow", "ShowWindow", "SetWindowPos"
+            "GetClientRect", "GetWindowRect", "AdjustWindowRectExForDpi", "GetDpiForWindow", "SetWindowLongPtrW", "GetWindowLongPtrW"
+            "PeekMessageW", "TranslateMessage", "DispatchMessageW", "MsgWaitForMultipleObjectsEx", "SetForegroundWindow", "LoadIconW"
+            "LoadCursorW", "SetThreadDpiAwarenessContext", "GetWindow", "SetFocus"
+            "objc_*", "sel_registerName", "class_addMethod", "class_createInstance", "NSString", "NSApplication", "NSDate", "NSWindow"
+            "stringWithUTF8String:", "sharedApplication", "setActivationPolicy:", "finishLaunching", "activateIgnoringOtherApps:"
+            "nextEventMatchingMask:untilDate:inMode:dequeue:", "sendEvent:", "dateWithTimeIntervalSinceNow:", "alloc"
+            "initWithContentRect:styleMask:backing:defer:", "setReleasedWhenClosed:", "setTitle:", "contentView", "frame", "setContentSize:"
+            "center", "makeKeyAndOrderFront:", "isVisible", "isMiniaturized", "release", "setDelegate:"
+            "CFBundleGetFunctionPointerForName", "CFStringCreateWithCString", "CFErrorGetCode"
+        ]
+        macos: Link { frameworks: ["CoreFoundation", "AppKit"] }
+        windows: Link { libs: ["ole32", "user32"] }
+    }
+}
