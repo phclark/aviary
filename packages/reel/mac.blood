@@ -162,7 +162,20 @@ priv fn truth(b: bool) -> Thing needs { Mac } { Mac.truth(Mac.number_class(), b)
 priv fn table() -> Thing needs { Mac } { Mac.dictionary(Mac.dictionary_class()) }
 priv fn moment(n: u64, scale: u64) -> Moment { Moment { value: n.to_i64(), scale: scale.to_i32(), flags: 1u32, epoch: 0 } }
 
-priv fn asset(path: str) -> Option<Thing> needs { Mac } { Mac.asset(Mac.asset_class(), Mac.url(Mac.url_class(), text(path)), 0) }
+// The default MP3 and FLAC indexes can count a partial packet as full or seek
+// to a different packet. Ask for exact timing only for these sound files.
+priv fn needs_index(path: str) -> bool {
+    let name = path.lower()
+    name.ends_with(".mp3") || name.ends_with(".flac")
+}
+
+priv fn asset(path: str, precise: bool) -> Option<Thing> needs { Mac } {
+    let url = Mac.url(Mac.url_class(), text(path))
+    if !precise { return Mac.asset(Mac.asset_class(), url, 0) }
+    let options = table()
+    Mac.set(options, truth(true), named(c"AVURLAssetPreferPreciseDurationAndTimingKey"))
+    Mac.asset(Mac.asset_class(), url, options.raw)
+}
 
 priv fn asset_track(asset: Thing, kind: std.ffi.CStr) -> Option<Thing> needs { Mac } {
     if Mac.tracks(asset, named(kind)) is .Some(list) { if Mac.count(list) > 0 { return .Some(Mac.at(list, 0)) } }
@@ -173,7 +186,7 @@ fn mac_probe(path: str) -> Info needs { Mac } {
     let token = Mac.pool()
     defer Mac.drain(token)
     let info = Info {}
-    let .Some(a) = asset(path) else { return info }
+    let .Some(a) = asset(path, needs_index(path)) else { return info }
     let n = Mac.seconds(Mac.duration(a))
     if n > 0.0 && n < 1.0e7 { info.length = n }
     if asset_track(a, c"AVMediaTypeVideo") is .Some(t) {
@@ -241,7 +254,7 @@ priv fn drop_thing(raw: u64) needs { Mac } { if raw != 0 { Mac.release(Thing { r
 fn mac_film(path: str) -> Option<Film> needs { Mac } {
     let token = Mac.pool()
     defer Mac.drain(token)
-    let .Some(a) = asset(path) else { return .None }
+    let .Some(a) = asset(path, false) else { return .None }
     let .Some(t) = asset_track(a, c"AVMediaTypeVideo") else { return .None }
     let wide = full_range(t)
     let .Some(pair) = begin(a, t, film_settings(wide), 0.0) else { return .None }
@@ -315,14 +328,26 @@ fn mac_film_close(move f: Film) needs { Mac } {
 fn mac_tape(path: str) -> Option<Tape> needs { Mac, std.sys.Fs } {
     let token = Mac.pool()
     defer Mac.drain(token)
-    let .Some(a) = asset(path) else { return .None }
+    let precise = needs_index(path)
+    let .Some(a) = asset(path, precise) else { return .None }
     let .Some(t) = asset_track(a, c"AVMediaTypeAudio") else { return .None }
-    // Never trim an asset the system has already trimmed, including MP4 edits.
     let timing = timing_of(path)
-    let padded = timing.encoded > 0.0 && (Mac.seconds(Mac.duration(a)) - timing.encoded).abs() < 0.5 / HZ.to_f64()
+    let span = if precise || timing.encoded > 0.0 { Mac.seconds(Mac.duration(a)) } else { 0.0 }
+    // Some MP3 tracks have already skipped the encoder delay.
+    let padded = timing.encoded > 0.0 && (span - timing.encoded).abs() < 0.5 / HZ.to_f64()
     let lead = if padded { timing.start } else { 0.0 }
-    let end = if padded { timing.end } else { 0.0 }
-    let .Some(pair) = begin(a, t, pcm_settings(), 0.0) else { return .None }
+    let end = if padded { timing.end } else if precise && span > 0.0 && span < 1.0e7 { span } else { 0.0 }
+    // For a whole-file import the precise reader can drop the last resampling
+    // buffer. Decode the full packets and let mac_read stop at the exact end.
+    let source = a
+    let track = t
+    if precise {
+        let .Some(raw) = asset(path, false) else { return .None }
+        let .Some(audio) = asset_track(raw, c"AVMediaTypeAudio") else { return .None }
+        source = raw
+        track = audio
+    }
+    let .Some(pair) = begin(source, track, pcm_settings(), 0.0) else { return .None }
     .Some(Tape { h: pair.0, extra: pair.1, from: lead, lead, end, asset: Mac.retain(a).raw, track: Mac.retain(t).raw })
 }
 
