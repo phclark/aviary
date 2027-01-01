@@ -32,10 +32,7 @@ fn Repo.installer(r: Repo, a: App, packed: str) needs { Sys } fails { Oops } {
 
 fn Repo.setup_program(r: Repo, a: App, packed: str) -> Vec<u8> needs { Sys } fails { Oops } {
     let t = if r.find("setup") is .Some(t) { t } else { fail Oops { why: "tools/setup is not in workspace.blood" } }
-    // A Python app may keep its bird further down.
-    let drawing = ""
-    for f in r.files { if under(f, r.dir_of(a.id)) && leaf(f) == "app.svg" && (drawing == "" || f.len() < drawing.len()) { drawing = f.clone() } }
-    if drawing == "" { fail Oops { why: "apps/${a.id} has no app.svg" } }
+    let drawing = "${r.dir_of(a.id)}/app.svg"
     let bird = read(r.at(drawing))?
     // Built in a copy of its own, with the app's icon and version.
     let at = r.view("setup")?

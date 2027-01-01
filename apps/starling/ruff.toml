@@ -1,3 +1,0 @@
-# The layout library is loaded once and its small cache lives as long as the app.
-[lint.per-file-ignores]
-"hobby/engine.py" = ["B019"]

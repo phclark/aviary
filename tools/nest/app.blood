@@ -22,8 +22,8 @@ pub struct App {
 }
 
 fn Repo.app(r: Repo, name: str) -> App needs { std.sys.Fs } fails { Oops } {
-    let t = if r.find(name) is .Some(t) { t } else { fail Oops { why: "there is no app called ${name}. Apps: ${std.text.join([t.name.clone() for t in r.targets if t.kind is .App | .Python], ", ")}" } }
-    if !(t.kind is .App | .Python) { fail Oops { why: "${name} is a ${if t.kind is .Tool { "tool" } else { "package" }}, not an app" } }
+    let t = if r.find(name) is .Some(t) { t } else { fail Oops { why: "there is no app called ${name}. Apps: ${std.text.join([t.name.clone() for t in r.targets if t.kind is .App], ", ")}" } }
+    if !(t.kind is .App) { fail Oops { why: "${name} is a ${if t.kind is .Tool { "tool" } else { "package" }}, not an app" } }
     let path = "${t.dir}/nest.json"
     let raw = read(r.at(path))?
     try {
@@ -55,7 +55,7 @@ fn strings(list: Option<std.json.Cursor>) -> Vec<str> fails { std.json.Bad } {
 }
 
 /// The programs an app lists under `step`, each as its words with `{names}` filled in. A step can be
-/// written for one system as `package.windows` or `package.macos`.
+/// written for one system as `verify.windows` or `verify.macos`.
 fn App.commands(a: App, step: str, fill: [(str, str)]) -> Vec<Vec<str>> fails { Oops } {
     let out: Vec<Vec<str>> = []
     try {
@@ -77,10 +77,10 @@ test "an app names its further programs" {
 }
 
 test "commands choose this system and fill in names" {
-    let a = App { id: "lark", name: "Lark", version: "1.2.3", raw: r#"{"commands":{"test":[["{python}","-m","pytest"],["x","{version}"]],"package.windows":[["w"]],"package.macos":[["m"]],"bad":"no"}}"# }
-    let t = a.commands("test", [("python", "py"), ("version", "1.2.3")])?
-    assert t.len() == 2 && t[0] == ["py", "-m", "pytest"] && t[1] == ["x", "1.2.3"]
-    assert a.commands("package", [])?.len() == 1
+    let a = App { id: "lark", name: "Lark", version: "1.2.3", raw: r#"{"commands":{"test":[["{exe}","-m"],["x","{version}"]],"verify.windows":[["w"]],"verify.macos":[["m"]],"bad":"no"}}"# }
+    let t = a.commands("test", [("exe", "l.exe"), ("version", "1.2.3")])?
+    assert t.len() == 2 && t[0] == ["l.exe", "-m"] && t[1] == ["x", "1.2.3"]
+    assert a.commands("verify", [])?.len() == 1
     assert a.commands("none", [])?.is_empty()
     assert (try a.commands("bad", [])) is .Err(_)
 }

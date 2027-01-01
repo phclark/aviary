@@ -7,7 +7,7 @@ const MAX_LINES: u64 = 1000
 const MAX_BYTES: u64 = 4_000_000
 
 const WORDS: [str; 16] = [".blood", ".py", ".md", ".sh", ".json", ".yml", ".yaml", ".toml", ".svg", ".txt", ".cmd", ".ps1", ".lock", ".html", ".js", ".cfg"]
-const CODE: [str; 5] = [".blood", ".py", ".sh", ".cmd", ".yml"]
+const CODE: [str; 4] = [".blood", ".sh", ".cmd", ".yml"]
 
 /// Names that stand for "your own" in an example path.
 const ANYONE: [str; 8] = ["you", "me", "name", "user", "username", "runner", "runneradmin", "Shared"]
@@ -138,23 +138,22 @@ fn version_ok(v: str) -> bool {
 /// What is wrong with one target as a whole.
 fn Repo.target_flaws(r: Repo, t: Target) -> Vec<Flaw> needs { std.sys.Fs } fails { Oops } {
     let out: Vec<Flaw> = []
-    if t.kind is .App | .Python {
+    if t.kind is .App {
         let need = [("${t.dir}/VERSION", "write its version there, such as 2.0.0"), ("${t.dir}/README.md", "say what the app does and how to use it"), ("${t.dir}/AGENTS.md", "say how to change and check this app"), ("${t.dir}/nest.json", "describe the app, see tools/nest/README.md"), (".agents/skills/verify-${t.name}/SKILL.md", "write it with the create-verification-skill skill")]
         for (path, fix) in need { if !r.files.contains(path) { out.push(Flaw { at: path.clone(), what: "is missing", fix: fix.clone() }) } }
         let v = (read(r.at("${t.dir}/VERSION")) ?? "0.0.0").trim()
         if !version_ok(v) { out.push(Flaw { at: "${t.dir}/VERSION", what: "is not a version", fix: "write three numbers, such as 2.0.0" }) }
-        else if t.kind is .App && manifest(read(r.at("${t.dir}/package.blood"))?).version != v && r.files.contains("${t.dir}/VERSION") {
+        else if manifest(read(r.at("${t.dir}/package.blood"))?).version != v && r.files.contains("${t.dir}/VERSION") {
             out.push(Flaw { at: "${t.dir}/package.blood", what: "has another version than VERSION (${v})", fix: "run ./nest version ${t.name} ${v}" })
         }
         for other in r.targets {
-            if !(other.kind is .App | .Python) || other.name == t.name { continue }
+            if !(other.kind is .App) || other.name == t.name { continue }
             for f in r.files {
-                if !under(f, t.dir) || !(f.ends_with(".blood") || f.ends_with(".py")) { continue }
+                if !under(f, t.dir) || !f.ends_with(".blood") { continue }
                 if (read(r.at(f)) ?? "").contains("${other.dir}/") { out.push(Flaw { at: f.clone(), what: "reaches into ${other.dir}", fix: "move the shared part to packages/" }) }
             }
         }
     }
-    if t.kind is .Python { return out }
     let where = "${t.dir}/package.blood"
     let m = manifest(read(r.at(where))?)
     for n in m.outside { out.push(Flaw { at: where.clone(), what: "takes ${n} from outside Blood", fix: "use Blood's own packages or what the system provides" }) }
@@ -181,15 +180,8 @@ fn Repo.flaws(r: Repo, paths: [str], names: [str]) -> Vec<Flaw> needs { std.sys.
         let size = try { std.sys.Fs.stat(r.at(p))?.len } catch { std.sys.IoError { .. } => 0 }
         if size > MAX_BYTES { out.push(Flaw { at: p.clone(), what: "is larger than ${MAX_BYTES / 1_000_000} MB", fix: "keep it out of the repository" }) }
         if !wordy(p) || size > MAX_BYTES { continue }
-        let limit = if r.owner(p) is .Some(t) { r.line_limit(t) } else { MAX_LINES }
-        for f in move text_flaws(p, read(r.at(p)) ?? "", limit) { out.push(f) }
+        for f in move text_flaws(p, read(r.at(p)) ?? "", MAX_LINES) { out.push(f) }
     }
     for n in names { if r.find(n) is .Some(t) { for f in move r.target_flaws(t)? { out.push(f) } } }
     move out
-}
-
-fn Repo.line_limit(r: Repo, t: Target) -> u64 needs { std.sys.Fs } {
-    if !(t.kind is .Python) { return MAX_LINES }
-    let raw = read(r.at("${t.dir}/nest.json")) ?? "{}"
-    std.json.Cursor.new(raw).u64_or("max_lines", MAX_LINES) ?? MAX_LINES
 }

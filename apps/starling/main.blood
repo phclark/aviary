@@ -166,7 +166,7 @@ fn Timing.told(mut t: Timing, name: str) -> str {
 fn files(label: str, endings: [str]) -> desk.Files { desk.Files { label: label.clone(), endings: [e.clone() for e in endings] } }
 fn all_files() -> desk.Files { let e: Vec<str> = ["starling", "mid", "midi"]; for x in SOUNDS { e.push(x.clone()) }; desk.Files { label: "Songs and recordings", endings: move e } }
 
-/// Where Starling keeps presets, packs and recovery copies. The Python version used the same folder.
+/// Where Starling keeps presets, packs and recovery copies. Version 0.1.0 used the same folder.
 fn data_home(given: str) -> str needs { std.sys.Env } {
     if given != "" { return if given.ends_with("/") || given.ends_with("\\") { given.clone() } else { "${given}/" } }
     if std.os.target() is .Windows { return "${(std.sys.Env.var_non_empty("LOCALAPPDATA") ?? ".").replace("\\", "/")}/Starling/" }
@@ -579,7 +579,7 @@ fn run(k: Desks, o: Launch, home: str, folder: str, rooms: str, mut u: update.Up
             r.invalidate(id)
             if name.starts_with("Wait ") { hold = s.now + (name[5..name.len()].parse_i64() ?? 0).to_u64() * 1_000_000; continue }
             if name.starts_with("Shot ") { if s.say != "" { s.say = ""; step -= 1; continue }; let _ = r.with_window(id) { mut sh => let _ = sh.screenshot(name[5..name.len()].clone()) }; continue }
-            // Live and armed without asking for devices, as the Python version's own pictures were made.
+            // Live and armed without asking for devices, as the pictures of version 0.1.0 were made.
             if name.starts_with("Force ") { for t in s.doc.song.tracks { if name.ends_with(" ${t.name}") { if name.contains("Live") { s.deck.live.push(t.id.clone()) } else { s.deck.armed.push(t.id.clone()) } } }; continue }
             if name == "Quiet" { s.say = ""; continue }
             if name == "Time" { d.timing = Timing { left: 400 }; continue }

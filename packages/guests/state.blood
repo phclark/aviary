@@ -38,7 +38,7 @@ priv fn read_back(s: [u8]) -> Option<Vec<u8>> {
     if out.len() == n { .Some(move out) } else { .None }
 }
 
-fn packed(sound: [u8], knobs: [u8]) -> Vec<u8> {
+pub fn packed(sound: [u8], knobs: [u8]) -> Vec<u8> {
     let text: Vec<u8> = []
     add(mut text, "<?xml version=\"1.0\" encoding=\"UTF-8\"?> <VST3PluginState>")
     for (name, b) in [("IComponent", sound), ("IEditController", knobs)] {
@@ -57,7 +57,7 @@ fn packed(sound: [u8], knobs: [u8]) -> Vec<u8> {
 }
 
 /// The two pieces. None when these bytes are something else, such as the state of an Audio Unit.
-fn unpacked(b: [u8]) -> Option<(Option<Vec<u8>>, Option<Vec<u8>>)> {
+pub fn unpacked(b: [u8]) -> Option<(Option<Vec<u8>>, Option<Vec<u8>>)> {
     if b.len < 9 || b[0] != 'V' || b[1] != 'C' || b[2] != '2' || b[3] != '!' { return .None }
     if find(b, "<VST3PluginState", 8) is .None { return .None }
     .Some((piece(b, "IComponent"), piece(b, "IEditController")))

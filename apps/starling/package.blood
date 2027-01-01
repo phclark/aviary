@@ -4,8 +4,6 @@ Package {
     version: "0.1.0"
     entry: "starling.main"
     ffi: Ffi {
-        // Only the old Python app in this folder calls it. Both go away together.
-        symbols: ["hobby_layout"]
         windows: Link { ld_flags: ["-Wl,/SUBSYSTEM:WINDOWS"] }
     }
     deps: [

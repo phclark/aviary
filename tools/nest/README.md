@@ -10,7 +10,7 @@ One command for checking, testing, building and releasing everything in this rep
 - `verify` builds the app, runs its `verify` commands and leaves the pictures in `.work/proof/<name>`. Look at them. A command that succeeds does not prove that a picture is right.
 - `affected` prints names as JSON for the workflows.
 
-Set `NEST_BLOOD` or `NEST_PYTHON` to use a certain Blood or Python.
+Set `NEST_BLOOD` to use a certain Blood.
 
 ## Describe an app
 
@@ -22,7 +22,7 @@ An app is a folder in `apps` with these files:
 | `nest.json` | What the table below lists |
 | `README.md`, `AGENTS.md` | For people, and for agents who change it |
 | `app.svg` | The bird. nest makes the program's icon from it |
-| `package.blood` | Blood apps only. Also add the folder to `workspace.blood`. A folder without one is a Python app |
+| `package.blood` | What it is built from. Also add the folder to `workspace.blood` |
 
 It also needs `.agents/skills/verify-<name>/SKILL.md`.
 
@@ -36,14 +36,9 @@ It also needs `.agents/skills/verify-<name>/SKILL.md`.
 | `asks` | What macOS tells the person when the app wants something: `{"NSMicrophoneUsageDescription": "..."}` |
 | `programs` | More programs in the download, each with its package: `{"StarlingMCP": "starlingmcp"}`. They are next to the app on Windows and in `Contents/Helpers` on a Mac |
 | `inside` | A folder on Windows for everything but the programs. Only Starling uses it, because its version 0.1.0 accepts no other package as an update |
-| `max_lines` | The longest file allowed in a Python app |
-| `commands` | A list of commands for a step. Each command is a list of words, run in the app's folder without a shell |
+| `commands` | With `verify`, a list of commands that show the app at work. Each command is a list of words, run in the app's folder without a shell. `verify.windows` and `verify.macos` are for one system |
 
-A Blood app may list `run` and `verify`. nest does the rest. A Python app lists `setup`, `check`, `test`, `build`, `run`, `verify` and `package`. Use `package.windows` and `package.macos` when the systems differ.
-
-These words are filled in: `{python}`, `{root}`, `{app}`, `{out}`, `{dist}`, `{version}` and `{zip}`, the file that `package` has to make. `run` and `verify` also know `{exe}`, the built program, and `{proof}`, the folder for pictures.
-
-For a Python app, make `apps/<name>/.venv` with Python 3.12 and run `./nest prepare <name>` once.
+These words are filled in: `{root}`, `{app}`, `{out}`, `{dist}`, `{version}`, `{exe}`, the built program, and `{proof}`, the folder for pictures.
 
 ## What is in a package
 

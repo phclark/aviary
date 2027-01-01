@@ -2,12 +2,13 @@
 out/
 dist/
 .work/
-__pycache__/
-*.pyc
-.venv/
 build/
 .DS_Store
 Thumbs.db
 .claude/skills
 .claude/docs
 .claude/settings.local.json
+# What the Python version of Starling left behind in older checkouts.
+__pycache__/
+*.pyc
+.venv/

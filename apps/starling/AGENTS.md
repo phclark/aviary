@@ -69,6 +69,8 @@ To prove a change in the window, use the [verify-starling](../../.agents/skills/
 
 Version 0.1.0 was written in Python. Its songs, presets, packs, recovery copies and `Listening.json` are read and written in the same form, so a person can go back to it.
 
+Its source is under the tag [`starling-v0.1.0`](https://github.com/phclark/aviary/tree/starling-v0.1.0/apps/starling). What keeps its songs safe is tested here: [`proof`](proof/README.md) has songs that it saved and numbers that it rendered.
+
 - Cutting a clip inside a curve keeps the rest of the line, so a cut changes nothing that is heard. 0.1.0 made the line level from its last corner to the cut. Songs it already cut stay as they are.
 - Curves of instrument controls are read every 256 samples. 0.1.0 read them once per block, which depended on the device.
 - Changing the amount of an effect keeps what is still sounding.
@@ -101,13 +103,3 @@ Version 0.1.0 was written in Python. Its songs, presets, packs, recovery copies 
 | WMA | Yes. 0.1.0 couldn't | No |
 
 0.1.0 could also read a few old formats that its file window never offered, such as VOC, SVX and XI. Those no longer open.
-
-## The Python version
-
-`starling`, `starling_mcp`, `hobby`, `licenses` and `ruff.toml` are version 0.1.0. They stay here to compare with until the Blood version replaces them. Nothing of them is packaged. To run them, use Python 3.12 with the packages in `starling/requirements*.txt` and Blood 0.0.26 on PATH, from this folder:
-
-| To | Run |
-| --- | --- |
-| Build its layout library, once | `python -m starling.build` |
-| Start it | `python -m starling`, with `STARLING_TEST_PROFILE` set to a new folder |
-| Test it | `python -m pytest -q starling/tests` |

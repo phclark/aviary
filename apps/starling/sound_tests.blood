@@ -1,4 +1,4 @@
-/// The engine against numbers the Python version made, and what playing live depends on.
+/// The engine against numbers that version 0.1.0 made, and what playing live depends on.
 /// proof/README.md says how the numbers were made.
 namespace starling
 
@@ -29,7 +29,7 @@ priv fn played(s: Score, bank: Bank, from: i64, blocks: u64) -> (Vec<f32>, Vec<f
 /// 114 dB below full scale, so nobody hears it.
 const NEAR: f64 = 2.0e-6
 
-test "a Python project with every track kind and effect sounds the same" {
+test "a project of version 0.1.0 with every track kind and effect sounds the same" {
     provide { std.sys.Host, guests.Mem, guests.WinRoom, guests.MacRoom } {
         let (s, bank) = open_project("${PROOF}/everything.starling")?
         let (main, phones) = played(Score.new(s, bank, Cue { custom: true })?, bank, 0, 470)
@@ -38,7 +38,7 @@ test "a Python project with every track kind and effect sounds the same" {
     }
 }
 
-test "the example songs sound as they did in Python" {
+test "the example songs sound as they did in version 0.1.0" {
     provide { std.sys.Host, guests.Mem, guests.WinRoom, guests.MacRoom } {
         for i in 0..3u64 {
             let (s, bank) = example(i, Ids.fixed(i))
@@ -127,7 +127,7 @@ test "a held track plays no clips but still takes input" {
     }
 }
 
-test "mastering suggests what Python did" {
+test "mastering suggests what version 0.1.0 did" {
     provide { std.sys.Host, guests.Mem, guests.WinRoom, guests.MacRoom } {
         let (s, bank) = open_project("${PROOF}/everything.starling")?
         let m = Study.new(s, bank, Cue {})?

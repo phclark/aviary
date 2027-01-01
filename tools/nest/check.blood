@@ -7,32 +7,12 @@ const AT_ONCE: u64 = 4
 /// The words a test run prints when a target has no tests of its own.
 fn no_tests(out: str) -> bool { out.contains("no matching tests") }
 
-fn Repo.python_for(r: Repo, t: Target) -> str needs { std.sys.Fs } {
-    if r.python != "" { return r.python.clone() }
-    let own = "${r.root}/${t.dir}/.venv/${if windows() { "Scripts/python.exe" } else { "bin/python" }}"
-    if there(own) { own } else if windows() { "python" } else { "python3.12" }
-}
-
 /// The names a command in nest.json may use.
-fn Repo.fill(r: Repo, t: Target, a: App) -> Vec<(str, str)> needs { std.sys.Fs } {
-    let arch = if windows() { "windows-x64" } else { "macos-arm64" }
-    [("python", r.python_for(t)), ("root", r.root.clone()), ("app", r.at(t.dir)), ("out", "${r.root}/out/${a.id}"), ("dist", "${r.root}/dist"), ("version", a.version.clone()), ("zip", "${r.root}/dist/${a.name}-${a.version}-${arch}.zip")]
-}
-
-/// Runs what a Python app lists under `step`. A step it does not list passes with nothing done.
-fn Repo.listed(r: Repo, t: Target, step: str) -> Ran needs { std.sys.Fs, std.sys.Process } fails { Oops } {
-    let a = r.app(t.name)?
-    let total: u64 = 0
-    for one in a.commands(step, r.fill(t, a))? {
-        let ran = run(one, r.at(t.dir))
-        total += ran.ms
-        if !ran.ok { return Ran { ok: false, out: "${std.text.join(one, " ")}\n${ran.out}", ms: total } }
-    }
-    Ran { ok: true, out: "", ms: total }
+fn Repo.fill(r: Repo, t: Target, a: App) -> Vec<(str, str)> {
+    [("root", r.root.clone()), ("app", r.at(t.dir)), ("out", "${r.root}/out/${a.id}"), ("dist", "${r.root}/dist"), ("version", a.version.clone())]
 }
 
 fn Repo.check_one(r: Repo, name: str) -> Ran needs { std.sys.Fs, std.sys.Process } fails { Oops } {
-    if r.find(name) is .Some(t) { if t.kind is .Python { return r.listed(t, "check")? } }
     let at = r.view(name)?
     run([r.blood.clone(), "check"], at)
 }
@@ -42,7 +22,7 @@ fn Repo.check_one(r: Repo, name: str) -> Ran needs { std.sys.Fs, std.sys.Process
 fn Repo.test_one(r: Repo, name: str) -> Ran needs { std.sys.Fs, std.sys.Process } fails { Oops } {
     let first = r.check_one(name)?
     if !first.ok { return move first }
-    let ran = if r.find(name) is .Some(t) && t.kind is .Python { r.listed(t, "test")? } else { run([r.blood.clone(), "test", name.clone()], r.view(name)?) }
+    let ran = run([r.blood.clone(), "test", name.clone()], r.view(name)?)
     if !ran.ok && no_tests(ran.out) { return move first }
     ran.ms += first.ms
     move ran

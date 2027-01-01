@@ -92,7 +92,7 @@ fn App.ports_came(mut s: App) {
     }
 }
 
-test "listening choices survive a round trip, and the Python version's file is understood" {
+test "listening choices survive a round trip, and version 0.1.0's file is understood" {
     let d = Deck { offset: -12.5, phones_only: true, muted: ["Main"], kept: [Kept { slot: "Main", name: "A \"big\" desk", host: "Windows WASAPI", inputs: 0, outputs: 2, id: "x1" }], kept_midi: ["Keys 1"] }
     let e = Deck {}
     e.recall(std.bytes.of_str(d.listening()))

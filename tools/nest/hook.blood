@@ -39,7 +39,7 @@ fn hook_edit() -> u8 needs { Sys } fails { Oops } {
             bad = true
             std.sys.Stdio.eprintln("${f.at} ${f.what}. Fix: ${f.fix}")
         }
-        if !(p.ends_with(".blood") || p.ends_with(".py") || leaf(p) == "nest.json") { continue }
+        if !(p.ends_with(".blood") || leaf(p) == "nest.json") { continue }
         for n in names {
             if seen.contains("${root} ${n}") { continue }
             seen.push("${root} ${n}")

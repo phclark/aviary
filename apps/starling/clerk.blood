@@ -82,7 +82,7 @@ fn tail_of(path: str) -> str { let parts = path.replace("\\", "/").split("/"); p
 /// The projects that runs which ended badly left in `root`, newest first. One that is still open in
 /// another window is locked and stays private.
 /// Marks a recovery folder as in use, or says that someone else has. The system frees it after a crash.
-/// It is the same lock as the Python version takes, so the two leave each other's songs alone.
+/// It is the same lock as version 0.1.0 takes, so the two leave each other's songs alone.
 priv fn lease(folder: str) -> Option<std.os.Fd> needs { std.sys.Fs } {
     let fd = std.sys.Fs.open("${folder}/active", .ReadWriteCreateNoFollow) catch { _ => return .None }
     let how: std.os.FlockMode = if std.os.target() is .Windows { .RangeExclusive { start: 0, len: 1 } } else { .ExclusiveNonBlocking }

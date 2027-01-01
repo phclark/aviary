@@ -1,14 +1,14 @@
 /// What the repository holds: its apps, packages and which of them a change can reach.
 namespace nest
 
-@derive(Copy, Eq, Show) pub enum Kind { App, Package, Tool, Python }
+@derive(Copy, Eq, Show) pub enum Kind { App, Package, Tool }
 
 /// One thing that is checked, tested or built on its own.
 pub struct Target { name: str, dir: str, kind: Kind, needs_: Vec<str> = [] }
 
 /// `root` is the checkout. `src` is where the files are read from: the checkout itself, or a copy
 /// of what is staged for a commit.
-pub struct Repo { root: str, src: str, staged: bool = false, blood: str = "blood", python: str = "", files: Vec<str> = [], targets: Vec<Target> = [] }
+pub struct Repo { root: str, src: str, staged: bool = false, blood: str = "blood", files: Vec<str> = [], targets: Vec<Target> = [] }
 
 /// A manifest's own name, its workspace members, and anything taken from outside Blood.
 pub struct Manifest { name: str = "", version: str = "", entry: str = "", inside: Vec<str> = [], outside: Vec<str> = [], symbols: Vec<str> = [] }
@@ -114,7 +114,7 @@ fn Repo.reached(r: Repo, paths: [str]) -> Vec<str> {
         if under(p, "assets") { for t in r.targets { if t.kind is .App { hit.push(t.name.clone()) } } }
         if r.owner(p) is .Some(t) { hit.push(t.name.clone()) }
     }
-    [t.name.clone() for t in r.targets if (all && !(t.kind is .Tool | .Python)) || hit.contains(t.name) || r.stands_on(t, hit)]
+    [t.name.clone() for t in r.targets if (all && !(t.kind is .Tool)) || hit.contains(t.name) || r.stands_on(t, hit)]
 }
 
 fn Repo.stands_on(r: Repo, t: Target, names: [str]) -> bool {
@@ -135,7 +135,7 @@ fn find_root(from: str) -> Option<str> needs { std.sys.Fs } {
 
 /// Reads the workspace. `files` are the paths to consider, relative to the root.
 fn Repo.read(root: str, src: str, move files: Vec<str>) -> Repo needs { std.sys.Fs, std.sys.Env } fails { Oops } {
-    let r = Repo { root: root.clone(), src: src.clone(), staged: root != src, blood: slashes(std.sys.Env.var("NEST_BLOOD") ?? "blood"), python: std.sys.Env.var("NEST_PYTHON") ?? "", files: move files }
+    let r = Repo { root: root.clone(), src: src.clone(), staged: root != src, blood: slashes(std.sys.Env.var("NEST_BLOOD") ?? "blood"), files: move files }
     let dirs = list_of(bare(read("${src}/workspace.blood")?), "members:")
     dirs.push("tools/nest")
     for d in dirs {
@@ -148,8 +148,7 @@ fn Repo.read(root: str, src: str, move files: Vec<str>) -> Repo needs { std.sys.
     }
     for f in r.files {
         if under(f, "apps") && leaf(f) == "nest.json" {
-            let d = above(f)
-            if r.owner(f).is_none() && above(d) == "apps" { r.targets.push(Target { name: leaf(d), dir: d, kind: .Python }) }
+            if r.owner(f).is_none() { fail Oops { why: "${above(f)} is not in workspace.blood" } }
         }
     }
     move r

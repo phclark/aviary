@@ -60,7 +60,7 @@ test "a removed track leaves no connection behind" {
     assert s.tracks.len() == 1 && s.tracks[0].bus == "" && s.tracks[0].detector == "" && s.cue.is_empty()
 }
 
-test "a Python project opens whole and saves back the same" {
+test "a project of version 0.1.0 opens whole and saves back the same" {
     provide { std.sys.Host } {
         let (s, bank) = open_project("${PROOF}/everything.starling")?
         assert s.title == "Everything" && s.tracks.len() == 6 && s.sections[1].name == "Ünder \"b\"" && s.minor
@@ -72,6 +72,22 @@ test "a Python project opens whole and saves back the same" {
             assert other.sounds[k].pcm == bank.sounds[i].pcm && other.sounds[k].original == bank.sounds[i].original
         }
         assert write_midi(s) == read_file("${PROOF}/everything.mid")?
+    }
+}
+
+test "plug-ins in a project of version 0.1.0 keep every byte of their states" {
+    provide { std.sys.Host } {
+        let (s, bank) = open_project("${PROOF}/plugins.starling")?
+        let all = roles(s)
+        let ids = [r.id.clone() for r in all]
+        assert ids == ["expression", "poly", "delay", "gain"] && all[0].plays && all[1].plays && !all[2].plays && !all[3].plays
+        for r in all {
+            let b = kept_state(r.state)
+            let (sound, knobs) = guests.unpacked(b) ?? (Option<Vec<u8>>.None, Option<Vec<u8>>.None)
+            assert sound is .Some(_) && guests.packed(sound ?? [], knobs ?? []) == b && state_text(b) == r.state
+        }
+        let (again, _) = unpack_project(pack_project(s, bank)?)?
+        assert again == s
     }
 }
 

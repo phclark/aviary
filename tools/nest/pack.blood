@@ -10,12 +10,6 @@ fn Repo.build(r: Repo, name: str, release: bool) -> Built needs { Sys } fails { 
     let a = r.app(name)?
     let t = if r.find(name) is .Some(t) { t } else { fail Oops { why: "there is no app called ${name}" } }
     let dir = "${r.root}/out/${name}"
-    if t.kind is .Python {
-        let ran = r.listed(t, "build")?
-        if !ran.ok { fail Oops { why: ran.out.trim() } }
-        say("ok    build ${name}  ${seconds(ran.ms)}")
-        return Built { exe: "", top: dir, version: a.version }
-    }
     r.compose(a, t, dir, release)?
 }
 
@@ -178,18 +172,12 @@ fn Repo.package(r: Repo, name: str) needs { Sys } fails { Oops } {
     let file = "${a.name}-${a.version}-${system()}.zip"
     let to = "${r.root}/dist/${file}"
     erase(to)?
-    if t.kind is .Python {
-        let ran = r.listed(t, "package")?
-        if !ran.ok { fail Oops { why: ran.out.trim() } }
-        if !there(to) { fail Oops { why: "the package commands in ${t.dir}/nest.json did not make dist/${file}" } }
-    } else {
-        let dir = "${r.root}/.work/package/${name}"
-        let made = r.compose(a, t, dir, true)?
-        for f in ["LICENSE", "THIRD-PARTY-NOTICES.md", "UNICODE-LICENSE.txt"] { if !there("${made.top}/licenses/blood/${f}") { fail Oops { why: "Blood's ${f} is not beside ${r.blood}, and a package has to carry it" } } }
-        if windows() { write(to, zipped("${dir}/${a.name}")?)? } else {
-            write("${r.root}/dist/.keep", "")?
-            let _ = must(["ditto", "-c", "-k", if a.inside == "" { "--sequesterRsrc" } else { "--norsrc" }, "--keepParent", "${dir}/${a.name}.app", to.clone()], r.root)?
-        }
+    let dir = "${r.root}/.work/package/${name}"
+    let made = r.compose(a, t, dir, true)?
+    for f in ["LICENSE", "THIRD-PARTY-NOTICES.md", "UNICODE-LICENSE.txt"] { if !there("${made.top}/licenses/blood/${f}") { fail Oops { why: "Blood's ${f} is not beside ${r.blood}, and a package has to carry it" } } }
+    if windows() { write(to, zipped("${dir}/${a.name}")?)? } else {
+        write("${r.root}/dist/.keep", "")?
+        let _ = must(["ditto", "-c", "-k", if a.inside == "" { "--sequesterRsrc" } else { "--norsrc" }, "--keepParent", "${dir}/${a.name}.app", to.clone()], r.root)?
     }
     let data = bytes(to)?
     say("ok    package dist/${file}  ${data.len() / 100_000 / 10}.${data.len() / 100_000 % 10} MB\n      sha256 ${std.enc.hex_str(std.crypto.sha256(data))}")
@@ -201,22 +189,21 @@ fn Repo.start(r: Repo, name: str, args: [str]) -> bool needs { Sys } fails { Oop
     let past = false
     for a in args { if past { words.push(a.clone()) } else if a == "--" { past = true } }
     let b = r.build(name, has(args, "--release"))?
-    if b.exe != "" { let all: Vec<str> = [b.exe.clone()]; for w in words { all.push(w.clone()) }; return attach(all, above(b.exe))? }
-    r.drive(name, "run", b, words)?
+    let all: Vec<str> = [b.exe.clone()]
+    for w in words { all.push(w.clone()) }
+    attach(all, above(b.exe))?
 }
 
-/// Runs the commands an app lists under `step`, in this terminal.
-fn Repo.drive(r: Repo, name: str, step: str, b: Built, more: [str]) -> bool needs { Sys } fails { Oops } {
+/// Runs the commands an app lists under `verify`, in this terminal.
+fn Repo.drive(r: Repo, name: str, b: Built) -> bool needs { Sys } fails { Oops } {
     let a = r.app(name)?
     let t = if r.find(name) is .Some(t) { t } else { return false }
     let fill = r.fill(t, a)
     fill.push(("exe", b.exe.clone())); fill.push(("proof", "${r.root}/.work/proof/${name}"))
-    let list = a.commands(step, fill)?
-    if list.is_empty() { fail Oops { why: "${t.dir}/nest.json lists no \"${step}\" commands" } }
+    let list = a.commands("verify", fill)?
+    if list.is_empty() { fail Oops { why: "${t.dir}/nest.json lists no \"verify\" commands" } }
     for one in list {
-        let all = one.clone()
-        for w in more { all.push(w.clone()) }
-        if !attach(all, r.at(t.dir))? { say("FAIL  ${step} ${name}: ${std.text.join(all, " ")}"); return false }
+        if !attach(one, r.at(t.dir))? { say("FAIL  verify ${name}: ${std.text.join(one, " ")}"); return false }
     }
     true
 }
@@ -226,7 +213,7 @@ fn Repo.verify(r: Repo, name: str) -> bool needs { Sys } fails { Oops } {
     erase(proof)?
     write("${proof}/.keep", "")?
     let b = r.build(name, true)?
-    if !r.drive(name, "verify", b, [])? { return false }
+    if !r.drive(name, b)? { return false }
     let made = try { [e.name.clone() for e in std.sys.Fs.list(proof)? if e.name != ".keep"] } catch { std.sys.IoError { .. } => [] }
     let some = std.text.join([made[i].clone() for i in 0..std.num.min(made.len(), 6u64)], ", ")
     say("ok    verify ${name}  look at .work/proof/${name}: ${some}${if made.len() > 6 { " and ${made.len() - 6} more" } else { "" }}")

@@ -1,9 +1,0 @@
-namespace media
-
-// Stateless calls use caller-owned buffers. An undersized destination receives
-// the required byte count only. Zero is reserved for invalid requests/traps.
-pub fn reply<T: std.Json>(value: T, mut output: [u8]) -> u64 {
-    let encoded = std.json.encode(value)
-    if encoded.len() > output.len() { return encoded.len() }
-    std.slice.copy_from(mut output, encoded)
-}
