@@ -23,6 +23,7 @@ fn draw(_id: ui.app.Main, s: App, mut v: ui.View<Msg>) {
             let glass = s.shown.back is .Some(_) && s.ready() && !s.board
             shell.menu_sheet(mut v, menus[i], s.sheet_area(menus, i), s.menu, if glass { s.shown.glass[5].id } else { ui.ImageId.none() }, ACCENT, p.w, p.h, |step| Msg.Menu { step })
         }
+        shell.about(mut v, s.about, "Swift", "Cuts, arranges and exports videos", s.shown.art.get("bird large"), s.shown.art.get("x"), ACCENT, DEEP, p.w, p.h, |step| Msg.About { step })
         shell.tip(mut v, s.tips, p.w, p.h)
     }
 }

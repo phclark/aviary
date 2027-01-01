@@ -11,6 +11,7 @@ pub extern service MacLaunch {
     @objc_class("NSWorkspace") fn space_class() -> Cocoa
     @objc("sharedWorkspace") fn space(cls: Cocoa) -> Cocoa
     @objc("fileURLWithPath:") fn file_url(cls: Cocoa, path: Cocoa) -> Cocoa
+    @objc("URLWithString:") fn web_url(cls: Cocoa, text: Cocoa) -> Cocoa
     @objc("openURL:") fn open(space: Cocoa, url: Cocoa) -> bool
 }
 
@@ -19,6 +20,20 @@ pub fn launch(path: str) -> bool needs { WinLaunch, MacLaunch, Mac } {
     if std.os.target() is .Windows { return WinLaunch.run(0, wide("open").view_of(), wide(path.replace("/", "\\")).view_of(), 0, 0, 1i32) > 32 }
     if std.os.target() is .MacOs { return mac_launch(path) }
     false
+}
+
+/// Opens one of the app's own pages on the web in the person's browser.
+pub fn visit(url: str) -> bool needs { WinLaunch, MacLaunch, Mac } {
+    if !url.starts_with("https://") { return false }
+    if std.os.target() is .Windows { return WinLaunch.run(0, wide("open").view_of(), wide(url).view_of(), 0, 0, 1i32) > 32 }
+    if std.os.target() is .MacOs { return mac_visit(url) }
+    false
+}
+
+priv fn mac_visit(url: str) -> bool needs { MacLaunch, Mac } {
+    let token = Mac.pool()
+    defer Mac.drain(token)
+    MacLaunch.open(MacLaunch.space(MacLaunch.space_class()), MacLaunch.web_url(Mac.url_class(), cocoa_string(url)))
 }
 
 priv fn mac_launch(path: str) -> bool needs { MacLaunch, Mac } {
