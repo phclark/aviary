@@ -20,7 +20,7 @@ const BLOCK: u64 = 480
 /// A song ready to play.
 priv struct Rack { score: Score, graph: Graph, names: Vec<(str, bool)>, loop_in: i64, loop_out: i64, looping: bool, trial: Option<Trial> }
 
-/// Plays until its inbox closes. Without `device` there is nothing to play on, and it only listens.
+/// Plays until its inbox closes.
 fn perform(inbox: std.sync.Channel<Play>, news: std.sync.Channel<News>) needs { std.sys.Clock } {
     let bank = Bank {}
     let rack: Option<Rack> = .None
@@ -43,7 +43,7 @@ fn perform(inbox: std.sync.Channel<Play>, news: std.sync.Channel<News>) needs { 
                     rack = try {
                         let score = Score.new(song, bank, cue)?
                         let graph = Graph.new(score)
-                        .Some(Rack { score: move score, graph: move graph, names: move names, loop_in: samples(song.loop_in, spb), loop_out: samples(song.loop_out, spb), looping: song.looping, trial })
+                        .Some(Rack { score: move score, graph: move graph, names: move names, loop_in: samples(song.loop_in, spb), loop_out: samples(song.loop_out, spb), looping: song.looping && samples(song.loop_out, spb) > samples(song.loop_in, spb), trial })
                     } catch { Trouble { .. } => Option<Rack>.None }
                 }
                 .Go { round: r, at: from, count: n } => { round = r; at = from; count = n; played = 0; running = true; due = std.sys.Clock.now() }

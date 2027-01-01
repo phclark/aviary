@@ -17,7 +17,7 @@ Run everything from the top folder through `./nest`. It has the engine, the wind
 | --- | --- |
 | `model.blood` | The song, its edits and undo |
 | `file.blood` | `.starling` projects, the same format as the Python version writes |
-| `midi.blood`, `wave.blood` | MIDI and WAV files, and other sample rates |
+| `midi.blood`, `wave.blood` | MIDI files, uncompressed sound files, and other sample rates |
 | `graph.blood` | The engine: tracks, buses, sends, detectors, both mixes and the finish |
 | `instruments.blood`, `effects.blood`, `noise.blood` | What the tracks are made of |
 | `render.blood` | Export and the mastering measurements |
@@ -52,7 +52,20 @@ Run everything from the top folder through `./nest`. It has the engine, the wind
 - Questions and name fields are cards in the window instead of system dialogs.
 - The transport stays bright and usable while a panel is open.
 - Track names in MIDI files are UTF-8.
-- Recordings at other sample rates go through our own conversion.
+- Recordings at other sample rates go through our own conversion. Python moved them 0.34 samples early; ours stay in place.
+
+### Recordings it can import
+
+`wave.blood` reads WAV, RF64, W64, AIFF, AU and CAF without compression on both systems. The rest goes to the system through `packages/reel`.
+
+| Format | Windows 11 | Mac |
+| --- | --- | --- |
+| MP3, FLAC | Yes | Expected, not checked yet |
+| OGG, Opus | Yes, with the Web Media Extensions that come with Windows | Depends on the macOS version, not checked yet |
+| M4A, AAC | Yes. Python couldn't | Expected, not checked yet |
+| WMA | Yes. Python couldn't | No |
+
+Python could also read a few old formats that its file window never offered, such as VOC, SVX and XI. Those no longer open.
 
 ## The Python version
 

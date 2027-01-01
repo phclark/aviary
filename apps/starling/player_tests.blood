@@ -1,0 +1,49 @@
+/// The player on its thread, against the simulated device.
+namespace starling
+
+/// Waits for news about this start, or gives up after two seconds.
+priv fn heard_of(news: std.sync.Channel<News>, round: u64) -> Option<News> needs { std.sys.Clock } {
+    let until = std.sys.Clock.now() + 2_000_000_000
+    while std.sys.Clock.now() < until {
+        if news.try_recv() is .Ok(n) { if n.round == round { return .Some(move n) } } else { std.sys.Clock.sleep(std.time.nanos(1_000_000)) }
+    }
+    .None
+}
+
+test "the player counts in, goes round the loop, reports levels and stops" {
+    provide { std.sys.Host } { provide { std.tasks.PoolTasks } {
+        let plays = std.sync.Channel.unbounded<Play>()
+        let news = std.sync.Channel.unbounded<News>()
+        let sound = Sound {}
+        for _ in 0..48000u64 { sound.pcm.push(0.25); sound.pcm.push(0.25) }
+        // At 60 beats a minute a beat is 48000 samples. The loop is 960 long: two blocks.
+        let song = Song { bpm: 60.0, looping: true, loop_in: 0.5, loop_out: 0.52, tracks: [Track { name: "Voice", kind: "Audio", id: "t", gain: 0.0, clips: [Clip { length: 1.0, audio: "a", id: "c" }] }] }
+        let seen: Vec<i64> = []
+        let (counted, early, sounded) = (0i64, false, false)
+        scope {
+            let job = fork { perform(plays, news) }
+            let _ = plays.try_send(.Sound { name: "a", sound: move sound })
+            let _ = plays.try_send(.Song { song: song.clone(), cue: Cue {}, trial: .None, live: [] })
+            let _ = plays.try_send(.Go { round: 1, at: 24000, count: 960 })
+            for _ in 0..8u64 {
+                let .Some(n) = heard_of(news, 1) else { break }
+                if n.count > 0 { counted = n.count; if n.levels.len() > 0 { early = true } } else if n.played > 0 { seen.push(n.at); if n.levels.any({ l => l.0 == "t" && l.1 > 0.1 }) { sounded = true } }
+            }
+            // A new start takes over at once, and after a stop nothing more comes.
+            let _ = plays.try_send(.Go { round: 2, at: 0, count: 0 })
+            if heard_of(news, 2) is .Some(n) { seen.push(n.at) }
+            let _ = plays.try_send(.Halt { round: 3 })
+            std.sys.Clock.sleep(std.time.nanos(40_000_000))
+            while news.try_recv() is .Ok(_) { () }
+            std.sys.Clock.sleep(std.time.nanos(40_000_000))
+            if news.try_recv() is .Ok(_) { seen.push(-1) }
+            plays.close()
+            job.join_ok()
+        }
+        plays.release()
+        news.release()
+        assert counted == 480 && !early && sounded
+        assert seen.len() >= 6 && seen[0] == 24480 && seen[1] == 24960 && seen[2] == 24480 && seen[3] == 24960
+        assert seen[seen.len() - 1] == 480
+    } }
+}

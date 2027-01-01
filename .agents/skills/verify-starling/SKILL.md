@@ -20,7 +20,7 @@ out/starling/Starling/Starling.exe --sim --home .work/home --size 1024x700 --do 
 - `--sim` uses devices that do not exist, so nothing is heard and no microphone opens. Always give it.
 - `--home` keeps presets and recovery copies out of the person's own folder. Always give it.
 - `--size` is the window's size in points. 780x500 is the smallest.
-- `--do` is a list of steps with `;` between them: any row of the menu bar by its words, `Track 2`, `Open Notes` (also `Steps`, `Audio`, `Takes`, `Instrument`, `Chain`, `None`), `Panel Devices`, `Add Synth`, `Seek 32`, `Output Main s1`, `Click 400 300`, `Menu 400 300` (the other button), `Wait 500`, `Shot file.png`. Each step waits until the one before has been drawn. An unknown step says so and ends the program.
+- `--do` is a list of steps with `;` between them: any row of the menu bar by its words, `Track 2`, `Open Notes` (also `Steps`, `Audio`, `Takes`, `Instrument`, `Chain`, `None`), `Panel Devices`, `Bar 1` (opens the second menu), `Add Synth`, `Seek 32`, `Output Main s1`, `Click 400 300`, `Menu 400 300` (the other button), `Wait 500`, `Shot file.png`. Each step waits until the one before has been drawn. An unknown step says so and ends the program.
 - `Time` draws 400 times and prints how long that took. `Drag 450 342` does the same while it drags what is there. Most frames must stay under 16 ms.
 
 `pointer_tests.blood` presses and drags through the same path as a real mouse, so add a case there when a control changes. Sound on real devices, and everything on a Mac, needs a person.

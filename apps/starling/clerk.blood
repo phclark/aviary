@@ -31,12 +31,13 @@ enum Done {
 struct Progress { part: std.sync.Atomic<u64>, stop: std.sync.Atomic<bool> }
 fn Progress.new() -> Progress { Progress { part: std.sync.Atomic.new(0u64), stop: std.sync.Atomic.new(false) } }
 
-const SOUNDS: [str; 11] = ["wav", "flac", "aif", "aiff", "aifc", "ogg", "opus", "mp3", "m4a", "aac", "wma"]
+const SOUNDS: [str; 15] = ["wav", "flac", "aif", "aiff", "aifc", "ogg", "opus", "mp3", "m4a", "aac", "wma", "caf", "au", "w64", "rf64"]
 fn ending(path: str) -> str {
     let parts = path.split(".")
     if parts.len() < 2 { return "" }
     (parts.try_pop() ?? "").lower()
 }
+fn is_sound(path: str) -> bool { let e = ending(path); for x in SOUNDS { if x == e { return true } }; false }
 fn is_song(path: str) -> bool { ending(path) == "starling" }
 fn is_midi(path: str) -> bool { let e = ending(path); e == "mid" || e == "midi" }
 
@@ -44,10 +45,7 @@ fn is_midi(path: str) -> bool { let e = ending(path); e == "mid" || e == "midi" 
 fn read_sound(path: str, progress: Progress) -> Sound needs { std.sys.Fs, std.Unsafe, reel.Win, reel.Mac } fails { Trouble } {
     let raw = read_file(path)?
     let b = raw.view_of()
-    if b.len >= 12 && (named(b, 0, "RIFF") || named(b, 0, "FORM")) {
-        let own = try { Option<Wave>.Some(if named(b, 0, "FORM") { read_aiff(b)? } else { read_wave(b)? }) } catch { Trouble { .. } => Option<Wave>.None }
-        if own is .Some(w) { let pcm = w.stereo()?; return Sound { pcm: move pcm, original: move raw } }
-    }
+    if read_plain(b) is .Some(w) { let pcm = w.stereo()?; return Sound { pcm: move pcm, original: move raw } }
     let info = reel.probe(path)
     let why = "${tail_of(path)} can't be opened. This computer has no decoder for it, or the file is damaged."
     if !info.sound { fail Trouble { why } }

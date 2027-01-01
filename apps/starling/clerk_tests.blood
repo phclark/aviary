@@ -95,6 +95,39 @@ priv fn aiff(kind: str, packed: str, body: [u8]) -> Vec<u8> {
     move out
 }
 
+priv fn guid(mut out: Vec<u8>, name: str, size: u64) {
+    spell(mut out, name)
+    for _ in 0..12u64 { out.push(0u8) }
+    if size > 0 { for k in 0..8u64 { out.push((size >> (8 * k) & 255).to_u8()) } }
+}
+
+test "AU, CAF, RF64 and W64 recordings are read, and cut short ones don't crash" {
+    let au: Vec<u8> = []
+    spell(mut au, ".snd"); for b in [0u8, 0, 0, 28, 0, 0, 0, 8, 0, 0, 0, 3, 0, 0, 0xbb, 0x80, 0, 0, 0, 2, 0, 0, 0, 0, 0x40, 0, 0xc0, 0, 0x20, 0, 0, 0] { au.push(b) }
+    let caf: Vec<u8> = []
+    spell(mut caf, "caff"); for b in [0u8, 1, 0, 0] { caf.push(b) }
+    spell(mut caf, "desc"); for b in [0u8, 0, 0, 0, 0, 0, 0, 32, 0x40, 0xe7, 0x70, 0, 0, 0, 0, 0] { caf.push(b) }
+    spell(mut caf, "lpcm"); for b in [0u8, 0, 0, 2, 0, 0, 0, 4, 0, 0, 0, 1, 0, 0, 0, 2, 0, 0, 0, 16] { caf.push(b) }
+    spell(mut caf, "data"); for b in [0xffu8, 0xff, 0xff, 0xff, 0xff, 0xff, 0xff, 0xff, 0, 0, 0, 0, 0, 0x40, 0, 0xc0, 0, 0x20, 0, 0] { caf.push(b) }
+    let form = [1u8, 0, 2, 0, 0x80, 0xbb, 0, 0, 0, 0xee, 2, 0, 4, 0, 16, 0]
+    let rf: Vec<u8> = []
+    spell(mut rf, "RF64"); for _ in 0..4u64 { rf.push(0xffu8) }; spell(mut rf, "WAVE")
+    spell(mut rf, "ds64"); for b in [16u8, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 8, 0, 0, 0, 0, 0, 0, 0] { rf.push(b) }
+    spell(mut rf, "fmt "); for b in [16u8, 0, 0, 0] { rf.push(b) }; for b in form { rf.push(b) }
+    spell(mut rf, "data"); for b in [0xffu8, 0xff, 0xff, 0xff, 0, 0x40, 0, 0xc0, 0, 0x20, 0, 0, 1, 2, 3, 4] { rf.push(b) }
+    let w64: Vec<u8> = []
+    guid(mut w64, "riff", 120); guid(mut w64, "wave", 0); guid(mut w64, "fmt ", 40); for b in form { w64.push(b) }
+    guid(mut w64, "data", 32); for b in [0u8, 0x40, 0, 0xc0, 0, 0x20, 0, 0] { w64.push(b) }
+    for raw in [au, caf, rf, w64] {
+        let .Some(w) = read_plain(raw) else { assert false; return }
+        let s = w.stereo()?
+        assert s.len() == 4 && s[0] == 0.5 && s[1] == -0.5 && s[2] == 0.25 && s[3] == 0.0
+        for n in 0..raw.len() { let _ = read_plain(raw.view_of()[0..n]) }
+        // Any byte may be wrong.
+        for i in 0..raw.len() { let bad = raw.clone(); bad[i] = 0xffu8; let _ = read_plain(bad.view_of()) }
+    }
+}
+
 test "AIFF recordings are read in both byte orders" {
     for (kind, packed, body) in [("AIFF", "", [0x40u8, 0, 0xc0, 0, 0x20, 0, 0, 0]), ("AIFC", "sowt", [0u8, 0x40, 0, 0xc0, 0, 0x20, 0, 0])] {
         let w = read_aiff(aiff(kind, packed, body))?
