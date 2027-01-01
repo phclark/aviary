@@ -1,0 +1,167 @@
+/// One plucked string moving in one direction: a wave that runs to the nut and back. This is the single
+/// delay loop of Karjalainen, Valimaki and Tolonen, "Plucked-String Models: From the Karplus-Strong
+/// Algorithm to Digital Waveguides and Beyond", Computer Music Journal 22(3), 1998. The wave is the force
+/// on the bridge, so what comes back is what the body hears.
+namespace strings
+
+const HZ: f64 = 48000.0
+const TAU: f64 = 6.283185307179586
+/// Samples a line can hold. The lowest note it can play is 12 Hz.
+const LONG: u64 = 4096
+const MASK: u64 = 4095
+/// Most all-pass stages that make a line stiff.
+const STAGES: u64 = 16
+/// Everything that changes slowly is worked out once in this many samples.
+const TICK: u64 = 32
+
+/// What a wave loses in one turn: a gain, and a one-pole low-pass that takes more from the overtones.
+@derive(Copy) struct Loss { g: f64 = 0.0, a: f64 = 0.0 }
+
+/// The filter with which a partial at `f1` fades at `s1` nepers a second and one at `f2` at `s2`, when the
+/// wave turns `f0` times a second.
+fn Loss.fit(rate: f64, f0: f64, f1: f64, s1: f64, f2: f64, s2: f64) -> Loss {
+    let (g1, g2) = ((-s1 / f0).exp(), (-std.num.max(s1, s2) / f0).exp())
+    let r = g2 * g2 / (g1 * g1)
+    if r > 0.999999 { return Loss { g: g1, a: 0.0 } }
+    let (c1, c2) = ((TAU * f1 / rate).cos(), (TAU * std.num.min(f2, rate * 0.49) / rate).cos())
+    let q = (c1 - r * c2) / (1.0 - r)
+    let a = if q > 1.0 { q - (q * q - 1.0).sqrt() } else { 0.95 }
+    Loss { g: std.num.min(g1 * (1.0 + a * a - 2.0 * a * c1).sqrt() / (1.0 - a), 0.99999), a }
+}
+/// How many samples later it lets a partial at `w` radians per sample through.
+fn Loss.late(l: Loss, w: f64) -> f64 { std.f64.atan2(l.a * w.sin(), 1.0 - l.a * w.cos()) / w }
+
+/// The same for one all-pass stage.
+fn stage_late(k: f64, w: f64) -> f64 { 1.0 - 2.0 * std.f64.atan2(k * w.sin(), 1.0 + k * w.cos()) / w }
+
+@derive(Copy) struct Line {
+    /// Where its samples start in the shared memory, and where the next one goes.
+    base: u64 = 0, w: u64 = 0
+    /// The length of the loop outside its filters, and its change per sample.
+    d: f64 = 64.0, step: f64 = 0.0
+    /// Its losses. `loss_step` is their change per sample, as `k_step` is that of the stiffness.
+    loss: Loss = Loss {}, loss_step: Loss = Loss {}, low: f64 = 0.0
+    /// The stiffness: `m` stages with the coefficient `k`.
+    k: f64 = 0.0, k_step: f64 = 0.0, m: u64 = 0, s: [f64; 16] = [0.0f64; 16]
+    /// An extra gain per turn, for a hand or a finger that stops the string, and its change per sample.
+    hold: f64 = 1.0, grip: f64 = 0.0
+    /// How far it is out of tune on purpose, in cents, and how far it can swing before it meets the frets.
+    off: f64 = 0.0, fret: f64 = 0.0
+}
+
+/// How stiff a line has to be so that partial `n` lies at n * sqrt(1 + b n n). The coefficient comes from
+/// bisection against the exact delay of the stages, as in Rauhala and Valimaki, "Tunable dispersion filter
+/// synthesis for piano tones", IEEE Signal Processing Letters 13(5), 2006, but solved instead of fitted.
+/// The chain is matched at partial 12, or lower on a high string. That keeps partials 2 to 15 within about a
+/// cent. Those above come out less sharp than they should, and more so on a thick string.
+fn stiffness(f: f64, b: f64, loss: Loss) -> (f64, u64) {
+    let turn = HZ / f
+    let n = std.num.clamp((4000.0 / f).floor(), 3.0, 12.0)
+    let fn_ = n * f * ((1.0 + b * n * n) / (1.0 + b)).sqrt()
+    if fn_ > HZ * 0.4 { return (0.0, 0) }
+    let (w1, wn) = (TAU * f / HZ, TAU * fn_ / HZ)
+    let want = turn - n * HZ / fn_ - (loss.late(w1) - loss.late(wn))
+    if want < 0.02 { return (0.0, 0) }
+    let cents = 1200.0 * (fn_ / (n * f)).log2()
+    let m = std.num.clamp((3.0 + cents * 0.5).round(), 3.0, STAGES.to_f64())
+    let k = solve(want, m, w1, wn)
+    // A very short string has no room for more.
+    if m * stage_late(k, w1) > turn * 0.6 { return (0.0, 0) }
+    (k, m.to_u64())
+}
+/// The same for a string that has its stages already, because it sounds.
+fn stiffness_for(f: f64, b: f64, loss: Loss, m: u64) -> f64 {
+    if m == 0 { return 0.0 }
+    let n = std.num.clamp((4000.0 / f).floor(), 3.0, 12.0)
+    let high = std.num.min(n * f * ((1.0 + b * n * n) / (1.0 + b)).sqrt(), HZ * 0.4)
+    let (w1, wn) = (TAU * f / HZ, TAU * high / HZ)
+    let want = HZ / f - n * HZ / high - (loss.late(w1) - loss.late(wn))
+    if want < 0.02 { return 0.0 }
+    let k = solve(want, m.to_f64(), w1, wn)
+    if m.to_f64() * stage_late(k, w1) > HZ / f * 0.6 { 0.0 } else { k }
+}
+priv fn solve(want: f64, m: f64, w1: f64, wn: f64) -> f64 {
+    let (lo, hi) = (-0.985f64, 0.0f64)
+    for _ in 0..28u64 {
+        let k = (lo + hi) / 2.0
+        if m * (stage_late(k, w1) - stage_late(k, wn)) > want { lo = k } else { hi = k }
+    }
+    (lo + hi) / 2.0
+}
+
+/// The loop that sounds at `f`: all its filters delay that partial too, so they are taken off.
+fn Line.room(l: Line, f: f64) -> f64 {
+    let w = TAU * f / HZ
+    let d = HZ / f - l.loss.late(w) - (if l.m > 0 { l.m.to_f64() * stage_late(l.k, w) } else { 0.0 })
+    std.num.clamp(d, 6.0, LONG.to_f64() - 8.0)
+}
+
+/// Six-point Lagrange weights for a delay of 2 + x samples. They let even the highest partials of short
+/// strings through nearly whole.
+@inline(always) fn weights(x: f64) -> [f64; 6] {
+    let (a, b, c, d, e, f) = (x + 2.0, x + 1.0, x, x - 1.0, x - 2.0, x - 3.0)
+    let (ab, cd, ef) = (a * b, c * d, e * f)
+    [
+        b * cd * ef * (-1.0 / 120.0), a * cd * ef * (1.0 / 24.0), ab * d * ef * (-1.0 / 12.0)
+        ab * c * ef * (1.0 / 12.0), ab * cd * f * (-1.0 / 24.0), ab * cd * e * (1.0 / 120.0)
+    ]
+}
+
+/// Runs the line for `n` samples. `push` is what the player adds to the wave, times `part`. What arrives
+/// at the bridge is added to `out`, times `loud`.
+fn Line.run(mut l: Line, mut mem: [f64], push: [f64], part: f64, mut out: [f64], loud: f64, n: u64) {
+    let (w, d, step, low, hold) = (l.w, l.d, l.step, l.low, l.hold)
+    let (g, a, grip) = (l.loss.g, l.loss.a, l.grip)
+    let (k, stages, fret) = (l.k, l.m, l.fret)
+    let s = l.s
+    let whole = (d - 2.0).floor()
+    let c = weights(d - 2.0 - whole)
+    let gap = whole.to_u64()
+    let base = l.base
+    let (g_step, a_step, k_step) = (l.loss_step.g, l.loss_step.a, l.k_step)
+    let moves = step != 0.0 || g_step != 0.0 || a_step != 0.0 || k_step != 0.0
+    for i in 0..n {
+        if moves {
+            d += step
+            g += g_step
+            a += a_step
+            k += k_step
+            whole = (d - 2.0).floor()
+            c = weights(d - 2.0 - whole)
+            gap = whole.to_u64()
+        }
+        let r = w + LONG - gap
+        let x = mem[base + (r & MASK)] * c[0] + mem[base + ((r - 1) & MASK)] * c[1] + mem[base + ((r - 2) & MASK)] * c[2]
+            + mem[base + ((r - 3) & MASK)] * c[3] + mem[base + ((r - 4) & MASK)] * c[4] + mem[base + ((r - 5) & MASK)] * c[5]
+        low = x + (low - x) * a
+        hold += grip
+        let y = low * g * hold
+        for j in 0..stages {
+            let v = k * y + s[j]
+            s[j] = y - k * v
+            y = v
+        }
+        y += push[i] * part
+        // A string that swings too far hits the frets. E. Rank and G. Kubin, "A waveguide model for slapbass synthesis", 1997.
+        if fret > 0.0 && y.abs() > fret { y = std.f64.copysign(fret + (y.abs() - fret) * 0.35, y) }
+        mem[base + w] = y
+        out[i] += y * loud
+        w = (w + 1) & MASK
+    }
+    l.w = w
+    l.d = d
+    l.loss.g = g
+    l.loss.a = a
+    l.k = k
+    l.low = low
+    l.hold = hold
+    l.s = s
+}
+
+/// Forgets all that moves in it.
+fn Line.clear(mut l: Line, mut mem: [f64]) {
+    for i in l.base..l.base + LONG { mem[i] = 0.0 }
+    l.low = 0.0
+    l.s = [0.0f64; 16]
+    l.w = 0
+}

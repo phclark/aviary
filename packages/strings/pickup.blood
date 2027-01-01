@@ -1,0 +1,109 @@
+/// The pickups of electric guitars and basses. A coil hears how fast the string moves above it, which is the
+/// difference between the wave on its way to the bridge and the same wave on its way back. N. Lindroos, H. Penttinen
+/// and V. Valimaki, "Parametric electric guitar synthesis", Computer Music Journal 35(3), 2011.
+namespace strings
+
+/// How the pickups are set: how loud the one at the neck and the one at the bridge are, how far the two coils of each
+/// lie apart, how far they are moved, and the filter of coil, cable and tone control.
+@derive(Copy, Eq) struct Coils { neck: f64 = 1.0, bridge: f64 = 0.0, apart: f64 = 0.0, moved: f64 = 1.0, g: f64 = 0.2, k: f64 = 1.0 }
+/// What that filter remembers.
+@derive(Copy) struct Coil { a: f64 = 0.0, b: f64 = 0.0 }
+
+/// Where the controls want the pickups.
+fn Player.coils_to(p: Player) -> Coils {
+    let t = p.now[TONE] / 100.0
+    let bass = p.id == "bass"
+    let pair = p.to[PAIR] > 0.0
+    let hz = (if bass { 500.0 } else { 650.0 }) * std.f64.pow(if bass { 11.0 } else { 7.5 }, t) * (if pair && !bass { 0.8 } else { 1.0 })
+    let w = 3.141592653589793 * hz / HZ
+    let both = p.to[COIL] == 1.0
+    Coils {
+        neck: if p.to[COIL] == 2.0 { 0.0 } else if both { 0.6 } else { 1.0 }, bridge: if p.to[COIL] == 0.0 { 0.0 } else if both { 0.9 } else { 1.5 }
+        apart: if pair { 0.0095 } else { 0.0 }, moved: std.f64.exp2(-p.now[SHIFT] / 70.0), g: w.sin() / w.cos(), k: 1.0 / (0.7 + 1.3 * t)
+    }
+}
+fn near(x: f64, to: f64) -> f64 { let y = x + (to - x) * 0.12; if (to - y).abs() < 0.0001 { to } else { y } }
+/// Moves the pickups there, in steps of a tick.
+fn Player.coils_tick(mut p: Player) {
+    p.coils_were = p.coils_are
+    let to = p.coils_to()
+    if p.coils_are == to { return }
+    let c = p.coils_are
+    p.coils_are = Coils { neck: near(c.neck, to.neck), bridge: near(c.bridge, to.bridge), apart: near(c.apart, to.apart), moved: near(c.moved, to.moved), g: near(c.g, to.g), k: near(c.k, to.k) }
+}
+
+/// What the pickups hear of one string instead of what its bridge feels.
+fn Player.pick_up(mut p: Player, s: u64, set: u64, n: u64) {
+    let base = (s * 2 + set) * 4
+    let w = p.wires[s]
+    let bass = p.id == "bass"
+    // The string and the pickup may be on their way, so everything goes over the tick from what it was to what it will be.
+    let (old, new) = (p.coils_were, p.coils_are)
+    let (long0, long1) = (p.length(s, w.was).0, p.length(s, w.tuned).0)
+    let (turn0, turn1) = (HZ / hertz(w.was), HZ / hertz(w.tuned))
+    let into = (p.clock % TICK).to_f64()
+    let sides: u64 = if old.apart > 0.0 || new.apart > 0.0 { 2 } else { 1 }
+    for i in 0..n { p.part[i] = 0.0 }
+    for c in 0..2u64 {
+        let (much0, much1) = if c == 0 { (old.neck, new.neck) } else { (old.bridge, new.bridge) }
+        if much0 == 0.0 && much1 == 0.0 { continue }
+        let at = if c == 0 { if bass { 0.185 } else { 0.152 } } else if bass { 0.064 } else { 0.042 }
+        for side in 0..sides {
+            let way = if side == 0 { -1.0 } else { 1.0 }
+            let gap0 = gap_of((at * old.moved + way * old.apart) / long0, turn0)
+            let step = (gap_of((at * new.moved + way * new.apart) / long1, turn1) - gap0) / TICK.to_f64()
+            let much_step = (much1 - much0) / TICK.to_f64()
+            for k in 0..2u64 {
+                let l = p.lines[base + k]
+                let share = (if k == 0 { 1.0 } else { 0.3 }) / sides.to_f64()
+                let from = l.w + LONG - n
+                let (gap, much) = (gap0, much0)
+                let g = gap.to_u64()
+                let part = gap - gap.floor()
+                let moves = step != 0.0 || much_step != 0.0
+                for i in 0..n {
+                    if moves {
+                        let t = into + i.to_f64()
+                        gap = gap0 + step * t
+                        much = much0 + much_step * t
+                        g = gap.to_u64()
+                        part = gap - gap.floor()
+                    }
+                    let r = from + i
+                    let back = p.mem[l.base + ((r - g) & MASK)] * (1.0 - part) + p.mem[l.base + ((r - g - 1) & MASK)] * part
+                    p.part[i] += (p.mem[l.base + (r & MASK)] - back) * much * share
+                }
+            }
+        }
+    }
+    // The string swings in an uneven field, so a wide swing gives a little of the second harmonic.
+    let swing = w.swing[set]
+    for i in 0..n {
+        let x = p.part[i]
+        swing = swing * 0.9985 + x * 0.02
+        p.part[i] = x * (1.0 + 0.25 * swing / (1.0 + swing.abs()))
+    }
+    p.wires[s].swing[set] = swing
+}
+/// How long the wave takes from the coil to the bridge and back, when the coil lies at the part `x` of the string.
+fn gap_of(x: f64, turn: f64) -> f64 { std.num.clamp(std.num.clamp(x, 0.004, 0.996) * turn, 1.0, LONG.to_f64() - 40.0) }
+
+/// The coil, its cable and the tone control: a low-pass with a small peak, after V. Zavalishin, "The Art of VA Filter Design".
+fn Player.coils(mut p: Player, n: u64) {
+    let (old, new) = (p.coils_were, p.coils_are)
+    let into = (p.clock % TICK).to_f64()
+    let (gs, ks) = ((new.g - old.g) / TICK.to_f64(), (new.k - old.k) / TICK.to_f64())
+    let (a, b) = (p.coil.a, p.coil.b)
+    for i in 0..n {
+        let t = into + i.to_f64()
+        let (g, k) = (old.g + gs * t, old.k + ks * t)
+        let v3 = p.bus[i] - b
+        let v1 = (a + g * v3) / (1.0 + g * (g + k))
+        let v2 = b + g * v1
+        a = 2.0 * v1 - a
+        b = 2.0 * v2 - b
+        p.left[i] += v2
+        p.right[i] += v2
+    }
+    p.coil = Coil { a, b }
+}

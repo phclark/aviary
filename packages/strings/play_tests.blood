@@ -1,0 +1,347 @@
+/// How the instruments behave in the hands of Starling: what the contract in packages/tone asks for, and how
+/// notes share the strings.
+namespace strings
+
+const IDS: [str; 9] = ["acoustic", "electric", "bass", "upright", "arcobass", "mandolin", "banjo", "violin", "pizzicato"]
+/// A chord that each of them can play.
+fn grip(id: str) -> Vec<i64> {
+    match id {
+        "acoustic" | "electric" => [40, 47, 52, 56, 59, 64]
+        "bass" | "upright" | "arcobass" => [33, 40, 47]
+        "banjo" => [50, 55, 59, 62, 67]
+        "violin" => [62, 71]
+        _ => [55, 62, 71, 79]
+    }
+}
+/// Runs a player into fresh memory, in blocks of the sizes given in turn.
+fn blocks(mut p: Player, n: u64, sizes: [u64]) -> Vec<f32> {
+    let out = Vec.filled<f32>(n * 2, 0.0)
+    let (at, k): (u64, u64) = (0, 0)
+    while at < n {
+        let size = std.num.min(sizes[k % sizes.len], n - at)
+        p.run(mut out.items.slice_mut(at * 2, (at + size) * 2))
+        at += size
+        k += 1
+    }
+    move out
+}
+fn loudest(pcm: [f32]) -> f64 { let m = 0.0; for v in pcm { if !(v.to_f64().abs() < 1.0e9) { wrong("not a number") }; m = std.num.max(m, v.to_f64().abs()) }; m }
+
+test "panels, presets and suggestions make sense" {
+    let family = all()
+    assert family.len() == IDS.len
+    for a in family {
+        assert controls(a.id).len() > 10 && a.low < a.high && a.hint.len() > 10
+        let list = controls(a.id)
+        let front: u64 = 0
+        for i in 0..list.len() {
+            let c = list[i]
+            assert c.keep(c.usual) == c.usual && c.low < c.high && c.hint.len() > 10 && c.group.len() > 0
+            assert c.choices.len() == 0 || c.high == (c.choices.len() - 1).to_f64()
+            if c.front { front += 1 }
+            for j in 0..i { assert list[j].id != c.id && list[j].name != c.name }
+        }
+        assert front >= 4 && front <= 8
+        let ready = presets(a.id)
+        if ready.len() < 6 || ready.len() > 12 { wrong("${a.id} has ${ready.len()} presets") }
+        for i in 0..ready.len() {
+            for j in 0..i { assert ready[j].name != ready[i].name }
+            for (id, v) in ready[i].values {
+                let found = false
+                for c in list { if c.id == id { found = true; assert c.keep(v) == v } }
+                if !found { wrong("${ready[i].name} asks for ${id}") }
+            }
+            assert suggests(a.id, ready[i].name).len() > 0
+        }
+    }
+    assert suggests("kazoo", "") == [] && presets("kazoo") == []
+}
+
+fn play(id: str, sizes: [u64]) -> Vec<f32> {
+    let p = Player.new(id, 11)
+    for k in grip(id) { p.on(k, 0.7, 1.0, 100) }
+    let out = blocks(mut p, 2560, sizes)
+    p.wheel(0.5)
+    p.bend(0.4)
+    p.off(grip(id)[0], 77)
+    p.on(grip(id)[0] + 3, 0.5, 1.0, 190)
+    out.append_cloned(blocks(mut p, 2560, sizes))
+    move out
+}
+
+test "the same calls give the same sound, whatever the blocks" {
+    for id in IDS {
+        let a = play(id, [256])
+        for b in [play(id, [1, 2, 31, 64]), play(id, [97]), play(id, [256])] { for i in 0..a.len() { if a[i] != b[i] { wrong("${id} depends on the blocks from sample ${i / 2}: ${a[i]} and ${b[i]}") } } }
+        // After hush it is like a new one with the same controls, even if those were turned while it sounded.
+        let (new, p) = (Player.new(id, 11), Player.new(id, 11))
+        for k in grip(id) { p.on(k, 0.7, 1.0, 5) }
+        let _ = blocks(mut p, 3000, [256])
+        for i in 0..p.controls.len() { if p.controls[i].id != "level" { let v = p.controls[i].low * 0.4 + p.controls[i].high * 0.6; p.set(i, v); new.set(i, v) } }
+        for k in grip(id) { new.on(k, 0.7, 1.0, 5) }
+        let first = blocks(mut new, 3000, [256])
+        p.wheel(1.0)
+        p.bend(2.0)
+        let _ = blocks(mut p, 1111, [256])
+        p.hush()
+        assert p.still()
+        for k in grip(id) { p.on(k, 0.7, 1.0, 5) }
+        if first != blocks(mut p, 3000, [256]) { wrong("${id} is not new after hush") }
+    }
+}
+
+test "a finished sound becomes exact silence" {
+    for id in IDS {
+        let p = Player.new(id, 3)
+        assert p.still()
+        for k in grip(id) { p.on(k, 0.9, 1.0, 0) }
+        let _ = blocks(mut p, 9600, [256])
+        assert !p.still()
+        for k in grip(id) { p.off(k, 0) }
+        let t: u64 = 0
+        while !p.still() && t < 1000 { let _ = blocks(mut p, 4800, [256]); t += 1 }
+        if t > 150 { wrong("${id} is not silent after ${t / 10} s") }
+        for v in blocks(mut p, 1000, [256]) { assert v == 0.0 }
+    }
+}
+
+test "only new asks for memory" {
+    for id in IDS {
+        let p = Player.new(id, 3)
+        let out = Vec.filled<f32>(512, 0.0)
+        let keys = grip(id)
+        let before = std.perf.heap_allocs()
+        for i in 0..p.map.len() { p.set(i, 60.0) }
+        for k in keys { p.on(k, 0.8, 1.0, 3) }
+        for i in 0..40u64 {
+            p.place(tone.Place { beat: i.to_f64() * 0.01, bpm: 120.0, running: true })
+            p.run(mut out.items.slice_mut(0, 512))
+            p.set(i % p.map.len(), 40.0)
+            p.wheel(0.01 * i.to_f64())
+            p.bend(0.02 * i.to_f64())
+            if i == 20 { for k in keys { p.off(k, 9); p.on(k + 2, 0.6, 1.0, 20) } }
+            let _ = p.still()
+        }
+        p.hush()
+        assert std.perf.heap_allocs() == before
+    }
+}
+
+test "full chords stay below full scale" {
+    for id in IDS { for one in presets(id) {
+        let p = Player.new(id, 3)
+        for (name, v) in one.values { for i in 0..p.controls.len() { if p.controls[i].id == name { p.set(i, v) } } }
+        for k in grip(id) { p.on(k, 1.0, 1.0, 0) }
+        let m = loudest(blocks(mut p, 14400, [256]))
+        if m > 1.0 || m < 0.03 { wrong("${one.name} of ${id} reaches ${m}") }
+    } }
+}
+
+test "no setting and no key breaks anything" {
+    for id in IDS {
+        let c = Chance { s: 77 }
+        for turn in 0..6u64 {
+            let p = Player.new(id, turn)
+            for i in 0..p.controls.len() {
+                let k = p.controls[i].clone()
+                p.set(i, match turn { 0 => k.low, 1 => k.high, _ => k.low + (k.high - k.low) * (c.even() * 0.5 + 0.5) })
+            }
+            let keys: [i64; 7] = [0, 127, 24, 60, 61, 72, 96]
+            for k in keys { p.on(k, 1.0, 1.0, 0) }
+            let m = loudest(blocks(mut p, 4800, [256]))
+            p.bend(48.0)
+            p.wheel(1.0)
+            for k in keys { p.on(k + 1, 1.0, 1.0, 0) }
+            m = std.num.max(m, loudest(blocks(mut p, 4800, [256])))
+            p.bend(-48.0)
+            for i in 0..p.controls.len() { let k = p.controls[i].clone(); p.set(i, k.low + (k.high - k.low) * (c.even() * 0.5 + 0.5)) }
+            for k in keys { p.off(k, 7); p.off(k + 1, 0) }
+            m = std.num.max(m, loudest(blocks(mut p, 9600, [256])))
+            // 12 dB more from the level, and seven keys at once.
+            if m > 16.0 { wrong("${id} reaches ${m} in turn ${turn}") }
+        }
+        // Numbers that are none.
+        let p = Player.new(id, 1)
+        p.on(60, 0.0 / 0.0, 0.0 / 0.0, 0)
+        p.on(-99999, 9.0, 1.0, 0)
+        p.on(99999, -9.0, 1.0, 0)
+        p.bend(0.0 / 0.0)
+        p.wheel(1.0 / 0.0)
+        p.set(0, 0.0 / 0.0)
+        p.set(999, 1.0)
+        assert loudest(blocks(mut p, 2000, [256])) < 4.0
+    }
+}
+
+/// The largest fifth difference in each 2 ms: a click stands out of it, a smooth sound doesn't.
+fn edges(x: [f64]) -> Vec<f64> {
+    let out: Vec<f64> = []
+    let i: u64 = 5
+    while i + 96 < x.len { let m = 0.0; for j in i..i + 96 { m = std.num.max(m, (x[j] - 5.0 * x[j - 1] + 10.0 * x[j - 2] - 10.0 * x[j - 3] + 5.0 * x[j - 4] - x[j - 5]).abs()) }; out.push(m); i += 96 }
+    move out
+}
+test "notes change, bend and end without a click" {
+    for id in IDS {
+        let bowed = make(id, 0).bowed
+        let low = grip(id)[1]
+        // A new note on the same string, a slide, and the end of a note. The second note is soft, so all that is loud is a click.
+        for way in 0..3u64 {
+            let p = ready_player(id, [("loose", 0.0), ("overlap", way.to_f64()), if bowed { ("hair", 0.0) } else { ("noise", 0.0) }])
+            let x = played(mut p, [Note { pitch: low, velocity: 0.8, to: 0.52 }, Note { pitch: low + 2, velocity: if bowed { 0.8 } else { 0.02 }, from: 0.5, to: 0.8 }], 1.1)
+            let e = edges(x)
+            let steady = 0.0
+            for i in 150..245u64 { steady = std.num.max(steady, e[i]) }
+            let worst = 0.0
+            for i in 245..e.len() { worst = std.num.max(worst, e[i]) }
+            let limit = if bowed { 1.9 } else { 3.0 } * steady + 0.0004
+            if worst > limit { wrong("${id}, way ${way}: ${worst} where ${steady} is usual") }
+        }
+        // Turning every knob while it sounds.
+        for i in 0..controls(id).len() {
+            let p = ready_player(id, [("loose", 0.0), if bowed { ("hair", 0.0) } else { ("noise", 0.0) }])
+            let c = p.controls[i].clone()
+            // New strokes are not clicks, nor is noise.
+            if c.id == "tremolo" || c.id == "hair" { continue }
+            p.on(low, 0.8, 1.0, 0)
+            let _ = blocks(mut p, 9600, [256])
+            let steady = most(edges(mono(blocks(mut p, 4800, [256]))))
+            p.set(i, c.high)
+            let up = most(edges(mono(blocks(mut p, 4800, [256]))))
+            p.set(i, c.low)
+            let down = most(edges(mono(blocks(mut p, 4800, [256]))))
+            // The level can be 12 dB more, a bare bowed string is a sawtooth, and other controls make a note brighter too.
+            if std.num.max(up, down) > steady * (if c.id == "level" { 6.0 } else if c.id == "body" && bowed { 9.0 } else if bowed { 4.0 } else { 3.0 }) + (if c.id == "level" { 0.001 } else { 0.0004 }) { wrong("${id}, ${c.id}: ${up} and ${down} where ${steady} is usual") }
+        }
+    }
+}
+fn mono(pcm: [f32]) -> Vec<f64> { let out = zeros(pcm.len / 2); for i in 0..out.len() { out[i] = (pcm[i * 2].to_f64() + pcm[i * 2 + 1].to_f64()) * 0.5 }; move out }
+fn most(x: [f64]) -> f64 { let m = 0.0; for v in x { m = std.num.max(m, v) }; m }
+/// How many strings sound because a key is down.
+fn held(p: Player) -> u64 { let n: u64 = 0; for s in 0..p.make.n { if p.wires[s].held { n += 1 } }; n }
+
+test "one string plays one note, and the hand lets go of the oldest key" {
+    for id in ["acoustic", "banjo"] {
+        let p = ready_player(id, [("overlap", 0.0)])
+        for k in grip(id) { p.on(k, 0.7, 1.0, 0) }
+        let _ = blocks(mut p, 4800, [256])
+        assert held(p) == grip(id).len()
+        // All strings are taken, or the note is below the free one, so this one takes a string over.
+        let deep = grip(id)[0]
+        p.on(deep + 1, 0.7, 1.0, 0)
+        let _ = blocks(mut p, 2400, [256])
+        assert p.wires[0].key == deep + 1 && p.wires[0].held
+        // The key whose string went to another note has nothing left to let go of, and comes back when the other goes.
+        p.off(deep + 1, 0)
+        let _ = blocks(mut p, 2400, [256])
+        assert p.wires[0].key == deep && p.wires[0].held
+        // The same pitch twice: the first `off` belongs to the first key.
+        let q = ready_player(id, [("overlap", 0.0)])
+        let k = grip(id)[2]
+        q.on(k, 0.7, 1.0, 0)
+        let _ = blocks(mut q, 4800, [256])
+        q.on(k, 0.7, 1.0, 0)
+        let _ = blocks(mut q, 4800, [256])
+        q.off(k, 0)
+        let _ = blocks(mut q, 2400, [256])
+        assert held(q) == 1
+        q.off(k, 0)
+        let _ = blocks(mut q, 2400, [256])
+        assert held(q) == 0
+    }
+}
+
+test "a strum starts at the note and runs over the strings" {
+    for (way, first) in [(0.0f64, 0u64), (1.0, 5)] {
+        let p = ready_player("acoustic", [("strum", 20.0), ("stroke", way), ("loose", 0.0)])
+        for k in grip("acoustic") { p.on(k, 0.7, 1.0, 100) }
+        let _ = blocks(mut p, 101, [64])
+        assert p.wires[first].on[p.wires[first].live] && !p.wires[5 - first].held
+        let _ = blocks(mut p, 48 * 60, [64])
+        assert !p.wires[5 - first].held
+        let _ = blocks(mut p, 48 * 60, [64])
+        for s in 0..6u64 { assert p.wires[s].held }
+    }
+}
+
+test "a tremolo keeps to the beat" {
+    let p = ready_player("mandolin", [("tremolo", 4.0), ("loose", 0.0)])
+    // At 120 beats a minute, a sixteenth is 6000 samples. The note comes in late, 1000 samples after the beat.
+    let strokes: Vec<u64> = []
+    let up = p.up
+    let out = Vec.filled<f32>(200, 0.0)
+    for i in 0..400u64 {
+        p.place(tone.Place { beat: (i * 100).to_f64() / 24000.0, bpm: 120.0, running: true })
+        if i == 10 { p.on(69, 0.7, 1.0, 0) }
+        p.run(mut out.items.slice_mut(0, 200))
+        if p.up != up { strokes.push(i * 100); up = p.up }
+    }
+    assert strokes.len() == 6
+    for i in 0..6u64 { assert strokes[i] == (i + 1) * 6000 }
+}
+
+test "hammer-ons, harmonics, tunings and the twelve strings are where they belong" {
+    // The finger comes down, and the new pitch is there at once, softer than a new pluck.
+    let x = sound("acoustic", [("loose", 0.0), ("overlap", 1.0), ("open", 0.0)], [Note { pitch: 64 }, Note { pitch: 66, from: 0.5 }], 1.2)
+    let c = cents(x, 0.6, hertz(66.0), 9600)
+    if c.abs() > 2.0 { wrong("hammer-on: ${c} cents") }
+    assert level(x, 0.6, 9600, hertz(64.0)) < level(x, 0.6, 9600, hertz(66.0)) - 30.0
+    // Slides arrive too, on strings and under the bow.
+    for id in ["electric", "upright", "violin", "arcobass"] {
+        let k = grip(id)[1] + 1
+        let x = sound(id, [("loose", 0.0), ("vibrato", 0.0), ("overlap", 2.0), ("slide", 120.0)], [Note { pitch: k }, Note { pitch: k + 5, from: 0.5 }], 1.6)
+        let c = cents(x, 0.85, hertz(k.to_f64() + 5.0), 9600)
+        if c.abs() > 2.5 { wrong("slide of ${id}: ${c} cents") }
+    }
+    for (i, up) in [(1.0f64, 12.0f64), (2.0, 19.0), (3.0, 24.0)] {
+        let c = cents(sound("electric", [("loose", 0.0), ("harmonics", i)], [Note { pitch: 45 }], 0.9), 0.3, hertz(45.0 + up), 9600)
+        if c.abs() > 2.0 { wrong("harmonic ${i}: ${c} cents") }
+    }
+    // The second string of each low pair sounds an octave up, so the octave is much stronger than on six strings.
+    let (six, twelve) = (sound("acoustic", CALM, [Note { pitch: 43 }], 0.8), sound("acoustic", [("loose", 0.0), ("kind", 2.0)], [Note { pitch: 43 }], 0.8))
+    let f = hertz(43.0)
+    assert level(twelve, 0.1, 9600, 8.0 * f) - level(twelve, 0.1, 9600, f) > level(six, 0.1, 9600, 8.0 * f) - level(six, 0.1, 9600, f) - 20.0
+    let p = ready_player("acoustic", [("tuning", 1.0)])
+    p.on(38, 0.7, 1.0, 0)
+    let _ = blocks(mut p, 100, [100])
+    assert p.open[0] == 38 && p.wires[0].held
+    // The wheel bends nothing, and the bend bends by what it says.
+    for id in ["electric", "violin"] {
+        let p = ready_player(id, CALM)
+        p.bend(2.0)
+        let c = cents(played(mut p, [Note { pitch: 69 }], 1.5), 0.9, hertz(71.0), 9600)
+        if c.abs() > 2.0 { wrong("bend of ${id}: ${c} cents") }
+    }
+}
+
+/// The limit of the contract is 0.25 ms, which `strings-proof speed` measures in a fast build. Tests are
+/// built with more checks and run beside each other, so this only notices when something is far off.
+test "a full chord costs little" {
+    for id in IDS {
+        let best: u64 = 0xffffffff
+        let p = Player.new(id, 3)
+        let out = Vec.filled<f32>(512, 0.0)
+        for k in grip(id) { p.on(k, 0.9, 1.0, 0) }
+        for _ in 0..40u64 { let t = std.perf.now_ns(); p.run(mut out.items.slice_mut(0, 512)); best = std.num.min(best, std.perf.now_ns() - t) }
+        if best > 2000000 { wrong("${id} takes ${best} ns for 256 samples") }
+        let t = std.perf.now_ns()
+        let _ = Player.new(id, 3)
+        if std.perf.now_ns() - t > 400000000 { wrong("${id} takes too long to set up") }
+    }
+}
+
+fn heard(move p: Player) -> Vec<f32> { p.on(64, 0.7, 1.0, 9); p.on(71, 0.7, 1.0, 9); blocks(mut p, 9600, [256]) }
+test "players may be made on one thread and play on others, all at once" {
+    provide { std.tasks.PoolTasks } { for id in ["acoustic", "violin", "bass"] {
+        let alone = heard(Player.new(id, 4))
+        let line = std.sync.Channel<Player>.new(4)
+        scope {
+            let (a, b) = (fork { let _ = line.try_send(Player.new(id, 4)) }, fork { let _ = line.try_send(Player.new(id, 4)) })
+            a.join_ok()
+            b.join_ok()
+            let (c, d) = (fork { match line.try_recv() { .Ok(p) => heard(move p), .Err(_) => [] } }, fork { match line.try_recv() { .Ok(p) => heard(move p), .Err(_) => [] } })
+            let (x, y) = (c.join_ok(), d.join_ok())
+            assert x == alone && y == alone
+        }
+        std.sync.Channel.release(move line)
+    } }
+}
