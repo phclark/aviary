@@ -29,6 +29,14 @@ Run everything from the top folder through `./nest`. So far it is the engine and
 - The engine works in blocks of 256 samples that start at the same places in the song, so a device's block size changes nothing.
 - A change in sound must be meant. `sound_tests.blood` fails when the mix moves by more than 2e-6 from Python's.
 
+### Different from Python on purpose
+
+- Cutting a clip inside a curve keeps the rest of the line, so a cut changes nothing that is heard. Python made the line level from its last corner to the cut. Songs that Python already cut stay as they are.
+- Curves of instrument controls are read every 256 samples. Python read them once per block, which depended on the device.
+- Changing the amount of an effect keeps what is still sounding.
+- Track names in MIDI files are UTF-8.
+- Recordings at other sample rates go through our own conversion.
+
 ## The Python version
 
 `./nest` no longer runs its tests here, because `nest.json` describes the Blood version. Run every command below from this folder with Python 3.12, the packages in `starling/requirements*.txt` and Blood 0.0.26 on PATH. The [README](README.md#build-and-verify) has the setup.

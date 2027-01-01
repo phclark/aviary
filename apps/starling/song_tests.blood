@@ -119,3 +119,14 @@ test "another sample rate keeps pitch and level, and drops what 48 kHz cannot ho
     let down = resample(tone(30000.0, 96000.0), 96000)
     for i in 200..2000u64 { assert down[i * 2].abs() < 1.0e-3 }
 }
+
+test "cutting a clip inside a curve changes nothing that is heard" {
+    let line: Vec<Point> = [Point { at: 0.0, v: 0.0 }, Point { at: 4.0, v: 100.0 }]
+    let t = Track { name: "A", params: [Knob { name: "Attack", v: 2.0 }], clips: [Clip { start: 4.0, length: 4.0, expression: line.clone(), controls: [Lane { name: "Attack", points: line.clone() }] }] }
+    assert t.split(5.0, mut Ids.fixed(1))
+    let places: [(u64, f64, f64); 6] = [(0, 0.0, 0.0), (0, 0.0, 0.5), (0, 0.0, 0.999), (1, 1.0, 0.0), (1, 1.0, 1.5), (1, 1.0, 3.0)]
+    for (k, from, at) in places {
+        assert (curve(t.clips[k].expression, at) - (from + at) * 25.0).abs() < 1.0e-9
+        assert (curve(t.clips[k].controls[0].points, at) - (from + at) * 25.0).abs() < 1.0e-9
+    }
+}

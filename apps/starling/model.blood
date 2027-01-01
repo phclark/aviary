@@ -127,6 +127,8 @@ priv fn cut(points: Vec<Point>, skip: f64, length: f64) -> Vec<Point> {
     let out: Vec<Point> = []
     if skip != 0.0 && points.len() > 0 && points[0].at < skip { out.push(Point { at: 0.0, v: curve(points, skip) }) }
     for p in points { if skip <= p.at && p.at < skip + length { out.push(Point { at: p.at - skip, v: p.v }) } }
+    // The line went on past the cut. Without its height there, it would turn level at the last corner.
+    if points.len() > 0 && points[points.len() - 1].at >= skip + length { out.push(Point { at: length, v: curve(points, skip + length) }) }
     move out
 }
 
