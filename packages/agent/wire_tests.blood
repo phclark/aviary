@@ -54,3 +54,46 @@ test "helpers ask a window, one after the other and together, with short and ver
         assert ask(file, "kite", std.bytes.of_str("x"), 500) is .Err(.Strange)
     } }
 }
+
+priv fn kite(folder: str) -> Door needs { Win, Mac, std.sys.Fs, std.sys.Random, std.sys.Clock } fails { std.Malformed } { match move Door.open(folder, "kite") { .Some(d) => move d, .None => fail std.Malformed { at: 0 } } }
+/// Whether a window's file is there, and its socket on a Mac. Nothing when only one of them is.
+priv fn stands(at: (str, str)) -> Option<bool> needs { std.sys.Fs } {
+    let file = std.sys.Fs.exists(at.0) ?? false
+    if std.os.target() is .MacOs && (std.sys.Fs.exists(at.1) ?? false) != file { return .None }
+    .Some(file)
+}
+
+test "what a window leaves when it is ended by force is cleared away, and a running window keeps its own" {
+    provide { std.sys.Host } { provide { Win, Mac } {
+        let dir = std.r#test.TempDir.with_prefix("aviary-left")?
+        defer { let _ = try std.r#test.TempDir.close(move dir) }
+        let folder = dir.path().replace("\\", "/")
+        let b = kite(folder)?
+        defer b.close()
+        let second = (b.file.clone(), b.address.clone())
+        // Another window opens and looks around, while the first one doesn't get to answer.
+        let a = kite(folder)?
+        let first = (a.file.clone(), a.address.clone())
+        assert stands(first) == .Some(true) && stands(second) == .Some(true) && !clear_left(second.0, "kite")
+        // 0.1.0 locks nothing, but it listens.
+        a.let_go()
+        assert !clear_left(first.0, "kite") && stands(first) == .Some(true)
+        a.end()
+        assert stands(first) == .Some(true)
+        // A file that names no window stays, and so does one of another app.
+        std.sys.Fs.write_atomic("${folder}/kite-half.json", std.bytes.of_str("{"))?
+        assert !clear_left("${folder}/kite-half.json", "kite") && !clear_left(first.0, "crow") && stands(first) == .Some(true)
+        // The next window clears it away.
+        let c = kite(folder)?
+        defer c.end()
+        let third = (c.file.clone(), c.address.clone())
+        assert stands(first) == .Some(false) && stands(second) == .Some(true) && stands(third) == .Some(true)
+        assert std.sys.Fs.exists("${folder}/kite-half.json")?
+        // Nobody can reach this one for the moment, but it runs.
+        for g in mut c.guests { g.leave() }
+        if std.os.target() is .MacOs { let _ = Mac.close(c.listener.to_i32()) ?? 0i32; c.listener = 0 }
+        assert ask(third.0, "kite", std.bytes.of_str("x"), 300) is .Err(.Lost { .. }) && !clear_left(third.0, "kite") && stands(third) == .Some(true)
+        c.let_go()
+        assert ask(third.0, "kite", std.bytes.of_str("x"), 300) is .Err(.Gone) && clear_left(third.0, "kite") && stands(third) == .Some(false)
+    } }
+}

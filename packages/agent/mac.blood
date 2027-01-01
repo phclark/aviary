@@ -44,7 +44,7 @@ fn mac_listen(path: str) -> u64 needs { Mac } {
     if !ok { let _ = Mac.close(fd) ?? 0i32; return 0 }
     fd.to_u64()
 }
-fn mac_unlisten(fd: u64, path: str) needs { Mac } { let _ = Mac.close(fd.to_i32()) ?? 0i32; let _ = Mac.forget(ended(path)) ?? 0i32 }
+fn mac_forget(path: str) needs { Mac } { let _ = Mac.forget(ended(path)) ?? 0i32 }
 
 /// Whether somebody waits to come in right now.
 fn mac_knock(listener: u64) -> bool needs { Mac } { let list: Vec<Poll> = [Poll { fd: listener.to_i32(), wants: 1i16, has: 0i16 }]; (Mac.poll(mut list, 1u32, 0i32) ?? 0i32) > 0i32 }

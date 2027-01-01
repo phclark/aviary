@@ -17,6 +17,8 @@ Lets assistants work in an open window through the Model Context Protocol. An ap
 
 Each window leaves a file with its address and a random key. Only the same person can read the file or open the address: a named pipe on Windows, which also refuses other computers, and a Unix socket on a Mac. Both sides then prove that they know the key. A door has eight places. A client that says nothing for five seconds loses its place. Requests and answers may be 8 MiB long.
 
+A window takes its file along when it closes, and its socket on a Mac. One that is ended by force can't, so the next window to open clears both away, and `clear_left(path, "kite")` does it for a helper. A window keeps its file locked while it runs, and the system drops the lock when the program ends. Only a file that nobody has locked, with an address where nobody listens, is cleared away.
+
 Starling 0.1.0 used the same files and the same proof, so its helper reaches new windows and the new helper reaches old ones.
 
 The door only carries messages. What an assistant may do, and when, is up to the app: see `apps/starling/session.blood`.

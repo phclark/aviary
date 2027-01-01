@@ -22,7 +22,7 @@ pub struct Asked { id: u64, json: std.bytes.Bytes }
 
 @derive(Copy, Eq, Show) priv enum Part { Away, Joining, Dared, Proving, Welcomed, Asking, Answering, Judging, Hearing, Thinking, Telling, Refusing }
 
-priv struct Guest { line: Line, part: Part = Part.Away, dare: std.bytes.Bytes, until: u64 = 0, id: u64 = 0 }
+struct Guest { line: Line, part: Part = Part.Away, dare: std.bytes.Bytes, until: u64 = 0, id: u64 = 0 }
 
 pub struct Door {
     /// Where helpers look for this window.
@@ -30,6 +30,9 @@ pub struct Door {
     address: str
     priv key: Vec<u8>, priv rules: u64 = 0, priv listener: u64 = 0
     priv guests: Vec<Guest> = [], priv last: u64 = 0
+    /// The file, locked for as long as this window runs. The system lets go of it when the program ends, however
+    /// it ends, so nobody has to trust a process number that may belong to another program by now.
+    priv hold: Option<std.os.Fd> = .None
 }
 
 /// Where the windows of an app leave their addresses. Starling has used this place since 0.1.0.
@@ -67,15 +70,16 @@ priv fn dared(message: [u8]) -> Option<std.bytes.Bytes> {
 }
 
 /// Opens the door and says where it is. Nothing when the system refuses. `name` is the app's, in small
-/// letters.
+/// letters. What windows that were ended by force left in `folder` is cleared away first.
 pub fn Door.open(folder: str, name: str) -> Option<Door> needs { Win, Mac, std.sys.Fs, std.sys.Random, std.sys.Clock } {
+    for e in std.sys.Fs.list(folder) ?? [] { if e.name.starts_with("${name}-") && e.name.ends_with(".json") { let _ = clear_left("${folder}/${e.name}", name) } }
     let bits = std.sys.Random.bytes(48) ?? []
     if bits.len() < 48 { return .None }
     let own = "${name}-${std.enc.hex_str(bits[0..16])}"
     let d = Door { file: "${folder}/${own}.json", address: address_of(own), key: [b for b in bits[16..48]] }
     if std.os.target() is .Windows {
         d.rules = only_me()
-        if d.rules == 0 { return .None }
+        if d.rules == 0 { d.end(); return .None }
         for i in 0..PLACES {
             let g = Guest { line: win_place(d.address, d.rules, i == 0), dare: std.bytes.Bytes.new() }
             if g.line.h == 0 { d.guests.push(move g); d.close(); return .None }
@@ -85,7 +89,7 @@ pub fn Door.open(folder: str, name: str) -> Option<Door> needs { Win, Mac, std.s
         }
     } else {
         d.listener = mac_listen(d.address)
-        if d.listener == 0 { return .None }
+        if d.listener == 0 { d.end(); return .None }
         for _ in 0..PLACES { d.guests.push(Guest { line: Line.new(), dare: std.bytes.Bytes.new() }) }
     }
     let said = try {
@@ -95,8 +99,10 @@ pub fn Door.open(folder: str, name: str) -> Option<Door> needs { Win, Mac, std.s
         let part = "${folder}/${own}.part"
         let fd = std.sys.Fs.open_mode_os(std.path.OsPath.from_str(part), std.sys.OpenHow.CreateNew, 0x180u32)?
         let wrote = try std.sys.Fs.write_all(fd, std.bytes.of_str("{\"address\": ${quoted(d.address)}, \"key\": \"${std.enc.hex_str(d.key)}\"}"))
-        std.sys.Fs.close_quiet(move fd)
-        if wrote is .Err(_) { let _ = try std.sys.Fs.remove(part); false } else { std.sys.Fs.rename(part, d.file)?; true }
+        // Locked before it has its name, so nobody finds it without its lock.
+        let _ = try std.sys.Fs.lock(fd, .ExclusiveNonBlocking)
+        if std.mem.replace(mut d.hold, .Some(move fd)) is .Some(x) { std.sys.Fs.close_quiet(move x) }
+        if wrote is .Err(_) { d.let_go(); let _ = try std.sys.Fs.remove(part); false } else { std.sys.Fs.rename(part, d.file)?; true }
     } catch { std.sys.IoError { .. } => false }
     if !said { d.close(); return .None }
     .Some(move d)
@@ -145,7 +151,7 @@ priv fn Guest.greet(mut g: Guest, now: u64) needs { Win, Mac, std.sys.Random } {
     g.line.send(out.view_of())
 }
 
-priv fn Guest.leave(mut g: Guest) needs { Win, Mac } { g.line.close(); g.part = .Away; g.until = 0; g.id = 0 }
+fn Guest.leave(mut g: Guest) needs { Win, Mac } { g.line.close(); g.part = .Away; g.until = 0; g.id = 0 }
 
 /// The next part of a conversation. True when a whole request has come.
 priv fn Guest.go_on(mut g: Guest, s: Step, key: Vec<u8>, now: u64) -> bool needs { Win, Mac, std.sys.Random } {
@@ -178,11 +184,22 @@ pub fn Door.reply(mut d: Door, id: u64, json: [u8]) needs { Win, Mac, std.sys.Cl
 }
 
 /// Takes the address away and ends every conversation.
-pub fn Door.close(mut d: Door) needs { Win, Mac, std.sys.Fs } {
-    let _ = try std.sys.Fs.remove(d.file)
+pub fn Door.close(move d: Door) needs { Win, Mac, std.sys.Fs } {
+    let (file, address, socket) = (d.file.clone(), d.address.clone(), d.listener != 0)
+    d.end()
+    let _ = try std.sys.Fs.remove(file)
+    if std.os.target() is .MacOs { if socket { mac_forget(address) } }
+}
+
+fn Door.let_go(mut d: Door) needs { std.sys.Fs } { if std.mem.replace(mut d.hold, .None) is .Some(fd) { std.sys.Fs.close_quiet(move fd) } }
+
+/// Lets go of everything, as the system does when a program is ended by force. The file stays, and the
+/// socket on a Mac.
+fn Door.end(move d: Door) needs { Win, Mac, std.sys.Fs } {
     for g in mut d.guests { g.leave() }
     if std.os.target() is .Windows { if d.rules != 0 { let _ = Win.free(d.rules); d.rules = 0 } }
-    if std.os.target() is .MacOs { if d.listener != 0 { mac_unlisten(d.listener, d.address); d.listener = 0 } }
+    if std.os.target() is .MacOs { if d.listener != 0 { let _ = Mac.close(d.listener.to_i32()) ?? 0i32; d.listener = 0 } }
+    if move d.hold is .Some(fd) { std.sys.Fs.close_quiet(move fd) }
 }
 
 /// Why a window gave no answer. `Strange` is a file that names no window, `Gone` one whose window has
@@ -203,6 +220,32 @@ priv fn read_file(path: str, name: str) -> Result<(str, Vec<u8>), Miss> needs { 
     let key = unhex(spelled)
     if !stem.starts_with("${name}-") || address != address_of(stem) || key.len() != 32 { return .Err(.Strange) }
     .Ok((move address, move key))
+}
+
+/// Whether the window that left `path` still runs. 0.1.0 didn't lock its file, so no lock says nothing.
+priv fn held(path: str) -> bool needs { std.sys.Fs } {
+    let fd = match try std.sys.Fs.open(path, .Read) { .Ok(f) => move f, .Err(e) => { return !(e.kind is .NotFound) } }
+    let free = try std.sys.Fs.lock(fd, .SharedNonBlocking)
+    std.sys.Fs.close_quiet(move fd)
+    free is .Err(_)
+}
+
+/// Whether the system says that nobody listens at an address. A Mac also says so when too many wait.
+priv fn nobody(why: u32) -> bool { why == 2u32 || why == 61u32 && !(std.os.target() is .Windows) }
+
+/// Clears away what a window left that was ended by force: its file, and its socket on a Mac. True when it
+/// did. Nothing happens to a window that still runs, or to a file that names no window.
+pub fn clear_left(path: str, name: str) -> bool needs { Win, Mac, std.sys.Fs, std.sys.Random, std.sys.Clock } {
+    let address = match read_file(path, name) { .Ok(x) => x.0.clone(), .Err(_) => { return false } }
+    if held(path) { return false }
+    let (l, why) = if std.os.target() is .Windows { win_dial(address, 0) } else { mac_dial(address) }
+    let line = move l
+    if line.h != 0 { line.close(); return false }
+    if !nobody(why) { return false }
+    // The file goes last: while it is there, the next one to look finds the socket too.
+    if std.os.target() is .MacOs { mac_forget(address) }
+    let gone = try std.sys.Fs.remove(path)
+    gone is .Ok(_)
 }
 
 priv fn unhex(s: str) -> Vec<u8> {
@@ -241,7 +284,7 @@ pub fn ask(path: str, name: str, json: [u8], ms: u64) -> Result<std.bytes.Bytes,
     if json.len > LIMIT { return .Err(.Lost { text: TOO_LARGE }) }
     let (l, why) = if std.os.target() is .Windows { win_dial(address, until) } else { mac_dial(address) }
     let line = move l
-    if line.h == 0 { return .Err(if why == 2u32 || why == 61u32 && !(std.os.target() is .Windows) { .Gone } else { .Lost { text: "Connection lost." } }) }
+    if line.h == 0 { return .Err(if nobody(why) && !held(path) { .Gone } else { .Lost { text: "Connection lost." } }) }
     defer line.close()
     let lost = Miss.Lost { text: "Connection lost." }
     line.take(256)

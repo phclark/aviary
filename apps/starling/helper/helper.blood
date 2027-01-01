@@ -34,7 +34,7 @@ priv fn look(file: str) -> Option<Option<Open>> needs { agent.Win, agent.Mac, st
             .Err(_) => .Some(.None)
         }
         // Every window has a name of its own, so a file whose window has closed is of no more use.
-        .Err(.Gone) => { let _ = try std.sys.Fs.remove(file); .None }
+        .Err(.Gone) => { let _ = agent.clear_left(file, "starling"); .None }
         .Err(.Strange) => .None
         .Err(_) => .Some(.None)
     }
