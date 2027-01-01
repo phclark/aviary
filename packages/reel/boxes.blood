@@ -97,8 +97,8 @@ fn lead(moov: [u8], kind: u64) -> f64 {
     0.0
 }
 
-/// Media Foundation includes the MP3 header frame. Apple skips it but can
-/// leave the encoder's padding at each end. All times are in seconds.
+/// Media Foundation plays an "Info" header frame as silence and skips a "Xing" one. Apple skips both
+/// but can leave the encoder's padding at each end. All times are in seconds.
 @derive(Copy)
 struct Timing { windows: f64 = 0.0, encoded: f64 = 0.0, start: f64 = 0.0, end: f64 = 0.0 }
 
@@ -125,7 +125,7 @@ fn mp3_timing(b: [u8]) -> Timing {
     // LAME and Lavc write how many samples the encoder added.
     let padding = if encoder == 0x4c414d || encoder == 0x4c6176 { big(b, at + skip + 21, 3) } else { 0 }
     let added = padding >> 12
-    let windows = (frame + (if added > 0 { added + 1 } else { 0 })).to_f64() / rate.to_f64()
+    let windows = ((if tag == 0x58696e67 { 0 } else { frame }) + (if added > 0 { added + 1 } else { 0 })).to_f64() / rate.to_f64()
     let total = if (flags & 1) != 0 { big(b, at + 8, 4) * frame } else { 0 }
     let tail = padding & 4095
     if total <= added + tail || padding == 0 { return Timing { windows } }
@@ -145,6 +145,8 @@ test "MP3 encoder padding is distinct from the header frame" {
     assert t.windows == 1729.0 / 48000.0
     assert t.encoded == 30.024 && t.start == 0.012 && t.end == 30.012
     assert mp3_timing(b.view_of()[0..40]).start == 0.0
+    put_big(mut b, 21, 4, 0x58696e67)
+    assert mp3_timing(b.view_of()).windows == 577.0 / 48000.0
 }
 
 /// The bytes of a movie's index and where the file keeps it.
@@ -182,6 +184,50 @@ fn timing_of(path: str) -> Timing needs { std.sys.Fs } {
         if at + 400 > size { return Timing {} }
         mp3_timing(std.sys.Fs.read_exact_at(fd, at, 400)?.view_of())
     } catch { _ => Timing {} }
+}
+
+/// How long an Opus file is, from its first page's run-up and its last page's position, always at 48 kHz.
+fn opus_length(first: [u8], last: [u8]) -> f64 {
+    if first.len < 47 || big(first, 0, 4) != OGGS || big(first, 28, 4) != 0x4f707573 { return 0.0 }
+    let skip = first[38].to_u64() | first[39].to_u64() << 8
+    if last.len < 27 { return 0.0 }
+    let i = last.len - 27
+    while big(last, i, 4) != OGGS { if i == 0 { return 0.0 }; i -= 1 }
+    let to: u64 = 0
+    for k in 0..8u64 { to = to << 8 | last[i + 13 - k].to_u64() }
+    if to <= skip || to >= 1u64 << 40 { return 0.0 }
+    (to - skip).to_f64() / 48000.0
+}
+const OGGS: u64 = 0x4f676753
+
+test "an Opus file's length leaves out its run-up" {
+    let a = Vec.filled<u8>(47, 0u8)
+    put_big(mut a, 0, 4, OGGS)
+    put_big(mut a, 28, 8, 0x4f70757348656164)
+    a[38] = 0x38u8
+    a[39] = 1u8
+    let z = Vec.filled<u8>(90, 0u8)
+    put_big(mut z, 20, 4, OGGS)
+    put_big(mut z, 26, 2, 0xb8bc)
+    assert opus_length(a.view_of(), z.view_of()) == 1.0
+    assert opus_length(z.view_of(), z.view_of()) == 0.0 && opus_length(a.view_of(), a.view_of()[0..20]) == 0.0
+}
+
+/// How long a sound file says it is without the padding that its encoder added, or 0 when it doesn't say.
+fn true_length(path: str) -> f64 needs { std.sys.Fs } {
+    try {
+        let fd = std.sys.Fs.open(path, .Read)?
+        defer std.sys.Fs.close_quiet(move fd)
+        let size = std.sys.Fs.size(fd)?
+        if size < 512 { return 0.0 }
+        let first = std.sys.Fs.read_exact_at(fd, 0, 48)?
+        if big(first.view_of(), 0, 4) == OGGS {
+            let n = std.num.min(size, 70_000)
+            return opus_length(first.view_of(), std.sys.Fs.read_exact_at(fd, size - n, n)?.view_of())
+        }
+    } catch { _ => { return 0.0 } }
+    let t = timing_of(path)
+    t.end - t.start
 }
 
 priv fn put_big(mut b: Vec<u8>, at: u64, n: u64, v: u64) { for i in 0..n { b[at + i] = (v >> (8 * (n - 1 - i)) & 255).to_u8() } }

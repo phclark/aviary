@@ -147,19 +147,43 @@ pub fn titles<Msg>(menus: Vec<Menu<Msg>>, x: f32, y: f32) -> Vec<Area> {
     move out
 }
 
-/// Where the open list goes: under its title or at the pointer, and always inside the window.
+/// How tall a list is when nothing has to be squeezed.
+priv fn natural<Msg>(menu: Menu<Msg>) -> f32 {
+    let high = 12.0f32
+    for k in 0..menu.items.len() { high += if menu.items[k].msg is .Some(_) { ROW } else { LINE } }
+    high
+}
+
+/// Where the open list goes: under its title or at the pointer, and always inside the window. A long list
+/// in a low window gets lower rows: first so that it stays under its title, then so that it fits at all.
 pub fn sheet<Msg>(menu: Menu<Msg>, spot: Area, m: MenuAt, w: f32, h: f32) -> Area {
     let wide = 0.0f32
-    let high = 12.0f32
+    let high = natural(menu)
     for k in 0..menu.items.len() {
         let it = menu.items[k]
         let keys = it.keys.label()
         wide = std.num.max(wide, it.label.len().to_f32() * 7.3 + (if keys.len() > 0 { keys.len().to_f32() * 7.0 + 30.0 } else { 0.0 }))
-        high += if it.msg is .Some(_) { ROW } else { LINE }
     }
     let size_w = (wide + 62.0).round()
     let (x, y) = m.place ?? (spot.x, spot.y + spot.h + 6.0)
+    let room = h - 8.0 - y
+    let tight = 12.0 + (high - 12.0) * 0.76
+    if m.place is .None && high > room { high = std.num.max(room, tight) }
+    high = std.num.min(high, std.num.max(60.0, h - 14.0))
     Area { x: std.num.max(6.0, std.num.min(x, w - size_w - 8.0)).round(), y: std.num.max(6.0, std.num.min(y, h - high - 8.0)).round(), w: size_w, h: high }
+}
+
+test "a long menu in a low window gets lower rows and stays inside" {
+    let items: Vec<Item<u8>> = []
+    for i in 0..20u64 { items.push(entry("Row", .None, true, i.to_u8())) }
+    let menu = Menu<u8> { title: "Edit", items: move items }
+    let spot = Area { x: 40.0, y: 10.0, w: 50.0, h: 28.0 }
+    let a = sheet(menu, spot, MenuAt {}, 1376.0, 862.0)
+    assert a.y == 44.0 && a.h == 592.0
+    let b = sheet(menu, spot, MenuAt {}, 780.0, 600.0)
+    assert b.y == 44.0 && b.h == 548.0
+    let c = sheet(menu, spot, MenuAt {}, 780.0, 430.0)
+    assert c.y == 6.0 && c.h == 416.0
 }
 
 /// The row of titles.
@@ -196,9 +220,12 @@ pub fn menu_sheet<Msg: std.Clone>(mut v: ui.View<Msg>, menu: Menu<Msg>, a: Area,
     picture(mut v, "menu glass", a.inset(-HALO), glass)
     fill(mut v, "menu back", a, ui.Style { radius: 12.0, border_w: 1.0, bg: .Some(veil(0x15171c, if glass.is_none() { 1.0 } else { 0.72 })), border: .Some(veil(0xffffff, 0.16)) })
     let y = a.y + 6.0
+    let squeeze = std.num.min(1.0, (a.h - 12.0) / std.num.max(1.0, natural(menu) - 12.0))
+    let (tall, line) = (ROW * squeeze, LINE * squeeze)
+    let size = std.num.min(13.5, tall * 0.66)
     for k in 0..menu.items.len() {
         let it = menu.items[k]
-        let row = Area { x: a.x + 6.0, y, w: a.w - 12.0, h: ROW }
+        let row = Area { x: a.x + 6.0, y, w: a.w - 12.0, h: tall }
         if it.msg is .Some(msg) {
             let at_row = m.row == .Some(k)
             let color = if it.on { ink(TEXT) } else { ink(0x767a84) }
@@ -209,14 +236,14 @@ pub fn menu_sheet<Msg: std.Clone>(mut v: ui.View<Msg>, menu: Menu<Msg>, a: Area,
                     v.describe_label("${it.label}${if it.tick == .Some(true) { ", on" } else { "" }}")
                 }
             }
-            if it.tick == .Some(true) { fill(mut v, "menu tick ${k}", Area { x: row.x + 11.0, y: y + ROW / 2.0 - 3.0, w: 6.0, h: 6.0 }, ui.Style { radius: 3.0, bg: .Some(ink(accent)) }) }
-            words(mut v, "menu label ${k}", Area { x: row.x + 26.0, y, w: row.w - 36.0, h: ROW }, it.label, 13.5, .Semi, color, .Left)
+            if it.tick == .Some(true) { fill(mut v, "menu tick ${k}", Area { x: row.x + 11.0, y: y + tall / 2.0 - 3.0, w: 6.0, h: 6.0 }, ui.Style { radius: 3.0, bg: .Some(ink(accent)) }) }
+            words(mut v, "menu label ${k}", Area { x: row.x + 26.0, y, w: row.w - 36.0, h: tall }, it.label, size, .Semi, color, .Left)
             let keys = it.keys.label()
-            if keys.len() > 0 { words(mut v, "menu keys ${k}", Area { x: row.x + 26.0, y, w: row.w - 38.0, h: ROW }, keys, 12.5, .Medium, if it.on { ink(MUTED) } else { ink(0x5f636d) }, .Right) }
-            y += ROW
+            if keys.len() > 0 { words(mut v, "menu keys ${k}", Area { x: row.x + 26.0, y, w: row.w - 38.0, h: tall }, keys, std.num.min(12.5, size), .Medium, if it.on { ink(MUTED) } else { ink(0x5f636d) }, .Right) }
+            y += tall
         } else {
-            rule(mut v, "menu line ${k}", a.x + 12.0, (y + LINE / 2.0).round(), a.w - 24.0)
-            y += LINE
+            rule(mut v, "menu line ${k}", a.x + 12.0, (y + line / 2.0).round(), a.w - 24.0)
+            y += line
         }
     }
 }
