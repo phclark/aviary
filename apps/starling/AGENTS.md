@@ -84,7 +84,7 @@ Version 0.1.0 was written in Python. Its songs, presets, packs, recovery copies 
 - Notes are recorded when a key was struck, also those from the computer's keyboard.
 - A song's MIDI outputs open when something is first to be heard.
 - StarlingMCP is a small program without the MCP Python SDK. Its tools, schemas and answers are the same, apart from the wording of a few errors about wrong types. It doesn't offer `completion/complete` or subscriptions.
-- An update is put in place by renaming, and the next start repairs one that was cut short. 0.1.0 also went back to the old version when the new one didn't open its window. This one doesn't check that.
+- An update is put in place by renaming, and the next start repairs one that was cut short. As in 0.1.0, the old version comes back when the new one doesn't open its window.
 - Each plug-in runs in a process of its own. In 0.1.0 all of them shared the worker, and one that crashed took the engine along. Undo also gives back what was changed in a plug-in's window.
 - 0.1.0 plays a silent test note when it loads an instrument, so a few start a little differently there.
 - The song keeps `path#name` for a file that holds several plug-ins. 0.1.0 can't open such files.
