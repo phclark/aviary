@@ -139,7 +139,7 @@ const UNDO: u64 = 80
 const SETTLE: u64 = 350_000_000
 
 struct App {
-    info: ui.WindowInfo = ui.WindowInfo {}, now: u64 = 0
+    info: ui.WindowInfo = ui.WindowInfo {}, now: u64 = 0, tips: shell.Tips = shell.Tips {}
     p: Project = Project {}, starts: Vec<f64> = [0.0], length: f64 = 0.0
     /// The project's file, or nothing yet. `kept` is the project as it was last saved.
     path: str = "", name: str = "", kept: Project = Project {}

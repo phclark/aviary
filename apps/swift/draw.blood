@@ -23,6 +23,7 @@ fn draw(_id: ui.app.Main, s: App, mut v: ui.View<Msg>) {
             let glass = s.shown.back is .Some(_) && s.ready() && !s.board
             shell.menu_sheet(mut v, menus[i], s.sheet_area(menus, i), s.menu, if glass { s.shown.glass[5].id } else { ui.ImageId.none() }, ACCENT, p.w, p.h, |step| Msg.Menu { step })
         }
+        shell.tip(mut v, s.tips, p.w, p.h)
     }
 }
 
@@ -100,10 +101,13 @@ priv fn glass(mut v: ui.View<Msg>, key: str, s: App, i: u64, a: shell.Area, radi
 }
 
 /// An icon button that looks and is off when it would do nothing.
-priv fn tool(mut v: ui.View<Msg>, s: App, key: str, label: str, x: f32, y: f32, size: f32, art: str, lit: bool, on: bool, move msg: Msg) {
+priv fn tool(mut v: ui.View<Msg>, s: App, key: str, label: str, x: f32, y: f32, size: f32, art: str, lit: bool, on: bool, move msg: Msg, row: str = "") {
     let a = shell.Area { x: x - size / 2.0, y: y - size / 2.0, w: size, h: size }
-    if on { shell.tool(mut v, key, label, a, s.shown.art.get(if lit { "${art} lit" } else { art }), 18.0, lit, ACCENT, move msg) }
-    else { shell.picture(mut v, "${key} off", shell.Area { x: x - 9.0, y: y - 9.0, w: 18.0, h: 18.0 }, s.shown.art.get("${art} dim")) }
+    if on { shell.tool(mut v, key, label, a, s.shown.art.get(if lit { "${art} lit" } else { art }), 18.0, lit, ACCENT, move msg, row) }
+    else {
+        shell.picture(mut v, "${key} off", shell.Area { x: x - 9.0, y: y - 9.0, w: 18.0, h: 18.0 }, s.shown.art.get("${art} dim"))
+        shell.hint_at(mut v, "${key} name", a, label, if row == "" { label } else { row })
+    }
 }
 
 /// The left ends of the bird and of the buttons after the menus.
@@ -133,7 +137,7 @@ priv fn header(mut v: ui.View<Msg>, s: App, p: Plan, menus: Vec<shell.Menu<Msg>>
     shell.words(mut v, "header name", shell.Area { x: bird + 35.0, y: y - 15.0, w: 60.0, h: 30.0 }, "Swift", 19.0, .Semi, shell.ink(shell.TEXT), .Left)
     if !(std.os.target() is .MacOs) { shell.menu_bar(mut v, menus, shell.titles(menus, menu_left(p), y), s.menu, |step| Msg.Menu { step }) }
     if !s.ready() { return }
-    tool(mut v, s, "all media", if s.board { "Back to the movie" } else { "All media" }, nav + 17.0, y, 34.0, "layout-grid", s.board, true, .Board)
+    tool(mut v, s, "all media", if s.board { "Back to the movie" } else { "All media" }, nav + 17.0, y, 34.0, "layout-grid", s.board, true, .Board, "All Media")
     if s.board { return }
     tool(mut v, s, "settings", "Clip settings", nav + 53.0, y, 34.0, "sliders-horizontal", s.side == .Clip, s.selected() is .Some(_), .Settings)
     if s.p.clips.len() > 1 {
@@ -164,7 +168,10 @@ priv fn rail(mut v: ui.View<Msg>, s: App, p: Plan) {
         let size = std.num.min(p.cell - 2.0, p.rail.w - 10.0)
         let (x, y) = (p.rail.x + p.rail.w / 2.0, p.rail.y + 6.0 + p.cell * (i.to_f32() + 0.5))
         if s.fits(t) { shell.tool(mut v, "tool ${name}", label, shell.Area { x: x - size / 2.0, y: y - size / 2.0, w: size, h: size }, s.shown.art.get(if on { "${art} big lit" } else { "${art} big" }), 21.0, on, ACCENT, .Use { tool: t }) }
-        else { shell.picture(mut v, "tool ${name} off", shell.Area { x: x - 10.5, y: y - 10.5, w: 21.0, h: 21.0 }, s.shown.art.get("${art} big dim")) }
+        else {
+            shell.picture(mut v, "tool ${name} off", shell.Area { x: x - 10.5, y: y - 10.5, w: 21.0, h: 21.0 }, s.shown.art.get("${art} big dim"))
+            shell.hint_at(mut v, "tool ${name} name", shell.Area { x: x - size / 2.0, y: y - size / 2.0, w: size, h: size }, label, label)
+        }
     }
 }
 
@@ -347,13 +354,13 @@ priv fn strip(mut v: ui.View<Msg>, s: App, p: Plan) {
     tool(mut v, s, "frame on", "Next frame", mid + 44.0, y, 32.0, "skip-forward", false, film, .Step { by: 1 })
     let edge = p.w - f.box.x - 8.0
     if wide {
-        tool(mut v, s, "mute", if s.muted { "Unmute preview" } else { "Mute preview" }, edge - 227.0, y, 32.0, if s.muted { "volume-x" } else { "volume-2" }, false, true, .Mute)
+        tool(mut v, s, "mute", if s.muted { "Unmute preview" } else { "Mute preview" }, edge - 227.0, y, 32.0, if s.muted { "volume-x" } else { "volume-2" }, false, true, .Mute, "Mute Preview")
         tool(mut v, s, "fit", "Fit timeline", edge - 191.0, y, 32.0, "square-dashed", false, true, .Fit)
         shell.slider(mut v, "magnify", "Timeline zoom", shell.Area { x: edge - 136.0, y: y - 11.0, w: 72.0, h: 22.0 }, 11.0, shell.Range { low: 0, high: 600, value: hundredth(s.view.zoom.log2()) }, ACCENT, |slide| Msg.Magnify { slide })
     }
-    tool(mut v, s, "zoom out", "Zoom out", edge - (if wide { 155.0 } else { 102.0 }), y, 32.0, "zoom-out", false, true, .Zoom { by: 0.5 })
-    tool(mut v, s, "zoom in", "Zoom in", edge - (if wide { 47.0 } else { 66.0 }), y, 32.0, "zoom-in", false, true, .Zoom { by: 2.0 })
-    tool(mut v, s, "full", if s.full { "Leave full screen" } else { "Full screen" }, edge - (if wide { 14.0 } else { 28.0 }), y, 32.0, if s.full { "minimize" } else { "maximize" }, false, true, .Full)
+    tool(mut v, s, "zoom out", "Zoom out", edge - (if wide { 155.0 } else { 102.0 }), y, 32.0, "zoom-out", false, true, .Zoom { by: 0.5 }, "Zoom Out Timeline")
+    tool(mut v, s, "zoom in", "Zoom in", edge - (if wide { 47.0 } else { 66.0 }), y, 32.0, "zoom-in", false, true, .Zoom { by: 2.0 }, "Zoom In Timeline")
+    tool(mut v, s, "full", if s.full { "Leave full screen" } else { "Full screen" }, edge - (if wide { 14.0 } else { 28.0 }), y, 32.0, if s.full { "minimize" } else { "maximize" }, false, true, .Full, "Full Screen")
     shell.rule(mut v, "strip line", f.pad, f.top, p.w - f.pad * 2.0)
     // Labels are text, so they stay sharp and readable to assistive tools.
     let step = r.step()
@@ -396,7 +403,7 @@ priv fn strip(mut v: ui.View<Msg>, s: App, p: Plan) {
         })
     }
     if s.p.tracks.len() == 0 { shell.press(mut v, "soundtrack", "Add audio", shell.Area { x: f.pad + 2.0, y: f.low, w: 122.0, h: f.each - 3.0 }, 13.0, ui.Color.clear(), shell.TEXT, .AddAudio) }
-    tool(mut v, s, "add media", "Add media", f.end + 15.0, f.lane + f.tall / 2.0, 30.0, "plus", false, true, .Open)
+    tool(mut v, s, "add media", "Add media", f.end + 15.0, f.lane + f.tall / 2.0, 30.0, "plus", false, true, .Open, "Open Media…")
     if s.pull.hold == .Move || s.pull.hold == .TrimStart || s.pull.hold == .TrimEnd {
         for i in 0..s.p.clips.len() {
             let (a, b) = (std.num.max(r.x(s.starts[i]), f.pad), std.num.min(r.x(s.starts[i + 1]), f.end))

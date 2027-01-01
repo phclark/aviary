@@ -138,7 +138,7 @@ struct Sending {
 
 pub struct App {
     info: ui.WindowInfo = ui.WindowInfo { w: 1376.0, h: 862.0 }
-    now: u64 = 0
+    now: u64 = 0, tips: shell.Tips = shell.Tips {}
     photos: Vec<Photo> = [], at: u64 = 0, next_id: u64 = 1
     undo: Vec<Vec<Change>> = [], redo: Vec<Vec<Change>> = []
     /// The photo being opened, and the one whose pixels are in `full`.
@@ -583,7 +583,7 @@ fn blocked(s: App, msg: Msg) -> bool {
     match msg { .Open | .OpenFolder | .Quit | .Restart | .Later | .Escape | .Board | .StopSending | .Close | .CloseAll => false, _ => true }
 }
 
-fn update(mut s: App, move msg: Msg, mut _cmds: ui.Cmds<Msg>) { s.act(move msg) }
+fn update(mut s: App, move msg: Msg, mut _cmds: ui.Cmds<Msg>) { s.tips.hush(); s.act(move msg) }
 
 /// Whether this needs a selected photo while the board is open.
 priv fn Msg.edits(m: Msg) -> bool {

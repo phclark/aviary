@@ -22,7 +22,7 @@ fn draw(_id: ui.app.Main, s: App, mut v: ui.View<Msg>) {
                     }
                 }
                 if p.panel is .Some(a) { adjust(mut v, s, p, a) }
-                if s.zoom > 1.0 && !s.board && s.tray != .Crop { shell.press(mut v, "zoom", "${zoom_percent(s)}%  Fit", shell.Area { x: p.rail.x, y: p.h - 44.0, w: 96.0, h: 30.0 }, 13.0, shell.veil(0x15171c, 0.8), shell.TEXT, .ZoomFit) }
+                if s.zoom > 1.0 && !s.board && s.tray != .Crop { shell.press(mut v, "zoom", "${zoom_percent(s)}%  Fit", shell.Area { x: p.rail.x, y: p.h - 44.0, w: 96.0, h: 30.0 }, 13.0, shell.veil(0x15171c, 0.8), shell.TEXT, .ZoomFit, "Fit to Window") }
             }
         } else if !(std.os.target() is .MacOs) { bar(mut v, s, p, menus) }
         if s.sending.open { sheet(mut v, s) }
@@ -32,6 +32,7 @@ fn draw(_id: ui.app.Main, s: App, mut v: ui.View<Msg>) {
             let (dark, a) = (s.backdrop is .None, s.sheet_area(menus, i, p))
             shell.menu_sheet(mut v, menus[i], a, s.menu, if dark { ui.ImageId.none() } else { s.glass[4].id }, ACCENT, p.w, p.h, |step| Msg.Menu { step })
         }
+        shell.tip(mut v, s.tips, p.w, p.h)
     }
 }
 
@@ -198,7 +199,7 @@ priv fn header(mut v: ui.View<Msg>, s: App, p: Plan, menus: Vec<shell.Menu<Msg>>
     let mac = std.os.target() is .MacOs
     let all = shell.Area { x: if mac { nav } else { nav + 114.0 }, y: y - 17.0, w: 34.0, h: 34.0 }
     let from = if mac { nav + 38.0 } else { nav }
-    shell.tool(mut v, "all photos", if s.board { "Back to the photo" } else { "All photos" }, all, s.art.get(if s.board { "layout-grid lit" } else { "layout-grid" }), 18.0, s.board, ACCENT, .Board)
+    shell.tool(mut v, "all photos", if s.board { "Back to the photo" } else { "All photos" }, all, s.art.get(if s.board { "layout-grid lit" } else { "layout-grid" }), 18.0, s.board, ACCENT, .Board, "All Photos")
     if n > 1 && !s.board {
         shell.tool(mut v, "previous", "Previous photo", shell.Area { x: from, y: y - 15.0, w: 26.0, h: 30.0 }, s.art.get("chevron-left"), 18.0, false, ACCENT, .Step { by: -1 })
         shell.words(mut v, "place", shell.Area { x: from + 26.0, y: y - 15.0, w: 56.0, h: 30.0 }, "${s.at + 1} / ${n}", 13.0, .Semi, shell.ink(shell.TEXT), .Center)
@@ -220,7 +221,7 @@ priv fn header(mut v: ui.View<Msg>, s: App, p: Plan, menus: Vec<shell.Menu<Msg>>
     }
     glass(mut v, "export glass", s, 3, p.export, 10.0)
     let some = s.targets().len()
-    shell.press(mut v, "export", if s.board && some > 1 { "Export ${some}" } else { "Export" }, p.export, 14.0, ui.Color.clear(), if some > 0 { shell.TEXT } else { 0x9a9da6 }, .Export)
+    shell.press(mut v, "export", if s.board && some > 1 { "Export ${some}" } else { "Export" }, p.export, 14.0, ui.Color.clear(), if some > 0 { shell.TEXT } else { 0x9a9da6 }, .Export, if s.board && s.picked() != 1 { "Export Selected…" } else { "Export…" })
 }
 
 priv fn glass(mut v: ui.View<Msg>, key: str, s: App, i: u64, a: shell.Area, radius: f32) {

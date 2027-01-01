@@ -1,0 +1,158 @@
+/// The note that names a button while the pointer rests on it, with its shortcut. A button only says what
+/// it does and which menu row does the same. The window's loop finds the one under the pointer, so
+/// buttons that are switched off and ones with a clear layer over them are named as well.
+namespace shell
+
+/// How long the pointer rests before the first note, how long a note outlives its button so that it
+/// doesn't flicker along a row, and how long after that the next one comes at once.
+const REST: u64 = 450_000_000
+const LINGER: u64 = 120_000_000
+const WARM: u64 = 500_000_000
+
+/// The note on show. `hush` closes it until the pointer is over something else.
+pub struct Tips {
+    text: str = "", keys: str = "", at: Area = Area { x: 0.0, y: 0.0, w: 0.0, h: 0.0 }, open: bool = false
+    /// What the pointer is over, and when it came, when it left and when the last note closed.
+    over: Option<Area> = .None, since: u64 = 0, left: u64 = 0, closed: u64 = 0, quiet: bool = false, pinned: bool = false
+}
+
+/// Names the control that was just declared. `row` is the menu row that does the same, and its shortcut is
+/// shown. Without a text the note only appears when there is a shortcut, for buttons that already say it.
+pub fn hint<Msg>(mut v: ui.View<Msg>, text: str, row: str = "") { v.describe_click_label("${text}\t${row}") }
+
+/// Names a place that takes no clicks, such as a button that is switched off.
+pub fn hint_at<Msg>(mut v: ui.View<Msg>, key: str, a: Area, text: str, row: str = "") {
+    let clear = v.style(ui.Style { bg: .Some(ui.Color.clear()) })
+    v.stack(key, at(a)) { mut v =>
+        v.rect("area", ui.Box { w: pt(a.w), h: pt(a.h), style: clear })
+        hint(mut v, text, row)
+    }
+}
+
+/// What a label says without the state that assistive tools read out after it.
+fn bare(label: str) -> str {
+    for end in [", on", ", open", ", closed"] { if label.ends_with(end) { return label[0..label.len() - end.len()].clone() } }
+    label.clone()
+}
+
+/// A row's name without the case and the dots, so "All photos" finds "All Photos…".
+priv fn plain(name: str) -> str { let low = std.text.lower(name); if low.ends_with("…") { low[0..low.len() - 3].clone() } else { move low } }
+
+/// The shortcut of the menu row with this name.
+pub fn keys_of<Msg>(menus: Vec<Menu<Msg>>, row: str) -> Option<str> {
+    if row == "" { return .None }
+    let want = plain(row)
+    for i in 0..menus.len() { for k in 0..menus[i].items.len() { if plain(menus[i].items[k].label) == want { return .Some(menus[i].items[k].keys.label()) } } }
+    .None
+}
+
+/// Every hint in the window as it was last drawn: its text, its menu row and its place.
+pub fn hints<Msg>(scene: ui.Scene<Msg>) -> Vec<(str, str, Area)> {
+    let out: Vec<(str, str, Area)> = []
+    for m in scene.slab.v.decl.marks { if spoken(scene, m) is .Some(h) { out.push(move h) } }
+    move out
+}
+
+priv fn spoken<Msg>(scene: ui.Scene<Msg>, m: ui.engine.Mark) -> Option<(str, str, Area)> {
+    if m.extra != ui.engine.MARK_CLICK_LABEL { return .None }
+    let a = place(scene, m.node.to_u64()) ?? { return .None }
+    let (from, to) = (m.value_at.to_u64(), m.value_at.to_u64() + m.value_len.to_u64())
+    let all = std.text.from_utf8(scene.slab.v.decl.bytes.items.slice(from, to).to_vec()) ?? ""
+    let cut = std.text.find(all, "\t") ?? { return .None }
+    .Some((all[0..cut].clone(), all[cut + 1..all.len()].clone(), a))
+}
+
+priv fn place<Msg>(scene: ui.Scene<Msg>, i: u64) -> Option<Area> {
+    let d = scene.slab.v.decl
+    let shown = scene.slab.shown
+    if i >= shown.presented.len() || i >= shown.id.len() || shown.id[i] != d.id[i] { return .None }
+    let r = shown.presented[i]
+    .Some(Area { x: r.x, y: r.y, w: r.w, h: r.h })
+}
+
+/// Closes the note at once: something was pressed, turned or typed.
+pub fn Tips.hush(mut t: Tips) { t.open = false; t.quiet = true; t.closed = 0 }
+
+/// Follows the pointer: the notes as they are now, and whether that has to be drawn. Call it on every turn
+/// of the window's loop. `menus` is asked only when a note opens.
+pub fn Tips.watch<Msg>(before: Tips, scene: ui.Scene<Msg>, now: u64, menus: || -> Vec<Menu<Msg>>) -> (Tips, bool) {
+    let t = before.clone()
+    if t.pinned { return (move t, false) }
+    let was = t.open
+    let e = scene.eph
+    if !e.press.is_none() || e.drag is .Some(_) || e.input_grip is .Some(_) { t.hush() }
+    // The last one declared lies on top.
+    let found: Option<ui.engine.Mark> = .None
+    let over: Option<Area> = .None
+    if e.pointer is .Hovers {
+        for m in scene.slab.v.decl.marks {
+            if m.extra != ui.engine.MARK_CLICK_LABEL { continue }
+            if place(scene, m.node.to_u64()) is .Some(a) { if a.contains(e.pointer_x, e.pointer_y) { found = .Some(m); over = .Some(a) } }
+        }
+    }
+    let (text, row) = ("", "")
+    if found is .Some(m) { if spoken(scene, m) is .Some(h) { text = h.0.clone(); row = h.1.clone() } }
+    if text == "" && row == "" { over = .None }
+    if over != t.over {
+        t.over = over
+        t.since = now
+        t.quiet = false
+        if over is .None { t.left = now }
+    }
+    if over is .None {
+        if t.open && now - t.left >= LINGER { t.open = false; t.closed = now }
+        let drawn = was != t.open
+        return (move t, drawn)
+    }
+    if t.quiet { let drawn = was != t.open; return (move t, drawn) }
+    if t.open && over == .Some(t.at) { return (move t, false) }
+    if !t.open && now - t.since < REST && !(t.closed > 0 && now - t.closed < WARM) { return (move t, false) }
+    let keys = keys_of(menus(), row) ?? ""
+    if text == "" { text = if keys == "" { "" } else { row } }
+    t.open = text != ""
+    t.text = move text
+    t.keys = move keys
+    t.at = over ?? t.at
+    // Nothing to say here, so the next look comes with the next button.
+    if !t.open { t.quiet = true }
+    let drawn = was || t.open
+    (move t, drawn)
+}
+
+/// Opens the note of the button that says `name` and keeps it open, for pictures. False when none does.
+pub fn Tips.pin<Msg>(mut t: Tips, scene: ui.Scene<Msg>, name: str, menus: Vec<Menu<Msg>>) -> bool {
+    for h in hints(scene) {
+        let keys = keys_of(menus, h.1) ?? ""
+        if h.0 == name || h.0 == "" && h.1 == name && keys != "" { t = Tips { text: name.clone(), keys, at: h.2, open: true, pinned: true }; return true }
+    }
+    false
+}
+
+const TALL: f32 = 28.0
+
+/// Where a note goes: under its button, over it when there is no room, and beside one at the left edge,
+/// whose neighbors are above and below. Always inside the window and never over the button.
+pub fn beside(a: Area, wide: f32, w: f32, h: f32) -> Area {
+    let gap: f32 = 8.0
+    if a.x < 60.0 && a.y > 60.0 && a.w < 60.0 { return Area { x: (a.x + a.w + gap + 4.0).round(), y: std.num.clamp(a.y + (a.h - TALL) / 2.0, 6.0, h - TALL - 6.0).round(), w: wide, h: TALL } }
+    let low = a.y + a.h + gap
+    Area { x: std.num.max(6.0, std.num.min(a.x + (a.w - wide) / 2.0, w - wide - 6.0)).round(), y: (if low + TALL + 6.0 <= h { low } else { a.y - gap - TALL }).round(), w: wide, h: TALL }
+}
+
+/// The note itself. Draw it last. Clicks go through it.
+pub fn tip<Msg>(mut v: ui.View<Msg>, t: Tips, w: f32, h: f32) {
+    if !t.open { return }
+    let (font, small) = (type_face(12.5, .Semi), type_face(12.0, .Medium))
+    let first = v.measure_text(t.text, font).ceil() + 1.0
+    let second = if t.keys == "" { 0.0f32 } else { v.measure_text(t.keys, small).ceil() + 1.0 }
+    let a = beside(t.at, first + 22.0 + (if second > 0.0 { second + 12.0 } else { 0.0 }), w, h)
+    let back = v.style(ui.Style { overlay: true, blocks_input: false, radius: 8.0, border_w: 1.0, bg: .Some(ink(0x24262d)), border: .Some(veil(0xffffff, 0.18)), shadow_blur: 10.0, shadow_dy: 3.0, shadow_alpha: 0.35 })
+    let (light, soft) = (v.style(ui.Style { font, color: .Some(ink(TEXT)) }), v.style(ui.Style { font: small, color: .Some(ink(MUTED)) }))
+    v.stack("tip", at(a)) { mut v =>
+        v.row("note", ui.Box { w: pt(a.w), h: pt(a.h), align: .Center, gap: 12.0, pad: ui.Insets { left: 11.0 }, style: back }) { mut v =>
+            v.text_box("text", t.text, pt(first), .Hug, light)
+            v.decorative()
+            if second > 0.0 { v.text_box("keys", t.keys, pt(second), .Hug, soft); v.decorative() }
+        }
+    }
+}
