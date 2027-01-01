@@ -162,7 +162,7 @@ fn App.add(mut s: App, kind: str) {
         "Audio" => { s.dismiss(); s.open_pop(.Voice, s.info.w / 2.0 - 90.0, s.info.h / 2.0 - 50.0); return }
         "File" => { s.dismiss(); s.jobs.push(.Browse); return }
         "Sampler" => { s.dismiss(); s.jobs.push(.Sample); return }
-        "Plugin" => { s.fault("Plug-ins are not connected yet in this version."); return }
+        "Plugin" => { s.plug_in(.NewTrack); return }
         _ => ()
     }
     s.dismiss()
@@ -189,7 +189,7 @@ fn App.place(mut s: App, move t: Track) {
     if kind == "Audio" || kind == "External" { s.show_details(); s.show(.Devices) }
     else if kind != "Bus" {
         if s.deck.midi_in.len() > 0 && s.deck.live.len() == 0 { s.deck.live.push(s.selected.clone()) }
-        s.open(.Instrument)
+        if kind == "Plugin" { s.show_details() } else { s.open(.Instrument) }
     }
 }
 

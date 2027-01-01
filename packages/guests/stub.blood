@@ -1,0 +1,167 @@
+/// A plug-in for tests, as plain as one can be. "Test Gain" turns its input up or down. "Test Level" is an
+/// instrument whose sound is the force of the key that is down, so that a test can see when it begins and
+/// ends. Controller 7 is the gain of both. They misbehave when asked: a gain of exactly 0.75 crashes, 0.875
+/// takes 20 ms for each block, and 0.9375 never returns. `tools/guest-file` makes a file of it.
+namespace guests
+
+pub extern service Stub {
+    @c_symbol("guest_stub_ask") fn ask() -> std.ffi.CFn<fn(u64, u64, u64) -> i32>
+    @c_symbol("guest_stub_one") fn one() -> std.ffi.CFn<fn(u64) -> u32>
+    @c_symbol("guest_stub_yes") fn yes() -> std.ffi.CFn<fn(u64, u64) -> i32>
+    @c_symbol("guest_stub_no") fn no() -> std.ffi.CFn<fn(u64, u64) -> i32>
+    @c_symbol("guest_stub_none") fn none() -> std.ffi.CFn<fn(u64) -> u32>
+    @c_symbol("guest_stub_classes") fn classes() -> std.ffi.CFn<fn(u64) -> i32>
+    @c_symbol("guest_stub_class") fn class() -> std.ffi.CFn<fn(u64, i32, u64) -> i32>
+    @c_symbol("guest_stub_make") fn make() -> std.ffi.CFn<fn(u64, u64, u64, u64) -> i32>
+    @c_symbol("guest_stub_buses") fn buses() -> std.ffi.CFn<fn(u64, i32, i32) -> i32>
+    @c_symbol("guest_stub_bus") fn bus() -> std.ffi.CFn<fn(u64, i32, i32, i32, u64) -> i32>
+    @c_symbol("guest_stub_set") fn set() -> std.ffi.CFn<fn(u64, u64) -> i32>
+    @c_symbol("guest_stub_get") fn get() -> std.ffi.CFn<fn(u64, u64) -> i32>
+    @c_symbol("guest_stub_play") fn play() -> std.ffi.CFn<fn(u64, u64) -> i32>
+    @c_symbol("guest_stub_wheel") fn wheel() -> std.ffi.CFn<fn(u64, i32, i16, i16, u64) -> i32>
+    @c_symbol("guest_stub_turn") fn turn() -> std.ffi.CFn<fn(u64, u32, f64) -> i32>
+}
+
+// One object has every side at once: three tables 32 bytes apart, each followed by where the object begins.
+// Behind them are the kind, the gain, and the force of the key that is down.
+priv const SIDES: u64 = 4
+priv const WHAT: u64 = 128
+priv const GAIN: u64 = 136
+priv const FORCE: u64 = 144
+priv const STUB_TABLES: u64 = 256
+
+priv fn stub_sides() -> [[u32; 4]; 4] { [COMPONENT, PROCESSOR, CONTROLLER, MIDI] }
+
+/// What such a plug-in's file answers with.
+pub fn stub_factory() -> u64 needs { Mem, Stub } {
+    let at = Mem.fresh(1, 128)
+    set_word(at, at + 32)
+    let (no, yes) = (Stub.no().raw(), Stub.yes().raw())
+    let own: [u64; 8] = [Stub.ask().raw(), Stub.one().raw(), Stub.one().raw(), no, Stub.classes().raw(), no, Stub.make().raw(), Stub.class().raw()]
+    for i in 0..8u64 { set_word(at + 32 + i * 8, own[i]) }
+    let _ = yes
+    at
+}
+
+@c_fn("guest_stub_ask")
+pub fn stub_ask(me: u64, want: u64, out: u64) -> i32 { provide { Mem } {
+    let f = Face { lo: word(want), hi: word(want + 8) }
+    let base = word(me + 8)
+    // The factory has its table where an object has the address of itself.
+    if base == 0 || word(me) == me + 32 { set_word(out, if f == named(FACTORY2) || f == base_face() { me } else { 0 }); return if word(out) == 0 { NO_FACE } else { YES } }
+    set_word(out, 0)
+    for i in 0..SIDES { if f == named(stub_sides()[i]) { set_word(out, base + i * 32) } }
+    if word(out) == 0 { NO_FACE } else { YES }
+} }
+@c_fn("guest_stub_one")
+pub fn stub_one(_me: u64) -> u32 { 1u32 }
+@c_fn("guest_stub_yes")
+pub fn stub_yes(_me: u64, _a: u64) -> i32 { YES }
+@c_fn("guest_stub_no")
+pub fn stub_no(_me: u64, _a: u64) -> i32 { NOT_MADE }
+@c_fn("guest_stub_none")
+pub fn stub_none(_me: u64) -> u32 { 0u32 }
+@c_fn("guest_stub_classes")
+pub fn stub_classes(_me: u64) -> i32 { 2i32 }
+@c_fn("guest_stub_class")
+pub fn stub_class(_me: u64, i: i32, out: u64) -> i32 { provide { Mem } {
+    set_word(out, i.to_i64().to_u64() + 1)
+    for (at, s) in [(20u64, "Audio Module Class"), (52u64, if i == 0i32 { "Test Gain" } else { "Test Level" }), (120u64, if i == 0i32 { "Fx" } else { "Instrument|Synth" })] { let b: Vec<u8> = [s.byte(k) for k in 0..s.len()]; let _ = Mem.put_bytes(out + at, b, b.len()) }
+    YES
+} }
+
+@c_fn("guest_stub_make")
+pub fn stub_make(_me: u64, cls: u64, _want: u64, out: u64) -> i32 { provide { Mem, Stub } {
+    let at = Mem.fresh(1, 1024)
+    let (yes, no, none) = (Stub.yes().raw(), Stub.no().raw(), Stub.none().raw())
+    let tables: [Vec<u64>; 4] = [
+        [yes, yes, no, yes, Stub.buses().raw(), Stub.bus().raw(), no, yes, yes, Stub.set().raw(), Stub.get().raw()]
+        [yes, no, yes, none, yes, yes, Stub.play().raw(), none]
+        [yes, yes, yes, yes, no, none, no, no, no, no, no, no, Stub.turn().raw(), yes, none]
+        [Stub.wheel().raw()]
+    ]
+    for i in 0..SIDES {
+        let table = at + STUB_TABLES + i * 160
+        set_word(at + i * 32, table)
+        set_word(at + i * 32 + 8, at)
+        set_word(table, Stub.ask().raw())
+        set_word(table + 8, Stub.one().raw())
+        set_word(table + 16, Stub.one().raw())
+        for k in 0..tables[i].len() { set_word(table + 24 + k * 8, tables[i][k]) }
+    }
+    set_word(at + WHAT, word(cls))
+    set_real(at + GAIN, 1.0)
+    set_word(out, at)
+    YES
+} }
+
+/// An instrument has notes in and sound out, an effect sound both ways.
+@c_fn("guest_stub_buses")
+pub fn stub_buses(me: u64, kind: i32, way: i32) -> i32 { provide { Mem } {
+    let plays = word(word(me + 8) + WHAT) == 2
+    if (kind == EVENTS && way == INTO && plays) || (kind == SOUNDS && (way == OUT_OF || !plays)) { 1i32 } else { 0i32 }
+} }
+@c_fn("guest_stub_bus")
+pub fn stub_bus(_me: u64, _kind: i32, _way: i32, _i: i32, out: u64) -> i32 { provide { Mem } { set_half(out + 8, 2u32); YES } }
+
+@c_fn("guest_stub_set")
+pub fn stub_set(me: u64, from: u64) -> i32 { provide { std.Unsafe } { provide { Mem, Calls } {
+    let s = Mem.fresh(1, 16)
+    let _ = Calls.stream(slot(from, 3), from, s, 8i32, 0)
+    set_real(word(me + 8) + GAIN, real(s))
+    Mem.free(s)
+    YES
+} } }
+@c_fn("guest_stub_get")
+pub fn stub_get(me: u64, to: u64) -> i32 { provide { std.Unsafe } { provide { Mem, Calls } { Calls.stream(slot(to, 4), to, word(me + 8) + GAIN, 8i32, 0) } } }
+@c_fn("guest_stub_wheel")
+pub fn stub_wheel(_me: u64, _bus: i32, _channel: i16, n: i16, out: u64) -> i32 { provide { Mem } { if n != 7i16 { return NO }; set_half(out, 1u32); YES } }
+@c_fn("guest_stub_turn")
+pub fn stub_turn(_me: u64, _id: u32, _v: f64) -> i32 { YES }
+
+@c_fn("guest_stub_play")
+pub fn stub_play(me: u64, data: u64) -> i32 { provide { std.Unsafe } { provide { Mem, Calls } {
+    let at = word(me + 8)
+    let n = half(data + 8).to_u64()
+    let changes = word(data + 40)
+    let spare = Mem.fresh(1, 64)
+    defer Mem.free(spare)
+    for i in 0i32..Calls.call(slot(changes, 3), changes) {
+        let q = Calls.pick(slot(changes, 4), changes, i)
+        let k = Calls.call(slot(q, 4), q)
+        if k > 0i32 && Calls.point(slot(q, 5), q, k - 1i32, spare, spare + 8) == YES { set_real(at + GAIN, real(spare + 8)) }
+    }
+    let gain = real(at + GAIN)
+    if gain == 0.75 { set_word(8, 1) }
+    if gain == 0.875 { let from = std.perf.now_ns(); while std.perf.now_ns() < from + 20_000_000 {} }
+    while gain == 0.9375 {}
+    let (into, out, notes) = (word(data + 24), word(data + 32), word(data + 56))
+    let pcm = Vec.filled<f32>(n, 0.0)
+    let plays = word(at + WHAT) == 2
+    for c in 0..2u64 {
+        let to = word(word(out + 16) + c * 8)
+        if !plays {
+            let _ = Mem.get_sound(mut pcm, word(word(into + 16) + c * 8), n * 4)
+            for i in 0..n { pcm[i] = pcm[i] * gain.to_f32() }
+        } else {
+            let force = real(at + FORCE)
+            let done: u64 = 0
+            for i in 0i32..Calls.call(slot(notes, 3), notes) {
+                let _ = Calls.item(slot(notes, 4), notes, i, spare)
+                let when = half(spare + 4).to_u64()
+                while done < when { pcm[done] = (force * gain).to_f32(); done += 1 }
+                let v: f32 = 0.0
+                let _ = Mem.get_small(mut v, spare + 32, 4)
+                let kind = short(spare + 18)
+                if kind < 2u16 { force = if kind == 0u16 { v.to_f64() } else { 0.0 } }
+            }
+            while done < n { pcm[done] = (force * gain).to_f32(); done += 1 }
+            if c == 1 { set_real(at + FORCE, force) }
+        }
+        let _ = Mem.put_sound(to, pcm, n * 4)
+    }
+    YES
+} } }
+
+/// What to give the test plug-in to set its gain.
+pub fn stub_state(gain: f64) -> Vec<u8> { let b = gain.to_bits(); packed([(b >> k * 8 & 255).to_u8() for k in 0..8u64], []) }

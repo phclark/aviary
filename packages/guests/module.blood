@@ -1,0 +1,82 @@
+/// A plug-in's file: where the program is inside it, and how it is loaded.
+namespace guests
+
+@target(os: "windows")
+pub extern service WinFile {
+    fn load(@ptr path: [u16], file: u64, how: u32) -> u64 = "LoadLibraryExW"
+    fn find(module: u64, name: std.ffi.CStr) -> u64 = "GetProcAddress"
+    fn why() -> u32 = "GetLastError"
+    fn quiet(mode: u32) -> u32 = "SetErrorMode"
+    fn ole(reserved: u64) -> i32 = "OleInitialize"
+}
+@target(os: "macos")
+pub extern service MacFile {
+    fn url(with: u64, @ptr path: [u8], n: i64, folder: bool) -> u64 = "CFURLCreateFromFileSystemRepresentation"
+    fn bundle(with: u64, url: u64) -> u64 = "CFBundleCreate"
+    fn load(bundle: u64, mut why: u64) -> bool = "CFBundleLoadExecutableAndReturnError"
+    fn find(bundle: u64, name: u64) -> u64 = "CFBundleGetFunctionPointerForName"
+    fn name(with: u64, text: std.ffi.CStr, kind: u32) -> u64 = "CFStringCreateWithCString"
+    fn code(error: u64) -> i64 = "CFErrorGetCode"
+}
+
+/// The program in a plug-in's folder. A plug-in is either a folder whose name ends in .vst3, or on
+/// Windows also a single file. Starling 0.1.0 kept the path of the file inside the folder.
+fn program_of(path: str) -> str needs { std.sys.Fs } {
+    if !(std.sys.Fs.exists("${path}/Contents") ?? false) { return path.clone() }
+    let name = path.replace("\\", "/").split("/")
+    "${path}/Contents/x86_64-win/${name[name.len() - 1]}"
+}
+
+/// Loads a plug-in's file and gives its factory. It stays loaded until this process ends.
+fn load(path: str) -> u64 needs { Mem, Calls, WinFile, MacFile, std.sys.Fs, std.Unsafe } fails { Fault } {
+    if !(std.sys.Fs.exists(path) ?? false) { fail Fault { why: "It is not where it was: ${path}" } }
+    if std.os.target() is .Windows {
+        // No box of the system's own about a missing part.
+        let _ = WinFile.quiet(0x8003u32)
+        let _ = WinFile.ole(0)
+        let m = WinFile.load(wide(program_of(path).replace("/", "\\")), 0, 8u32)
+        if m == 0 {
+            let n = WinFile.why()
+            fail Fault { why: match n {
+                193u32 => "It isn't a plug-in for this kind of computer."
+                126u32 => "A part that it needs is missing on this computer. Installing it again may help."
+                5u32 | 225u32 | 1260u32 | 4551u32 => "Windows does not allow it to run (${n})."
+                _ => "Windows could not load it (${n})."
+            } }
+        }
+        let enter = WinFile.find(m, c"InitDll")
+        if enter != 0 && !Calls.enter(enter, 0) { fail Fault { why: "It could not start." } }
+        return given_by(WinFile.find(m, c"GetPluginFactory"))?
+    }
+    if std.os.target() is .MacOs {
+        let b: Vec<u8> = [path.byte(i) for i in 0..path.len()]
+        let bundle = MacFile.bundle(0, MacFile.url(0, b, b.len().to_i64(), true))
+        if bundle == 0 { fail Fault { why: "This is not a VST3 plug-in." } }
+        let error: u64 = 0
+        if !MacFile.load(bundle, mut error) {
+            let n = if error == 0 { 0 } else { MacFile.code(error) }
+            fail Fault { why: match n {
+                3585 => "It isn't a plug-in for this kind of computer."
+                3587 => "macOS does not allow it to run."
+                3588 => "A part that it needs is missing on this computer. Installing it again may help."
+                _ => "macOS could not load it (${n})."
+            } }
+        }
+        let enter = MacFile.find(bundle, MacFile.name(0, c"bundleEntry", 0x08000100u32))
+        if enter == 0 || !Calls.enter(enter, bundle) { fail Fault { why: "It could not start." } }
+        return given_by(MacFile.find(bundle, MacFile.name(0, c"GetPluginFactory", 0x08000100u32)))?
+    }
+    fail Fault { why: "No plug-ins here." }
+}
+priv fn given_by(at: u64) -> u64 needs { Calls, std.Unsafe } fails { Fault } {
+    let f = if at == 0 { 0 } else { Calls.factory(at) }
+    if f == 0 { fail Fault { why: "This is not a VST3 plug-in." } }
+    f
+}
+
+fn wide(s: str) -> Vec<u16> {
+    let out: Vec<u16> = []
+    for c in s.chars() { if c < 0x10000u32 { out.push(c.to_u16()) } else { let v = c - 0x10000u32; out.push((0xD800u32 + (v >> 10u32)).to_u16()); out.push((0xDC00u32 + (v & 1023u32)).to_u16()) } }
+    out.push(0u16)
+    move out
+}

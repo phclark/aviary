@@ -1,0 +1,262 @@
+/// What two processes share to pass sound: a piece of memory, and two signals that say "your turn".
+/// On Windows none of it has a name, and the host hands it to the plug-in's process itself. On the Mac
+/// it has a random name until the plug-in's process has opened it, and only this person may open it.
+namespace guests
+
+@target(os: "windows")
+pub shareable extern service WinRoom {
+    fn section(file: u64, safety: u64, how: u32, high: u32, low: u32, name: u64) -> u64 = "CreateFileMappingW"
+    fn map(section: u64, how: u32, high: u32, low: u32, bytes: u64) -> u64 = "MapViewOfFile"
+    fn unmap(at: u64) -> i32 = "UnmapViewOfFile"
+    fn event(safety: u64, manual: i32, set: i32, name: u64) -> u64 = "CreateEventW"
+    fn set(event: u64) -> i32 = "SetEvent"
+    fn wait(count: u32, @ptr handles: [u64], all: i32, ms: u32) -> u32 = "WaitForMultipleObjects"
+    fn timer(safety: u64, name: u64, how: u32, access: u32) -> u64 = "CreateWaitableTimerExW"
+    fn ring(timer: u64, mut due: i64, again: i32, call: u64, with: u64, wake: i32) -> i32 = "SetWaitableTimer"
+    fn close(handle: u64) -> i32 = "CloseHandle"
+    fn me() -> u64 = "GetCurrentProcess"
+    fn process(access: u32, inherit: i32, id: u32) -> u64 = "OpenProcess"
+    fn copy(from: u64, handle: u64, to: u64, mut out: u64, access: u32, inherit: i32, how: u32) -> i32 = "DuplicateHandle"
+    fn end(process: u64, code: u32) -> i32 = "TerminateProcess"
+    fn may_come(id: u32) -> i32 = "AllowSetForegroundWindow"
+    fn standard(which: u32) -> u64 = "GetStdHandle"
+    fn set_standard(which: u32, handle: u64) -> i32 = "SetStdHandle"
+    fn open(@ptr name: [u16], access: u32, share: u32, safety: u64, how: u32, flags: u32, like: u64) -> u64 = "CreateFileW"
+    fn read(file: u64, @ptr mut to: [u8], bytes: u32, mut done: u32, over: u64) -> i32 = "ReadFile"
+    fn write(file: u64, @ptr from: [u8], bytes: u32, mut done: u32, over: u64) -> i32 = "WriteFile"
+    fn number(handle: u64, how: i32) -> i32 = "_open_osfhandle"
+    fn replace(from: i32, to: i32) -> i32 = "_dup2"
+}
+@target(os: "macos")
+pub shareable extern service MacRoom {
+    fn section(name: std.ffi.CStr, how: i32, ...mode: u32) -> i32 = "shm_open"
+    fn drop_section(name: std.ffi.CStr) -> i32 = "shm_unlink"
+    fn size(fd: i32, bytes: i64) -> i32 = "ftruncate"
+    fn map(at: u64, bytes: u64, how: i32, flags: i32, fd: i32, from: i64) -> u64 = "mmap"
+    fn unmap(at: u64, bytes: u64) -> i32 = "munmap"
+    fn fifo(path: std.ffi.CStr, mode: u32) -> i32 = "mkfifo"
+    fn drop_fifo(path: std.ffi.CStr) -> i32 = "unlink"
+    fn open(path: std.ffi.CStr, how: i32, ...mode: u32) -> i32 = "open"
+    fn setting(fd: i32, what: i32, ...value: i32) -> i32 = "fcntl"
+    fn wait(n: i32, @ptr mut reads: [u64], writes: u64, errors: u64, @ptr mut time: [i64]) -> i32 = "select"
+    fn read(fd: i32, @ptr mut to: [u8], bytes: u64) -> i64 = "read"
+    fn write(fd: i32, @ptr from: [u8], bytes: u64) -> i64 = "write"
+    fn close(fd: i32) -> i32 = "close"
+    fn twin(fd: i32) -> i32 = "dup"
+    fn replace(from: i32, to: i32) -> i32 = "dup2"
+    fn end(code: i32) = "_exit"
+}
+
+const SHARED: u64 = 16384
+
+/// One side's hold on what is shared. `wake` tells the plug-in to play and `done` says that it has.
+@derive(Copy) struct Room {
+    at: u64 = 0, wake: u64 = 0, done: u64 = 0
+    /// The plug-in's process, and the memory's handle. Only Windows needs them.
+    process: u64 = 0, section: u64 = 0, timer: u64 = 0
+}
+
+/// Names for the Mac, or nothing.
+struct Names { section: str = "", wake: str = "", done: str = "" }
+
+/// Makes a room. What the other side needs to enter it comes from `invite`.
+fn room(names: Names) -> Option<Room> needs { WinRoom, MacRoom, std.Unsafe } {
+    let r = Room {}
+    if std.os.target() is .Windows {
+        r.section = WinRoom.section(std.u64.MAX, 0, 4u32, 0u32, SHARED.to_u32(), 0)
+        if r.section != 0 { r.at = WinRoom.map(r.section, 6u32, 0u32, 0u32, SHARED) }
+        r.wake = WinRoom.event(0, 0i32, 0i32, 0)
+        r.done = WinRoom.event(0, 0i32, 0i32, 0)
+        // An ordinary wait is only as exact as the system's clock tick, which may be 15 ms.
+        r.timer = WinRoom.timer(0, 0, 2u32, 0x1F0003u32)
+        if r.at == 0 || r.wake == 0 || r.done == 0 { leave(r); return .None }
+        return .Some(r)
+    }
+    if std.os.target() is .MacOs {
+        return provide { std.mem.Arena } {
+            // Both must be new. Reading and writing are for this person only.
+            let fd = MacRoom.section(c_text(names.section), 0xA02i32, 0o600u32)
+            if fd < 0i32 { return .None }
+            if MacRoom.size(fd, SHARED.to_i64()) == 0i32 { r.at = placed(MacRoom.map(0, SHARED, 3i32, 1i32, fd, 0)) }
+            let _ = MacRoom.close(fd)
+            let ok = r.at != 0 && MacRoom.fifo(c_text(names.wake), 0o600u32) == 0i32 && MacRoom.fifo(c_text(names.done), 0o600u32) == 0i32
+            // Opening for reading does not wait for the other side.
+            let d = if ok { MacRoom.open(c_text(names.done), 0x1000004i32, 0u32) } else { -1i32 }
+            if d < 0i32 { leave(r); forget(names); return .None }
+            r.done = d.to_i64().to_u64()
+            .Some(r)
+        }
+    }
+    .None
+}
+priv fn c_text(s: str) -> std.ffi.CStr needs { std.mem.Arena } { std.ffi.CStr.from_str(s) ?? c"" }
+/// Zero instead of the address that means failure.
+priv fn placed(at: u64) -> u64 { if at == std.u64.MAX { 0 } else { at } }
+
+/// What to tell the process `pid` so that it can enter, or nothing when that process is gone.
+fn invite(mut r: Room, names: Names, pid: u32) -> Option<[str; 3]> needs { WinRoom, MacRoom } {
+    if std.os.target() is .Windows {
+        // To hand it over, to notice its end, and to end it.
+        r.process = WinRoom.process(0x100041u32, 0i32, pid)
+        if r.process == 0 { return .None }
+        let out = ["", "", ""]
+        for (i, h) in [(0u64, r.section), (1u64, r.wake), (2u64, r.done)] {
+            let theirs: u64 = 0
+            if WinRoom.copy(WinRoom.me(), h, r.process, mut theirs, 0u32, 0i32, 2u32) == 0i32 { return .None }
+            out[i] = "${theirs}"
+        }
+        return .Some(out)
+    }
+    .Some([names.section.clone(), names.wake.clone(), names.done.clone()])
+}
+
+/// The plug-in's side: enters the room it was invited to.
+fn enter(words: [str]) -> Option<Room> needs { WinRoom, MacRoom } {
+    let r = Room {}
+    if words.len < 3 { return .None }
+    if std.os.target() is .Windows {
+        r.section = words[0].parse_u64() ?? 0
+        r.wake = words[1].parse_u64() ?? 0
+        r.done = words[2].parse_u64() ?? 0
+        if r.section == 0 || r.wake == 0 || r.done == 0 { return .None }
+        r.at = WinRoom.map(r.section, 6u32, 0u32, 0u32, SHARED)
+        return if r.at == 0 { .None } else { .Some(r) }
+    }
+    if std.os.target() is .MacOs {
+        return provide { std.mem.Arena } {
+            let fd = MacRoom.section(c_text(words[0]), 2i32, 0u32)
+            if fd < 0i32 { return .None }
+            r.at = placed(MacRoom.map(0, SHARED, 3i32, 1i32, fd, 0))
+            let _ = MacRoom.close(fd)
+            // Holding both ends of the first one keeps reading from ending before the host has come.
+            let (w, d) = (MacRoom.open(c_text(words[1]), 0x1000002i32, 0u32), MacRoom.open(c_text(words[2]), 0x1000005i32, 0u32))
+            if r.at == 0 || w < 0i32 || d < 0i32 { return .None }
+            r.wake = w.to_i64().to_u64()
+            r.done = d.to_i64().to_u64()
+            .Some(r)
+        }
+    }
+    .None
+}
+
+/// The other side has entered: the host takes up its last end, and the names are free again.
+fn settle_in(mut r: Room, names: Names) -> bool needs { MacRoom } {
+    if std.os.target() is .MacOs {
+        let w = provide { std.mem.Arena } { MacRoom.open(c_text(names.wake), 0x1000005i32, 0u32) }
+        forget(names)
+        if w < 0i32 || w >= 1024i32 || r.done >= 1024 { return false }
+        r.wake = w.to_i64().to_u64()
+        // A plug-in that is gone must not end this program with it.
+        let _ = MacRoom.setting(w, 73i32, 1i32)
+    }
+    true
+}
+fn forget(names: Names) needs { MacRoom } {
+    if std.os.target() is .MacOs { provide { std.mem.Arena } {
+        let _ = MacRoom.drop_section(c_text(names.section))
+        let _ = MacRoom.drop_fifo(c_text(names.wake))
+        let _ = MacRoom.drop_fifo(c_text(names.done))
+    } }
+}
+
+/// Gives everything back. Nothing may play into this room any more.
+fn leave(r: Room) needs { WinRoom, MacRoom } {
+    if std.os.target() is .Windows {
+        if r.at != 0 { let _ = WinRoom.unmap(r.at) }
+        for h in [r.section, r.wake, r.done, r.process, r.timer] { if h != 0 { let _ = WinRoom.close(h) } }
+    }
+    if std.os.target() is .MacOs {
+        if r.at != 0 { let _ = MacRoom.unmap(r.at, SHARED) }
+        for h in [r.wake, r.done] { if h != 0 { let _ = MacRoom.close(h.to_i32()) } }
+    }
+}
+
+// Signals. Nothing here asks for memory.
+
+fn signal(h: u64) needs { WinRoom, MacRoom } {
+    if std.os.target() is .Windows { let _ = WinRoom.set(h) }
+    if std.os.target() is .MacOs { let _ = MacRoom.write(h.to_i32(), [1u8], 1) }
+}
+
+@derive(Copy, Eq) enum Came { Yes, Not, Gone }
+
+/// Waits for the plug-in's answer until the moment `until`, by the clock of `std.perf`.
+fn answered(r: Room, until: u64) -> Came needs { WinRoom, MacRoom } {
+    if std.os.target() is .Windows {
+        let all = [r.done, r.process, r.timer]
+        let now = std.perf.now_ns()
+        let n = if r.process == 0 { 1u32 } else if r.timer == 0 || now >= until { 2u32 } else { 3u32 }
+        if n == 3u32 { let due = -((until - now) / 100).to_i64(); let _ = WinRoom.ring(r.timer, mut due, 0i32, 0, 0, 0i32) }
+        let ms = if now >= until { 0u32 } else { std.num.min((until - now) / 1_000_000 + 1, 100_000).to_u32() }
+        return match WinRoom.wait(n, all, 0i32, ms) { 0u32 => .Yes, 2u32 | 0x102u32 => .Not, _ => .Gone }
+    }
+    if std.os.target() is .MacOs {
+        let now = std.perf.now_ns()
+        let us = if now >= until { 0i64 } else { ((until - now) / 1000).to_i64() }
+        let set = [0u64; 16]
+        set[r.done / 64] = 1 << r.done % 64
+        let time = [us / 1_000_000, us % 1_000_000]
+        if MacRoom.wait((r.done + 1).to_i32(), mut set, 0, 0, mut time) <= 0i32 { return .Not }
+        let b = [0u8; 8]
+        return if MacRoom.read(r.done.to_i32(), mut b, 8) > 0 { .Yes } else { .Gone }
+    }
+    .Gone
+}
+
+/// Waits until the host wants something. False when there is no host any more.
+fn wanted(r: Room) -> bool needs { WinRoom, MacRoom } {
+    if std.os.target() is .Windows { return WinRoom.wait(1u32, [r.wake], 0i32, 0xFFFF_FFFFu32) == 0u32 }
+    if std.os.target() is .MacOs { let b = [0u8; 1]; return MacRoom.read(r.wake.to_i32(), mut b, 1) > 0 }
+    false
+}
+
+// The plug-in's process talks to its host over what it was started with.
+
+/// Ends this process at once. Plug-ins whose files are let go of in the usual order have crashed doing so.
+fn end_now(code: u32) needs { WinRoom, MacRoom } {
+    if std.os.target() is .Windows { let _ = WinRoom.end(WinRoom.me(), code) }
+    if std.os.target() is .MacOs { MacRoom.end(code.to_i32()) }
+}
+
+/// Takes the line to the host aside, and gives everything else in this process an empty one: many plug-ins
+/// print notes for their makers.
+fn own_line() -> (u64, u64) needs { WinRoom, MacRoom } {
+    if std.os.target() is .Windows {
+        let pair: [u64; 2] = [0, 0]
+        for (i, which) in [(0u64, 0xFFFF_FFF6u32), (1u64, 0xFFFF_FFF5u32)] { let h: u64 = 0; let _ = WinRoom.copy(WinRoom.me(), WinRoom.standard(which), WinRoom.me(), mut h, 0u32, 0i32, 2u32); pair[i] = h }
+        for (fd, which) in [(0i32, 0xFFFF_FFF6u32), (1i32, 0xFFFF_FFF5u32), (2i32, 0xFFFF_FFF4u32)] {
+            let nothing = WinRoom.open(wide("NUL"), 0xC000_0000u32, 3u32, 0, 3u32, 0u32, 0)
+            let _ = WinRoom.set_standard(which, nothing)
+            let _ = WinRoom.replace(WinRoom.number(nothing, 0i32), fd)
+            // `_dup2` closed what was there and made its own copy.
+            let _ = WinRoom.set_standard(which, WinRoom.open(wide("NUL"), 0xC000_0000u32, 3u32, 0, 3u32, 0u32, 0))
+        }
+        return (pair[0], pair[1])
+    }
+    if std.os.target() is .MacOs {
+        let (a, b) = (MacRoom.twin(0i32), MacRoom.twin(1i32))
+        for fd in [a, b] { let _ = MacRoom.setting(fd, 2i32, 1i32) }
+        let nothing = MacRoom.open(c"/dev/null", 2i32, 0u32)
+        for fd in 0i32..3i32 { let _ = MacRoom.replace(nothing, fd) }
+        return (a.to_i64().to_u64(), b.to_i64().to_u64())
+    }
+    (0, 0)
+}
+
+/// Reads what has come, waiting for at least one byte. Nothing means that the host is gone.
+fn take_bytes(from: u64, mut into: [u8]) -> u64 needs { WinRoom, MacRoom } {
+    if std.os.target() is .Windows { let n = 0u32; return if WinRoom.read(from, mut into, into.len.to_u32(), mut n, 0) == 0i32 { 0 } else { n.to_u64() } }
+    if std.os.target() is .MacOs { return std.num.max(MacRoom.read(from.to_i32(), mut into, into.len), 0).to_u64() }
+    0
+}
+fn give_bytes(to: u64, b: [u8]) -> bool needs { WinRoom, MacRoom } {
+    let at: u64 = 0
+    while at < b.len {
+        let n: i64 = 0
+        if std.os.target() is .Windows { let m = 0u32; if WinRoom.write(to, b[at..b.len], (b.len - at).to_u32(), mut m, 0) != 0i32 { n = m.to_i64() } }
+        if std.os.target() is .MacOs { n = MacRoom.write(to.to_i32(), b[at..b.len], b.len - at) }
+        if n <= 0 { return false }
+        at += n.to_u64()
+    }
+    true
+}

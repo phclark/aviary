@@ -1,0 +1,401 @@
+/// A plug-in and its calls. What VST3 calls an object is an address whose first word points at a table of
+/// functions, and every call below names its place in that table.
+namespace guests
+
+pub struct Fault { why: str }
+
+pub shareable extern service Calls {
+    @indirect fn factory(at: u64) -> u64
+    @indirect fn enter(at: u64, bundle: u64) -> bool
+    @indirect fn call(at: u64, me: u64) -> i32
+    @indirect fn call_n(at: u64, me: u64, a: u64) -> i32
+    @indirect fn ask(at: u64, me: u64, want: Face, mut out: u64) -> i32
+    @indirect fn make(at: u64, me: u64, cls: u64, want: Face, mut out: u64) -> i32
+    @indirect fn item(at: u64, me: u64, i: i32, out: u64) -> i32
+    @indirect fn flag(at: u64, me: u64, on: u8) -> i32
+    @indirect fn number(at: u64, me: u64, n: i32) -> i32
+    @indirect fn count(at: u64, me: u64, kind: i32, way: i32) -> i32
+    @indirect fn bus(at: u64, me: u64, kind: i32, way: i32, i: i32, out: u64) -> i32
+    @indirect fn shape(at: u64, me: u64, way: i32, i: i32, mut out: u64) -> i32
+    @indirect fn use_bus(at: u64, me: u64, kind: i32, way: i32, i: i32, on: u8) -> i32
+    @indirect fn arrange(at: u64, me: u64, ins: u64, n: i32, outs: u64, m: i32) -> i32
+    @indirect fn controller(at: u64, me: u64, bus: i32, channel: i16, number: i16, out: u64) -> i32
+    @indirect fn stream(at: u64, me: u64, buffer: u64, n: i32, done: u64) -> i32
+    @indirect fn pick(at: u64, me: u64, i: i32) -> u64
+    @indirect fn point(at: u64, me: u64, i: i32, place: u64, v: u64) -> i32
+    @indirect fn turn(at: u64, me: u64, id: u32, v: f64) -> i32
+    @indirect fn view(at: u64, me: u64, name: std.ffi.CStr) -> u64
+    @indirect fn shows(at: u64, me: u64, system: std.ffi.CStr) -> i32
+    @indirect fn attach(at: u64, me: u64, window: u64, system: std.ffi.CStr) -> i32
+    @indirect fn zoom(at: u64, me: u64, by: f32) -> i32
+}
+
+fn slot(me: u64, i: u64) -> u64 needs { Mem } { word(word(me) + i * 8) }
+fn let_go(me: u64) needs { Mem, Calls, std.Unsafe } { if me != 0 { let _ = Calls.call(slot(me, 2), me) } }
+/// Another side of an object, or 0.
+fn side(me: u64, want: Face) -> u64 needs { Mem, Calls, std.Unsafe } { let out: u64 = 0; if me == 0 || Calls.ask(slot(me, 0), me, want, mut out) != YES { 0 } else { out } }
+
+const COMPONENT: [u32; 4] = [0xE831FF31u32, 0xF2D54301u32, 0x928EBBEEu32, 0x25697802u32]
+const PROCESSOR: [u32; 4] = [0x42043F99u32, 0xB7DA453Cu32, 0xA569E79Du32, 0x9AAEC33Du32]
+const CONTROLLER: [u32; 4] = [0xDCD7BBE3u32, 0x7742448Du32, 0xA874AACCu32, 0x979C759Eu32]
+const POINT: [u32; 4] = [0x70A4156Fu32, 0x6E6E4026u32, 0x989148BFu32, 0xAA60D8D1u32]
+const MIDI: [u32; 4] = [0xDF0FF9F7u32, 0x49B74669u32, 0xB63AB732u32, 0x7ADBF5E5u32]
+const FACTORY2: [u32; 4] = [0x0007B650u32, 0xF24B4C0Bu32, 0xA464EDB9u32, 0xF00B2ABBu32]
+const FACTORY3: [u32; 4] = [0x4555A2ABu32, 0xC1234E57u32, 0x9B122910u32, 0x36878931u32]
+const ZOOM: [u32; 4] = [0x65ED9690u32, 0x8AC44525u32, 0x8AADEF7Au32, 0x72EA703Fu32]
+fn named(a: [u32; 4]) -> Face { face(a[0], a[1], a[2], a[3]) }
+
+/// One plug-in of a file. A file may hold several.
+@derive(Eq) pub struct Class { name: str, kinds: str, id: Vec<u8> }
+/// Instruments say so themselves.
+pub fn Class.plays(c: Class) -> bool { c.kinds.contains("Instrument") }
+
+const SOUNDS: i32 = 0i32
+const EVENTS: i32 = 1i32
+const INTO: i32 = 0i32
+const OUT_OF: i32 = 1i32
+/// The most samples worked out at once.
+pub const MOST: u64 = 256
+priv const RATE: f64 = 48000.0
+/// Controllers after the 128 of MIDI: pressure on the whole keyboard, and the bend wheel.
+priv const PRESSURE: u64 = 128
+priv const BEND: u64 = 129
+priv const WHEELS: u64 = 130
+priv const NOBODY: u32 = 0xffffffffu32
+
+struct Plug {
+    h: u64, factory: u64 = 0, component: u64 = 0, processor: u64 = 0, controller: u64 = 0, single: bool = false, near: u64 = 0, far: u64 = 0
+    class: Class, latency: u64 = 0
+}
+
+/// The half that makes sound. It may work on a thread of its own while the rest goes on.
+struct Player {
+    h: u64, processor: u64 = 0, running: bool = false
+    /// What a block is described with, and the channels of the first bus each way.
+    data: u64 = 0, ins: u64 = 0, outs: u64 = 0, planes: u64 = 0
+    /// The parameter behind each controller of each channel, and the one that chooses a program.
+    wheels: Vec<u32> = [], program: u32 = NOBODY, programs: f64 = 0.0
+    held: Vec<bool> = [], plane: Vec<f32> = []
+}
+
+/// What is in a file, by the factory it gives.
+fn classes(factory: u64) -> Vec<Class> needs { Mem, Calls, std.Unsafe } {
+    let out: Vec<Class> = []
+    let room = Mem.fresh(1, 512)
+    defer Mem.free(room)
+    let better = side(factory, named(FACTORY2))
+    defer let_go(better)
+    for i in 0i32..std.num.min(Calls.call(slot(factory, 4), factory), 1000i32) {
+        let _ = Mem.blank(room, 0i32, 512)
+        if (if better != 0 { Calls.item(slot(better, 7), better, i, room) } else { Calls.item(slot(factory, 5), factory, i, room) }) != YES { continue }
+        if text_in(bytes_at(room + 20, 32)) != "Audio Module Class" { continue }
+        out.push(Class { id: bytes_at(room, 16), name: text_in(bytes_at(room + 52, 64)).trim(), kinds: if better != 0 { text_in(bytes_at(room + 120, 128)) } else { "" } })
+    }
+    move out
+}
+
+/// Makes a plug-in and gets it ready to play. `state` is what it saved before, or nothing.
+fn Plug.open(h: u64, factory: u64, class: Class, offline: bool) -> (Plug, Player) needs { Mem, Calls, std.Unsafe } fails { Fault } {
+    let p = Plug { h, factory, class: class.clone() }
+    let cls = Mem.fresh(1, 16)
+    defer Mem.free(cls)
+    let _ = Mem.put_bytes(cls, class.id, 16)
+    let app = object(h, APP)
+    let newest = side(factory, named(FACTORY3))
+    if newest != 0 { let _ = Calls.call_n(slot(newest, 9), newest, app); let_go(newest) }
+    let _ = Calls.make(slot(factory, 6), factory, cls, named(COMPONENT), mut p.component)
+    if p.component == 0 || Calls.call_n(slot(p.component, 3), p.component, app) != YES { fail Fault { why: "${class.name} could not start." } }
+    p.processor = side(p.component, named(PROCESSOR))
+    if p.processor == 0 { fail Fault { why: "${class.name} does not work with sound." } }
+    // Some plug-ins are one object, and others are two that talk to each other.
+    p.controller = side(p.component, named(CONTROLLER))
+    p.single = p.controller != 0
+    if !p.single && Calls.call_n(slot(p.component, 5), p.component, cls) == YES {
+        let _ = Calls.make(slot(factory, 6), factory, cls, named(CONTROLLER), mut p.controller)
+        if p.controller != 0 && Calls.call_n(slot(p.controller, 3), p.controller, app) != YES { let_go(p.controller); p.controller = 0 }
+    }
+    if p.controller != 0 {
+        let _ = Calls.call_n(slot(p.controller, 16), p.controller, object(h, HANDLER))
+        if !p.single {
+            p.near = side(p.component, named(POINT))
+            p.far = side(p.controller, named(POINT))
+            if p.near != 0 && p.far != 0 { let _ = Calls.call_n(slot(p.near, 3), p.near, p.far); let _ = Calls.call_n(slot(p.far, 3), p.far, p.near) }
+        }
+        p.tell_controller()
+    }
+    let q = Player { h, processor: p.processor, held: Vec.filled<bool>(2048, false), plane: Vec.filled<f32>(MOST, 0.0) }
+    p.arrange(mut q)
+    p.learn_wheels(mut q)
+    p.start(mut q, offline)?
+    (move p, move q)
+}
+
+/// The half with the knobs learns what the half with the sound has.
+priv fn Plug.tell_controller(p: Plug) needs { Mem, Calls, std.Unsafe } {
+    let s = stream(p.h, [])
+    if Calls.call_n(slot(p.component, 13), p.component, s) == YES { let _ = Mem.blank(s + 48, 0i32, 8); let _ = Calls.call_n(slot(p.controller, 5), p.controller, s) }
+    let _ = dropped(s)
+}
+
+/// Asks for stereo both ways and sets aside what a block needs. Buses after the first stay as they are,
+/// turned off: they get silence, and what they give goes nowhere.
+priv fn Plug.arrange(p: Plug, mut q: Player) needs { Mem, Calls, std.Unsafe } {
+    let (c, a) = (p.component, p.processor)
+    let n = std.num.clamp(Calls.count(slot(c, 7), c, SOUNDS, INTO), 0i32, 64i32).to_i64().to_u64()
+    let m = std.num.clamp(Calls.count(slot(c, 7), c, SOUNDS, OUT_OF), 0i32, 64i32).to_i64().to_u64()
+    let wish = Mem.fresh(n + m + 1, 8)
+    defer Mem.free(wish)
+    for i in 0..n + m {
+        let (way, k) = if i < n { (INTO, i) } else { (OUT_OF, i - n) }
+        let shape: u64 = 0
+        let _ = Calls.shape(slot(a, 4), a, way, k.to_i32(), mut shape)
+        // Left and right are the first two bits.
+        set_word(wish + i * 8, if k == 0 { 3 } else { shape })
+    }
+    let _ = Calls.arrange(slot(a, 3), a, wish, n.to_i32(), wish + n * 8, m.to_i32())
+    // It may have its own idea, so what counts is what it says now.
+    let wide: Vec<u64> = []
+    let about = Mem.fresh(1, 512)
+    defer Mem.free(about)
+    for i in 0..n + m {
+        let (way, k) = if i < n { (INTO, i) } else { (OUT_OF, i - n) }
+        let _ = Mem.blank(about, 0i32, 512)
+        wide.push(if Calls.bus(slot(c, 8), c, SOUNDS, way, k.to_i32(), about) == YES { std.num.min(half(about + 8).to_u64(), 64) } else { 0 })
+        let _ = Calls.use_bus(slot(c, 10), c, SOUNDS, way, k.to_i32(), if k == 0 { 1u8 } else { 0u8 })
+    }
+    if Calls.count(slot(c, 7), c, EVENTS, INTO) > 0i32 { let _ = Calls.use_bus(slot(c, 10), c, EVENTS, INTO, 0i32, 1u8) }
+    let all: u64 = 0
+    for w in wide { all += w }
+    let buses: u64 = 256
+    let lists = buses + (n + m) * 24
+    q.planes = (lists + all * 8 + 63) / 64 * 64
+    q.data = Mem.fresh(1, q.planes + 6 * MOST * 4 + 64)
+    q.planes += q.data
+    // Planes: what goes in, silence, what nobody hears, and what comes out.
+    let (silence, waste) = (q.planes + 2 * MOST * 4, q.planes + 3 * MOST * 4)
+    let list = q.data + lists
+    for i in 0..n + m {
+        let at = q.data + buses + i * 24
+        set_half(at, wide[i].to_u32())
+        set_word(at + 16, list)
+        for k in 0..wide[i] {
+            set_word(list, if i < n { if i == 0 && k < 2 { q.planes + k * MOST * 4 } else { silence } } else if i == n && k < 2 { q.planes + (4 + k) * MOST * 4 } else { waste })
+            list += 8
+        }
+    }
+    if n > 0 { q.ins = wide[0] }
+    if m > 0 { q.outs = wide[n] }
+    set_half(q.data + 12, n.to_u32())
+    set_half(q.data + 16, m.to_u32())
+    if n > 0 { set_word(q.data + 24, q.data + buses) }
+    if m > 0 { set_word(q.data + 32, q.data + buses + n * 24) }
+    set_word(q.data + 40, object(p.h, CHANGES))
+    set_word(q.data + 48, object(p.h, OUT_CHANGES))
+    set_word(q.data + 56, object(p.h, NOTES))
+    set_word(q.data + 64, object(p.h, NO_NOTES))
+    set_word(q.data + 72, q.data + 96)
+    set_real(q.data + 96 + 8, RATE)
+    set_half(q.data + 96 + 80, 4u32)
+    set_half(q.data + 96 + 84, 4u32)
+}
+
+priv fn Plug.start(mut p: Plug, mut q: Player, offline: bool) needs { Mem, Calls, std.Unsafe } fails { Fault } {
+    let a = p.processor
+    let how = Mem.fresh(1, 24)
+    defer Mem.free(how)
+    let mode = if offline { 2u32 } else { 0u32 }
+    set_half(how, mode)
+    set_half(q.data, mode)
+    set_half(how + 8, MOST.to_u32())
+    set_real(how + 16, RATE)
+    if Calls.number(slot(a, 5), a, 0i32) != YES || Calls.call_n(slot(a, 7), a, how) != YES { fail Fault { why: "${p.class.name} does not work at 48 kHz." } }
+    p.wake(mut q)
+}
+priv fn Plug.wake(mut p: Plug, mut q: Player) needs { Mem, Calls, std.Unsafe } {
+    let _ = Calls.flag(slot(p.component, 11), p.component, 1u8)
+    p.latency = Calls.call(slot(p.processor, 6), p.processor).to_u32().to_u64()
+    let _ = Calls.flag(slot(p.processor, 8), p.processor, 1u8)
+    q.running = true
+}
+fn Plug.sleep(p: Plug, mut q: Player) needs { Mem, Calls, std.Unsafe } {
+    if !q.running { return }
+    q.running = false
+    let _ = Calls.flag(slot(p.processor, 8), p.processor, 0u8)
+    let _ = Calls.flag(slot(p.component, 11), p.component, 0u8)
+}
+
+fn Plug.close(move p: Plug, mut q: Player) needs { Mem, Calls, std.Unsafe } {
+    p.sleep(mut q)
+    if p.near != 0 && p.far != 0 { let _ = Calls.call_n(slot(p.near, 4), p.near, p.far); let _ = Calls.call_n(slot(p.far, 4), p.far, p.near) }
+    let_go(p.near)
+    let_go(p.far)
+    if p.controller != 0 {
+        let _ = Calls.call_n(slot(p.controller, 16), p.controller, 0)
+        if !p.single { let _ = Calls.call(slot(p.controller, 4), p.controller) }
+        let_go(p.controller)
+    }
+    let_go(p.processor)
+    let _ = Calls.call(slot(p.component, 4), p.component)
+    let_go(p.component)
+    Mem.free(q.data)
+    q.data = 0
+}
+
+/// Which parameter each controller of a keyboard turns. Plug-ins don't get the messages themselves.
+priv fn Plug.learn_wheels(p: Plug, mut q: Player) needs { Mem, Calls, std.Unsafe } {
+    q.wheels = Vec.filled<u32>(WHEELS * 16, NOBODY)
+    if p.controller == 0 { return }
+    let room = Mem.fresh(1, 1024)
+    defer Mem.free(room)
+    let midi = side(p.controller, named(MIDI))
+    if midi != 0 { for c in 0..16u64 { for n in 0..WHEELS { if Calls.controller(slot(midi, 3), midi, 0i32, c.to_i16(), n.to_i16(), room) == YES { q.wheels[c * WHEELS + n] = half(room) } } } }
+    let_go(midi)
+    q.program = NOBODY
+    for i in 0i32..std.num.min(Calls.call(slot(p.controller, 8), p.controller), 100000i32) {
+        if Calls.item(slot(p.controller, 9), p.controller, i, room) == YES && (half(room + 788) & 0x8000u32) != 0u32 { q.program = half(room); q.programs = half(room + 772).to_f64(); break }
+    }
+}
+
+// State.
+
+/// What the plug-in wants to keep, in the form that Starling 0.1.0 used.
+fn Plug.state(p: Plug) -> Vec<u8> needs { Mem, Calls, std.Unsafe } {
+    let kept: Vec<Vec<u8>> = []
+    for (me, i) in [(p.component, 13u64), (p.controller, 7u64)] {
+        let s = stream(p.h, [])
+        kept.push(if me != 0 && Calls.call_n(slot(me, i), me, s) == YES { streamed(s) } else { [] })
+        let _ = dropped(s)
+    }
+    packed(kept[0], kept[1])
+}
+
+/// Gives back what was kept. False when this is not the state of a VST3 plug-in.
+fn Plug.give(p: Plug, state: [u8]) -> bool needs { Mem, Calls, std.Unsafe } {
+    let (sound, knobs) = match unpacked(state) { .Some(x) => x.clone(), .None => { return false } }
+    if sound is .Some(b) {
+        let s = stream(p.h, b)
+        let _ = Calls.call_n(slot(p.component, 12), p.component, s)
+        set_word(s + 48, 0)
+        if p.controller != 0 { let _ = Calls.call_n(slot(p.controller, 5), p.controller, s) }
+        let _ = dropped(s)
+    }
+    if knobs is .Some(b) { if p.controller != 0 {
+        let s = stream(p.h, b)
+        let _ = Calls.call_n(slot(p.controller, 6), p.controller, s)
+        let _ = dropped(s)
+    } }
+    true
+}
+
+// Sound. Nothing below asks for memory.
+
+/// A MIDI message at a sample of the block.
+@derive(Copy, Eq) pub struct Note { at: u64, bytes: [u8; 3] }
+/// Where the song is at the beginning of a block.
+@derive(Copy) pub struct Place { at: i64 = 0, spb: f64 = 24000.0, playing: bool = false, loop_in: f64 = 0.0, loop_out: f64 = 0.0, looping: bool = false }
+
+priv fn Player.turn(p: Player, id: u32, at: u64, v: f64) needs { Mem } { if id != NOBODY { let q = queue_for(object(p.h, CHANGES), id, 0); if q != 0 { let _ = add_point(q, at.to_u32(), v) } } }
+
+/// An event of this block, filled in by the caller after its first 24 bytes, or 0 when there are too many.
+priv fn Player.event(p: Player, kind: u16, at: u64) -> u64 needs { Mem } {
+    let n = word(p.h + NOTE_COUNT)
+    if n >= MOST_NOTES { return 0 }
+    let to = p.h + NOTE_LIST + n * EVENT
+    let _ = Mem.blank(to, 0i32, EVENT)
+    set_half(to + 4, at.to_u32())
+    set_short(to + 18, kind)
+    set_word(p.h + NOTE_COUNT, n + 1)
+    to + 24
+}
+/// Lets go of a key.
+priv fn Player.lift(mut p: Player, at: u64, channel: u64, pitch: u64, v: u8) needs { Mem } {
+    p.held[channel * 128 + pitch] = false
+    let e = p.event(1u16, at)
+    if e == 0 { return }
+    set_short(e, channel.to_u16())
+    set_short(e + 2, pitch.to_u16())
+    set_force(e + 4, v)
+    set_half(e + 8, NOBODY)
+}
+
+priv fn Player.take(mut p: Player, n: Note) needs { Mem } {
+    let (kind, channel) = (n.bytes[0] & 0xF0u8, (n.bytes[0] & 15u8).to_u64())
+    let (a, b) = ((n.bytes[1] & 127u8).to_u64(), n.bytes[2] & 127u8)
+    match kind {
+        0x90u8 => if b == 0u8 { p.lift(n.at, channel, a, 0u8) } else {
+            let e = p.event(0u16, n.at)
+            if e == 0 { return }
+            p.held[channel * 128 + a] = true
+            set_short(e, channel.to_u16())
+            set_short(e + 2, a.to_u16())
+            set_force(e + 8, b)
+            set_half(e + 16, NOBODY)
+        }
+        0x80u8 => p.lift(n.at, channel, a, b)
+        0xA0u8 => { let e = p.event(3u16, n.at); if e != 0 { set_short(e, channel.to_u16()); set_short(e + 2, a.to_u16()); set_force(e + 4, b); set_half(e + 8, NOBODY) } }
+        0xB0u8 => {
+            // Few plug-ins know "all notes off", and a key that stays down would sound forever.
+            if a == 120 || a == 123 { for i in 0..p.held.len() { if p.held[i] { p.lift(n.at, i / 128, i % 128, 0u8) } } }
+            p.turn(p.wheels[channel * WHEELS + a], n.at, b.to_f64() / 127.0)
+        }
+        0xC0u8 => if p.programs > 0.0 { p.turn(p.program, n.at, std.num.min(1.0, a.to_f64() / p.programs)) }
+        0xD0u8 => p.turn(p.wheels[channel * WHEELS + PRESSURE], n.at, a.to_f64() / 127.0)
+        0xE0u8 => p.turn(p.wheels[channel * WHEELS + BEND], n.at, (a + b.to_u64() * 128).to_f64() / 16383.0)
+        _ => ()
+    }
+}
+
+/// Works out one block. `pcm` holds stereo and is replaced by what the plug-in makes of it.
+fn Player.play(mut p: Player, notes: [Note], at: Place, mut pcm: [f32]) needs { Mem, Calls, std.Unsafe } {
+    let n = pcm.len / 2
+    if n == 0 || n > MOST || !p.running || p.data == 0 { for i in 0..pcm.len { pcm[i] = 0.0 }; return }
+    let h = p.h
+    set_word(h + NOTE_COUNT, 0)
+    set_word(h + CHANGE_COUNT, 0)
+    set_word(h + OUT_COUNT, 0)
+    for _ in 0..RING { if pop_pair(h, EDITS_IN, EDITS_OUT, EDIT_RING) is .Some(e) { p.turn(e.0, 0, e.1) } else { break } }
+    for k in notes { p.take(k) }
+    let bytes = n * 4
+    if p.ins > 0 {
+        for c in 0..std.num.min(p.ins, 2) {
+            // One that hears a single channel gets the middle of both.
+            for i in 0..n { p.plane[i] = if p.ins == 1 { (pcm[i * 2] + pcm[i * 2 + 1]) * 0.5 } else { pcm[i * 2 + c] } }
+            let _ = Mem.put_sound(p.planes + c * MOST * 4, p.plane, bytes)
+        }
+    }
+    let _ = Mem.blank(p.planes + 2 * MOST * 4, 0i32, 4 * MOST * 4)
+    set_half(p.data + 8, n.to_u32())
+    let x = p.data + 96
+    let beat = at.at.to_f64() / at.spb
+    // Playing, the loop, the beat, the tempo, the bar, the loop's ends and the time signature.
+    set_half(x, (if at.playing { 2u32 } else { 0u32 }) | (if at.looping { 4u32 } else { 0u32 }) | 0x3E00u32)
+    set_word(x + 16, at.at.to_u64())
+    set_real(x + 40, beat)
+    set_real(x + 48, (beat / 4.0).floor() * 4.0)
+    set_real(x + 56, at.loop_in)
+    set_real(x + 64, at.loop_out)
+    set_real(x + 72, RATE * 60.0 / at.spb)
+    let _ = Calls.call_n(slot(p.processor, 9), p.processor, p.data)
+    for c in 0..2u64 {
+        if p.outs == 0 { for i in 0..n { pcm[i * 2 + c] = 0.0 }; continue }
+        let _ = Mem.get_sound(mut p.plane, p.planes + (4 + std.num.min(c, p.outs - 1)) * MOST * 4, bytes)
+        for i in 0..n { pcm[i * 2 + c] = p.plane[i] }
+    }
+    // Meters and the like, for the window.
+    for i in 0..word(h + OUT_COUNT) { let q = h + OUT_QUEUES + i * QUEUE_SIZE; let k = half(q + 28).to_u64(); if k > 0 { push_pair(h, TOLD_IN, TOLD_OUT, TOLD_RING, half(q + 24), real(q + 32 + (k - 1) * 16 + 8)) } }
+}
+
+/// What has to happen on the thread that owns the plug-in, a few times each moment. True when the half with
+/// the sound has to be stopped and started again, for which nothing may play.
+fn Plug.tend(p: Plug) -> bool needs { Mem, Calls, std.Unsafe } {
+    for _ in 0..RING { if pop_pair(p.h, TOLD_IN, TOLD_OUT, TOLD_RING) is .Some(e) { if p.controller != 0 { let _ = Calls.turn(slot(p.controller, 15), p.controller, e.0, e.1) } } else { break } }
+    word(p.h + RESTART) != 0
+}
+fn Plug.again(mut p: Plug, mut q: Player) needs { Mem, Calls, std.Unsafe } {
+    let why = word(p.h + RESTART)
+    set_word(p.h + RESTART, 0)
+    // The whole plug-in, its buses, or its delay.
+    if (why & 11) != 0 { p.sleep(mut q); p.wake(mut q) }
+    if (why & 33) != 0 { p.learn_wheels(mut q) }
+    if (why & 4) != 0 { set_word(p.h + TOUCHED, word(p.h + TOUCHED) + 1) }
+}

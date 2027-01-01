@@ -1,0 +1,8 @@
+namespace guestfile
+
+@export("GetPluginFactory")
+pub fn factory() -> u64 { provide { guests.Mem, guests.Stub } { guests.stub_factory() } }
+@export("InitDll")
+pub fn begins() -> bool { true }
+@export("bundleEntry")
+pub fn mac_begins(_bundle: u64) -> bool { true }

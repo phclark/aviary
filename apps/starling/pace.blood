@@ -26,7 +26,7 @@ fn heavier(song: Song, mut ids: Ids) -> Song {
 /// The system may pause any thread, this one too, and that is no fault of the engine. So it tells the
 /// processor's own work from the time that went by. It also rests now and then, as the real thread does
 /// between blocks: macOS takes the priority for sound away from a thread that never does.
-fn pace(song: Song, bank: Bank) needs { std.sys.Stdio, std.sys.Clock, jacks.Win, jacks.Mac, std.Unsafe } fails { Trouble, std.sys.IoError } {
+fn pace(song: Song, bank: Bank) needs { guests.Mem, guests.WinRoom, guests.MacRoom, std.sys.Stdio, std.sys.Clock, jacks.Win, jacks.Mac, std.Unsafe } fails { Trouble, std.sys.IoError } {
     jacks.hurry()
     let known = Bank {}
     for i in 0..bank.sounds.len() { known.know(bank.names[i], bank.sounds[i].frames()) }

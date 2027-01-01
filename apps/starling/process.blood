@@ -6,7 +6,7 @@ priv fn sample_time(n: i64) -> i64 { n * 1_000_000_000 / RATE.to_i64() }
 
 /// Looks after everything once: takes in orders, and when a device wants more, works that out. Gives how
 /// many samples it made. `now` is the devices' time.
-fn Engine.turn(mut e: Engine, x: Exchange, now: u64) -> u64 needs { jacks.Win, jacks.Mac, std.Unsafe } {
+fn Engine.turn(mut e: Engine, x: Exchange, now: u64) -> u64 needs { guests.Mem, guests.WinRoom, guests.MacRoom, jacks.Win, jacks.Mac, std.Unsafe } {
     loop { if x.orders.try_recv() is .Ok(o) { e.obey(x, move o) } else { break } }
     loop { if x.slips.try_recv() is .Ok(s) { if e.slips.len() < e.slips.cap() { e.slips.push(move s) } } else { break } }
     if e.left { return 0 }
@@ -25,6 +25,8 @@ fn Engine.turn(mut e: Engine, x: Exchange, now: u64) -> u64 needs { jacks.Win, j
     else if now >= e.due { n = BLOCK; e.due = (if now - e.due > 200_000_000 { now } else { e.due }) + BLOCK * 1_000_000_000 / RATE }
     if n == 0 { return 0 }
     let begun = std.perf.now_ns()
+    // Plug-ins have half of the time that the block lasts.
+    e.until = begun + n * 500_000_000 / RATE
     for p in mut e.ins {
         // Nothing may shift while it is being recorded.
         p.link.steady = e.recording || e.ending
@@ -91,7 +93,7 @@ priv fn Engine.report(mut e: Engine, x: Exchange) {
 }
 
 /// Works out `n` samples for both outputs. `heard` is when the first is heard.
-fn Engine.process(mut e: Engine, x: Exchange, n: u64, heard: i64) {
+fn Engine.process(mut e: Engine, x: Exchange, n: u64, heard: i64) needs { guests.Mem, guests.WinRoom, guests.MacRoom } {
     e.block_from = e.clock
     let done: u64 = 0
     while done < n {
@@ -126,7 +128,7 @@ fn Engine.process(mut e: Engine, x: Exchange, n: u64, heard: i64) {
     }
 }
 
-priv fn Engine.step(mut e: Engine, x: Exchange, from: u64, n: u64, heard: i64) {
+priv fn Engine.step(mut e: Engine, x: Exchange, from: u64, n: u64, heard: i64) needs { guests.Mem, guests.WinRoom, guests.MacRoom } {
     let run = e.running && e.count == 0
     let m = n * 2
     if e.recording && run {
@@ -136,12 +138,13 @@ priv fn Engine.step(mut e: Engine, x: Exchange, from: u64, n: u64, heard: i64) {
     let live = false
     for i in 0..e.racks[0].ears.len() { if e.listen(x, i, n) { live = true } }
     if run { e.send_out(x, n, heard) }
-    if run || live { e.silent = 0; e.resting = false }
+    if run || live || e.h.awake { e.silent = 0; e.resting = false }
     if e.resting { for i in from * 2..(from + n) * 2 { e.main[i] = 0.0; e.cue[i] = 0.0 } }
     else if e.racks.try_remove(0) is .Some(rack) {
         let r = move rack
         // While nothing plays the place stands still, and it may not cut the chunks short.
         let at = if run { e.at } else { e.at - e.at % CHUNK.to_i64() }
+        r.graph.until = e.until
         r.graph.render(r.score, e.bank, at, run, r.trial, mut e.main.items.slice_mut(from * 2, from * 2 + m), mut e.cue.items.slice_mut(from * 2, from * 2 + m))
         e.racks.push(move r)
     }
@@ -341,7 +344,7 @@ fn Engine.touch(mut e: Engine, x: Exchange, t: Strike, heard: i64) {
         if passing && kind != 0x80u8 && kind != 0x90u8 { let _ = x.tape.try_send(.Raw { track: key, bytes: t.bytes, at }) }
         if kind == 0x90u8 {
             e.off(x, i, t.from, channel, pitch, at)
-            if heard_now && !(what is .External) {
+            if heard_now && !(what is .External | .Plugin) {
                 if e.racks[0].ears[i].voices.len() >= KEYS { let _ = e.racks[0].ears[i].voices.try_remove(0) }
                 e.racks[0].ears[i].voices.push(Voice { pitch, level: value.to_f64() / 127.0, from: t.from, channel })
             }
@@ -359,6 +362,7 @@ fn Engine.touch(mut e: Engine, x: Exchange, t: Strike, heard: i64) {
             if value >= 64u8 { if !e.pedals.contains((key, t.from, channel)) && e.pedals.len() < 250 { e.pedals.push((key, t.from, channel)) } }
             else { e.pedal_up(x, key, i, t.from, channel, at) }
         }
+        if heard_now && what is .Plugin { e.racks[0].graph.lines[i].tell([(status & 0xF0u8) | channel_byte(e.racks[0].ears[i].midi), t.bytes[1], t.bytes[2]]); e.silent = 0; e.resting = false }
         if heard_now && what is .External && e.racks[0].ears[i].out != NOWHERE { let _ = x.posts.try_send(Post { to: e.racks[0].ears[i].out, bytes: [(status & 0xF0u8) | channel_byte(e.racks[0].ears[i].midi), t.bytes[1], t.bytes[2]] }) }
     }
 }

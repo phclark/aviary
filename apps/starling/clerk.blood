@@ -9,10 +9,10 @@ enum Chore {
     Open { path: str }, Recover { path: str }, Import { paths: Vec<str>, sampler: bool }
     Save { song: Song, path: str, next: Option<Next> }
     /// Without a path it only measures the peak.
-    Export { song: Song, path: str, looped: bool, tail: f64 }
+    Export { song: Song, path: str, looped: bool, tail: f64, roles: Vec<Role> }
     /// Writes the mix that was held back because it clips.
     WriteLoud
-    Analyze { song: Song }, Preset { path: str, pack: bool }, Store { song: Song, path: str, name: str }
+    Analyze { song: Song, roles: Vec<Role> }, Preset { path: str, pack: bool }, Store { song: Song, path: str, name: str }
     Look, Settle,
     /// Keeps a copy for a bad day. `tags` are recordings that it now contains.
     Journal { song: Song, tags: Vec<str> }
@@ -20,7 +20,9 @@ enum Chore {
     Write { path: str, text: str, why: str }
     Forget { path: str, quietly: bool }
     /// A copy for an assistant, into a new folder. It is written between other work.
-    Copy { id: u64, song: Song, version: str, wave: bool, midi: bool }
+    Copy { id: u64, song: Song, version: str, wave: bool, midi: bool, roles: Vec<Role> }
+    /// Looks for installed plug-ins, to choose one for `goal`.
+    FindPlugIns { goal: Goal, folders: Vec<str> }
 }
 
 enum Done {
@@ -30,14 +32,14 @@ enum Done {
     Exported { path: str }, Loud { peak: f64 }, Peak { v: f64 }, Studied { study: Study }
     Preset { track: Track, sounds: Bank, pack: bool }, Stored { name: str }
     Found { left: Vec<Left>, presets: Vec<str>, packs: Vec<str> }
-    Copied { id: u64, answer: Result<str, str> }, Note { text: str }, Door { file: str }
+    Copied { id: u64, answer: Result<str, str> }, Note { text: str }, Door { file: str }, PlugIns { goal: Goal, paths: Vec<str> }
     /// Failed ends what the person waits for. Missed is about work in the background.
     Stopped { what: str }, Failed { why: str }, Missed { why: str }
 }
 
-/// How far the helper is, in thousandths, and whether to stop.
-struct Progress { part: std.sync.Atomic<u64>, stop: std.sync.Atomic<bool> }
-fn Progress.new() -> Progress { Progress { part: std.sync.Atomic.new(0u64), stop: std.sync.Atomic.new(false) } }
+/// How far the helper is, in thousandths, and whether to stop. `round` belongs to the plug-ins it uses.
+struct Progress { part: std.sync.Atomic<u64>, stop: std.sync.Atomic<bool>, round: std.sync.Atomic<u64> }
+fn Progress.new() -> Progress { Progress { part: std.sync.Atomic.new(0u64), stop: std.sync.Atomic.new(false), round: std.sync.Atomic.new(NOWHERE) } }
 
 const SOUNDS: [str; 15] = ["wav", "flac", "aif", "aiff", "aifc", "ogg", "opus", "mp3", "m4a", "aac", "wma", "caf", "au", "w64", "rf64"]
 fn ending(path: str) -> str {
@@ -162,11 +164,14 @@ priv fn songs_in(folder: str) -> Vec<str> needs { std.sys.Fs } {
 }
 
 /// Renders and measures, or writes. `held` keeps a mix that clips until the person has decided.
-priv fn mix_down(song: Song, bank: Bank, path: str, looped: bool, tail: f64, progress: Progress, mut held: Option<(str, Vec<f32>)>) -> Done needs { std.sys.Fs } fails { Trouble } {
-    let r = Render.new(song, bank, if looped { .Loop } else { .Whole }, Cue {}, mut Ids.fixed(1), tail)?
-    while r.step(bank)? {
+priv fn mix_down(song: Song, bank: Bank, cue: Cue, path: str, looped: bool, tail: f64, progress: Progress, mut held: Option<(str, Vec<f32>)>) -> Done needs { guests.Mem, guests.WinRoom, guests.MacRoom, std.sys.Fs } fails { Trouble } {
+    let r = Render.new(song, bank, if looped { .Loop } else { .Whole }, cue, mut Ids.fixed(1), tail)?
+    loop {
+        // A plug-in that was ended to stop this work is no fault.
+        let more = try { r.step(bank)? } catch { Trouble { why } => if progress.stop.load(.Relaxed) { false } else { fail Trouble { why } } }
         progress.part.store((r.part() * 999.0).to_u64(), .Relaxed)
         if progress.stop.load(.Relaxed) { return .Stopped { what: if path == "" { "Peak check canceled" } else { "Export canceled · No file changed" } } }
+        if !more { break }
     }
     if path == "" { return .Peak { v: r.peak.to_f64() } }
     if r.peak > 1.0 { let peak = r.peak.to_f64(); held = .Some((path.clone(), std.mem.take(mut r.pcm))); return .Loud { peak } }
@@ -183,26 +188,26 @@ fn session_folder(home: str) -> str needs { std.sys.Clock, std.sys.Random } {
 }
 
 /// A copy that is being written. `render` is its mix, or empty without one. `own` are the recordings once the window has gone on to another song.
-struct Copying { id: u64, folder: str, said: Fields, render: Vec<Render> = [], own: Option<Bank> = .None }
+struct Copying { id: u64, round: u64, folder: str, said: Fields, render: Vec<Render> = [], own: Option<Bank> = .None }
 
 /// A path the way the system writes it.
 priv fn local(path: str) -> str { if std.os.target() is .Windows { path.replace("/", "\\") } else { path.clone() } }
 
 /// Writes what is quick and prepares the mix.
-priv fn start_copy(id: u64, song: Song, version: str, wave: bool, midi: bool, bank: Bank, home: str, mut ids: Ids) -> Copying needs { std.sys.Fs } fails { Trouble } {
+priv fn start_copy(id: u64, song: Song, version: str, wave: bool, midi: bool, seats: Result<Vec<(str, guests.Seat)>, str>, round: u64, bank: Bank, home: str, mut ids: Ids) -> Copying needs { std.sys.Fs } fails { Trouble } {
     let folder = "${home}Agent exports/Starling-${ids.next()[0..8]}"
     try { std.sys.Fs.make_dir_all(folder)? } catch { std.sys.IoError { kind, .. } => fail Trouble { why: "${folder} can't be made: ${kind.message()}" } }
-    let c = Copying { id, folder: folder.clone(), said: Fields {} }
+    let c = Copying { id, round, folder: folder.clone(), said: Fields {} }
     save_project("${folder}/Song.starling", song, bank)?
     c.said.put("version", agent.quoted(version))
     c.said.put("project", agent.quoted(local("${folder}/Song.starling")))
     if midi { write_file("${folder}/Notes.mid", write_midi(song))?; c.said.put("midi", agent.quoted(local("${folder}/Notes.mid"))) }
-    if wave { try { c.render = [Render.new(song, bank, .Whole, Cue {}, mut ids)?] } catch { Trouble { why } => c.said.put("render_error", agent.quoted(why)) } }
+    if wave { try { let list = match seats { .Ok(l) => l.clone(), .Err(why) => fail Trouble { why: why.clone() } }; c.render = [Render.new(song, bank, .Whole, Cue { seats: move list }, mut ids)?] } catch { Trouble { why } => c.said.put("render_error", agent.quoted(why)) } }
     move c
 }
 
 /// Goes on with the mix for a moment. True when everything has been written.
-priv fn Copying.step(mut c: Copying, bank: Bank) -> bool needs { std.sys.Fs } fails { Trouble } {
+priv fn Copying.step(mut c: Copying, bank: Bank) -> bool needs { guests.Mem, guests.WinRoom, guests.MacRoom, std.sys.Fs } fails { Trouble } {
     let path = "${c.folder}/Mix.wav"
     for r in mut c.render {
         let more = true
@@ -218,16 +223,18 @@ priv fn Copying.step(mut c: Copying, bank: Bank) -> bool needs { std.sys.Fs } fa
 priv fn waiting_chore(inbox: std.sync.Channel<Chore>) -> Option<Chore> { match inbox.try_recv() { .Ok(c) => .Some(move c), .Err(_) => .None } }
 
 /// Starts a copy when that is what the chore asks for.
-priv fn Chore.begins_copy(c: Chore, mut copying: Vec<Copying>, out: std.sync.Channel<Done>, bank: Bank, home: str, mut ids: Ids) -> bool needs { std.sys.Fs } {
-    if c is .Copy { id, song, version, wave, midi } {
-        try { copying.push(start_copy(id, song, version, wave, midi, bank, home, mut ids)?) } catch { Trouble { why } => { let _ = out.try_send(.Copied { id, answer: .Err(why) }) } }
+priv fn Chore.begins_copy(c: Chore, mut copying: Vec<Copying>, out: std.sync.Channel<Done>, bank: Bank, home: str, mut ids: Ids, work: std.sync.Channel<Chore>, house: std.sync.Channel<Care>, troupes: std.sync.Channel<Troupe>, mut round: u64) -> bool needs { std.sys.Fs } {
+    if c is .Copy { id, song, version, wave, midi, roles } {
+        round += 1
+        let seats: Result<Vec<(str, guests.Seat)>, str> = try { .Ok(if wave { gather(roles, round, house, troupes, work, std.sync.Atomic.new(false))? } else { [] }) } catch { Trouble { why } => .Err(why) }
+        try { copying.push(start_copy(id, song, version, wave, midi, seats, round, bank, home, mut ids)?) } catch { Trouble { why } => { let _ = house.try_send(.Bow { round }); let _ = out.try_send(.Copied { id, answer: .Err(why) }) } }
         return true
     }
     false
 }
 
 /// Works until its inbox closes. `home` is where Starling keeps presets, packs and recovery copies.
-fn clerk(inbox: std.sync.Channel<Chore>, out: std.sync.Channel<Done>, progress: Progress, home: str, folder: str) needs { std.sys.Fs, std.sys.Clock, std.sys.Random, std.Unsafe, reel.Win, reel.Mac } {
+fn clerk(inbox: std.sync.Channel<Chore>, out: std.sync.Channel<Done>, progress: Progress, home: str, folder: str, house: std.sync.Channel<Care>, troupes: std.sync.Channel<Troupe>) needs { guests.Mem, guests.WinRoom, guests.MacRoom, std.sys.Fs, std.sys.Clock, std.sys.Random, std.Unsafe, reel.Win, reel.Mac } {
     let _ = reel.enter()
     let ids = Ids.open()
     let bank = Bank {}
@@ -235,18 +242,19 @@ fn clerk(inbox: std.sync.Channel<Chore>, out: std.sync.Channel<Done>, progress: 
     std.sys.Fs.make_dir_all(folder) ?? ()
     let mine = lease(folder)
     let copying: Vec<Copying> = []
+    let round: u64 = 0
     loop {
         let over = false
         for c in mut copying {
             let answer: Result<str, str> = try { over = c.step(bank)?; .Ok(c.said.json()) } catch { Trouble { why } => { over = true; .Err(why) } }
-            if over { let _ = out.try_send(.Copied { id: c.id, answer: move answer }) }
+            if over { let _ = house.try_send(.Bow { round: c.round }); let _ = out.try_send(.Copied { id: c.id, answer: move answer }) }
         }
         if over { copying.clear() }
         let chore = if copying.len() == 0 { try { inbox.recv()? } catch { _ => break } } else { match waiting_chore(inbox) { .Some(c) => move c, .None => { if inbox.is_closed() { break }; continue } } }
         if chore is .Fresh { for c in mut copying { if c.own is .None { c.own = .Some(std.mem.replace(mut bank, Bank {})) } } }
-        if chore.begins_copy(mut copying, out, bank, home, mut ids) { continue }
-        let aside = chore is .Write { .. } | .Journal { .. } | .Store { .. } | .Forget { .. } | .Look
-        let done = try { chore_done(move chore, mut bank, mut held, mut ids, progress, home, folder)? } catch { Trouble { why } => if aside { Done.Missed { why } } else { Done.Failed { why } } }
+        if chore.begins_copy(mut copying, out, bank, home, mut ids, inbox, house, troupes, mut round) { continue }
+        let aside = chore is .Write { .. } | .Journal { .. } | .Store { .. } | .Forget { .. } | .Look | .FindPlugIns { .. }
+        let done = try { chore_done(move chore, mut bank, mut held, mut ids, progress, home, folder, inbox, house, troupes, mut round)? } catch { Trouble { why } => if aside { Done.Missed { why } } else { Done.Failed { why } } }
         if !(done is .Stopped { what } && what == "") { let _ = out.try_send(move done) }
     }
     let _ = free(move mine)
@@ -255,7 +263,7 @@ fn clerk(inbox: std.sync.Channel<Chore>, out: std.sync.Channel<Done>, progress: 
 }
 
 /// Does one thing. Work nobody waits for answers with an empty Stopped.
-priv fn chore_done(move chore: Chore, mut bank: Bank, mut held: Option<(str, Vec<f32>)>, mut ids: Ids, progress: Progress, home: str, folder: str) -> Done needs { std.sys.Fs, std.sys.Clock, std.Unsafe, reel.Win, reel.Mac } fails { Trouble } {
+priv fn chore_done(move chore: Chore, mut bank: Bank, mut held: Option<(str, Vec<f32>)>, mut ids: Ids, progress: Progress, home: str, folder: str, work: std.sync.Channel<Chore>, house: std.sync.Channel<Care>, troupes: std.sync.Channel<Troupe>, mut round: u64) -> Done needs { guests.Mem, guests.WinRoom, guests.MacRoom, std.sys.Fs, std.sys.Clock, std.Unsafe, reel.Win, reel.Mac } fails { Trouble } {
     let quiet = Done.Stopped { what: "" }
     match move chore {
         .Copy { .. } => move quiet
@@ -286,9 +294,25 @@ priv fn chore_done(move chore: Chore, mut bank: Bank, mut held: Option<(str, Vec
             .Brought { tracks: move tracks, sounds: move sounds, trouble: move trouble, sampler }
         }
         .Save { song, path, next } => { save_project(path, song, bank)?; .Saved { song: move song, path, next: move next } }
-        .Export { song, path, looped, tail } => mix_down(song, bank, path, looped, tail, progress, mut held)?
+        .Export { song, path, looped, tail, roles: who } => {
+            round += 1
+            progress.round.store(round, .Relaxed)
+            defer { let _ = house.try_send(.Bow { round }) }
+            let seats = gather(who, round, house, troupes, work, progress.stop)?
+            if progress.stop.load(.Relaxed) { return .Stopped { what: if path == "" { "Peak check canceled" } else { "Export canceled · No file changed" } } }
+            mix_down(song, bank, Cue { seats: move seats }, path, looped, tail, progress, mut held)?
+        }
+        .FindPlugIns { goal, folders } => .PlugIns { goal: move goal, paths: plugs_here(folders) }
         .WriteLoud => match std.mem.replace(mut held, Option<(str, Vec<f32>)>.None) { .Some(h) => { write_file(h.0, fine_wave(h.1))?; .Exported { path: h.0.clone() } }, .None => move quiet }
-        .Analyze { song } => .Studied { study: Study.new(song, bank)? }
+        .Analyze { song, roles: who } => {
+            round += 1
+            progress.round.store(round, .Relaxed)
+            defer { let _ = house.try_send(.Bow { round }) }
+            let seats = gather(who, round, house, troupes, work, progress.stop)?
+            if progress.stop.load(.Relaxed) { return .Stopped { what: "Analysis canceled" } }
+            let study = try { Study.new(song, bank, Cue { seats: move seats })? } catch { Trouble { why } => { if progress.stop.load(.Relaxed) { return .Stopped { what: "Analysis canceled" } }; fail Trouble { why } } }
+            .Studied { study: move study }
+        }
         .Preset { path, pack } => {
             let (song, b) = open_project(path)?
             if song.tracks.len() == 0 { fail Trouble { why: "${stem(path)} is empty." } }

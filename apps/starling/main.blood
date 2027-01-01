@@ -14,6 +14,8 @@ struct Launch {
     home: str = ""
     /// Uses devices that don't exist. Nothing is heard or recorded.
     sim: bool = false
+    /// An export may load the song's plug-ins.
+    plugs: bool = false
     shot: str = "", steps: Vec<str> = []
     /// How the updater of 0.1.0 starts this version, and the old one after a failure.
     opened: str = "", failed: bool = false
@@ -44,6 +46,7 @@ fn launch(args: [str]) -> Launch {
             "--updated" => o.opened = move next
             "--update-failed" => { o.failed = true; used = 1 }
             "--sim" => { o.sim = true; used = 1 }
+            "--plug-ins" => { o.plugs = true; used = 1 }
             _ => { if o.file == "" { o.file = args[i].clone() } else { o.more.push(args[i].clone()) }; used = 1 }
         }
         i += used
@@ -57,7 +60,7 @@ test "command-line options are read in any order" {
     assert !launch(["a.starling", "--sim"]).offline()
 }
 
-fn obey(o: Launch) needs { std.sys.Fs, std.sys.Stdio, std.sys.Clock, std.sys.Random, std.Unsafe, reel.Win, reel.Mac, jacks.Win, jacks.Mac } fails { Trouble, std.sys.IoError } {
+fn obey(o: Launch) needs { guests.Mem, guests.WinRoom, guests.MacRoom, std.sys.Process, std.sys.Env, std.tasks.Tasks, std.sys.Fs, std.sys.Stdio, std.sys.Clock, std.sys.Random, std.Unsafe, reel.Win, reel.Mac, jacks.Win, jacks.Mac } fails { Trouble, std.sys.IoError } {
     let ids = Ids.open()
     let (song, bank) = if o.example > 0 && o.example <= EXAMPLES.len { example(o.example - 1, Ids.open()) }
         else if is_midi(o.file) { (Song { tracks: read_midi(read_file(o.file)?, mut ids)? }, Bank {}) }
@@ -65,14 +68,32 @@ fn obey(o: Launch) needs { std.sys.Fs, std.sys.Stdio, std.sys.Clock, std.sys.Ran
         else { open_project(o.file)? }
     if o.save != "" { save_project(o.save, song, bank)? }
     if o.midi != "" { write_file(o.midi, write_midi(song))? }
-    if o.master {
-        let m = Study.new(song, bank)?
-        std.sys.Stdio.write_out("peak ${m.peak}  rms ${m.before}  gain ${m.gain}  finish ${m.suggested}\n")?
+    if o.master || o.export != "" || o.raw != "" {
+        // Plug-ins are programs by others, so they are loaded only when that was asked for.
+        let (house, troupes, back, work) = (std.sync.Channel.unbounded<Care>(), std.sync.Channel.unbounded<Troupe>(), std.sync.Channel.unbounded<Back>(), std.sync.Channel.unbounded<Chore>())
+        let why = ""
+        let temp = std.sys.Env.var_non_empty("TMPDIR") ?? ""
+        scope {
+            let h = fork { hosts(house, back, troupes, temp) }
+            try { write_mix(o, song, bank, Cue { custom: o.phones, seats: if o.plugs { gather(roles(song), 1, house, troupes, work, std.sync.Atomic.new(false))? } else { [] } }, mut ids)? }
+            catch { Trouble { why: w } => why = w, std.sys.IoError { kind, .. } => why = kind.message() }
+            house.close()
+            h.join_ok()
+        }
+        house.release(); troupes.release(); back.release(); work.release()
+        if why != "" { fail Trouble { why } }
     }
     if o.pace { pace(if o.heavy { heavier(song, mut ids) } else { song.clone() }, bank)? }
+}
+
+priv fn write_mix(o: Launch, song: Song, bank: Bank, cue: Cue, mut ids: Ids) needs { guests.Mem, guests.WinRoom, guests.MacRoom, std.sys.Fs, std.sys.Stdio } fails { Trouble, std.sys.IoError } {
+    if o.master {
+        let m = Study.new(song, bank, cue)?
+        std.sys.Stdio.write_out("peak ${m.peak}  rms ${m.before}  gain ${m.gain}  finish ${m.suggested}\n")?
+    }
     if o.export == "" && o.raw == "" { return }
     let from = std.perf.now_ns()
-    let r = Render.new(song, bank, if o.looped { .Loop } else { .Whole }, Cue { custom: o.phones }, mut ids)?
+    let r = Render.new(song, bank, if o.looped { .Loop } else { .Whole }, cue, mut ids)?
     while r.step(bank)? {}
     let took = (std.perf.now_ns() - from).to_f64() / 1.0e9
     if o.export != "" { write_file(o.export, fine_wave(r.pcm))? }
@@ -122,6 +143,8 @@ struct Desk {
     later: Vec<str> = []
     /// The file where assistants find this window.
     door: str = ""
+    /// Where plug-ins are installed.
+    plugs: Vec<str> = []
     timing: Timing = Timing {}
     /// The person asked for the newer version.
     wants: bool = false, restarts: bool = false
@@ -186,14 +209,14 @@ fn App.bring(mut s: App, mut d: Desk, k: Desks, paths: Vec<str>) {
 
 /// Takes in finished work.
 fn App.collect(mut s: App, mut d: Desk, k: Desks, move done: Done) {
-    let waited = !(done is .Found { .. } | .Copied { .. } | .Note { .. } | .Door { .. } | .Stored { .. } | .Missed { .. })
+    let waited = !(done is .Found { .. } | .Copied { .. } | .Note { .. } | .Door { .. } | .Stored { .. } | .Missed { .. } | .PlugIns { .. })
     if waited { s.busy = .None; s.slow = false }
     match move done {
         .Opened { song, bank, path, left } => {
-            let plug = song.tracks.any { t => t.plugin != "" || (t.effects.any { e => e.plugin != "" }) }
+            let plug = roles(song).len() > 0
             s.take(move song, move bank, if left { "" } else { path.clone() })
             if left { s.recovered = path.clone(); s.never_saved = true; s.tell("Recovered copy · Save to choose a new file") }
-            else if plug { s.tell("Plug-ins are not connected yet in this version.") }
+            else if plug { s.tell("Reconnect plug-ins from the sound or effects menu") }
             let rest = std.mem.take(mut d.later)
             s.bring(mut d, k, rest)
         }
@@ -249,6 +272,7 @@ fn App.collect(mut s: App, mut d: Desk, k: Desks, move done: Done) {
         .Found { left, presets, packs } => { s.left = move left; s.presets = move presets; s.packs = move packs }
         .Copied { id, answer } => { s.session.copying = false; let _ = k.said.try_send(Said { id, json: answer_json(answer) }) }
         .Door { file } => d.door = file
+        .PlugIns { goal, paths } => s.offer_plugs(goal, paths)
         .Stopped { what } | .Note { text: what } => s.tell(what)
         .Failed { why } | .Missed { why } => s.fault(why)
     }
@@ -276,13 +300,25 @@ fn App.work(mut s: App, mut d: Desk, k: Desks, move job: Job) needs { std.sys.Fs
             if midi {
                 // Small enough to write here.
                 try { write_file(path, write_midi(s.doc.song))?; s.exported = path; s.show(.Exported); s.tell("MIDI exported") } catch { Trouble { why } => s.fault(why) }
-            } else { s.wait_for(mut d, k, "Writing ${tail_of(path)}", .Export { song: s.doc.song.clone(), path, looped: s.export_loop, tail: s.tail }) }
+            } else if s.unplugged() is .Some(why) { s.fault(why) }
+            else { s.wait_for(mut d, k, "Writing ${tail_of(path)}", .Export { song: s.doc.song.clone(), path, looped: s.export_loop, tail: s.tail, roles: roles(s.doc.song) }) }
         }
-        .CheckPeak => s.wait_for(mut d, k, "Checking the mix", .Export { song: s.doc.song.clone(), path: "", looped: s.export_loop, tail: s.tail })
+        .CheckPeak => if s.unplugged() is .Some(why) { s.fault(why) } else { s.wait_for(mut d, k, "Checking the mix", .Export { song: s.doc.song.clone(), path: "", looped: s.export_loop, tail: s.tail, roles: roles(s.doc.song) }) }
         .WriteLoud => s.wait_for(mut d, k, "Writing the mix", .WriteLoud)
-        .Analyze => s.wait_for(mut d, k, "Analyzing the mix", .Analyze { song: s.doc.song.clone() })
+        .Analyze => if s.unplugged() is .Some(why) { s.fault(why) } else { s.wait_for(mut d, k, "Analyzing the mix", .Analyze { song: s.doc.song.clone(), roles: roles(s.doc.song) }) }
         .ShowFolder => if !desk.launch(s.exported.replace("\\", "/")[0..s.exported.len() - tail_of(s.exported).len()].clone()) { s.tell("The folder couldn't be opened") }
         .Quit => d.leaving = true
+        .Leave { next } => s.leave(move next)
+        .FindPlugIns { goal } => { let _ = k.chores.try_send(.FindPlugIns { goal, folders: d.plugs.clone() }) }
+        .BrowsePlugIns { goal } => {
+            let got = desk.open_files("Choose a trusted plug-in", files("Plug-ins", ["vst3"]), false)
+            let path = if got.len() > 0 { got[0].clone() } else { desk.open_folder("Choose a trusted VST3 bundle") ?? "" }
+            path = path.replace("\\", "/")
+            while path.ends_with("/") { path = path[0..path.len() - 1].clone() }
+            if path == "" { return }
+            if !path.lower().ends_with(".vst3") { s.tell("Choose a plug-in that ends in .vst3"); return }
+            s.try_plug(goal, path)
+        }
         .SavePreset { name } => if s.at() is .Some(i) {
             let t = s.doc.song.tracks[i].clone()
             t.clips = []; t.takes = []; t.mute = false; t.solo = false; t.detector = ""; t.bus = ""; t.source = ""; t.midi_out = ""; t.midi_source = ""; t.automation = []
@@ -323,7 +359,7 @@ fn App.open_to(mut s: App, mut d: Desk, k: Desks, move x: Knock) needs { std.sys
     if std.sys.Clock.now() > x.until { let _ = k.said.try_send(Said { id: x.id, json: answer_json(.Err(AGENT_BUSY)) }); return }
     match s.serve(x) {
         .Now { answer } => { let _ = k.said.try_send(Said { id: x.id, json: answer_json(answer) }) }
-        .Later => if x.request is .Copy { version, wave, midi } { s.supply(mut d, k); let _ = k.chores.try_send(.Copy { id: x.id, song: s.doc.song.clone(), version: version.clone(), wave, midi }) }
+        .Later => if x.request is .Copy { version, wave, midi } { s.supply(mut d, k); let _ = k.chores.try_send(.Copy { id: x.id, song: s.doc.song.clone(), version: version.clone(), wave, midi, roles: if s.unplugged() is .None { roles(s.doc.song) } else { [] } }) }
     }
 }
 
@@ -403,7 +439,7 @@ fn App.caption(s: App) -> str {
 /// True when the song is saved and a new version is to be opened.
 /// `bad` becomes true when a check asked for something that isn't there or didn't work.
 fn run(k: Desks, o: Launch, home: str, folder: str, rooms: str, mut u: update.Updater, mut bad: bool) -> (bool, str) needs { agent.Win, agent.Mac, jacks.Win, jacks.Mac, std.Unsafe, std.tasks.Tasks, desk.Win, desk.Mac, desk.WinLaunch, desk.MacLaunch, ui.WindowHost, std.sys.Env, std.sys.Fs, std.sys.Stdio, std.sys.Process, std.sys.Clock, std.sys.Random } {
-    let d = Desk { folder: folder.clone(), home: home.clone(), sim: o.sim }
+    let d = Desk { folder: folder.clone(), home: home.clone(), sim: o.sim, plugs: plug_folders() }
     let s = App { info: ui.WindowInfo { w: o.w, h: o.h }, ids: Ids.open() }
     try { s.deck.recall(read_file("${home}Listening.json")?) } catch { Trouble { .. } => () }
     d.told.listening = s.deck.listening()
@@ -464,13 +500,19 @@ fn run(k: Desks, o: Launch, home: str, folder: str, rooms: str, mut u: update.Up
         if s.busy is .Some(b) {
             let part = k.progress.part.load(.Relaxed).to_f64() / 1000.0
             if part != b.1 { s.busy = .Some((b.0.clone(), part)); changed = s.slow || changed }
-            if s.stop_work { k.progress.stop.store(true, .Relaxed) }
+            if s.stop_work && !k.progress.stop.load(.Relaxed) {
+                k.progress.stop.store(true, .Relaxed)
+                // One that hangs would hold it up.
+                let _ = k.crew.house.try_send(.Halt { round: k.progress.round.load(.Relaxed) })
+            }
             // Short work never shows its card.
             if !s.slow && s.now - d.busy_at > 300_000_000 { s.slow = true; changed = true }
         }
         if s.attend(mut d.told, k.crew) { changed = true }
         if s.closes && s.busy is .None && s.jobs.len() == 0 { s.closes = false; s.act(.Quit); changed = true }
         while s.jobs.len() > 0 {
+            // A plug-in may still have to say what was changed in its window.
+            if s.jobs[0].wants_states() && !s.hear_out() { break }
             let job = std.mem.replace(mut s.jobs[0], Job.Look)
             let _ = s.jobs.try_remove(0)
             changed = true
@@ -587,6 +629,9 @@ fn App.named_step(s: App, name: str) -> Vec<Msg> {
         "Add" => if part.len() == 2 && own_icon(part[1]) is .Some(_) { return [Msg.Add { kind: part[1].clone() }] }
         "Lane" => if part.len() == 2 { return [Msg.Lane { name: part[1].clone() }] }
         "Output" => if part.len() == 3 { return [Msg.Assign { slot: part[1].clone(), id: part[2].clone() }] }
+        "PlugIn" => if part.len() > 1 { return [Msg.TryPlugIn { goal: .NewEffect { track: s.selected.clone() }, path: name[7..name.len()].clone() }] }
+        "PlugTrack" => if part.len() > 1 { return [Msg.TryPlugIn { goal: .NewTrack, path: name[10..name.len()].clone() }] }
+        "PlugWindow" => if s.at() is .Some(k) { for r in roles(Song { tracks: [s.doc.song.tracks[k].clone()] }) { return [Msg.ShowPlugIn { id: r.id.clone() }] } }
         "Restore" => if i >= 1 && i <= s.left.len() { return [Msg.Restore { path: s.left[i - 1].path.clone() }] }
         "Download" => return [Msg.GetUpdate]
         "Restart" => return [Msg.RestartUpdate]
@@ -612,7 +657,7 @@ fn App.named_step(s: App, name: str) -> Vec<Msg> {
     []
 }
 
-fn work_and_run(o: Launch) -> u8 needs { update.WinStart, update.MacStart, agent.Win, agent.Mac, jacks.Win, jacks.Mac, std.Unsafe, std.tasks.Tasks, reel.Win, reel.Mac, desk.Win, desk.Mac, desk.WinLaunch, desk.MacLaunch, ui.WindowHost, std.sys.Env, std.sys.Fs, std.sys.Stdio, std.sys.Process, std.sys.Clock, std.sys.Random } {
+fn work_and_run(o: Launch) -> u8 needs { guests.Mem, guests.WinRoom, guests.MacRoom, update.WinStart, update.MacStart, agent.Win, agent.Mac, jacks.Win, jacks.Mac, std.Unsafe, std.tasks.Tasks, reel.Win, reel.Mac, desk.Win, desk.Mac, desk.WinLaunch, desk.MacLaunch, ui.WindowHost, std.sys.Env, std.sys.Fs, std.sys.Stdio, std.sys.Process, std.sys.Clock, std.sys.Random } {
     let given = if o.home != "" { o.home.clone() } else { std.sys.Env.var_non_empty("STARLING_TEST_PROFILE") ?? "" }
     let home = data_home(given)
     let folder = app_home()
@@ -621,10 +666,12 @@ fn work_and_run(o: Launch) -> u8 needs { update.WinStart, update.MacStart, agent
     let k = Desks.new()
     // Checks look for a newer version only when they bring a list of their own.
     let u = update.Updater.open(folder, home, given != "" && std.sys.Env.var_non_empty("AVIARY_UPDATE_URL") is .None)
+    let temp = std.sys.Env.var_non_empty("TMPDIR") ?? ""
     let (restart, song, bad) = (false, "", false)
     scope {
         let session = session_folder(home)
-        let a = fork { clerk(k.chores, k.done, k.progress, home, session) }
+        let a = fork { clerk(k.chores, k.done, k.progress, home, session, k.crew.house, k.crew.troupes) }
+        let h = fork { hosts(k.crew.house, k.crew.back, k.crew.troupes, temp) }
         let b = fork { prepare(k.crew.plays, k.crew.back, k.crew.x, o.sim) }
         let e = fork { perform(k.crew.x) }
         let m = fork { carry(k.crew.x, k.crew.plugs, k.crew.back, o.sim) }
@@ -645,7 +692,11 @@ fn work_and_run(o: Launch) -> u8 needs { update.WinStart, update.MacStart, agent
         k.crew.x.tape.close()
         t.join_ok()
         k.chores.close()
+        let _ = k.crew.house.try_send(.Halt { round: 0 })
         a.join_ok()
+        // Nothing makes a sound any more, so the plug-ins can go, and no process stays behind.
+        k.crew.house.close()
+        h.join_ok()
         p.join_ok()
         w.join_ok()
     }
@@ -657,14 +708,20 @@ fn work_and_run(o: Launch) -> u8 needs { update.WinStart, update.MacStart, agent
 }
 
 pub fn main() -> u8 {
-    let o = provide { std.sys.Host } { launch(std.os.args()) }
+    let words = provide { std.sys.Host } { std.os.args() }
+    // Another Starling has started this one for a single plug-in.
+    if words.len() == 1 && words[0] == PLUG_IN {
+        provide { std.sys.Host } { provide { std.tasks.PoolTasks } { provide { std.Unsafe } { provide { guests.Mem, guests.Calls, guests.WinFile, guests.MacFile, guests.WinRoom, guests.MacRoom, guests.WinView, guests.MacView, jacks.Win, jacks.Mac } { guests.serve() } } } }
+        return 0u8
+    }
+    let o = launch(words)
     if o.offline() && (o.file != "" || o.example > 0) {
-        return provide { std.sys.Host } { provide { std.Unsafe } { provide { reel.Win, reel.Mac, jacks.Win, jacks.Mac } {
+        return provide { std.sys.Host } { provide { std.tasks.PoolTasks } { provide { std.Unsafe } { provide { guests.Mem, guests.WinRoom, guests.MacRoom, reel.Win, reel.Mac, jacks.Win, jacks.Mac } {
             try { obey(o)?; 0u8 } catch {
                 Trouble { why } => { std.sys.Stdio.eprintln(why); 1u8 }
                 std.sys.IoError { .. } => 1u8
             }
-        } } }
+        } } } }
     }
-    provide { std.sys.Host } { provide { std.tasks.PoolTasks } { provide { std.Unsafe } { provide { reel.Win, reel.Mac, jacks.Win, jacks.Mac, desk.Win, desk.Mac, desk.WinLaunch, desk.MacLaunch, agent.Win, agent.Mac, update.WinStart, update.MacStart, ui.WindowHost } { work_and_run(o) } } } }
+    provide { std.sys.Host } { provide { std.tasks.PoolTasks } { provide { std.Unsafe } { provide { guests.Mem, guests.WinRoom, guests.MacRoom, reel.Win, reel.Mac, jacks.Win, jacks.Mac, desk.Win, desk.Mac, desk.WinLaunch, desk.MacLaunch, agent.Win, agent.Mac, update.WinStart, update.MacStart, ui.WindowHost } { work_and_run(o) } } } }
 }

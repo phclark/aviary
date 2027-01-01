@@ -72,6 +72,10 @@ Keep proof in `.work/proof/starling`. Git ignores it.
 - Most of the 400 pictures that `Time` takes must stay under 16 ms. After an idle moment the graphics card itself can take 0.1 to 0.45 s to wake. On Windows, `BLOOD_UI_FORCE_WARP=1` draws without the card and tells the two apart.
 - Say which system you ran on.
 
+## Plug-ins
+
+Build the test plug-in with `blood build tools/guest-file --emit cdylib -o Trouble.vst3`, in a workspace with `packages/guests`. In `--do`, `PlugTrack <path>#Test Level` and `PlugIn <path>#Test Gain` load it, `Reconnect Plug-ins` loads those of the song, and `PlugWindow` opens the window of the chosen track's first one. An export loads a song's plug-ins only with `--plug-ins`. Don't load plug-ins that the person has installed without asking.
+
 `./nest verify starling` exports, times the engine, records a simulated take and takes the standard pictures. Look at each.
 
 Sound on real devices, a real microphone and real MIDI ports need a person. `blood run tools/jack-proof` lists what there is and opens nothing. Anything else it offers is for a person to start.

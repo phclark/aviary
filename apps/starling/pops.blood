@@ -56,6 +56,7 @@ fn App.pop_rows(s: App, pop: Pop) -> Vec<shell.Item<Msg>> {
         }
         .Editor => {
             if s.edit == .Chain {
+                if s.step < t.effects.len() { let e = t.effects[s.step]; if e.plugin != "" { out.push(row("Choose another plug-in…", Msg.PlugIn { goal: .Effect { id: e.id.clone() } })) } }
                 out.push(next("Add effect…", .Effects))
                 out.push(next("Effect packs…", .Packs))
                 out.push(row("Open in Patch", Msg.Go { tool: .Patch }))
@@ -102,6 +103,11 @@ fn App.pop_rows(s: App, pop: Pop) -> Vec<shell.Item<Msg>> {
         }
         .Sound => {
             if plays { out.push(row("Instrument", Msg.Open { edit: .Instrument })) }
+            if t.kind == "Plugin" {
+                if s.hosted(t.id) is .Some(h) && h.alive() { out.push(row("Open plug-in editor", Msg.ShowPlugIn { id: t.id.clone() })) }
+                else if t.plugin != "" { out.push(row("Reconnect ${plug_name(t.plugin)}", Msg.Reconnect { id: t.id.clone() })) }
+                out.push(row("Connect instrument…", Msg.PlugIn { goal: .Track { id: t.id.clone() } }))
+            }
             out.push(panel("Library…", .Library))
             out.push(row("Effects", Msg.Open { edit: .Chain }))
             out.push(next("Add effect…", .Effects))
@@ -111,7 +117,12 @@ fn App.pop_rows(s: App, pop: Pop) -> Vec<shell.Item<Msg>> {
             if t.kind == "External" { out.push(panel("Hardware setup", .Devices)); out.push(row("Arm an audio return", Msg.Return)) }
             if t.kind != "Bus" { out.push(row("Edit clip", Msg.Open { edit: .Clip })) }
         }
-        .Effects => for name in EFFECTS { out.push(row(name, Msg.AddEffect { name: name.clone() })) }
+        .Effects => {
+            for name in EFFECTS { out.push(row(name, Msg.AddEffect { name: name.clone() })) }
+            out.push(row("Plug-in…", Msg.PlugIn { goal: .NewEffect { track: t.id.clone() } }))
+            let lost = [e.id.clone() for e in t.effects if e.plugin != "" && !(s.hosted(e.id) is .Some(h) && h.alive())]
+            if lost.len() > 0 { out.push(shell.gap<Msg>()); for id in lost { for e in t.effects { if e.id == id { out.push(row("Reconnect ${plug_name(e.plugin)}", Msg.Reconnect { id: id.clone() })) } } } }
+        }
         .Packs => {
             for k in PACKS { out.push(row(k.0, Msg.AddPack { name: k.0.clone() })) }
             for name in s.packs { out.push(row(name, Msg.LoadPack { path: name.clone() })) }

@@ -65,7 +65,10 @@ fn App.answer(mut s: App, reply: Reply) {
             s.tell("Enter a number in the shown range")
         }
         .Words { text, aim, .. } => if reply == .Yes { let t = text.trim(); if t.len() > 0 { s.use_words(aim, t) } }
-        .Choose { at, note, .. } => if reply == .Yes { let (list, _) = s.events(!note); if at < list.len() { s.focus_on(list[at], note) } }
+        .Choose { at, of, .. } => match of {
+            .PlugIn { goal, paths } => if reply == .Yes { if at < paths.len() { s.try_plug(goal, paths[at]) } } else if reply == .No { s.jobs.push(.BrowsePlugIns { goal: goal.clone() }) }
+            .Clip | .Note => if reply == .Yes { let note = of is .Note; let (list, _) = s.events(!note); if at < list.len() { s.focus_on(list[at], note) } }
+        }
     }
 }
 
@@ -133,7 +136,7 @@ priv fn App.use_words(mut s: App, aim: Aim, t: str) {
 
 /// Chooses a row of the list. A double click also takes it.
 fn App.choose_row(mut s: App, i: u64, clicks: u32) {
-    let ask: Option<Ask> = match s.ask { .Some(.Choose { title, rows, note, .. }) => if i < rows.len() { .Some(.Choose { title: title.clone(), rows: rows.clone(), at: i, note }) } else { .None }, _ => .None }
+    let ask: Option<Ask> = match s.ask { .Some(.Choose { title, rows, of, .. }) => if i < rows.len() { .Some(.Choose { title: title.clone(), rows: rows.clone(), at: i, of: of.clone() }) } else { .None }, _ => .None }
     if ask is .None { return }
     s.ask = move ask
     if clicks >= 2u32 { s.answer(.Yes) }

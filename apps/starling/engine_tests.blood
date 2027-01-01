@@ -2,7 +2,7 @@
 /// in a moment.
 namespace starling
 
-struct Rig { e: Engine, x: Exchange, r: Recorder, back: std.sync.Channel<Back>, now: u64 = 1_000_000_000, bank: Bank = Bank {}, shape: Shape = Shape {}, round: u64 = 0, words: Vec<Word> = [], asked: u64 = 0, posts: Vec<Post> = [], jitter: u64 = 0 }
+struct Rig { e: Engine, x: Exchange, r: Recorder, back: std.sync.Channel<Back>, now: u64 = 1_000_000_000, bank: Bank = Bank {}, shape: Shape = Shape {}, round: u64 = 0, words: Vec<Word> = [], asked: u64 = 0, posts: Vec<Post> = [], jitter: u64 = 0, seats: Vec<(str, guests.Seat)> = [] }
 
 fn Rig.new(folder: str = "") -> Rig {
     let g = Rig { e: Engine.new(), x: Exchange.new(), r: Recorder.new(folder, Ids.fixed(5)), back: std.sync.Channel.unbounded<Back>() }
@@ -22,13 +22,13 @@ fn Rig.song(mut g: Rig, song: Song, live: Vec<str>, armed: Vec<str>, clocks: Vec
         let t = song.tracks[i]
         lines.push(Listener { id: t.id.clone(), key: 10 + i, live: live.contains(t.id), armed: armed.contains(t.id), source: if t.source == "" { NOWHERE } else { t.source.parse_u64() ?? NOWHERE }, port: NOWHERE, out: if t.midi_out == "" { NOWHERE } else { 7 } })
     }
-    let r = Rack.new(song, Cue {}, .None, lines, [], clocks, g.bank, g.shape) catch { _ => return }
+    let r = Rack.new(song, Cue { seats: g.seats.clone() }, .None, lines, [], clocks, g.bank, g.shape) catch { _ => return }
     g.shape = r.graph.shape(r.score)
     g.order(.Rack { rack: move r })
 }
 fn Rig.go(mut g: Rig, at: i64, count: i64, record: bool) { g.round += 1; g.order(.Go { round: g.round, at, count, record }) }
 /// Lets time pass. The engine wakes up every millisecond or two.
-fn Rig.run(mut g: Rig, seconds: f64) needs { jacks.Win, jacks.Mac, std.Unsafe, std.sys.Fs, std.sys.Stdio } {
+fn Rig.run(mut g: Rig, seconds: f64) needs { guests.Mem, guests.WinRoom, guests.MacRoom, jacks.Win, jacks.Mac, std.Unsafe, std.sys.Fs, std.sys.Stdio } {
     let end = g.now + (seconds * 1.0e9).to_u64()
     let tick: u64 = 0
     while g.now < end {
@@ -68,7 +68,7 @@ priv fn place_of(all: [f32], part: [f32], at: u64) -> u64 {
 priv fn busy() -> (Song, Bank) { example(0, Ids.fixed(3)) }
 priv fn fill(mut g: Rig, move bank: Bank) { let b = move bank; while b.sounds.len() > 0 { if b.sounds.try_remove(0) is .Some(s) { let n = b.names.try_remove(0) ?? ""; g.sound(n, move s) } } }
 
-test "the engine plays what an export writes, whatever the device asks for" { provide { std.sys.Host, std.Unsafe } { provide { jacks.Win, jacks.Mac } {
+test "the engine plays what an export writes, whatever the device asks for" { provide { std.sys.Host, std.Unsafe } { provide { guests.Mem, guests.WinRoom, guests.MacRoom, jacks.Win, jacks.Mac } {
     let (song, _) = busy()
     let (_, score_bank) = busy()
     let n: u64 = 48000 * 4
@@ -97,7 +97,7 @@ test "the engine plays what an export writes, whatever the device asks for" { pr
     }
 } } }
 
-test "another version of the same song takes over without a trace" { provide { std.sys.Host, std.Unsafe } { provide { jacks.Win, jacks.Mac } {
+test "another version of the same song takes over without a trace" { provide { std.sys.Host, std.Unsafe } { provide { guests.Mem, guests.WinRoom, guests.MacRoom, jacks.Win, jacks.Mac } {
     let (song, _) = busy()
     let first: Vec<f32> = []
     for swaps in [false, true] {
@@ -121,7 +121,7 @@ priv fn tone_song() -> Song { Song { bpm: 60.0, tracks: [Track { name: "Tone", k
 /// The sharpest corner in a stretch of sound: what a click is heard by.
 priv fn corner(pcm: [f32], from: u64, to: u64) -> f32 { let m: f32 = 0.0; for i in from + 2..to { m = std.num.max(m, (pcm[i * 2] - pcm[i * 2 - 2] * 2.0 + pcm[i * 2 - 4]).abs()) }; m }
 
-test "stopping, moving, looping and changing a level make no click, and echoes go on" { provide { std.sys.Host, std.Unsafe } { provide { jacks.Win, jacks.Mac } {
+test "stopping, moving, looping and changing a level make no click, and echoes go on" { provide { std.sys.Host, std.Unsafe } { provide { guests.Mem, guests.WinRoom, guests.MacRoom, jacks.Win, jacks.Mac } {
     let g = Rig.new()
     g.sound("a", hum_of(20))
     g.speaker(MAIN, 480, 48000, 2, jacks.Sim { room: 48000 * 30 })

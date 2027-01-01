@@ -16,6 +16,8 @@ enum Back {
     /// A MIDI port went away.
     Gone { name: str }
     Trouble { why: str }
+    /// What has become of a plug-in, by the number of its process.
+    Guest { key: u64, word: Tiding }
 }
 
 priv struct Roll {

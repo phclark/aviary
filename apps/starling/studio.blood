@@ -5,9 +5,11 @@ namespace starling
 /// Everything that runs beside the window.
 struct Crew {
     plays: std.sync.Channel<Play>, back: std.sync.Channel<Back>, plugs: std.sync.Channel<Plug>, names: std.sync.Channel<(u64, Vec<str>)>, x: Exchange
+    /// Orders for plug-ins, and the copies of them that play into a file.
+    house: std.sync.Channel<Care>, troupes: std.sync.Channel<Troupe>
 }
-fn Crew.new() -> Crew { Crew { plays: std.sync.Channel.unbounded<Play>(), back: std.sync.Channel.unbounded<Back>(), plugs: std.sync.Channel.unbounded<Plug>(), names: std.sync.Channel.unbounded<(u64, Vec<str>)>(), x: Exchange.new() } }
-fn Crew.release(move c: Crew) { let Crew { plays, back, plugs, names, x } = move c; plays.release(); back.release(); plugs.release(); names.release(); x.release() }
+fn Crew.new() -> Crew { Crew { plays: std.sync.Channel.unbounded<Play>(), back: std.sync.Channel.unbounded<Back>(), plugs: std.sync.Channel.unbounded<Plug>(), names: std.sync.Channel.unbounded<(u64, Vec<str>)>(), x: Exchange.new(), house: std.sync.Channel.unbounded<Care>(), troupes: std.sync.Channel.unbounded<Troupe>() } }
+fn Crew.release(move c: Crew) { let Crew { plays, back, plugs, names, x, house, troupes } = move c; house.release(); troupes.release(); plays.release(); back.release(); plugs.release(); names.release(); x.release() }
 
 /// What the helpers were told last.
 struct Told {
@@ -38,7 +40,7 @@ fn App.hearing(s: App) -> Hearing {
     Hearing {
         main_level: db(d.main_level).to_f32(), head_level: db(d.head_level).to_f32(), tick: db(d.click_gain).to_f32(), click: d.click, main_click: d.main_click, head_click: d.head_click
         main_off: d.phones_only || d.muted.contains("Main"), head_off: d.paused || d.muted.contains("Headphones"), offset: (d.offset * 48.0).round_ties_even().to_i64()
-        learn: s.learning != "" && s.panel == .Some(.Learn), punching: d.punch is .Some(_), punch_in: samples(p.0, spb), punch_out: samples(p.1, spb)
+        awake: s.cast.all.any({ h => h.shown }), learn: s.learning != "" && s.panel == .Some(.Learn), punching: d.punch is .Some(_), punch_in: samples(p.0, spb), punch_out: samples(p.1, spb)
     }
 }
 
@@ -65,7 +67,7 @@ priv fn App.as_played(mut s: App, move song: Song) -> Play {
     let clocks: Vec<u64> = []
     for n in s.deck.clocks { if n != "" { clocks.push(s.deck.key(midi_key(n))) } }
     let alone: Vec<str> = [id.clone() for id in s.deck.phones if s.deck.live.contains(id)]
-    .Song { song: move song, cue: Cue { custom: s.deck.custom, alone: move alone }, trial: s.deck.trial, lines: move lines, routes: move routes, clocks: move clocks }
+    .Song { song: move song, cue: Cue { custom: s.deck.custom, alone: move alone, seats: [(h.id.clone(), h.seat) for h in s.cast.all if h.alive() && h.goal is .None] }, trial: s.deck.trial, lines: move lines, routes: move routes, clocks: move clocks }
 }
 
 /// Tells the helpers everything that changed since the last time.
@@ -89,10 +91,13 @@ fn App.tend(mut s: App, mut t: Told, c: Crew) needs { jacks.Win, jacks.Mac } {
     for n in s.deck.midi_out { if !t.synths.contains(n) { let _ = c.plugs.try_send(.Open { name: n.clone(), key: s.deck.key(midi_key(n)), input: false }) } }
     for n in t.synths { if !s.deck.midi_out.contains(n) { let _ = c.plugs.try_send(.Close { name: n.clone(), input: false }) } }
     t.synths = s.deck.midi_out.clone()
+    s.tend_cast()
+    let orders = std.mem.take(mut s.cast.orders)
+    for o in move orders { let _ = c.house.try_send(move o) }
     let h = s.hearing()
     if t.hearing != .Some(h) { t.hearing = .Some(h); let _ = c.x.orders.try_send(.Hearing { h }) }
     // The song, once anything can be heard of it.
-    if s.deck.outputs.len() > 0 || s.deck.playing || s.deck.notes.len() > 0 {
+    if s.deck.outputs.len() > 0 || s.deck.playing || s.deck.notes.len() > 0 || h.awake {
         let song = s.sounding()
         if !t.once || s.deck.touched || t.live != s.deck.live || t.armed != s.deck.armed || t.phones != s.deck.phones || song != t.song {
             t.live = s.deck.live.clone()
@@ -160,6 +165,7 @@ fn App.answer_back(mut s: App, mut t: Told, move b: Back) {
             t.synths.retain { n => n != name }
         }
         .Trouble { why } => s.tell(why)
+        .Guest { key, word } => s.hear_plug(key, word)
     }
 }
 

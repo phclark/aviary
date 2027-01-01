@@ -1,0 +1,219 @@
+/// The thread that looks after plug-ins. Each one runs in a process of its own, which this thread starts,
+/// talks to and ends. Nobody else has to wait for one, and none of them stays behind.
+namespace starling
+
+/// Started with only this word, the program serves one plug-in and never opens a window.
+const PLUG_IN: str = "--plug-in"
+/// After this long without being ready, a plug-in is given up.
+const LOADING: u64 = 120_000_000_000
+/// How long one may take to put its things in order at the end.
+priv const PARTING: u64 = 1_000_000_000
+
+/// A plug-in that a song uses: for the track or the effect `id`, on the track called `track`.
+@derive(Eq) struct Role { id: str, track: str, path: str, state: str, plays: bool, bypass: bool = false }
+
+fn roles(s: Song) -> Vec<Role> {
+    let out: Vec<Role> = []
+    for t in s.tracks {
+        if t.plugin != "" && t.kind == "Plugin" { out.push(Role { id: t.id.clone(), track: t.name.clone(), path: t.plugin.clone(), state: t.state.clone(), plays: true }) }
+        for e in t.effects { if e.plugin != "" { out.push(Role { id: e.id.clone(), track: t.name.clone(), path: e.plugin.clone(), state: e.state.clone(), plays: false, bypass: e.bypass }) } }
+    }
+    move out
+}
+
+/// A song names a plug-in by its file. Where that holds several, the one's own name follows after a #.
+fn file_of(path: str) -> (str, str) {
+    for i in 0..path.len() { if path.byte(i) == 35u8 && path[0..i].lower().ends_with(".vst3") { return (path[0..i].clone(), path[i + 1..path.len()].clone()) } }
+    (path.clone(), "")
+}
+/// What to call a plug-in.
+fn plug_name(path: str) -> str { let (file, name) = file_of(path); if name != "" { name } else { stem(file) } }
+
+test "a plug-in is named by its file, or by its own name where a file holds several" {
+    assert file_of("C:/A #1/Two.vst3#Two EQ") == ("C:/A #1/Two.vst3", "Two EQ") && plug_name("C:/A #1/Two.vst3#Two EQ") == "Two EQ"
+    assert file_of("/x/One.VST3") == ("/x/One.VST3", "") && plug_name("C:\\x\\One.vst3") == "One"
+}
+
+/// A plug-in's state as a song keeps it, and back.
+fn kept_state(text: str) -> Vec<u8> { std.enc.base64_decode_vec(std.bytes.of_str(text), .Standard) ?? [] }
+fn state_text(b: [u8]) -> str {
+    let out = Vec.filled<u8>(std.enc.base64_encoded_len(b.len, .Standard), 0u8)
+    let _ = std.enc.base64_encode_into(b, .Standard, mut out)
+    std.text.from_utf8(out) ?? ""
+}
+
+/// What the thread is asked to do. `key` is a number for one process.
+enum Care {
+    Load { key: u64, role: Role }
+    Drop { key: u64 }
+    Show { key: u64, title: str }
+    Give { key: u64, state: str }
+    /// Asks for its state. The answer has the same word.
+    Fetch { key: u64, word: str }
+    /// Loads copies that play into a file, and lets them go again.
+    Cast { round: u64, roles: Vec<Role> }, Bow { round: u64 }
+    /// Ends those of one round, or of all with 0, although a file may still be made of them.
+    Halt { round: u64 }
+}
+
+/// What has become of a plug-in.
+enum Tiding {
+    Ready { seat: guests.Seat }
+    /// The file holds several with these names.
+    Choose { names: Vec<str> }
+    Failed { why: str }
+    State { word: str, state: str }
+    /// The person closed its window.
+    Shut { state: str }
+    Turned
+    NoWindow { why: str }
+    Stuck, Fine, Gone
+}
+
+/// The copies for a file, or why there are none.
+struct Troupe { round: u64, seats: Vec<(str, guests.Seat)> = [], why: str = "" }
+
+priv linear struct Lodger { key: u64, round: u64, role: Role, guest: guests.Guest, since: u64, ready: bool = false, stuck: bool = false, end_by: u64 = 0, heard: bool = false }
+
+priv fn Lodger.part(mut l: Lodger) needs { guests.Mem } { if l.end_by == 0 { l.guest.part(); l.end_by = std.perf.now_ns() + PARTING } }
+priv fn evict(mut house: Vec<Lodger>, i: u64, quiet: bool) needs { guests.Mem, guests.WinRoom, guests.MacRoom, std.sys.Process } {
+    match house.try_remove(i) { .Some(l) => { let Lodger { guest, .. } = move l; guests.Guest.close(move guest, 0, quiet) }, .None => () }
+}
+
+priv fn lodge(mut house: Vec<Lodger>, key: u64, round: u64, role: Role, folder: str) needs { guests.Mem, guests.WinRoom, guests.MacRoom, std.sys.Process, std.sys.Random, std.Unsafe } fails { guests.Fault } {
+    let (path, name) = file_of(role.path)
+    if path.lower().ends_with(".component") { fail guests.Fault { why: "It is an Audio Unit, and this version loads only VST3 plug-ins." } }
+    let g = guests.Guest.start(std.sys.Process.self_path() ?? "", PLUG_IN, folder, guests.Want { path, name, plays: role.plays, state: kept_state(role.state), patient: round != 0 })?
+    house.push_linear(Lodger { key, round, role: role.clone(), guest: move g, since: std.perf.now_ns() })
+}
+
+/// Works until its inbox closes, and then ends every process. By then the engine has to be gone. `folder`
+/// is the person's own for passing things.
+fn hosts(inbox: std.sync.Channel<Care>, back: std.sync.Channel<Back>, troupes: std.sync.Channel<Troupe>, folder: str) needs { guests.Mem, guests.WinRoom, guests.MacRoom, std.sys.Process, std.sys.Random, std.sys.Clock, std.Unsafe } {
+    let house = Vec.new_linear<Lodger>()
+    let troupe: Vec<Troupe> = []
+    loop {
+        loop {
+            let c = match inbox.try_recv() { .Ok(c) => move c, .Err(_) => break }
+            match move c {
+                .Load { key, role } => try { lodge(mut house, key, 0, role, folder)? } catch { guests.Fault { why } => { let _ = back.try_send(.Guest { key, word: .Failed { why } }) } }
+                .Drop { key } => for i in 0..house.len() { if house[i].round == 0 && house[i].key == key { house[i].part() } }
+                .Show { key, title } => for i in 0..house.len() { if house[i].round == 0 && house[i].key == key { house[i].guest.show(title) } }
+                .Give { key, state } => for i in 0..house.len() { if house[i].round == 0 && house[i].key == key { house[i].guest.give(kept_state(state)) } }
+                .Fetch { key, word } => for i in 0..house.len() { if house[i].round == 0 && house[i].key == key { house[i].guest.fetch(word) } }
+                .Cast { round, roles } => {
+                    let t = Troupe { round }
+                    for r in roles { if t.why != "" { break }; try { lodge(mut house, 0, round, r, folder)? } catch { guests.Fault { why } => t.why = "${plug_name(r.path)} on ${r.track} can't be loaded. ${why}" } }
+                    troupe.push(move t)
+                }
+                .Halt { round } => for i in 0..house.len() { if house[i].round != 0 && (round == 0 || house[i].round == round) { house[i].heard = true; house[i].part() } }
+                .Bow { round } => { troupe.retain { t => t.round != round }; for i in 0..house.len() { if house[i].round == round { house[i].part() } } }
+            }
+        }
+        if inbox.is_closed() && inbox.len() == 0 { break }
+        let i: u64 = 0
+        while i < house.len() { if tend_lodger(mut house[i], back, mut troupe) { evict(mut house, i, house[i].round != 0 && !house[i].heard) } else { i += 1 } }
+        // A troupe is complete, or can't be.
+        let k: u64 = 0
+        while k < troupe.len() {
+            let round = troupe[k].round
+            let all = true
+            for i in 0..house.len() { if house[i].round == round && !house[i].ready { all = false } }
+            if !all && troupe[k].why == "" { k += 1; continue }
+            if troupe.try_remove(k) is .Some(t) { let _ = troupes.try_send(move t) }
+        }
+        // Without a plug-in there is nothing to look after.
+        std.sys.Clock.sleep(std.time.nanos(if house.len() == 0 { 30_000_000 } else { 8_000_000 }))
+    }
+    for i in 0..house.len() { house[i].part() }
+    let by = std.perf.now_ns() + PARTING
+    while house.len() > 0 {
+        let i: u64 = 0
+        let none: Vec<Troupe> = []
+        while i < house.len() { if tend_lodger(mut house[i], back, mut none) || std.perf.now_ns() > by { evict(mut house, i, true) } else { i += 1 } }
+        std.sys.Clock.sleep(std.time.nanos(2_000_000))
+    }
+    for l in move house { let Lodger { guest, .. } = move l; guests.Guest.close(move guest, 0, true) }
+}
+
+/// Passes on what one has said. True once its process is over and can be cleared away.
+priv fn tend_lodger(mut l: Lodger, back: std.sync.Channel<Back>, mut troupe: Vec<Troupe>) -> bool needs { guests.Mem, guests.WinRoom, guests.MacRoom } {
+    loop {
+        let said = match l.guest.hear() { .Some(s) => s.clone(), .None => break }
+        if said is .Gone { if l.end_by == 0 { l.tell(back, mut troupe, .Gone) }; return true }
+        if l.end_by != 0 { continue }
+        match said {
+            .Ready { .. } => { l.ready = true; l.tell(back, mut troupe, .Ready { seat: l.guest.seat }) }
+            .Choose { names } => { l.tell(back, mut troupe, .Choose { names: names.clone() }); l.part() }
+            .Failed { why } => { l.tell(back, mut troupe, .Failed { why: why.clone() }); l.part() }
+            .State { word, state } => l.tell(back, mut troupe, .State { word: word.clone(), state: state_text(state) })
+            .Shut { state } => l.tell(back, mut troupe, .Shut { state: state_text(state) })
+            .Turned => l.tell(back, mut troupe, .Turned)
+            .NoWindow { why } => l.tell(back, mut troupe, .NoWindow { why: why.clone() })
+            .Gone => ()
+        }
+    }
+    let now = std.perf.now_ns()
+    if l.end_by != 0 { return now > l.end_by }
+    if !l.ready && now > l.since + LOADING { l.tell(back, mut troupe, .Failed { why: "It took too long to load." }); l.part() }
+    let stuck = l.guest.stuck()
+    if stuck != l.stuck { l.stuck = stuck; l.tell(back, mut troupe, if stuck { .Stuck } else { .Fine }) }
+    false
+}
+
+priv fn Lodger.tell(l: Lodger, back: std.sync.Channel<Back>, mut troupe: Vec<Troupe>, move word: Tiding) {
+    if l.round == 0 { let _ = back.try_send(.Guest { key: l.key, word: move word }); return }
+    for t in mut troupe {
+        if t.round != l.round { continue }
+        let who = "${plug_name(l.role.path)} on ${l.role.track}"
+        match word {
+            .Ready { seat } => t.seats.push((l.role.id.clone(), seat))
+            .Choose { .. } => t.why = "${who} can't be loaded. Its file holds several plug-ins."
+            .Failed { why } => t.why = "${who} can't be loaded. ${why}"
+            .Gone => t.why = "${who} stopped unexpectedly."
+            _ => ()
+        }
+    }
+}
+
+/// Has copies of these plug-ins loaded for a file and waits for them. `round` is a number for them, which
+/// `Bow` takes to let them go. Without any it is done at once. It gives up when `work` closes or `stop` is set.
+fn gather(roles: Vec<Role>, round: u64, house: std.sync.Channel<Care>, troupes: std.sync.Channel<Troupe>, work: std.sync.Channel<Chore>, stop: std.sync.Atomic<bool>) -> Vec<(str, guests.Seat)> fails { Trouble } {
+    let some = [r.clone() for r in roles if !r.bypass]
+    if some.len() == 0 { return [] }
+    let _ = house.try_send(.Cast { round, roles: move some })
+    loop {
+        if stop.load(.Relaxed) || work.is_closed() { return [] }
+        let t = match troupes.recv_timeout(50_000_000) { .Ok(t) => move t, .Err(_) => continue }
+        // One that nobody waits for any more.
+        if t.round != round { continue }
+        if t.why != "" { fail Trouble { why: t.why.clone() } }
+        return t.seats.clone()
+    }
+}
+
+/// The folders where plug-ins are installed.
+fn plug_folders() -> Vec<str> needs { std.sys.Env } {
+    if std.os.target() is .Windows {
+        let shared = std.sys.Env.var_non_empty("CommonProgramFiles") ?? "C:/Program Files/Common Files"
+        let mine = std.sys.Env.var_non_empty("LOCALAPPDATA") ?? shared
+        return ["${shared.replace("\\", "/")}/VST3", "${mine.replace("\\", "/")}/Programs/Common/VST3"]
+    }
+    ["/Library/Audio/Plug-Ins/VST3", "${std.sys.Env.var_non_empty("HOME") ?? ""}/Library/Audio/Plug-Ins/VST3"]
+}
+
+/// Every plug-in installed in these folders, by name. Only names are read, and nothing is loaded.
+fn plugs_here(folders: Vec<str>) -> Vec<str> needs { std.sys.Fs } {
+    let out: Vec<str> = []
+    for f in folders { plugs_in(f, 0, mut out) }
+    out.sort_by { (a: str, b: str) -> Ordering => stem(a).lower().cmp(stem(b).lower()) }
+    move out
+}
+/// A plug-in may be a file or a folder with a name that ends the same way. Makers have folders of their own.
+fn plugs_in(folder: str, deep: u64, mut out: Vec<str>) needs { std.sys.Fs } {
+    for e in std.sys.Fs.list(folder) ?? [] {
+        let path = "${folder}/${e.name}"
+        if e.name.lower().ends_with(".vst3") { if out.len() < 4096 { out.push(path) } }
+        else if e.kind is .Dir && deep < 4 { plugs_in(path, deep + 1, mut out) }
+    }
+}

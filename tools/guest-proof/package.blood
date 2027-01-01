@@ -1,0 +1,12 @@
+/// Tries plug-ins in processes of their own, the way Starling hosts them. Makes no sound: everything goes
+/// into files and numbers.
+Package {
+    name: "guestproof"
+    version: "0.1.0"
+    entry: "guestproof.main"
+    ffi: Ffi {}
+    deps: [
+        Dep { name: "guests", allow_ffi: true }
+        Dep { name: "jacks", allow_ffi: true }
+    ]
+}

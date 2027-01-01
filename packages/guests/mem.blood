@@ -1,0 +1,83 @@
+/// Plain memory, which plug-ins and this package share. Everything a plug-in is given lives here, because
+/// it may hold on to an address for as long as it likes.
+namespace guests
+
+/// What both systems' C library has.
+pub shareable extern service Mem {
+    fn get(mut to: u64, from: u64, bytes: u64) -> u64 = "memmove"
+    fn put(to: u64, mut from: u64, bytes: u64) -> u64 = "memmove"
+    fn get_real(mut to: f64, from: u64, bytes: u64) -> u64 = "memmove"
+    fn put_real(to: u64, mut from: f64, bytes: u64) -> u64 = "memmove"
+    fn get_bytes(@ptr mut to: [u8], from: u64, bytes: u64) -> u64 = "memmove"
+    fn put_bytes(to: u64, @ptr from: [u8], bytes: u64) -> u64 = "memmove"
+    fn get_sound(@ptr mut to: [f32], from: u64, bytes: u64) -> u64 = "memmove"
+    fn put_sound(to: u64, @ptr from: [f32], bytes: u64) -> u64 = "memmove"
+    fn copy(to: u64, from: u64, bytes: u64) -> u64 = "memmove"
+    fn blank(to: u64, with: i32, bytes: u64) -> u64 = "memset"
+    fn fresh(n: u64, size: u64) -> u64 = "calloc"
+    fn free(at: u64) = "free"
+    fn get_small(mut to: f32, from: u64, bytes: u64) -> u64 = "memmove"
+    fn put_small(to: u64, mut from: f32, bytes: u64) -> u64 = "memmove"
+    fn same(a: u64, b: u64) -> i32 = "strcmp"
+    fn length(at: u64) -> u64 = "strlen"
+
+    @c_symbol("guest_ask") fn ask() -> std.ffi.CFn<fn(u64, u64, u64) -> i32>
+    @c_symbol("guest_keep") fn keep() -> std.ffi.CFn<fn(u64) -> u32>
+    @c_symbol("guest_drop") fn drop() -> std.ffi.CFn<fn(u64) -> u32>
+    @c_symbol("guest_yes") fn yes() -> std.ffi.CFn<fn(u64) -> i32>
+    @c_symbol("guest_name") fn name() -> std.ffi.CFn<fn(u64, u64) -> i32>
+    @c_symbol("guest_make") fn make() -> std.ffi.CFn<fn(u64, u64, u64, u64) -> i32>
+    @c_symbol("guest_supports") fn supports() -> std.ffi.CFn<fn(u64, u64) -> i32>
+    @c_symbol("guest_edit_begins") fn edit_begins() -> std.ffi.CFn<fn(u64, u32) -> i32>
+    @c_symbol("guest_edit") fn edit() -> std.ffi.CFn<fn(u64, u32, f64) -> i32>
+    @c_symbol("guest_edit_ends") fn edit_ends() -> std.ffi.CFn<fn(u64, u32) -> i32>
+    @c_symbol("guest_restart") fn restart() -> std.ffi.CFn<fn(u64, i32) -> i32>
+    @c_symbol("guest_dirty") fn dirty() -> std.ffi.CFn<fn(u64, u8) -> i32>
+    @c_symbol("guest_resize") fn resize() -> std.ffi.CFn<fn(u64, u64, u64) -> i32>
+    @c_symbol("guest_count") fn count() -> std.ffi.CFn<fn(u64) -> i32>
+    @c_symbol("guest_event") fn event() -> std.ffi.CFn<fn(u64, i32, u64) -> i32>
+    @c_symbol("guest_add_event") fn add_event() -> std.ffi.CFn<fn(u64, u64) -> i32>
+    @c_symbol("guest_changes_at") fn changes_at() -> std.ffi.CFn<fn(u64, i32) -> u64>
+    @c_symbol("guest_changes_add") fn changes_add() -> std.ffi.CFn<fn(u64, u64, u64) -> u64>
+    @c_symbol("guest_changes_id") fn changes_id() -> std.ffi.CFn<fn(u64) -> u32>
+    @c_symbol("guest_point") fn point() -> std.ffi.CFn<fn(u64, i32, u64, u64) -> i32>
+    @c_symbol("guest_add_point") fn add_point() -> std.ffi.CFn<fn(u64, i32, f64, u64) -> i32>
+    @c_symbol("guest_read") fn read() -> std.ffi.CFn<fn(u64, u64, i32, u64) -> i32>
+    @c_symbol("guest_write") fn write() -> std.ffi.CFn<fn(u64, u64, i32, u64) -> i32>
+    @c_symbol("guest_seek") fn seek() -> std.ffi.CFn<fn(u64, i64, i32, u64) -> i32>
+    @c_symbol("guest_tell") fn tell() -> std.ffi.CFn<fn(u64, u64) -> i32>
+    @c_symbol("guest_letter_id") fn letter_id() -> std.ffi.CFn<fn(u64) -> u64>
+    @c_symbol("guest_set_letter_id") fn set_letter_id() -> std.ffi.CFn<fn(u64, u64)>
+    @c_symbol("guest_letter_list") fn letter_list() -> std.ffi.CFn<fn(u64) -> u64>
+    @c_symbol("guest_set_int") fn set_int() -> std.ffi.CFn<fn(u64, u64, i64) -> i32>
+    @c_symbol("guest_set_real") fn set_real() -> std.ffi.CFn<fn(u64, u64, f64) -> i32>
+    @c_symbol("guest_get_word") fn get_word() -> std.ffi.CFn<fn(u64, u64, u64) -> i32>
+    @c_symbol("guest_set_text") fn set_text() -> std.ffi.CFn<fn(u64, u64, u64) -> i32>
+    @c_symbol("guest_set_raw") fn set_raw() -> std.ffi.CFn<fn(u64, u64, u64, u32) -> i32>
+    @c_symbol("guest_get_text") fn get_text() -> std.ffi.CFn<fn(u64, u64, u64, u32) -> i32>
+    @c_symbol("guest_get_raw") fn get_raw() -> std.ffi.CFn<fn(u64, u64, u64, u64) -> i32>
+}
+
+fn word(at: u64) -> u64 needs { Mem } { let v: u64 = 0; let _ = Mem.get(mut v, at, 8); v }
+fn set_word(at: u64, v: u64) needs { Mem } { let w = v; let _ = Mem.put(at, mut w, 8) }
+fn half(at: u64) -> u32 needs { Mem } { let v: u64 = 0; let _ = Mem.get(mut v, at, 4); v.to_u32() }
+fn set_half(at: u64, v: u32) needs { Mem } { let w = v.to_u64(); let _ = Mem.put(at, mut w, 4) }
+fn short(at: u64) -> u16 needs { Mem } { let v: u64 = 0; let _ = Mem.get(mut v, at, 2); v.to_u16() }
+fn set_short(at: u64, v: u16) needs { Mem } { let w = v.to_u64(); let _ = Mem.put(at, mut w, 2) }
+fn real(at: u64) -> f64 needs { Mem } { let v = 0.0; let _ = Mem.get_real(mut v, at, 8); v }
+fn set_real(at: u64, v: f64) needs { Mem } { let w = v; let _ = Mem.put_real(at, mut w, 8) }
+/// How hard a key is struck or let go: 127 becomes one.
+fn set_force(at: u64, v: u8) needs { Mem } { let w = v.to_f32() / 127.0; let _ = Mem.put_small(at, mut w, 4) }
+/// A number for an address that may be empty.
+fn say_half(at: u64, v: u32) needs { Mem } { if at != 0 { set_half(at, v) } }
+
+/// The bytes at an address, and a copy of bytes at an address of their own.
+fn bytes_at(at: u64, n: u64) -> Vec<u8> needs { Mem } { let out = Vec.filled<u8>(n, 0u8); if n > 0 { let _ = Mem.get_bytes(mut out, at, n) }; move out }
+fn text_at(at: u64) -> str needs { Mem } { if at == 0 { "" } else { text_in(bytes_at(at, Mem.length(at))) } }
+/// Text from a field of fixed size, up to its first zero.
+fn text_in(b: Vec<u8>) -> str {
+    let out = std.bytes.Bytes.new()
+    for v in b { if v == 0u8 { break }; out.push_byte(v) }
+    // Older plug-ins used the letters of their own country.
+    out.to_str() ?? { let s = ""; for v in b { if v == 0u8 { break }; s.push_char(if std.text.Char.check(v.to_u32()) is .Some(c) { c } else { ' ' }) }; s }
+}

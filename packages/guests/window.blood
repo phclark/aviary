@@ -1,0 +1,312 @@
+/// The window that a plug-in draws itself. It belongs to the plug-in's process, so a plug-in that gets
+/// stuck in it never holds up the song.
+namespace guests
+
+@target(os: "windows")
+pub shareable extern service WinView {
+    fn module(name: u64) -> u64 = "GetModuleHandleW"
+    fn register(class: u64) -> u16 = "RegisterClassExW"
+    fn create(ex: u32, @ptr class: [u16], @ptr title: [u16], style: u32, x: i32, y: i32, w: i32, h: i32, parent: u64, menu: u64, module: u64, with: u64) -> u64 = "CreateWindowExW"
+    fn usual(hwnd: u64, msg: u32, w: u64, l: u64) -> u64 = "DefWindowProcW"
+    fn destroy(hwnd: u64) -> i32 = "DestroyWindow"
+    fn show(hwnd: u64, how: i32) -> i32 = "ShowWindow"
+    fn place(hwnd: u64, after: u64, x: i32, y: i32, w: i32, h: i32, flags: u32) -> i32 = "SetWindowPos"
+    fn inner(hwnd: u64, rect: u64) -> i32 = "GetClientRect"
+    fn outer(hwnd: u64, rect: u64) -> i32 = "GetWindowRect"
+    fn grow(rect: u64, style: u32, menu: i32, ex: u32, dpi: u32) -> i32 = "AdjustWindowRectExForDpi"
+    fn dpi(hwnd: u64) -> u32 = "GetDpiForWindow"
+    fn set_long(hwnd: u64, i: i32, v: u64) -> u64 = "SetWindowLongPtrW"
+    fn get_long(hwnd: u64, i: i32) -> u64 = "GetWindowLongPtrW"
+    fn peek(msg: u64, hwnd: u64, from: u32, to: u32, how: u32) -> i32 = "PeekMessageW"
+    fn translate(msg: u64) -> i32 = "TranslateMessage"
+    fn dispatch(msg: u64) -> u64 = "DispatchMessageW"
+    fn rest(n: u32, handles: u64, ms: u32, kinds: u32, flags: u32) -> u32 = "MsgWaitForMultipleObjectsEx"
+    fn front(hwnd: u64) -> i32 = "SetForegroundWindow"
+    fn icon(module: u64, name: u64) -> u64 = "LoadIconW"
+    fn arrow(module: u64, name: u64) -> u64 = "LoadCursorW"
+    fn sharp(how: i64) -> i64 = "SetThreadDpiAwarenessContext"
+    fn child(hwnd: u64, which: u32) -> u64 = "GetWindow"
+    fn focus(hwnd: u64) -> u64 = "SetFocus"
+    @c_symbol("guest_window") fn hears() -> std.ffi.CFn<fn(u64, u32, u64, u64) -> u64>
+}
+
+/// Something of AppKit's.
+@derive(Copy) @repr(transparent) pub struct Thing { priv raw: u64 }
+@derive(Copy) @repr(C) pub struct Box { x: f64, y: f64, w: f64, h: f64 }
+@derive(Copy) @repr(C) pub struct Extent { w: f64, h: f64 }
+
+@target(os: "macos")
+pub extern service MacView {
+    fn pool() -> u64 = "objc_autoreleasePoolPush"
+    fn drain(token: u64) = "objc_autoreleasePoolPop"
+    @objc_class("NSString") fn string_class() -> Thing
+    @objc("stringWithUTF8String:") fn string(cls: Thing, text: std.ffi.CStr) -> Thing
+    @objc_class("NSApplication") fn app_class() -> Thing
+    @objc("sharedApplication") fn app(cls: Thing) -> Thing
+    @objc("setActivationPolicy:") fn policy(app: Thing, how: i64) -> bool
+    @objc("finishLaunching") fn launched(app: Thing)
+    @objc("activateIgnoringOtherApps:") fn activate(app: Thing, on: bool)
+    @objc("nextEventMatchingMask:untilDate:inMode:dequeue:") fn next(app: Thing, mask: u64, until: Thing, mode: Thing, take: bool) -> Option<Thing>
+    @objc("sendEvent:") fn send(app: Thing, event: Thing)
+    @objc_class("NSDate") fn date_class() -> Thing
+    @objc("dateWithTimeIntervalSinceNow:") fn soon(cls: Thing, s: f64) -> Thing
+    @objc_class("NSWindow") fn window_class() -> Thing
+    @objc("alloc") fn alloc(cls: Thing) -> Thing
+    @objc("initWithContentRect:styleMask:backing:defer:") fn init(window: Thing, move box: Box, style: u64, backing: u64, later: bool) -> Option<Thing>
+    @objc("setReleasedWhenClosed:") fn keep(window: Thing, go: bool)
+    @objc("setTitle:") fn title(window: Thing, text: Thing)
+    @objc("contentView") fn content(window: Thing) -> Option<Thing>
+    @objc("frame") fn frame(view: Thing) -> Box
+    @objc("setContentSize:") fn size(window: Thing, move size: Extent)
+    @objc("center") fn center(window: Thing)
+    @objc("makeKeyAndOrderFront:") fn front(window: Thing, sender: u64)
+    @objc("isVisible") fn visible(window: Thing) -> bool
+    @objc("isMiniaturized") fn small(window: Thing) -> bool
+    @objc("close") fn close(window: Thing)
+    @objc("release") fn release(thing: Thing)
+    @objc("setDelegate:") fn delegate(window: Thing, to: u64)
+    fn class_named(name: std.ffi.CStr) -> u64 = "objc_getClass"
+    fn make_class(above: u64, name: std.ffi.CStr, extra: u64) -> u64 = "objc_allocateClassPair"
+    fn know_class(cls: u64) = "objc_registerClassPair"
+    fn install(cls: u64, name: u64, what: u64, kinds: std.ffi.CStr) -> bool = "class_addMethod"
+    fn selector(name: std.ffi.CStr) -> u64 = "sel_registerName"
+    fn instance(cls: u64, extra: u64) -> u64 = "class_createInstance"
+    fn associate(obj: u64, key: u64, value: u64, how: u64) = "objc_setAssociatedObject"
+    fn associated(obj: u64, key: u64) -> u64 = "objc_getAssociatedObject"
+    @c_symbol("guest_resized") fn resized() -> std.ffi.CFn<fn(u64, u64, u64)>
+}
+
+// In the memory of `hosts_things`, next to what the plug-in asked for.
+/// The view while it is shown, and the window it is in.
+const VIEW: u64 = 616
+const FRAME_WINDOW: u64 = 624
+/// The person closed it.
+const SHUT: u64 = 632
+/// The view's half that learns how large a point is, if it has one.
+const ZOOMS: u64 = 640
+
+priv const FREE_STYLE: u32 = 0x00CF_0000u32
+priv const FIXED_STYLE: u32 = 0x00CA_0000u32
+
+/// A rectangle as VST3 and Windows write it: left, top, right, bottom.
+priv fn rect(at: u64, w: i64, h: i64) needs { Mem } { set_word(at, 0); set_half(at + 8, w.to_u32()); set_half(at + 12, h.to_u32()) }
+priv fn whole(at: u64) -> i64 needs { Mem } { half(at).to_i32().to_i64() }
+priv fn extent(at: u64) -> (i64, i64) needs { Mem } { (whole(at + 8) - whole(at), whole(at + 12) - whole(at + 4)) }
+
+@target(os: "windows")
+@c_fn("guest_window")
+pub fn guest_window(hwnd: u64, msg: u32, w: u64, l: u64) -> u64 { provide { std.Unsafe } { provide { Mem, Calls, WinView } { window_hears(hwnd, msg, w, l) } } }
+
+priv fn window_hears(hwnd: u64, msg: u32, w: u64, l: u64) -> u64 needs { Mem, Calls, WinView, std.Unsafe } {
+    if std.os.target() is .Windows {
+        let h = WinView.get_long(hwnd, -21i32)
+        let view = if h == 0 { 0 } else { word(h + VIEW) }
+        if view == 0 { return WinView.usual(hwnd, msg, w, l) }
+        return match msg {
+            // Its size changed.
+            0x5u32 => {
+                let room = Mem.fresh(1, 16)
+                rect(room, (l & 0xFFFF).to_i64(), (l >> 16 & 0xFFFF).to_i64())
+                // Not while it is an icon.
+                if w != 1 { let _ = Calls.call_n(slot(view, 10), view, room) }
+                Mem.free(room)
+                0
+            }
+            // While it is being pulled the plug-in may want to keep its shape.
+            0x214u32 => {
+                let (room, edge) = (Mem.fresh(1, 64), Mem.fresh(1, 16))
+                let _ = WinView.inner(hwnd, room)
+                let _ = WinView.outer(hwnd, room + 16)
+                let ((iw, ih), (ow, oh)) = (extent(room), extent(room + 16))
+                let (tw, th) = extent(l)
+                rect(edge, tw - ow + iw, th - oh + ih)
+                if Calls.call_n(slot(view, 14), view, edge) == YES {
+                    let (cw, ch) = extent(edge)
+                    let (nw, nh) = (cw + ow - iw, ch + oh - ih)
+                    // The side that isn't being pulled stays where it is.
+                    if w == 1 || w == 4 || w == 7 { set_half(l, (whole(l + 8) - nw).to_u32()) } else { set_half(l + 8, (whole(l) + nw).to_u32()) }
+                    if w == 3 || w == 4 || w == 5 { set_half(l + 4, (whole(l + 12) - nh).to_u32()) } else { set_half(l + 12, (whole(l + 4) + nh).to_u32()) }
+                }
+                Mem.free(room)
+                Mem.free(edge)
+                1
+            }
+            0x7u32 => { let c = WinView.child(hwnd, 5u32); if c != 0 { let _ = WinView.focus(c) }; 0 }
+            0x10u32 => { set_word(h + SHUT, 1); 0 }
+            // It moved to a screen with larger or smaller points.
+            0x2E0u32 => {
+                if word(h + ZOOMS) != 0 { let _ = Calls.zoom(slot(word(h + ZOOMS), 3), word(h + ZOOMS), (w & 0xFFFF).to_f32() / 96.0) }
+                let (nw, nh) = extent(l)
+                let _ = WinView.place(hwnd, 0, whole(l).to_i32(), whole(l + 4).to_i32(), nw.to_i32(), nh.to_i32(), 0x14u32)
+                0
+            }
+            _ => WinView.usual(hwnd, msg, w, l)
+        }
+    }
+    0
+}
+
+@target(os: "macos")
+@c_fn("guest_resized")
+pub fn guest_resized(me: u64, _name: u64, _note: u64) { provide { std.Unsafe } { provide { Mem, Calls, MacView } {
+    let h = MacView.associated(me, MacView.selector(c"starlingGuest"))
+    if h != 0 { mac_fits(h) }
+} } }
+priv fn mac_fits(h: u64) needs { Mem, Calls, MacView, std.Unsafe } {
+    let view = word(h + VIEW)
+    if view == 0 { return }
+    if std.os.target() is .MacOs { if MacView.content(Thing { raw: word(h + FRAME_WINDOW) }) is .Some(c) {
+        let b = MacView.frame(c)
+        let room = Mem.fresh(1, 16)
+        rect(room, b.w.round().to_i64(), b.h.round().to_i64())
+        let _ = Calls.call_n(slot(view, 10), view, room)
+        Mem.free(room)
+    } }
+}
+
+/// Gets the thread ready that owns the plug-in. AppKit and many plug-ins expect an application around them.
+fn open_stage() needs { MacView, std.Unsafe } {
+    if std.os.target() is .MacOs {
+        let token = MacView.pool()
+        let app = MacView.app(MacView.app_class())
+        // Without a place in the Dock.
+        let _ = MacView.policy(app, 1)
+        MacView.launched(app)
+        MacView.drain(token)
+    }
+}
+
+/// Shows the plug-in's window, or brings it to the front.
+fn show(p: Plug, title: str) needs { Mem, Calls, WinView, MacView, std.Unsafe } fails { Fault } {
+    let h = p.h
+    if word(h + VIEW) != 0 { to_front(h); return }
+    let view = if p.controller == 0 { 0 } else { Calls.view(slot(p.controller, 17), p.controller, c"editor") }
+    let kind = if std.os.target() is .Windows { c"HWND" } else { c"NSView" }
+    if view == 0 || Calls.shows(slot(view, 3), view, kind) != YES { let_go(view); fail Fault { why: "${p.class.name} has no window of its own." } }
+    let _ = Calls.call_n(slot(view, 12), view, object(h, FRAME))
+    let room = Mem.fresh(1, 128)
+    defer Mem.free(room)
+    let free = Calls.call(slot(view, 13), view) == YES
+    set_word(h + SHUT, 0)
+    set_word(h + WISH, 0)
+    let fits = false
+    if std.os.target() is .Windows {
+        set_word(h + ZOOMS, side(view, face(0x65ED9690u32, 0x8AC44525u32, 0x8AADEF7Au32, 0x72EA703Fu32)))
+        // One that knows nothing of large screens is drawn small, and Windows enlarges it.
+        let _ = WinView.sharp(if word(h + ZOOMS) != 0 { -4 } else { -1 })
+        let me = WinView.module(0)
+        let name = wide("StarlingPlugIn")
+        set_half(room, 80u32)
+        set_word(room + 8, WinView.hears().raw())
+        set_word(room + 24, me)
+        set_word(room + 32, WinView.icon(me, 1))
+        set_word(room + 40, WinView.arrow(0, 32512))
+        // Black until the plug-in draws.
+        set_word(room + 48, 9)
+        let letters = Mem.fresh(name.len() + 1, 2)
+        for i in 0..name.len() { set_short(letters + i * 2, name[i]) }
+        set_word(room + 64, letters)
+        let _ = WinView.register(room)
+        let style = if free { FREE_STYLE } else { FIXED_STYLE }
+        let hwnd = WinView.create(0x40000u32, name, wide(title), style, -2147483648i32, -2147483648i32, 400i32, 300i32, 0, 0, me, 0)
+        if hwnd != 0 {
+            set_word(h + FRAME_WINDOW, hwnd)
+            if word(h + ZOOMS) != 0 { let _ = Calls.zoom(slot(word(h + ZOOMS), 3), word(h + ZOOMS), WinView.dpi(hwnd).to_f32() / 96.0) }
+            if Calls.call_n(slot(view, 9), view, room) == YES { let (w, t) = extent(room); fit(h, w, t) }
+            fits = Calls.attach(slot(view, 4), view, hwnd, c"HWND") == YES
+            let _ = WinView.set_long(hwnd, -21i32, h)
+        }
+    }
+    if std.os.target() is .MacOs {
+        let token = MacView.pool()
+        let (w, t) = if Calls.call_n(slot(view, 9), view, room) == YES { extent(room) } else { (400i64, 300i64) }
+        if MacView.init(MacView.alloc(MacView.window_class()), Box { x: 0.0, y: 0.0, w: w.to_f64(), h: t.to_f64() }, if free { 15 } else { 7 }, 2, false) is .Some(win) {
+            MacView.keep(win, false)
+            provide { std.mem.Arena } { MacView.title(win, MacView.string(MacView.string_class(), c_text(title))) }
+            set_word(h + FRAME_WINDOW, win.raw)
+            if MacView.content(win) is .Some(c) { fits = Calls.attach(slot(view, 4), view, c.raw, c"NSView") == YES }
+            // A small object of our own hears about its size.
+            let cls = MacView.class_named(c"StarlingGuest")
+            if cls == 0 {
+                cls = MacView.make_class(MacView.class_named(c"NSObject"), c"StarlingGuest", 0)
+                let _ = MacView.install(cls, MacView.selector(c"windowDidResize:"), MacView.resized().raw(), c"v@:@")
+                MacView.know_class(cls)
+            }
+            let ears = MacView.instance(cls, 0)
+            MacView.associate(ears, MacView.selector(c"starlingGuest"), h, 0)
+            MacView.delegate(win, ears)
+            MacView.center(win)
+        }
+        MacView.drain(token)
+    }
+    set_word(h + VIEW, view)
+    if !fits { hide(h); fail Fault { why: "${p.class.name} could not show its window." } }
+    // Some only know their size once they have a window.
+    if Calls.call_n(slot(view, 9), view, room) == YES { let (w, t) = extent(room); fit(h, w, t) }
+    to_front(h)
+}
+
+priv fn to_front(h: u64) needs { Mem, WinView, MacView } {
+    let w = word(h + FRAME_WINDOW)
+    if std.os.target() is .Windows { let _ = WinView.show(w, 9i32); let _ = WinView.show(w, 5i32); let _ = WinView.front(w) }
+    if std.os.target() is .MacOs { let token = MacView.pool(); MacView.front(Thing { raw: w }, 0); MacView.activate(MacView.app(MacView.app_class()), true); MacView.drain(token) }
+}
+
+/// Gives the inside of the window this size.
+priv fn fit(h: u64, w: i64, t: i64) needs { Mem, WinView, MacView } {
+    if w < 1 || t < 1 || w > 20000 || t > 20000 { return }
+    let win = word(h + FRAME_WINDOW)
+    if std.os.target() is .Windows {
+        let room = Mem.fresh(1, 16)
+        let _ = WinView.inner(win, room)
+        if extent(room) != (w, t) {
+            rect(room, w, t)
+            let _ = WinView.grow(room, WinView.get_long(win, -16i32).to_u32(), 0i32, 0x40000u32, WinView.dpi(win))
+            let (ow, oh) = extent(room)
+            let _ = WinView.place(win, 0, 0i32, 0i32, ow.to_i32(), oh.to_i32(), 0x16u32)
+        }
+        Mem.free(room)
+    }
+    if std.os.target() is .MacOs { MacView.size(Thing { raw: win }, Extent { w: w.to_f64(), h: t.to_f64() }) }
+}
+
+/// Takes the window away.
+fn hide(h: u64) needs { Mem, Calls, WinView, MacView, std.Unsafe } {
+    let view = word(h + VIEW)
+    if view == 0 { return }
+    set_word(h + VIEW, 0)
+    let _ = Calls.call(slot(view, 5), view)
+    let _ = Calls.call_n(slot(view, 12), view, 0)
+    let_go(word(h + ZOOMS))
+    set_word(h + ZOOMS, 0)
+    let_go(view)
+    let w = word(h + FRAME_WINDOW)
+    set_word(h + FRAME_WINDOW, 0)
+    if w == 0 { return }
+    if std.os.target() is .Windows { let _ = WinView.destroy(w) }
+    if std.os.target() is .MacOs { let token = MacView.pool(); let win = Thing { raw: w }; MacView.delegate(win, 0); MacView.close(win); MacView.release(win); MacView.drain(token) }
+}
+
+/// Lets the system and the plug-in do what has come up, waiting a moment when there is nothing.
+/// True when the person closed the window.
+fn attend(h: u64, ms: u64) -> bool needs { Mem, Calls, WinView, MacView, std.Unsafe } {
+    if word(h + WISH) != 0 && word(h + VIEW) != 0 { set_word(h + WISH, 0); let (w, t) = extent(h + WISH_SIZE); fit(h, w, t) }
+    if std.os.target() is .Windows {
+        let _ = WinView.rest(0u32, 0, ms.to_u32(), 0x4FFu32, 4u32)
+        let msg = Mem.fresh(1, 64)
+        for _ in 0..200u64 { if WinView.peek(msg, 0, 0u32, 0u32, 1u32) == 0i32 { break }; let _ = WinView.translate(msg); let _ = WinView.dispatch(msg) }
+        Mem.free(msg)
+    }
+    if std.os.target() is .MacOs {
+        let token = MacView.pool()
+        let app = MacView.app(MacView.app_class())
+        let mode = MacView.string(MacView.string_class(), c"kCFRunLoopDefaultMode")
+        let wait = ms.to_f64() / 1000.0
+        for _ in 0..200u64 { if MacView.next(app, std.u64.MAX, MacView.soon(MacView.date_class(), wait), mode, true) is .Some(e) { MacView.send(app, e); wait = 0.0 } else { break } }
+        let w = Thing { raw: word(h + FRAME_WINDOW) }
+        if w.raw != 0 && !MacView.visible(w) && !MacView.small(w) { set_word(h + SHUT, 1) }
+        MacView.drain(token)
+    }
+    if word(h + SHUT) != 0 { set_word(h + SHUT, 0); return word(h + VIEW) != 0 }
+    false
+}

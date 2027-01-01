@@ -1,0 +1,69 @@
+namespace guests
+
+fn level(pcm: [f32], i: u64) -> f64 { (pcm[i * 2].to_f64() * 1000.0).round_ties_even() / 1000.0 }
+
+test "a plug-in's file lists what is in it" { provide { std.Unsafe } { provide { Mem, Calls, Stub } {
+    let all = classes(stub_factory())
+    assert all.len() == 2 && all[0].name == "Test Gain" && !all[0].plays() && all[1].name == "Test Level" && all[1].plays()
+} } }
+
+test "an effect turns what goes in, follows its knobs and keeps its state" { provide { std.Unsafe } { provide { Mem, Calls, Stub } {
+    let (h, f) = (hosts_things(), stub_factory())
+    let (p, x) = Plug.open(h, f, classes(f)[0], false)?
+    let pcm = Vec.filled<f32>(512, 0.5)
+    x.play([], Place {}, mut pcm)
+    assert level(pcm, 0) == 0.5 && level(pcm, 255) == 0.5
+    // A knob in its window, and then the controller that a keyboard sends.
+    push_pair(h, EDITS_IN, EDITS_OUT, EDIT_RING, 1u32, 0.25)
+    x.play([], Place {}, mut pcm)
+    assert level(pcm, 100) == 0.125
+    let more = Vec.filled<f32>(64, 1.0)
+    x.play([Note { at: 3, bytes: [0xB0u8, 7u8, 127u8] }], Place {}, mut more)
+    assert level(more, 0) == 1.0
+    push_pair(h, EDITS_IN, EDITS_OUT, EDIT_RING, 1u32, 0.25)
+    x.play([], Place {}, mut more)
+    let kept = p.state()
+    let (q, y) = Plug.open(h, f, classes(f)[0], true)?
+    assert q.give(kept) && !q.give([1u8, 2u8])
+    let last = Vec.filled<f32>(64, 1.0)
+    y.play([], Place {}, mut last)
+    assert level(last, 31) == 0.25
+    p.close(mut x)
+    q.close(mut y)
+} } }
+
+test "an instrument plays each key at its sample, and no key stays down" { provide { std.Unsafe } { provide { Mem, Calls, Stub } {
+    let (h, f) = (hosts_things(), stub_factory())
+    let (p, x) = Plug.open(h, f, classes(f)[1], false)?
+    let pcm = Vec.filled<f32>(512, 0.7)
+    x.play([Note { at: 10, bytes: [0x90u8, 60u8, 127u8] }, Note { at: 20, bytes: [0x80u8, 60u8, 0u8] }, Note { at: 200, bytes: [0x91u8, 62u8, 127u8] }], Place {}, mut pcm)
+    assert level(pcm, 9) == 0.0 && level(pcm, 10) == 1.0 && level(pcm, 19) == 1.0 && level(pcm, 20) == 0.0 && level(pcm, 255) == 1.0
+    x.play([Note { at: 5, bytes: [0xB0u8, 123u8, 0u8] }], Place {}, mut pcm)
+    assert level(pcm, 4) == 1.0 && level(pcm, 5) == 0.0
+    p.close(mut x)
+} } }
+
+test "letters and streams give back what was put in" { provide { std.Unsafe } { provide { Mem } {
+    let h = hosts_things()
+    let s = stream(h, [1u8, 2u8, 3u8])
+    let _ = guest_seek(s, 0, 2i32, 0)
+    let more = Vec.filled<u8>(9000, 7u8)
+    let at = Mem.fresh(1, 9000)
+    let _ = Mem.put_bytes(at, more, 9000)
+    assert guest_write(s, at, 9000i32, 0) == YES
+    let all = streamed(s)
+    assert all.len() == 9003 && all[2] == 3u8 && all[9002] == 7u8
+    assert dropped(s) == 0u32
+    let want = Mem.fresh(1, 16)
+    let f = face(0x936F033Bu32, 0xC6C047DBu32, 0xBB0882F8u32, 0x13C1E613u32)
+    set_word(want, f.lo)
+    set_word(want + 8, f.hi)
+    assert guest_make(object(h, APP), want, want, at) == YES
+    let list = guest_letter_list(word(at))
+    let key = Mem.fresh(1, 8)
+    set_word(key, 0x6162)
+    assert guest_set_int(list, key, -5) == YES && guest_set_real(list, key, 2.5) == YES && guest_get_word(list, key, want) == YES && real(want) == 2.5
+    set_word(key, 0x6163)
+    assert guest_get_word(list, key, want) == NO
+    assert guest_drop(word(at)) == 0u32
+} } }

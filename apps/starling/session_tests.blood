@@ -121,13 +121,14 @@ test "one copy is written at a time" {
 }
 
 test "a copy is finished with its own recordings after another song was opened" {
-    provide { std.sys.Host, std.tasks.PoolTasks } { provide { std.Unsafe } { provide { reel.Win, reel.Mac } {
+    provide { std.sys.Host, std.tasks.PoolTasks } { provide { std.Unsafe } { provide { guests.Mem, guests.WinRoom, guests.MacRoom, reel.Win, reel.Mac } {
         let dir = std.r#test.TempDir.with_prefix("aviary-copy")?
         defer { let _ = try std.r#test.TempDir.close(move dir) }
         let home = "${dir.path().replace("\\", "/")}/"
         let inbox = std.sync.Channel.unbounded<Chore>()
         let out = std.sync.Channel.unbounded<Done>()
-        defer { inbox.release(); out.release() }
+        let (house, troupes) = (std.sync.Channel.unbounded<Care>(), std.sync.Channel.unbounded<Troupe>())
+        defer { inbox.release(); out.release(); house.release(); troupes.release() }
         let progress = Progress.new()
         let (song, bank) = example(0, Ids.fixed(5))
         // Short, with a track that plays a recording.
@@ -136,9 +137,9 @@ test "a copy is finished with its own recordings after another song was opened" 
         song.tracks[i].clips = [Clip { start: 0.0, length: 4.0, audio: "rise", id: "r" }]
         let answer = ""
         scope {
-            let a = fork { clerk(inbox, out, progress, home, "${home}Recovery/now") }
+            let a = fork { clerk(inbox, out, progress, home, "${home}Recovery/now", house, troupes) }
             for k in 0..bank.sounds.len() { let _ = inbox.try_send(.Sound { name: bank.names[k].clone(), sound: Sound { pcm: bank.sounds[k].pcm.clone() } }) }
-            let _ = inbox.try_send(.Copy { id: 7, song: song.clone(), version: "v", wave: true, midi: true })
+            let _ = inbox.try_send(.Copy { id: 7, song: song.clone(), version: "v", wave: true, midi: true, roles: [] })
             let _ = inbox.try_send(.Fresh)
             loop { if (try { out.recv()? } catch { _ => break }) is .Copied { id, answer: x } { assert id == 7; answer = said(x); break } }
             inbox.close()

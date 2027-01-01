@@ -92,7 +92,13 @@ priv fn chain_view(mut v: ui.View<Msg>, s: App, t: Track, a: shell.Area) {
         let w = a.w / page.to_f32()
         button(mut v, s, "Select effect ${i + 1}", a.x + (i - start).to_f32() * w, a.y + 65.0, w - 10.0, "${if f.bypass { "○ " } else { "" }}${if f.branch != "" { "${f.branch} " } else { "" }}${f.name}", "", Look { on: i == at, h: 39.0, tip: "Select ${f.name}" }, .ToStep { i })
     }
-    if e.plugin != "" { text(mut v, "plug-in note", a.x + 5.0, a.y + 117.0, "Plug-ins are not connected yet in this version.", 12.0, DIM, .Left, a.w * 0.44) }
+    if e.plugin != "" {
+        let note = s.plug_note(e.id)
+        let there = note == "" || note == "Loading…"
+        let w = std.num.min(140.0, a.w * 0.24)
+        button(mut v, s, "Plug-in editor", a.x, a.y + 117.0, w, if there { "Plug-in editor" } else { "Reconnect" }, "", Look { off: note == "Loading…", tip: if there { "Open the window of ${plug_name(e.plugin)}" } else { "${s.plug_fault(e.id)}. Load ${plug_name(e.plugin)} again" } }, if there { .ShowPlugIn { id: e.id.clone() } } else { .Reconnect { id: e.id.clone() } })
+        text(mut v, "plug-in note", a.x + w + 10.0, a.y + 117.0, note, 12.0, if there { DIM } else { ALERT }, .Left, a.w * 0.46 - w - 10.0)
+    }
     else { value_bar(mut v, s, "amount", "Amount", a.x + 5.0, a.y + 117.0, a.w * 0.4, .Amount) }
     value_bar(mut v, s, "wet", "Wet mix  ·  parallel", a.x + a.w * 0.48, a.y + 117.0, a.w * 0.48, .Wet)
     let w = a.w / 5.0

@@ -24,7 +24,7 @@ priv fn App.until(mut s: App, mut d: Desk, k: Desks, so: fn(App) -> bool) -> boo
     false
 }
 
-test "a person chooses an output and an input, records, and has a take that can be undone" { provide { std.sys.Host, std.Unsafe, std.tasks.PoolTasks } { provide { jacks.Win, jacks.Mac, desk.Win, desk.Mac, desk.WinLaunch, desk.MacLaunch } {
+test "a person chooses an output and an input, records, and has a take that can be undone" { provide { std.sys.Host, std.Unsafe, std.tasks.PoolTasks } { provide { guests.Mem, guests.WinRoom, guests.MacRoom, jacks.Win, jacks.Mac, desk.Win, desk.Mac, desk.WinLaunch, desk.MacLaunch } {
     let s = stage()
     let d = Desk { folder: "", home: "", sim: true }
     let k = Desks.new()
@@ -168,7 +168,7 @@ test "a turned knob is one step, and a learned one is kept in the song" {
     assert s.doc.song.tracks[3].gain != -5.0 && s.doc.past.len() == steps
 }
 
-test "the sound goes on while the window is held up" { provide { std.sys.Host, std.Unsafe, std.tasks.PoolTasks } { provide { jacks.Win, jacks.Mac } {
+test "the sound goes on while the window is held up" { provide { std.sys.Host, std.Unsafe, std.tasks.PoolTasks } { provide { guests.Mem, guests.WinRoom, guests.MacRoom, jacks.Win, jacks.Mac } {
     // Another program may take the computer for a moment, so one clean run of three is enough.
     let clean = false
     for _ in 0..3u64 {

@@ -34,7 +34,7 @@ enum Ask {
     Sure { text: str, yes: str, then: Msg }
     Number { title: str, text: str, low: f64, high: f64, aim: Aim }
     Words { title: str, hint: str, text: str, aim: Aim }
-    Choose { title: str, rows: Vec<str>, at: u64, note: bool }
+    Choose { title: str, rows: Vec<str>, at: u64, of: Choice }
 }
 @derive(Copy, Eq) enum Reply { Yes, No, Cancel }
 
@@ -53,6 +53,7 @@ enum Msg {
     Trim, Listen, UseTake, Degree { i: u64, keep: bool }, Harmony, Key { i: i64 }, Minor
     Add { kind: str }, Voice { kind: str }, RemoveTrack, Bus { id: str }, Detector { id: str }, MidiSource { name: str }, MidiOut { name: str }, Channel { n: i64, midi: bool }, Clock, Return
     AddEffect { name: str }, AddPack { name: str }, Branch { name: str }, Bypass, MoveEffect { by: i64 }, RemoveEffect
+    PlugIn { goal: Goal }, TryPlugIn { goal: Goal, path: str }, ShowPlugIn { id: str }, Reconnect { id: str }
     Try { name: str }, Keep, Preset { path: str }, LoadPack { path: str }, StorePreset { name: str }, StorePack { name: str }, ResetTrack
     Keys, KeyDown { ch: u32, again: bool }, KeyUp { ch: u32 }, KeysOff
     Assign { slot: str, id: str }, Unassign { slot: str }, Refresh { slot: str }, Midi { name: str }, Phones { id: str, on: bool }, PhonesOnly, MuteSlot { slot: str }, ClickSlot { slot: str }, Custom { on: bool }, Resume, PlayThrough { id: str }, Learn { name: str }, ClearLearned, Map { to: Mapping }
@@ -67,6 +68,9 @@ enum Job {
     Save { choose: bool, next: Option<Next> }, Browse, Open { path: str }, Recover { path: str }, Sample, Export { midi: bool }, CheckPeak, WriteLoud, Analyze, ShowFolder, Quit
     SavePreset { name: str }, SavePack { name: str }, UsePreset { path: str }, LoadPack { path: str }, Discard { path: str }, Look, Journal { tags: Vec<str> }
     Play, Halt, Seek, Record { on: bool }, Ports, Silence, GetUpdate, RestartUpdate, Visit { url: str }
+    FindPlugIns { goal: Goal }, BrowsePlugIns { goal: Goal }
+    /// Leaves the song once its plug-ins have said how they are set.
+    Leave { next: Next }
 }
 
 /// A project left behind by a run that ended badly.
@@ -129,7 +133,7 @@ struct App {
     taps: Vec<(u64, str, i64)> = []
     jobs: Vec<Job> = [], busy: Option<(str, f64)> = .None, slow: bool = false, stop_work: bool = false, stale: bool = false, snap: bool = false
     shown: Shown = Shown {}
-    session: Session = Session {}, news: Newer = Newer {}
+    session: Session = Session {}, news: Newer = Newer {}, cast: Cast = Cast {}
 }
 
 fn App.ready(s: App) -> bool { s.doc.song.tracks.len() > 0 }
@@ -258,6 +262,10 @@ fn App.act(mut s: App, move m: Msg) {
         .Bypass => s.on_effect { mut e => e.bypass = !e.bypass }
         .MoveEffect { by } => s.move_effect(by)
         .RemoveEffect => s.remove_effect()
+        .PlugIn { goal } => s.plug_in(goal)
+        .TryPlugIn { goal, path } => s.try_plug(goal, path)
+        .ShowPlugIn { id } => s.show_plug(id)
+        .Reconnect { id } => s.reconnect(id)
         .Try { name } => s.try_sound(name)
         .Keep => s.keep_sound()
         .Preset { path } => { s.dismiss(); s.jobs.push(.UsePreset { path }) }
