@@ -52,6 +52,8 @@ enum Care {
     Fetch { key: u64, word: str }
     /// Loads copies that play into a file, and lets them go again.
     Cast { round: u64, roles: Vec<Role> }, Bow { round: u64 }
+    /// Ends those of one round, or of all with 0, although a file may still be made of them.
+    Halt { round: u64 }
 }
 
 /// What has become of a plug-in.
@@ -71,7 +73,7 @@ enum Tiding {
 /// The copies for a file, or why there are none.
 struct Troupe { round: u64, seats: Vec<(str, guests.Seat)> = [], why: str = "" }
 
-priv linear struct Lodger { key: u64, round: u64, role: Role, guest: guests.Guest, since: u64, ready: bool = false, stuck: bool = false, end_by: u64 = 0 }
+priv linear struct Lodger { key: u64, round: u64, role: Role, guest: guests.Guest, since: u64, ready: bool = false, stuck: bool = false, end_by: u64 = 0, heard: bool = false }
 
 priv fn Lodger.part(mut l: Lodger) needs { guests.Mem } { if l.end_by == 0 { l.guest.part(); l.end_by = std.perf.now_ns() + PARTING } }
 priv fn evict(mut house: Vec<Lodger>, i: u64, quiet: bool) needs { guests.Mem, guests.WinRoom, guests.MacRoom, std.sys.Process } {
@@ -80,6 +82,7 @@ priv fn evict(mut house: Vec<Lodger>, i: u64, quiet: bool) needs { guests.Mem, g
 
 priv fn lodge(mut house: Vec<Lodger>, key: u64, round: u64, role: Role, folder: str) needs { guests.Mem, guests.WinRoom, guests.MacRoom, std.sys.Process, std.sys.Random, std.Unsafe } fails { guests.Fault } {
     let (path, name) = file_of(role.path)
+    if path.lower().ends_with(".component") { fail guests.Fault { why: "It is an Audio Unit, and this version loads only VST3 plug-ins." } }
     let g = guests.Guest.start(std.sys.Process.self_path() ?? "", PLUG_IN, folder, guests.Want { path, name, plays: role.plays, state: kept_state(role.state), patient: round != 0 })?
     house.push_linear(Lodger { key, round, role: role.clone(), guest: move g, since: std.perf.now_ns() })
 }
@@ -103,12 +106,13 @@ fn hosts(inbox: std.sync.Channel<Care>, back: std.sync.Channel<Back>, troupes: s
                     for r in roles { if t.why != "" { break }; try { lodge(mut house, 0, round, r, folder)? } catch { guests.Fault { why } => t.why = "${plug_name(r.path)} on ${r.track} can't be loaded. ${why}" } }
                     troupe.push(move t)
                 }
+                .Halt { round } => for i in 0..house.len() { if house[i].round != 0 && (round == 0 || house[i].round == round) { house[i].heard = true; house[i].part() } }
                 .Bow { round } => { troupe.retain { t => t.round != round }; for i in 0..house.len() { if house[i].round == round { house[i].part() } } }
             }
         }
         if inbox.is_closed() && inbox.len() == 0 { break }
         let i: u64 = 0
-        while i < house.len() { if tend_lodger(mut house[i], back, mut troupe) { evict(mut house, i, house[i].round != 0) } else { i += 1 } }
+        while i < house.len() { if tend_lodger(mut house[i], back, mut troupe) { evict(mut house, i, house[i].round != 0 && !house[i].heard) } else { i += 1 } }
         // A troupe is complete, or can't be.
         let k: u64 = 0
         while k < troupe.len() {

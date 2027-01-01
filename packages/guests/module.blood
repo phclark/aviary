@@ -38,7 +38,7 @@ fn load(path: str) -> u64 needs { Mem, Calls, WinFile, MacFile, std.sys.Fs, std.
         if m == 0 {
             let n = WinFile.why()
             fail Fault { why: match n {
-                193u32 => "It was made for another kind of processor."
+                193u32 => "It isn't a plug-in for this kind of computer."
                 126u32 => "A part that it needs is missing on this computer. Installing it again may help."
                 5u32 | 225u32 | 1260u32 | 4551u32 => "Windows does not allow it to run (${n})."
                 _ => "Windows could not load it (${n})."
@@ -56,7 +56,7 @@ fn load(path: str) -> u64 needs { Mem, Calls, WinFile, MacFile, std.sys.Fs, std.
         if !MacFile.load(bundle, mut error) {
             let n = if error == 0 { 0 } else { MacFile.code(error) }
             fail Fault { why: match n {
-                3585 => "It was made for another kind of processor."
+                3585 => "It isn't a plug-in for this kind of computer."
                 3587 => "macOS does not allow it to run."
                 3588 => "A part that it needs is missing on this computer. Installing it again may help."
                 _ => "macOS could not load it (${n})."

@@ -499,7 +499,11 @@ fn run(k: Desks, o: Launch, home: str, folder: str, rooms: str, mut u: update.Up
         if s.busy is .Some(b) {
             let part = k.progress.part.load(.Relaxed).to_f64() / 1000.0
             if part != b.1 { s.busy = .Some((b.0.clone(), part)); changed = s.slow || changed }
-            if s.stop_work { k.progress.stop.store(true, .Relaxed) }
+            if s.stop_work && !k.progress.stop.load(.Relaxed) {
+                k.progress.stop.store(true, .Relaxed)
+                // One that hangs would hold it up.
+                let _ = k.crew.house.try_send(.Halt { round: k.progress.round.load(.Relaxed) })
+            }
             // Short work never shows its card.
             if !s.slow && s.now - d.busy_at > 300_000_000 { s.slow = true; changed = true }
         }
@@ -687,6 +691,7 @@ fn work_and_run(o: Launch) -> u8 needs { guests.Mem, guests.WinRoom, guests.MacR
         k.crew.x.tape.close()
         t.join_ok()
         k.chores.close()
+        let _ = k.crew.house.try_send(.Halt { round: 0 })
         a.join_ok()
         // Nothing makes a sound any more, so the plug-ins can go, and no process stays behind.
         k.crew.house.close()

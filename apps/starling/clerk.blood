@@ -37,9 +37,9 @@ enum Done {
     Stopped { what: str }, Failed { why: str }, Missed { why: str }
 }
 
-/// How far the helper is, in thousandths, and whether to stop.
-struct Progress { part: std.sync.Atomic<u64>, stop: std.sync.Atomic<bool> }
-fn Progress.new() -> Progress { Progress { part: std.sync.Atomic.new(0u64), stop: std.sync.Atomic.new(false) } }
+/// How far the helper is, in thousandths, and whether to stop. `round` belongs to the plug-ins it uses.
+struct Progress { part: std.sync.Atomic<u64>, stop: std.sync.Atomic<bool>, round: std.sync.Atomic<u64> }
+fn Progress.new() -> Progress { Progress { part: std.sync.Atomic.new(0u64), stop: std.sync.Atomic.new(false), round: std.sync.Atomic.new(NOWHERE) } }
 
 const SOUNDS: [str; 15] = ["wav", "flac", "aif", "aiff", "aifc", "ogg", "opus", "mp3", "m4a", "aac", "wma", "caf", "au", "w64", "rf64"]
 fn ending(path: str) -> str {
@@ -166,9 +166,12 @@ priv fn songs_in(folder: str) -> Vec<str> needs { std.sys.Fs } {
 /// Renders and measures, or writes. `held` keeps a mix that clips until the person has decided.
 priv fn mix_down(song: Song, bank: Bank, cue: Cue, path: str, looped: bool, tail: f64, progress: Progress, mut held: Option<(str, Vec<f32>)>) -> Done needs { guests.Mem, guests.WinRoom, guests.MacRoom, std.sys.Fs } fails { Trouble } {
     let r = Render.new(song, bank, if looped { .Loop } else { .Whole }, cue, mut Ids.fixed(1), tail)?
-    while r.step(bank)? {
+    loop {
+        // A plug-in that was ended to stop this work is no fault.
+        let more = try { r.step(bank)? } catch { Trouble { why } => if progress.stop.load(.Relaxed) { false } else { fail Trouble { why } } }
         progress.part.store((r.part() * 999.0).to_u64(), .Relaxed)
         if progress.stop.load(.Relaxed) { return .Stopped { what: if path == "" { "Peak check canceled" } else { "Export canceled · No file changed" } } }
+        if !more { break }
     }
     if path == "" { return .Peak { v: r.peak.to_f64() } }
     if r.peak > 1.0 { let peak = r.peak.to_f64(); held = .Some((path.clone(), std.mem.take(mut r.pcm))); return .Loud { peak } }
@@ -293,6 +296,7 @@ priv fn chore_done(move chore: Chore, mut bank: Bank, mut held: Option<(str, Vec
         .Save { song, path, next } => { save_project(path, song, bank)?; .Saved { song: move song, path, next: move next } }
         .Export { song, path, looped, tail, roles: who } => {
             round += 1
+            progress.round.store(round, .Relaxed)
             defer { let _ = house.try_send(.Bow { round }) }
             let seats = gather(who, round, house, troupes, work, progress.stop)?
             if progress.stop.load(.Relaxed) { return .Stopped { what: if path == "" { "Peak check canceled" } else { "Export canceled · No file changed" } } }
@@ -302,10 +306,12 @@ priv fn chore_done(move chore: Chore, mut bank: Bank, mut held: Option<(str, Vec
         .WriteLoud => match std.mem.replace(mut held, Option<(str, Vec<f32>)>.None) { .Some(h) => { write_file(h.0, fine_wave(h.1))?; .Exported { path: h.0.clone() } }, .None => move quiet }
         .Analyze { song, roles: who } => {
             round += 1
+            progress.round.store(round, .Relaxed)
             defer { let _ = house.try_send(.Bow { round }) }
             let seats = gather(who, round, house, troupes, work, progress.stop)?
             if progress.stop.load(.Relaxed) { return .Stopped { what: "Analysis canceled" } }
-            .Studied { study: Study.new(song, bank, Cue { seats: move seats })? }
+            let study = try { Study.new(song, bank, Cue { seats: move seats })? } catch { Trouble { why } => { if progress.stop.load(.Relaxed) { return .Stopped { what: "Analysis canceled" } }; fail Trouble { why } } }
+            .Studied { study: move study }
         }
         .Preset { path, pack } => {
             let (song, b) = open_project(path)?
