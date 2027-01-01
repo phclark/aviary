@@ -2,28 +2,33 @@
 
 A video editor for Windows 10 and later and Apple Silicon Macs. It is written in Blood and uses only Blood, its first-party packages and what the system provides.
 
-- Drop videos, photos or a folder on the window, or use **File**. **Try sample** makes six short films and a piece of music to play with.
-- Drag a clip to reorder it. Drag an edge to trim it. Press S to split it at the playhead.
-- Change speed, volume and fades. Photos have a duration instead of a speed. Speech and music keep their pitch at any speed.
+- Start a **New project**, or go on with one of the recent ones. Drop videos, photos or a folder on the window, or use **File**. **Try sample** makes six short films and a piece of music to play with.
+- Drag a clip to reorder it. Drag an edge to trim it, or to keep a photo on screen for longer or shorter. Press S to split it at the playhead.
+- Change speed and volume, and choose how many seconds a clip takes to fade in and to fade out. Photos have a duration instead of a speed. Speech and music keep their pitch at any speed.
 - Crop, straighten, turn or flip any video or photo. **Resize** sets its size and place in the frame, and makes the movie wide, portrait or square.
-- Adjust light, color and detail, start from a look, or press U for automatic light and color. They are the tools of [Kestrel](../kestrel), and the same values give the same picture. Copy the adjustments of one clip to another, or to all of them.
-- Add a title to a clip.
+- Adjust light, color and detail, start from a style, or press U for automatic light and color. They are the tools of [Kestrel](../kestrel), and the same values give the same picture. Copy the adjustments of one clip to another, or to all of them.
+- Add any number of texts. They have their own layer on the timeline, where you move and resize them like clips. Drag a text in the picture to place it and double-click it to type. Choose its font, size, color, bold, italic, underline, strikethrough, alignment and fades.
 - Lay several sounds under the picture. Each has its own row, position, trim, volume and fade.
 - Export an MP4 at 720p or 1080p. The Export window shows the length and an estimated size first.
 
-Space plays, H hides the controls and I opens the details of the selected clip. Every action is in the menus with its key. Your original files are never changed.
+Space plays, H hides the controls and B the sidebar. Every action is in the menus with its key. Your original files are never changed.
 
 ## Projects
 
 **File → Save Project** writes a small `.swiftproj` file. It refers to your videos, photos and sounds and does not hold copies, so keep those. If one has moved, Swift asks where it is. Projects from Vela (`.vela`) open too.
 
-Swift 2.0.0 opens projects from this version only when no clip is cropped, straightened, adjusted, given one of the new looks or made smaller than the frame. Otherwise it says that it can't open the file, and leaves it as it is. Older projects keep the looks they had.
+The first screen lists the last twenty projects you saved or opened. The list stays on this computer.
 
-Swift also keeps one draft of unsaved work on this computer. **Resume draft** on the first screen brings it back. A new movie takes its place. Swift 2.0.0 does not offer a draft with the new edits, and does not write over it.
+Older projects look and sound as they did. The title of a clip becomes a text on the new layer, at the same place and time. A text stays at its own time when the clips under it move.
+
+Older versions say so when they can't open a project, and leave it as it is. Swift 2.1.0 can't open one with texts, or with a fade in that differs from the fade out. Swift 2.0.0 also can't open one where a clip is cropped, straightened, adjusted, given a style or made smaller than the frame.
+
+Swift also keeps a draft of unsaved work on this computer and offers it on the first screen. It is gone once you save the work, discard it or delete the draft.
 
 ## What it can't do
 
 - There is one row of pictures. No picture in picture, no overlapping transitions and no captions made for you.
+- A text is one paragraph that wraps by itself. The fonts come from your computer. If a project names one you don't have, Swift says so and uses Manrope.
 - Export makes H.264 and AAC in an MP4 at 30 frames per second, and nothing else.
 - Which files open depends on your system. Windows reads MP4, MOV, MKV, WebM and AVI. A Mac does not read MKV, WebM, AVI or OGG.
 - On a slow computer, a clip with denoise, clarity or sharpness may play without them. The window says so. They show when you pause, and the exported movie always has them.

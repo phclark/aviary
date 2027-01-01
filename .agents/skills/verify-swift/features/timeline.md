@@ -5,20 +5,24 @@ Put clips in order and cut them.
 ## Sub-features
 
 - `timeline-reorder` drags a clip to another place.
-- `timeline-trim` drags the edge of a clip or sound.
+- `timeline-trim` drags the edge of a clip, sound or text. A label shows the new length. A photo can also get longer.
+- `timeline-text` has one bar for each text, above the clips. They can overlap in time and then stand in rows.
 - `timeline-split` cuts at the playhead. **Duplicate** and **Delete** act on the selected clip.
 - `timeline-sound` moves a sound, each in its own row.
 - `timeline-zoom` with the slider, `=`, `-`, `0` and the wheel.
 
 ## How to get to it (user POV)
 
-- Drag the middle of a clip to move it, or an edge to trim it. A line shows where it will land.
+- Drag the middle of a clip to move it. A line shows where it will land. Point at an edge: a handle shows, and the pointer turns into arrows. Drag it to trim.
+- The buttons at the end of each row add a text, media or a sound. Split, Duplicate and Delete are beside the time.
 - Press S to split. Press Delete to remove. **Clip Settings** has the same trim, with handles.
 
 ## Driving it with the command line
 
 - **Split and move.** `--do "Try Sample;Seek 7;Split;Move Later;State" --shot $P/moved.png`. Five clips, and the second half of the hills comes after the desert.
 - **Trim.** `--do "Try Sample;Seek 7;Set In=100;Set Out=300;State"`. That clip has `begin` 1 and `end` 3, and the movie is 4 seconds shorter.
+- **A photo's length.** `$X photo.jpg --do "Select Clip 0;Pull End=3" --shot $P/photo.png`. The label reads 8 s. With `;Let Go;State` the clip has `end` 8.
+- **Texts.** `--do "Try Sample;Add Text;Seek 4;Add Text;State"`. Two bars in two rows.
 - **By mouse.** `./nest test swift` covers every press, drag and the wheel. On Windows, `drive.ps1` with `down`, `move` and `up` drags in the real window. Send several `move` steps.
 
 ## Gotchas

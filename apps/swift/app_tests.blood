@@ -6,7 +6,7 @@ priv fn sample_app() -> App {
     s.append([Clip { path: "a.mp4", length: 4.0, end: 4.0 }, Clip { path: "b.mp4", length: 6.0, end: 6.0 }])
     s.seek(1.0, false)
     s.append([Clip { path: "c.mp3", kind: "audio", length: 5.0, end: 5.0 }])
-    s.choose(false, 0)
+    s.choose(.Clip, 0)
     s.jobs = []
     move s
 }
@@ -32,7 +32,7 @@ test "adding files is one edit and puts sound at the playhead" {
     s.act(.Undo)
     assert s.p.tracks.len() == 0 && s.p.clips.len() == 2
     s.act(.Undo)
-    assert !s.ready() && s.side == .None
+    assert s.ready() && s.p.clips.len() == 0 && s.side() == .None && s.panel() is .None
     s.act(.Redo)
     s.act(.Redo)
     assert s.p.tracks.len() == 1 && s.redo.len() == 0
@@ -47,23 +47,28 @@ test "sliders and typing make one edit when they stop" {
     assert s.undo.len() == n && s.p.clips[0].rate == 1.0 && s.live() is .Some(c) && c.rate == 2.0
     s.act(.Turn { dial: .Speed, slide: .End })
     assert s.undo.len() == n + 1 && s.length == 8.0
-    for w in ["H", "Hi", "Hi!"] { s.act(.Title { text: w.clone() }) }
     s.act(.Turn { dial: .Speed, slide: .Reset })
-    // Resetting also keeps what was typed just before.
-    assert s.p.clips[0].title == "Hi!" && s.p.clips[0].rate == 1.0 && s.undo.len() == n + 2
+    assert s.p.clips[0].rate == 1.0 && s.undo.len() == n + 2
     s.act(.Turn { dial: .Volume, slide: .Step { by: 1 } })
     s.act(.Turn { dial: .Volume, slide: .Step { by: 1 } })
     s.act(.Undo)
     assert s.p.clips[0].volume == 1.0 && s.draft is .None
+    s.act(.AddText)
+    n = s.undo.len()
+    for w in ["H", "Hi", "Hi!"] { s.act(.Write { text: w.clone() }) }
+    assert s.undo.len() == n && s.p.texts[0].words == NEW_WORDS
+    // Resetting also keeps what was typed just before.
+    s.act(.Turn { dial: .Letters, slide: .Step { by: 3 } })
+    s.act(.Turn { dial: .Letters, slide: .Reset })
+    assert s.p.texts[0].words == "Hi!" && s.p.texts[0].size == 7 && s.undo.len() == n + 1 && s.wording is .None
 }
 
 test "dragging on the timeline selects, trims, moves and seeks" {
     let s = sample_app()
-    let f = foot(s.plan(), 1)
-    let r = reach(s.view, f, s.length)
+    let (f, r) = (s.foot(), s.reach())
     let y = f.lane + 10.0
     s.act(.Strip { grab: .Down { clicks: 1u32 }, x: r.x(5.0), y })
-    assert !s.track && s.index == 1 && (s.t - 5.0).abs() < 0.001
+    assert s.lane == .Clip && s.index == 1 && (s.t - 5.0).abs() < 0.001
     s.act(.Strip { grab: .Up, x: r.x(5.0), y })
     assert s.undo.len() == 2
     // The end of the first clip, one second earlier.
@@ -80,12 +85,19 @@ test "dragging on the timeline selects, trims, moves and seeks" {
     // The sound, two seconds later.
     let low = f.low + 5.0
     s.act(.Strip { grab: .Down { clicks: 1u32 }, x: r.x(3.0), y: low })
-    assert s.track && s.tool == .Volume
+    assert s.lane == .Track && s.side() == .Clip
     s.act(.Strip { grab: .Move, x: r.x(5.0), y: low })
     s.act(.Strip { grab: .Up, x: r.x(5.0), y: low })
     assert (s.p.tracks[0].offset - 3.0).abs() < 0.001
     s.act(.Strip { grab: .Down { clicks: 1u32 }, x: r.x(7.0), y: f.top + 8.0 })
-    assert !s.track && s.index == 1 && (s.t - 7.0).abs() < 0.001
+    // The time line only moves the playhead, so that the sound can be split there.
+    assert s.lane == .Track && (s.t - 7.0).abs() < 0.001
+    s.act(.Strip { grab: .Up, x: r.x(7.0), y: f.top + 8.0 })
+    s.act(.Split)
+    assert s.p.tracks.len() == 2 && (s.p.tracks[1].offset - 7.0).abs() < 0.001
+    // Empty room in a lane lets go of it.
+    s.act(.Strip { grab: .Down { clicks: 1u32 }, x: r.x(7.0), y: f.texts + 5.0 })
+    assert s.lane == .Clip && s.index == 1
 }
 
 test "frames step evenly and the last one is reachable" {
@@ -109,24 +121,76 @@ test "leaving asks only when something would be lost" {
     assert s.asking is .None && s.ready()
     s.kept = s.p.clone()
     s.act(.New)
+    assert s.asking is .None && s.ready() && s.p == (Project {}) && s.reach().span == 10.0
+    // An empty project needs no question, and closing it brings back the first screen.
+    s.act(.Close)
     assert s.asking is .None && !s.ready()
 }
 
-test "tools say when they do not apply" {
+test "discarding or deleting a draft says so to the files, and keeping it doesn't" {
     let s = sample_app()
-    s.choose(true, 0)
-    assert !s.fits(.Text) && s.fits(.Volume) && s.fits(.Speed)
-    for tool in [Tool.Crop, .Adjust, .Looks, .Resize] { s.act(.Use { tool }); assert !s.fits(tool) && s.side == .Clip && !s.crop.on }
+    s.act(.New)
+    s.act(.Answer { reply: .No })
+    assert s.jobs.len() == 2 && s.jobs[0] is .DropDraft && s.p.clips.len() == 0
+    s.act(.Close)
+    s.jobs = []
+    s.left = [Leftover { path: "draft.json", text: "2 clips", when: 0 }]
+    s.recents.add("C:/films/a.swiftproj", 5)
+    s.recents.add("C:/films/b.swiftproj", 9)
+    s.missing = ["C:/films/a.swiftproj"]
+    let all = s.lines()
+    assert all.len() == 3 && all[0].draft && all[1].name == "b" && all[2].gone && all[2].text.contains("missing")
+    s.act(.Unlist { i: 0 })
+    s.act(.Answer { reply: .No })
+    assert s.jobs.len() == 0 && s.left.len() == 1
+    s.act(.Unlist { i: 0 })
+    s.act(.Answer { reply: .Yes })
+    assert s.jobs.len() == 1 && s.jobs[0] is .Delete { path: "draft.json" }
+    s.jobs = []
+    // A missing one doesn't open, and leaves the list when asked.
+    s.act(.Recent { i: 2 })
+    assert s.jobs.len() == 0 && s.note.contains("a.swiftproj")
+    s.act(.Unlist { i: 2 })
+    assert s.recents.files.len() == 1 && s.jobs.len() == 1 && s.jobs[0] is .KeepRecents
+    s.act(.Recent { i: 1 })
+    assert s.jobs.len() == 2 && s.jobs[1] is .Load { path: "C:/films/b.swiftproj" }
+    s.act(.Recent { i: 0 })
+    assert s.jobs[2] is .Resume { path: "draft.json" }
+}
+
+test "a tab for pictures selects a clip first, and says when it can't do anything" {
+    let s = sample_app()
+    s.choose(.Track, 0)
+    assert s.side() == .Clip && s.rows().len() == 9
+    s.act(.Crop)
+    assert !s.crop.on && s.lane == .Track
+    for side in [Side.Picture, .Adjust, .Styles] { s.choose(.Track, 0); s.act(.Show { side, flip: true }); assert s.lane == .Clip && s.side() == side && s.beside() }
+    // The same row again closes the sidebar, and the next one opens it.
+    s.act(.Show { side: .Styles, flip: true })
+    assert s.panel() is .None
+    s.act(.Show { side: .Picture, flip: true })
+    assert s.side() == .Picture && s.rows().len() == 10
     // A clip whose size isn't known can't be cropped.
-    s.choose(false, 0)
-    s.act(.Use { tool: .Crop })
+    s.act(.Crop)
     assert !s.crop.on && s.note != ""
-    s.act(.Use { tool: .Resize })
-    assert s.side == .Resize && s.rows().len() == 8
     s.act(.Rotate { by: 1 })
     assert s.p.clips[0].rotation == 1
+    // Any change ends a comparison, so that it can be seen.
     s.act(.Compare { on: true })
-    assert s.panel() is .None
+    s.act(.Turn { dial: .Scale, slide: .Step { by: 5 } })
+    assert !s.comparing
+}
+
+test "the picture makes room for the sidebar, and takes it back" {
+    let s = sample_app()
+    let with = s.stage()
+    assert with.x + with.w <= s.plan().side.x - 11.0 && with.x >= 0.0
+    s.act(.Sidebar)
+    let without = s.stage()
+    assert s.panel() is .None && without.w > with.w && ((without.x + without.w / 2.0) - 688.0).abs() < 1.0
+    s.act(.Hide)
+    s.act(.Sidebar)
+    assert !s.quiet && s.panel() is .Some(_)
 }
 
 test "colors keep their hue through black and white" {
@@ -134,18 +198,19 @@ test "colors keep their hue through black and white" {
     for c in COLORS { assert mixed(unmixed(c)) == c }
 }
 
-test "the side panel fits every window, and scrolls when it can't" {
+test "the sidebar keeps its height, and scrolls what doesn't fit" {
     let s = sample_app()
-    s.side = .Clip
-    assert s.panel_most() == 0.0 && s.panel() is .Some(a) && a.h < s.plan().side.h
+    let tall = s.plan().side.h
+    for side in [Side.Clip, .Picture, .Adjust, .Styles] { s.act(.Show { side, flip: false }); assert s.panel() is .Some(a) && a.h == tall && (side == .Adjust || s.panel_most() == 0.0) }
     s.info = ui.WindowInfo { w: 780.0, h: 500.0 }
-    assert s.narrow() && s.panel_most() == 0.0
-    s.act(.Fold { group: .Sound })
-    assert s.rows().len() == 5 && s.panel_most() == 0.0
-    s.side = .Looks
-    assert s.panel_most() == 0.0
-    s.side = .Text
-    assert s.panel_most() > 0.0
+    for side in [Side.Clip, .Picture, .Adjust] {
+        s.act(.Show { side, flip: false })
+        assert s.narrow() && s.panel_most() > 0.0
+        s.act(.Scroll { by: 9000.0 })
+        assert s.scroll == s.panel_most()
+    }
+    s.act(.Show { side: .Styles, flip: false })
+    assert s.scroll == 0.0 && s.panel_most() == 0.0
 }
 
 test "looks, copying and resets change what they say and nothing else" {
@@ -194,7 +259,7 @@ test "Auto waits for the picture, replaces the sliders and keeps the look" {
 }
 
 test "comparing keeps the crop and the place, and leaves the rest out" {
-    let c = Clip { zoom: 1.5, title: "Hi", fade: 1.0, look: "Warm", retouch: Retouch { look: "Honey", tilt: 2.0, w: 0.5 } }
+    let c = Clip { zoom: 1.5, fade_in: 1.0, fade_out: 1.0, look: "Warm", retouch: Retouch { look: "Honey", tilt: 2.0, w: 0.5 } }
     let o = c.original()
-    assert o.zoom == 1.5 && o.retouch == (Retouch { tilt: 2.0, w: 0.5 }) && o.title == "" && o.fade == 0.0 && o.look == "Natural"
+    assert o.zoom == 1.5 && o.retouch == (Retouch { tilt: 2.0, w: 0.5 }) && o.level(0.0) == 1.0 && o.level(5.0) == 1.0 && o.look == "Natural"
 }

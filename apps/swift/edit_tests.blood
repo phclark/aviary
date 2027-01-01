@@ -1,7 +1,7 @@
 /// Crop, straighten, adjustments and looks, as they end up in the finished picture.
 namespace swift
 
-priv fn finest(s: Still, c: Clip, w: u64, h: u64) -> shell.Pixels needs { std.tasks.Tasks } { let lab = Lab {}; compose(s, c, Size { w, h }, 0.0, true, Layer {}, mut lab) }
+priv fn finest(s: Still, c: Clip, w: u64, h: u64) -> shell.Pixels needs { std.tasks.Tasks } { let lab = Lab {}; compose(s, c, Size { w, h }, 0.0, true, mut lab) }
 
 /// A photo full of edges, with every color somewhere.
 priv fn busy(w: u64, h: u64) -> shell.Pixels {

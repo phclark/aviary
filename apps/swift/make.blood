@@ -6,7 +6,7 @@ const RATES: [[u64; 4]; 2] = [[3500, 6000, 10000, 18000], [2000, 3500, 5500, 900
 const QUALITIES: [str; 4] = ["Smaller", "Balanced", "High", "Highest"]
 const SOUND_RATE: u64 = 192
 
-struct Order { project: Project, path: str, short: u64, kbps: u64 }
+struct Order { project: Project, path: str, short: u64, kbps: u64, pens: Vec<Pen> = [] }
 
 enum Made { Done { path: str }, Failed { why: str }, Stopped }
 
@@ -30,7 +30,7 @@ fn uses(p: Project, path: str) -> bool needs { std.sys.Fs } {
     false
 }
 
-fn export(o: Order, progress: Progress, font: str) -> Made needs { reel.Win, reel.Mac, std.Unsafe, std.sys.Fs, desk.Wic, desk.ImageIO, std.tasks.Tasks } {
+fn export(o: Order, progress: Progress) -> Made needs { reel.Win, reel.Mac, std.Unsafe, std.sys.Fs, desk.Wic, desk.ImageIO, std.tasks.Tasks } {
     if o.project.clips.len() == 0 { return .Failed { why: "Add a video or photo first." } }
     if uses(o.project, o.path) { return .Failed { why: "Choose a different name to keep the original." } }
     for c in o.project.clips { if !(std.sys.Fs.exists(c.path) ?? false) { return .Failed { why: "${title_of(c.path)} is missing. Open the project again to find it." } } }
@@ -40,20 +40,23 @@ fn export(o: Order, progress: Progress, font: str) -> Made needs { reel.Win, ree
     let _ = std.sys.Fs.remove(temp) ?? ()
     let z = frame_size(o.short, o.project.shape)
     let m = match reel.Maker.open(temp, z.w, z.h, o.kbps) { .Some(m) => move m, .None => { return .Failed { why: "A movie can't be written there. Choose another folder." } } }
-    let shelf = Shelf { face: Typeface.open(read_file(font) ?? []) }
+    let shelf = Shelf {}
     let mix = Mixer.new(o.project, 0)
     let starts = o.project.starts()
-    let frames = std.num.max(1, (starts[starts.len() - 1] * FPS).round().to_u64())
+    let length = starts[starts.len() - 1]
+    let frames = std.num.max(1, (length * FPS).round().to_u64())
     let ok = true
-    // A photo that isn't fading gives the same picture every time.
-    let kept: (u64, f64) = (std.u64.MAX, 0.0)
+    // A photo that isn't changing gives the same picture every time.
+    let kept: Option<Seen> = .None
     let raw: Vec<u8> = []
     for n in 0..frames {
         if progress.stop.load(.Relaxed) { break }
-        let (i, t) = moment(starts, n.to_f64() / FPS)
+        let at = n.to_f64() / FPS
+        let (i, t) = moment(starts, at)
         let c = o.project.clips[i]
-        let level = c.level(t)
-        if !(c.photo() && kept.0 == i && kept.1 == level) { raw = nv12(shelf.frame(c, z, t, true)); kept = (if c.photo() { i } else { std.u64.MAX }, level) }
+        let words = words_at(o.project.texts, o.pens, at, length)
+        let now = if c.photo() { Option<Seen>.Some(Seen.of(i, c.level(t), words, at)) } else { Option<Seen>.None }
+        if now is .None || now != kept { let (picture, _) = shelf.picture(c, z, t, true, words, at); raw = nv12(picture); kept = move now }
         let pcm: Vec<f32> = []
         mix.pull(1600, mut pcm)
         ok = m.picture(raw.view_of()) && m.sound(pcm.view_of(), n * 1600)
@@ -74,10 +77,10 @@ fn export(o: Order, progress: Progress, font: str) -> Made needs { reel.Win, ree
     .Failed { why: if whole { "${tail(o.path)} is open in another app. Close it or choose another name." } else { "The movie couldn't be finished. Check that the disk has room." } }
 }
 
-fn write_movies(inbox: std.sync.Channel<Order>, out: std.sync.Channel<Made>, progress: Progress, font: str) needs { reel.Win, reel.Mac, std.Unsafe, std.sys.Fs, desk.Wic, desk.ImageIO, std.tasks.Tasks } {
+fn write_movies(inbox: std.sync.Channel<Order>, out: std.sync.Channel<Made>, progress: Progress) needs { reel.Win, reel.Mac, std.Unsafe, std.sys.Fs, desk.Wic, desk.ImageIO, std.tasks.Tasks } {
     let _ = reel.enter()
     loop {
         let o = try { inbox.recv()? } catch { _ => { return } }
-        let _ = out.try_send(export(o, progress, font))
+        let _ = out.try_send(export(o, progress))
     }
 }

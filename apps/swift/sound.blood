@@ -5,7 +5,7 @@ namespace swift
 const HZ: f64 = 48000.0
 
 /// One stretch of sound in the movie. `from` and `to` count stereo pairs from the start.
-pub struct Part { path: str, from: u64, to: u64, begin: f64, rate: f64, volume: f32, fade: f64 }
+pub struct Part { path: str, from: u64, to: u64, begin: f64, rate: f64, volume: f32, fade_in: f64, fade_out: f64 }
 
 fn parts_of(p: Project) -> Vec<Part> {
     let out: Vec<Part> = []
@@ -20,7 +20,8 @@ fn parts_of(p: Project) -> Vec<Part> {
         let end = std.num.min(at + c.seconds(), total)
         out.push(Part {
             path: c.path.clone(), from: (at * HZ).round().to_u64(), to: (end * HZ).round().to_u64()
-            begin: c.begin, rate: c.rate, volume: c.volume.to_f32(), fade: std.num.min(c.fade, (end - at) / 2.0)
+            begin: c.begin, rate: c.rate, volume: c.volume.to_f32()
+            fade_in: std.num.min(c.fade_in, (end - at) / 2.0), fade_out: std.num.min(c.fade_out, (end - at) / 2.0)
         })
     }
     move out
@@ -205,7 +206,7 @@ priv fn Mixer.add(mut m: Mixer, pairs: u64) needs { reel.Win, reel.Mac, std.Unsa
         let length = (p.to - p.from).to_f64() / HZ
         for k in from..to {
             let t = (k - p.from).to_f64() / HZ
-            let gain = if p.fade > 0.0 { p.volume * std.num.clamp(std.num.min(t, length - t) / p.fade, 0.0, 1.0).to_f32() } else { p.volume }
+            let gain = p.volume * ramp(t, length - t, p.fade_in, p.fade_out).to_f32()
             let at = m.voices[i].used
             let o = (k - m.at) * 2
             m.sums[o] = m.sums[o] + m.voices[i].ready[at] * gain

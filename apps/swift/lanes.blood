@@ -1,0 +1,151 @@
+/// The timeline as it is drawn: its buttons, the time, and what lies over the painted film.
+namespace swift
+
+fn strip(mut v: ui.View<Msg>, s: App, p: Plan) {
+    let f = s.foot()
+    let r = s.reach()
+    glass(mut v, "strip glass", s, 4, f.box, if f.tight { 16.0 } else { 20.0 })
+    let y = f.row
+    let wide = p.w > 700.0
+    shell.words(mut v, "clock", shell.Area { x: f.pad, y: y - 12.0, w: 170.0, h: 24.0 }, if p.w > 710.0 { "${clock(s.t)}  /  ${clock(s.length)}" } else { clock(s.t) }, 13.0, .Medium, shell.ink(shell.TEXT), .Left)
+    let x = f.pad + (if p.w > 710.0 { 178.0 } else { 85.0 })
+    let some = s.any()
+    tool(mut v, s, "split", "Split", x, y, 32.0, "scissors", false, some, .Split)
+    tool(mut v, s, "duplicate", "Duplicate", x + 34.0, y, 32.0, "copy-plus", false, some, .Duplicate)
+    tool(mut v, s, "delete", "Delete", x + 68.0, y, 32.0, "trash-2", false, some, .Delete)
+    let mid = (p.w / 2.0).round()
+    let film = s.p.clips.len() > 0
+    tool(mut v, s, "frame back", "Previous frame", mid - 44.0, y, 32.0, "skip-back", false, film, .Step { by: -1 })
+    tool(mut v, s, "play", if s.playing { "Pause" } else { "Play" }, mid, y, 34.0, if s.playing { "pause" } else { "play" }, false, film, .Play)
+    tool(mut v, s, "frame on", "Next frame", mid + 44.0, y, 32.0, "skip-forward", false, film, .Step { by: 1 })
+    let edge = p.w - f.box.x - 8.0
+    if wide {
+        tool(mut v, s, "mute", if s.muted { "Unmute preview" } else { "Mute preview" }, edge - 227.0, y, 32.0, if s.muted { "volume-x" } else { "volume-2" }, false, true, .Mute, "Mute Preview")
+        tool(mut v, s, "fit", "Fit timeline", edge - 191.0, y, 32.0, "square-dashed", false, true, .Fit)
+        shell.slider(mut v, "magnify", "Timeline zoom", shell.Area { x: edge - 136.0, y: y - 11.0, w: 72.0, h: 22.0 }, 11.0, shell.Range { low: 0, high: 600, value: hundredth(s.view.zoom.log2()) }, ACCENT, |slide| Msg.Magnify { slide })
+    }
+    tool(mut v, s, "zoom out", "Zoom out", edge - (if wide { 155.0 } else { 102.0 }), y, 32.0, "zoom-out", false, true, .Zoom { by: 0.5 }, "Zoom Out Timeline")
+    tool(mut v, s, "zoom in", "Zoom in", edge - (if wide { 47.0 } else { 66.0 }), y, 32.0, "zoom-in", false, true, .Zoom { by: 2.0 }, "Zoom In Timeline")
+    tool(mut v, s, "full", if s.full { "Leave full screen" } else { "Full screen" }, edge - (if wide { 14.0 } else { 28.0 }), y, 32.0, if s.full { "minimize" } else { "maximize" }, false, true, .Full, "Full Screen")
+    shell.rule(mut v, "strip line", f.pad, f.top, p.w - f.pad * 2.0)
+    // Labels are text, so they stay sharp and readable to assistive tools.
+    let step = r.step()
+    let k = (r.left / step).ceil().to_i64()
+    let last = f.pad - 100.0
+    loop {
+        let t = k.to_f64() * step
+        if t > r.left + r.span + 0.00001 { break }
+        let at = std.num.clamp(r.x(t), f.pad + 14.0, std.num.max(f.pad + 14.0, f.end))
+        if at - last > 60.0 {
+            let c = clock(t)
+            shell.words(mut v, "label ${k}", shell.Area { x: at - 40.0, y: f.top + (if f.tight { 2.0 } else { 5.0 }), w: 80.0, h: 17.0 }, if step < 1.0 { c } else { c[0..(c.len() - 3)].clone() }, 11.0, .Medium, shell.ink(shell.TEXT), .Center)
+            last = at
+        }
+        k += 1
+    }
+    shell.picture(mut v, "film", film_area(f), s.shown.film)
+    let bottom = f.box.y + f.box.h
+    let head = r.x(s.t)
+    if head >= f.pad - 0.5 && head <= f.end + 0.5 {
+        let white = ui.Style { bg: .Some(shell.ink(shell.TEXT)) }
+        shell.fill(mut v, "playhead", shell.Area { x: head - 1.0, y: f.texts - 13.0, w: 2.0, h: bottom - 6.0 - f.texts + 13.0 }, white)
+        shell.fill(mut v, "playhead top", shell.Area { x: head - 4.0, y: f.texts - 16.0, w: 8.0, h: 10.0 }, ui.Style { bg: .Some(shell.ink(shell.TEXT)), radius: 3.0 })
+    }
+    // Over everything it answers for, so the playhead never gets in the way.
+    let clear = v.style(ui.Style { bg: .Some(ui.Color.clear()) })
+    let touch = shell.Area { x: f.box.x, y: f.top + 1.0, w: f.box.w, h: f.box.y + f.box.h - f.top - 1.0 }
+    v.stack("strip touch", shell.at(touch)) { mut v =>
+        v.col("area", ui.Box { w: shell.pt(touch.w), h: shell.pt(touch.h), style: clear }) { mut _v => }
+        v.on_input_masked(ui.InputMask.pointer().with(.Wheel), |move ev| {
+            let grab: Option<Grab> = match ev.kind {
+                .Down { button, clicks } => if button == .Left { .Some(Grab.Down { clicks }) } else if button == .Right { .Some(Grab.Menu) } else { .None }
+                .Move => if s.pull.hold == .None { return over(s, s.under(touch.x + ev.x, touch.y + ev.y)) } else { .Some(Grab.Move) }
+                .Leave => { return over(s, .None) }
+                .Up { button } => if button == .Left { .Some(Grab.Up) } else { .None }
+                .Cancel => .Some(Grab.Up)
+                .Wheel { dx, dy, precise } => { let k: f32 = if precise { 60.0 } else { 40.0 }; .Some(Grab.Wheel { dx: dx / k, dy: dy / k, shift: ev.mods.shift }) }
+                _ => .None
+            }
+            if grab is .Some(g) { ui.Reply<Msg>.Send(Msg.Strip { grab: g, x: touch.x + ev.x, y: touch.y + ev.y }) } else { ui.Reply<Msg>.Pass }
+        })
+    }
+    if s.p.texts.len() == 0 && film { shell.press(mut v, "add first text", "Add text", shell.Area { x: f.pad + 2.0, y: f.texts, w: 82.0, h: f.line }, 12.5, ui.Color.clear(), shell.TEXT, .AddText) }
+    if s.p.tracks.len() == 0 { shell.press(mut v, "soundtrack", "Add audio", shell.Area { x: f.pad + 2.0, y: f.low, w: 92.0, h: f.each - 3.0 }, 12.5, ui.Color.clear(), shell.TEXT, .AddAudio) }
+    // One button at the end of each lane adds to that lane.
+    let side = f.end + 15.0
+    let high = f.line * f.rows.to_f32()
+    tool(mut v, s, "add text", "Add text", side, f.texts + high / 2.0, std.num.min(30.0, high + 2.0), "type", false, s.p.clips.len() > 0, .AddText, "Add Text")
+    tool(mut v, s, "add media", "Add media", side, f.lane + f.tall / 2.0, 30.0, "plus", false, true, .Open, "Open Media…")
+    tool(mut v, s, "add audio", "Add audio", side, f.low + f.each * f.seen.to_f32() / 2.0 - 1.0, 30.0, "music-2", false, true, .AddAudio, "Add Audio…")
+    let staged = s.staged()
+    let now = if staged is .Some(q) { q.clone() } else { s.p.clone() }
+    words_on(mut v, s, f, r, now.texts)
+    handles(mut v, s, f, r, now)
+    if s.pull.hold == .Move && s.lane == .Clip {
+        for i in 0..s.p.clips.len() {
+            let (a, b) = (std.num.max(r.x(s.starts[i]), f.pad), std.num.min(r.x(s.starts[i + 1]), f.end))
+            if b - a < 42.0 { continue }
+            let name = shell.short(title_of(s.p.clips[i].path), std.num.max(5, ((b - a - 24.0) / 7.0).to_u64()))
+            let w = std.num.min(b - a - 10.0, name.len().to_f32() * 7.0 + 14.0)
+            shell.fill(mut v, "name back ${i}", shell.Area { x: a + 6.0, y: f.lane + 4.0, w, h: 18.0 }, ui.Style { radius: 4.0, bg: .Some(shell.veil(0x050a14, 0.72)) })
+            shell.words(mut v, "name ${i}", shell.Area { x: a + 11.0, y: f.lane + 4.0, w: w - 6.0, h: 18.0 }, name, 12.0, .Medium, shell.ink(shell.TEXT), .Left)
+        }
+    }
+    // A line where a dragged clip would land.
+    if s.landing() is .Some(to) {
+        let x = std.num.clamp(r.x(s.starts[if to > s.index { to + 1 } else { to }]) - 1.0, f.pad, f.end)
+        shell.fill(mut v, "landing", shell.Area { x: x - 1.5, y: f.lane - 3.0, w: 3.0, h: f.tall + 6.0 }, ui.Style { radius: 1.5, bg: .Some(shell.ink(shell.TEXT)) })
+    }
+    let note = s.pull_note()
+    if note != "" {
+        let w = note.len().to_f32() * 7.4 + 22.0
+        let x = std.num.clamp(s.pull.to - w / 2.0, f.pad, f.end - w)
+        let top = match s.lane { .Text => f.texts - 27.0, .Clip => f.lane - 27.0, .Track => f.low - 27.0 }
+        shell.fill(mut v, "drag back", shell.Area { x, y: top, w, h: 24.0 }, ui.Style { radius: 8.0, border_w: 1.0, bg: .Some(shell.ink(shell.DARK)), border: .Some(shell.ink(ACCENT)) })
+        shell.words(mut v, "drag text", shell.Area { x, y: top, w, h: 24.0 }, note, 13.0, .Semi, shell.ink(shell.TEXT), .Center)
+    }
+}
+
+/// The words of each text on its bar.
+priv fn words_on(mut v: ui.View<Msg>, s: App, f: Foot, r: Reach, texts: Vec<Text>) {
+    let rows = text_rows(texts)
+    for i in 0..texts.len() {
+        let top = s.text_top(f, rows, i) ?? { continue }
+        let (a, b) = (std.num.max(r.x(texts[i].start), f.pad), std.num.min(r.x(texts[i].end()), f.end))
+        if b - a < 40.0 { continue }
+        let words = if s.lane == .Text && s.index == i && s.wording is .Some(w) { w.words.clone() } else { texts[i].words.clone() }
+        shell.words(mut v, "text bar ${i}", shell.Area { x: a + 13.0, y: top, w: b - a - 24.0, h: f.line - 2.0 }, shell.short(words, std.num.max(5, ((b - a - 26.0) / 7.2).to_u64())), 11.5, .Semi, shell.ink(shell.TEXT), .Left)
+    }
+}
+
+/// The handles at both ends of the selected item, and of the one under the pointer: bars that say that this
+/// is where to shorten and lengthen it.
+priv fn handles(mut v: ui.View<Msg>, s: App, f: Foot, r: Reach, p: Project) {
+    if s.playing { return }
+    if s.hover is .Some(h) { if s.pull.hold == .None && !(h.0 == s.lane && h.1 == s.index) { ends(mut v, s, f, r, p, h.0, h.1, false) } }
+    if s.any() { ends(mut v, s, f, r, p, s.lane, s.index, true) }
+}
+
+priv fn ends(mut v: ui.View<Msg>, s: App, f: Foot, r: Reach, p: Project, lane: Lane, i: u64, on: bool) {
+    let (from, to, top, h) = match lane {
+        .Clip => { if i >= p.clips.len() { return }; let c = s.laid(p)[i]; (c.0, c.1, f.lane, f.tall) }
+        .Track => {
+            let first = s.first(f)
+            if i >= p.tracks.len() || i < first || i >= first + f.seen { return }
+            (p.tracks[i].offset, p.tracks[i].offset + p.tracks[i].seconds(), f.low + (i - first).to_f32() * f.each, f.each - 3.0)
+        }
+        .Text => {
+            if i >= p.texts.len() { return }
+            let top = s.text_top(f, text_rows(p.texts), i) ?? { return }
+            (p.texts[i].start, p.texts[i].end(), top, f.line - 2.0)
+        }
+    }
+    let (a, b) = (r.x(from), r.x(to) - 2.0)
+    let w = std.num.clamp((b - a) / 3.0, 2.0, 9.0)
+    let ink = if on { ACCENT } else { shell.TEXT }
+    for (k, x) in [("left", a), ("right", b - w)] {
+        if x < f.pad - 1.0 || x + w > f.end + 1.0 { continue }
+        shell.fill(mut v, "${if on { "handle" } else { "near handle" }} ${k}", shell.Area { x, y: top, w, h }, ui.Style { radius: 3.0, bg: .Some(shell.ink(ink)) })
+        if w > 6.0 { shell.fill(mut v, "${if on { "handle" } else { "near handle" }} ${k} line", shell.Area { x: x + w / 2.0 - 1.0, y: top + h * 0.3, w: 2.0, h: h * 0.4 }, ui.Style { radius: 1.0, bg: .Some(shell.ink(0x11282c)) }) }
+    }
+}

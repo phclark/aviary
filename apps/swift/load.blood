@@ -8,9 +8,15 @@ enum Fetch {
     /// With `make`, the paths are the sample's files, and any that are missing get painted first.
     Bring { round: u64, paths: Vec<str>, make: str = "" }
     Wave { path: str, length: f64 }
+    /// The fonts in these folders, after the one in the app's own.
+    Fonts { own: str, folders: Vec<str> }
+    /// Which of these files are gone.
+    There { paths: Vec<str> }
 }
 
 enum Found {
+    Fonts { all: Vec<Family> }
+    There { missing: Vec<str> }
     One { round: u64, done: u64, of: u64 }
     All { round: u64, assets: Vec<Asset>, failed: Vec<str> }
     Wave { path: str, peaks: Vec<f32> }
@@ -73,6 +79,8 @@ fn fetch(inbox: std.sync.Channel<Fetch>, out: std.sync.Channel<Found>, stop: std
                 }
                 let _ = out.try_send(.All { round, assets: move assets, failed: move failed })
             }
+            .There { paths } => { let missing: Vec<str> = []; for p in paths { if !(std.sys.Fs.exists(p) ?? false) { missing.push(p.clone()) } }; let _ = out.try_send(.There { missing: move missing }) }
+            .Fonts { own, folders } => { let all = find_fonts(own, folders); let _ = out.try_send(.Fonts { all: move all }) }
             .Wave { path, length } => { let peaks = waveform(path, length); let _ = out.try_send(.Wave { path, peaks: move peaks }) }
         }
     }

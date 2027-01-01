@@ -9,7 +9,8 @@ The parts live in `packages/shell`: glass, text, buttons, sliders, menus and ico
 - Show the work in its true proportions and keep the middle free. Fill unused space with a dim, blurred copy of the same picture. What the window shows around the work never reaches an exported file.
 - Upper left: the bird, the name and the menu. Upper right: the library, such as **All photos**, then compare, undo, redo and an outlined export button that names what it exports, such as **Export photo**. They sit on a short dark fade. On a Mac the empty part of this header is the title bar: a double click does what System Settings says, and a drag moves the window. While the controls are hidden, the top 28 points still do. A drag on a button never moves the window.
 - Left: a narrow rail with one line icon for each tool. Each has a hint and can be reached with the keyboard. The chosen tool sits on a patch of the accent color. A tool that acts at once, such as Auto, does not open a panel too. A thin line separates groups of tools, such as shape from light and color.
-- Right: one panel with details. Opening it does not move the work. What can scroll, such as a song, scrolls past its end by the panel's width while it is open, so that everything can be brought out from beneath it. Its top holds an icon, a title, a reset for this panel and a close button. Put the most used controls first. In a long panel, one group is open at a time.
+- Swift has no rail and no quick slider. The button for the sidebar is beside the library, and compare is in the View menu. Everything for the selected clip, sound or text is in one **sidebar** on the right, with tabs (`shell.tabs`) when there is more than one page. Use this form when people choose things in the work itself, such as on a timeline. Show only what applies to the selection. The sidebar stays open during play, and the picture is fitted beside it. While nothing is open there is none.
+- Right, in an app with a rail: one panel with details. Opening it does not move the work. What can scroll, such as a song, scrolls past its end by the panel's width while it is open, so that everything can be brought out from beneath it. Its top holds an icon, a title, a reset for this panel and a close button. Put the most used controls first. In a long panel, one group is open at a time.
 - Bottom: a tray for things that need width, such as a timeline or a row of styles. It takes its space before the panel does. The quick slider hides when the panel already has that control.
 - Text fields, exact crop edges and long export settings may take space of their own.
 
@@ -23,6 +24,7 @@ In points, before the display's scale. The smallest window is 780 × 500.
 | Tool rail | 56 wide, 18 from the left | 48 wide, 10 from the left |
 | Space from tool to tool | 48 | 44, less when it is short |
 | Panel | 244 wide, 22 from the right | 224 wide, 12 from the right |
+| Swift's sidebar | 244 wide, 18 from the right | 224 wide, 12 from the right |
 | Panel title | 46 high | 46 high |
 | Group title, slider row | 42 each | 34 and 35 |
 | Quick slider | 304 × 54 | 254 × 54 |

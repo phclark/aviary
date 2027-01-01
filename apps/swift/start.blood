@@ -1,0 +1,189 @@
+/// The first screen: a new project, an opened one, or one of the last few. The list of recent projects is
+/// kept beside the draft, never in a project.
+namespace swift
+
+/// A project that was saved or opened here. `when` is in seconds since 1970.
+@derive(std.Json, Eq)
+pub struct Recent { path: str = "", when: i64 = 0 }
+
+/// `passed` is set once the person resumed or deleted the draft from before version 2.
+@derive(std.Json, Eq)
+struct Recents { files: Vec<Recent> = [], passed: bool = false }
+
+const RECENT: u64 = 20
+
+/// Puts a project at the top of the list.
+fn Recents.add(mut r: Recents, path: str, when: i64) {
+    r.drop_path(path)
+    let all: Vec<Recent> = [Recent { path: path.clone(), when }]
+    for f in r.files { if all.len() < RECENT { all.push(f.clone()) } }
+    r.files = move all
+}
+/// Windows and Macs don't tell names apart by case.
+priv fn plain_path(a: str) -> str { std.text.lower(a.replace("\\", "/")) }
+fn Recents.drop_path(mut r: Recents, path: str) {
+    let all: Vec<Recent> = []
+    for f in r.files { if plain_path(f.path) != plain_path(path) { all.push(f.clone()) } }
+    r.files = move all
+}
+
+fn read_recents(home: str) -> Recents needs { std.sys.Fs } {
+    let r = try { std.json.decode<Recents>(read_file("${home}recent.json")?.to_str()?)? } catch { _ => Recents {} }
+    move r
+}
+fn write_recents(home: str, r: Recents) needs { std.sys.Fs } { std.sys.Fs.write_atomic("${home}recent.json", std.bytes.of_str(std.json.encode(r)).view_of()) ?? () }
+
+priv fn some(k: i64, unit: str) -> str { "${k} ${unit}${if k == 1 { "" } else { "s" }} ago" }
+/// How long ago something was, in words. The exact time would need the time zone, and nobody asks for it.
+fn ago(seconds: i64) -> str {
+    let n = std.num.max(0, seconds)
+    if n < 60 { return "just now" }
+    if n < 3600 { return some(n / 60, "minute") }
+    if n < 86400 { return some(n / 3600, "hour") }
+    if n < 86400 * 2 { return "yesterday" }
+    if n < 86400 * 31 { return some(n / 86400, "day") }
+    if n < 86400 * 365 { return some(n / (86400 * 30), "month") }
+    some(n / (86400 * 365), "year")
+}
+
+/// What one row of the list says. The draft comes first.
+struct Line { name: str, text: str, when: str, gone: bool, draft: bool }
+
+fn App.lines(s: App) -> Vec<Line> {
+    let out: Vec<Line> = []
+    for l in s.left { out.push(Line { name: "Unsaved draft", text: l.text.clone(), when: ago(s.wall - l.when), gone: false, draft: true }) }
+    for f in s.recents.files {
+        let gone = s.missing.contains(f.path)
+        let folder = folder_of(f.path)
+        let place = if folder.len() > 1 { folder[0..folder.len() - 1].clone() } else { move folder }
+        out.push(Line { name: stem(f.path), text: if gone { "This file is missing. It was in ${place}" } else { place }, when: ago(s.wall - f.when), gone, draft: false })
+    }
+    move out
+}
+
+const LINE: f32 = 50.0
+
+/// The two choices, the list below them and what is under that.
+struct Start { left: f32, top: f32, w: f32, room: shell.Area, foot: f32 }
+
+fn App.start_plan(s: App) -> Start {
+    let (w, h) = (s.info.w, s.info.h)
+    let wide = std.num.min(600.0, w - 60.0)
+    let header = s.plan().header
+    let count = std.num.max(1, s.left.len() + s.recents.files.len()).to_f32()
+    // The choices take 78, the heading 46 and the line at the bottom 52.
+    let list = std.num.min(count * LINE, std.num.min(LINE * 6.0, h - header - 200.0))
+    let top = header + std.num.max(14.0, (h - header - 176.0 - list) * 0.4)
+    let left = ((w - wide) / 2.0).round()
+    let y = top.round() + 78.0 + 46.0
+    Start { left, top: top.round(), w: wide, room: shell.Area { x: left, y, w: wide, h: list }, foot: y + list + 14.0 }
+}
+fn App.start_most(s: App) -> f32 { std.num.max(0.0, s.lines().len().to_f32() * LINE - s.start_plan().room.h) }
+
+priv fn choice(mut v: ui.View<Msg>, s: App, key: str, label: str, more: str, a: shell.Area, art: str, main: bool, move msg: Msg) {
+    let look = v.style(ui.Style {
+        radius: 14.0, border_w: 1.0, bg: .Some(if main { shell.ink(ACCENT) } else { shell.veil(0xffffff, 0.08) }), border: .Some(if main { shell.ink(ACCENT) } else { shell.veil(0xffffff, 0.16) })
+        hover_bg: .Some(if main { shell.ink(0x9af4fa) } else { shell.veil(0xffffff, 0.15) }), pressed_bg: .Some(if main { shell.ink(0x56d6de) } else { shell.veil(0xffffff, 0.2) })
+    })
+    v.stack(key, shell.at(a)) { mut v =>
+        v.button_box("press", "", shell.pt(a.w), shell.pt(a.h), look, move msg)
+        v.describe_label(label)
+        shell.hint(mut v, "", label)
+    }
+    let ink = if main { DEEP } else { shell.TEXT }
+    shell.picture(mut v, "${key} icon", shell.Area { x: a.x + 20.0, y: a.y + a.h / 2.0 - 13.0, w: 26.0, h: 26.0 }, s.shown.art.get(art))
+    shell.words(mut v, "${key} name", shell.Area { x: a.x + 62.0, y: a.y + a.h / 2.0 - 23.0, w: a.w - 70.0, h: 24.0 }, label, 16.0, .Bold, shell.ink(ink), .Left)
+    shell.words(mut v, "${key} more", shell.Area { x: a.x + 62.0, y: a.y + a.h / 2.0 + 1.0, w: a.w - 70.0, h: 20.0 }, more, 12.5, .Semi, shell.ink(if main { 0x1c4a4d } else { shell.MUTED }), .Left)
+}
+
+fn welcome(mut v: ui.View<Msg>, s: App) {
+    let p = s.start_plan()
+    let half = (p.w - 12.0) / 2.0
+    choice(mut v, s, "new", "New project", "Start with an empty movie", shell.Area { x: p.left, y: p.top, w: half, h: 78.0 }, "file-plus-2 start", true, .New)
+    choice(mut v, s, "project", "Open project…", "Go on with one you saved", shell.Area { x: p.left + half + 12.0, y: p.top, w: half, h: 78.0 }, "folder-open start", false, .OpenProject)
+    shell.words(mut v, "recent", shell.Area { x: p.left + 4.0, y: p.top + 92.0, w: 300.0, h: 24.0 }, "Recent projects", 14.0, .Semi, shell.ink(shell.TEXT), .Left)
+    let lines = s.lines()
+    if lines.len() == 0 { shell.words(mut v, "none yet", shell.Area { x: p.left + 4.0, y: p.room.y, w: p.w - 8.0, h: 26.0 }, "Projects you save or open show up here.", 13.0, .Medium, shell.ink(shell.MUTED), .Left) }
+    let clip = v.style(ui.Style { clip_children: true, bg: .Some(ui.Color.clear()) })
+    let most = s.start_most()
+    if lines.len() > 0 {
+        v.stack("recents", shell.at(p.room)) { mut v =>
+            v.stack("room", ui.Box { w: shell.pt(p.room.w), h: shell.pt(p.room.h), style: clip }) { mut v =>
+                let y = 0.0 - std.num.min(s.scroll, most)
+                for i in 0..lines.len() {
+                    if y + LINE > 0.0 && y < p.room.h { shell.spill(mut v, "line ${i}", shell.Area { x: 0.0, y, w: p.room.w, h: LINE }) { mut v => line(mut v, s, lines[i], i, p.room.w) } }
+                    y += LINE
+                }
+            }
+            if most > 0.0 { v.on_input_masked(ui.InputMask.of(.Wheel), |move ev| if ev.kind is .Wheel { dy, .. } { ui.Reply<Msg>.Send(Msg.Scroll { by: dy }) } else { ui.Reply<Msg>.Pass }) }
+        }
+        if most > 0.0 {
+            let share = p.room.h / (p.room.h + most)
+            shell.fill(mut v, "recents bar", shell.Area { x: p.room.x + p.room.w + 6.0, y: p.room.y + (p.room.h - p.room.h * share) * std.num.min(s.scroll, most) / most, w: 3.0, h: p.room.h * share }, ui.Style { radius: 1.5, bg: .Some(shell.veil(0xffffff, 0.3)) })
+        }
+    }
+    shell.words(mut v, "drop", shell.Area { x: p.left + 4.0, y: p.foot, w: p.w - 120.0, h: 32.0 }, "Or drop videos, photos or audio here to start.", 13.0, .Medium, shell.ink(shell.MUTED), .Left)
+    shell.press(mut v, "sample", "Try sample", shell.Area { x: p.left + p.w - 104.0, y: p.foot, w: 104.0, h: 32.0 }, 13.0, shell.veil(0xffffff, 0.06), shell.TEXT, .Sample)
+}
+
+priv fn line(mut v: ui.View<Msg>, s: App, l: Line, i: u64, w: f32) {
+    let look = v.style(ui.Style { radius: 10.0, bg: .Some(ui.Color.clear()), hover_bg: .Some(shell.veil(0xffffff, 0.09)), pressed_bg: .Some(shell.veil(0xffffff, 0.15)) })
+    v.stack("open", ui.Box { w: .Fill, h: .Fill }) { mut v =>
+        v.button_box("press", "", shell.pt(w - 44.0), shell.pt(LINE - 4.0), look, .Recent { i })
+        v.describe_label("${l.name}, ${l.text}, ${l.when}")
+    }
+    shell.picture(mut v, "icon", shell.Area { x: 12.0, y: 14.0, w: 18.0, h: 18.0 }, s.shown.art.get(if l.draft { "undo-2 lit" } else if l.gone { "film dim" } else { "film" }))
+    shell.words(mut v, "name", shell.Area { x: 44.0, y: 3.0, w: w - 220.0, h: 22.0 }, shell.short(l.name, 46), 14.0, .Semi, shell.ink(if l.gone { shell.MUTED } else { shell.TEXT }), .Left)
+    shell.words(mut v, "place", shell.Area { x: 44.0, y: 23.0, w: w - 92.0, h: 18.0 }, shell.short(l.text, ((w - 92.0) / 6.6).to_u64()), 12.0, .Medium, shell.ink(if l.gone { 0xffb38a } else { shell.MUTED }), .Left)
+    shell.words(mut v, "when", shell.Area { x: w - 180.0, y: 3.0, w: 128.0, h: 22.0 }, l.when, 12.0, .Medium, shell.ink(shell.MUTED), .Right)
+    shell.tool(mut v, "remove", if l.draft { "Delete this draft" } else { "Remove from this list" }, shell.Area { x: w - 38.0, y: 7.0, w: 32.0, h: 32.0 }, s.shown.art.get("x"), 16.0, false, ACCENT, .Unlist { i })
+}
+
+/// Opens a row of the list, or says why it can't.
+fn App.open_recent(mut s: App, i: u64) {
+    let first = s.left.len()
+    if i < first { s.leave(.Resume { path: s.left[i].path.clone() }); return }
+    if i - first >= s.recents.files.len() { return }
+    let path = s.recents.files[i - first].path.clone()
+    if s.missing.contains(path) { s.say("${tail(path)} isn't there any more. The x takes it off the list."); return }
+    s.leave(.Open { path })
+}
+fn App.unlist(mut s: App, i: u64) {
+    let first = s.left.len()
+    if i < first { s.asking = .Some(.DropDraft { path: s.left[i].path.clone() }); return }
+    if i - first < s.recents.files.len() { let path = s.recents.files[i - first].path.clone(); s.recents.drop_path(path); s.jobs.push(.KeepRecents) }
+    s.scroll = std.num.min(s.scroll, s.start_most())
+}
+
+/// What an empty project says in the place of its movie.
+fn hollow(mut v: ui.View<Msg>, s: App, room: shell.Area) {
+    let x = (room.x + room.w / 2.0).round()
+    let y = (s.plan().stage / 2.0).round() - 40.0
+    shell.words(mut v, "empty", shell.Area { x: x - 250.0, y, w: 500.0, h: 30.0 }, if s.p.tracks.len() > 0 { "Add videos or photos" } else { "Add videos, photos or audio" }, 20.0, .Semi, shell.ink(shell.TEXT), .Center)
+    shell.words(mut v, "empty more", shell.Area { x: x - 250.0, y: y + 30.0, w: 500.0, h: 24.0 }, "Drop them on this window, or choose them here.", 14.0, .Medium, shell.ink(shell.MUTED), .Center)
+    shell.press(mut v, "open", "Open media…", shell.Area { x: x - 142.0, y: y + 68.0, w: 136.0, h: 38.0 }, 14.0, shell.ink(ACCENT), DEEP, .Open)
+    shell.press(mut v, "folder", "Open folder…", shell.Area { x: x + 6.0, y: y + 68.0, w: 136.0, h: 38.0 }, 14.0, shell.veil(0xffffff, 0.1), shell.TEXT, .OpenFolder)
+}
+
+test "the newest project comes first, once, and the list stays short" {
+    let r = Recents {}
+    for i in 0..30i64 { r.add("C:/films/${i}.swiftproj", i) }
+    assert r.files.len() == RECENT && r.files[0].when == 29
+    r.add("c:\\Films\\15.swiftproj", 99)
+    assert r.files.len() == RECENT && r.files[0].when == 99 && r.files[1].when == 29
+    r.drop_path("C:/films/15.swiftproj")
+    assert r.files.len() == RECENT - 1 && r.files[0].when == 29
+}
+
+test "how long ago something was reads like a person says it" {
+    for (n, want) in [(-5i64, "just now"), (59, "just now"), (60, "1 minute ago"), (3599, "59 minutes ago"), (7200, "2 hours ago"), (90000, "yesterday"), (86400 * 3, "3 days ago"), (86400 * 45, "1 month ago"), (86400 * 800, "2 years ago")] { assert ago(n) == want }
+}
+
+test "the first screen fits every window, also with a long list" {
+    for (w, h) in [(780.0f32, 500.0f32), (810.0, 565.0), (1376.0, 862.0)] { for n in [0u64, 1, 4, 20] {
+        let s = App { info: ui.WindowInfo { w, h } }
+        for i in 0..n { s.recents.files.push(Recent { path: "/films/${i}.swiftproj" }) }
+        let p = s.start_plan()
+        assert p.top > s.plan().header && p.room.h >= LINE && p.foot + 32.0 < h && p.left >= 30.0 && (n < 20 || s.start_most() > 0.0)
+    } }
+}

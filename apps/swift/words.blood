@@ -1,0 +1,149 @@
+/// The texts that lie over the movie. Each has its own time, so it stays where it is when the clips
+/// beneath it move. Times are in seconds.
+namespace swift
+
+@derive(std.Json, Eq)
+pub struct Text {
+    words: str = ""
+    start: f64 = 0.0
+    length: f64 = 4.0
+    /// The place in shares of the frame: the middle of the height, and the left end, middle or right end
+    /// of the lines, whichever `align` names.
+    x: f64 = 0.5
+    y: f64 = 0.5
+    font: str = "Manrope"
+    /// Percent of the frame's shorter side.
+    size: u64 = 7
+    bold: bool = true
+    italic: bool = false
+    underline: bool = false
+    strike: bool = false
+    color: str = "#ffffff"
+    align: str = "center"
+    fade_in: f64 = 0.0
+    fade_out: f64 = 0.0
+    /// A title of an earlier version came up from black together with its clip, not out of the picture.
+    /// Changing its time or its fades lets go of this.
+    dark: bool = false
+}
+
+const ALIGNS: [str; 3] = ["left", "center", "right"]
+const SMALLEST: i64 = 2
+const BIGGEST: i64 = 40
+
+fn Text.settle(mut t: Text) {
+    t.length = std.num.clamp(t.length, SHORTEST, LONGEST)
+    t.start = std.num.clamp(t.start, 0.0, LONGEST)
+    t.x = std.num.clamp(t.x, 0.0, 1.0)
+    t.y = std.num.clamp(t.y, 0.0, 1.0)
+    t.size = std.num.clamp(t.size, SMALLEST.to_u64(), BIGGEST.to_u64())
+    t.fade_in = std.num.clamp(t.fade_in, 0.0, t.length / 2.0)
+    t.fade_out = std.num.clamp(t.fade_out, 0.0, t.length / 2.0)
+    if !(t.align == "left" || t.align == "right") { t.align = "center" }
+}
+
+fn Text.end(t: Text) -> f64 { t.start + t.length }
+fn Text.level(t: Text, at: f64) -> f64 { ramp(at - t.start, t.end() - at, t.fade_in, t.fade_out) }
+
+/// Only what it looks like, so that one drawing serves for as long as the text stands there.
+fn Text.face(t: Text) -> Text {
+    let out = t.clone()
+    out.start = 0.0
+    out.length = 4.0
+    out.fade_in = 0.0
+    out.fade_out = 0.0
+    out.dark = false
+    move out
+}
+
+/// The clip's title as a text of its own, at the same place and time and with the same fades.
+fn Clip.title_text(c: Clip, start: f64) -> Text {
+    Text {
+        words: c.title.clone(), start, length: c.seconds(), y: c.position.to_f64() / 100.0, size: c.size, color: c.color.clone()
+        fade_in: c.fade_in, fade_out: c.fade_out, dark: c.fade_in > 0.0 || c.fade_out > 0.0
+    }
+}
+
+/// Turns the titles of earlier versions into texts.
+fn Project.lift_titles(mut p: Project) {
+    let starts = p.starts()
+    for i in 0..p.clips.len() {
+        if p.clips[i].title.trim().len() > 0 { p.texts.push(p.clips[i].title_text(starts[i])) }
+        let bare = Clip {}
+        p.clips[i].title = ""
+        p.clips[i].size = bare.size
+        p.clips[i].position = bare.position
+        p.clips[i].color = bare.color.clone()
+    }
+}
+
+/// The row each text has on the timeline, counted from the film up. Texts that overlap in time get rows of
+/// their own. Later ones lie over earlier ones in the picture.
+fn text_rows(texts: Vec<Text>) -> Vec<u64> {
+    let out: Vec<u64> = []
+    for i in 0..texts.len() {
+        let row: u64 = 0
+        loop {
+            let free = true
+            for k in 0..i { if out[k] == row && texts[k].start < texts[i].end() - 0.0001 && texts[i].start < texts[k].end() - 0.0001 { free = false; break } }
+            if free { break }
+            row += 1
+        }
+        out.push(row)
+    }
+    move out
+}
+fn rows_in(rows: Vec<u64>) -> u64 { let n: u64 = 0; for r in rows { n = std.num.max(n, r + 1) }; n }
+
+pub enum TextAct {
+    Add { item: Text }
+    Delete
+    Update { item: Text }
+    /// A second one right after the first, in time.
+    Duplicate
+    /// Seconds after its start.
+    Split { at: f64 }
+}
+
+/// Makes one edit to a text and returns which one is selected then. Nothing when it isn't possible.
+fn Project.edit_text(mut p: Project, i: u64, move act: TextAct) -> Option<u64> {
+    let n = p.texts.len()
+    if i >= n && !(act is .Add { .. }) { return .None }
+    let to = i
+    match move act {
+        .Add { item } => { p.texts.push(move item); to = n }
+        .Delete => { let _ = try p.texts.remove(i); to = if i > 0 && i == p.texts.len() { i - 1 } else { i } }
+        .Update { item } => p.texts[i] = move item
+        .Duplicate => { let twin = p.texts[i].clone(); twin.start = twin.end(); p.texts.push(move twin); to = n }
+        .Split { at } => {
+            let right = p.texts[i].clone()
+            if at < SHORTEST || at > right.length - SHORTEST { return .None }
+            right.start += at
+            right.length -= at
+            right.fade_in = 0.0
+            p.texts[i].length = at
+            p.texts[i].fade_out = 0.0
+            p.texts.push(move right)
+            to = n
+        }
+    }
+    p.settle()
+    .Some(to)
+}
+
+/// A text with what it is drawn with. `i` is its place in the project.
+@derive(Eq)
+struct Word { i: u64, text: Text, pen: Pen }
+
+/// The texts in the picture at `t`, from back to front. `pens` has one for each text of the project.
+fn words_at(texts: Vec<Text>, pens: Vec<Pen>, t: f64, length: f64) -> Vec<Word> {
+    // Standing at the very end shows the last picture, and so the texts on it.
+    let at = std.num.min(t, length - HAIR) + 0.000001
+    let out: Vec<Word> = []
+    for i in 0..texts.len() {
+        if at >= texts[i].start && at < texts[i].end() && texts[i].words.trim().len() > 0 { out.push(Word { i, text: texts[i].clone(), pen: if i < pens.len() { pens[i].clone() } else { Pen {} } }) }
+    }
+    move out
+}
+
+fn pens_of(texts: Vec<Text>, fonts: Vec<Family>) -> Vec<Pen> { let out: Vec<Pen> = []; for t in texts { out.push(pen_for(fonts, t.font, t.bold, t.italic)) }; move out }

@@ -1,0 +1,146 @@
+/// The texts over the movie: where old titles go, when each shows, and that the picture is the same as before.
+namespace swift
+
+test "a title from an earlier version becomes a text at the same place and time" {
+    let old = r##"{"clips":[{"path":"a.mp4","length":4,"end":4},{"path":"b.jpg","kind":"photo","audio":false,"length":3,"end":3,"rate":1,"fade":0.5,"title":"Old lake","size":12,"position":30,"color":"#ffd84d"},{"path":"c.mp4","length":2,"end":2,"title":"   "}]}"##
+    for text in [old.clone(), "{\"clips\":\"This project needs a newer Swift\",\"version\":3,\"movie\":${old}}"] {
+        let p = read_movie(text) ?? Project {}
+        assert p.texts == [Text { words: "Old lake", start: 4.0, length: 3.0, y: 0.3, size: 12, color: "#ffd84d", fade_in: 0.5, fade_out: 0.5, dark: true }]
+        for c in p.clips { assert c.title == "" }
+        // Nothing is turned twice, and earlier versions say that they can't open it.
+        assert p.era() == 4 && read_movie(p.written()) == .Some(p.clone())
+        assert try { let _ = std.json.decode<Project>(p.written())?; false } catch { _ => true }
+        // Without texts the file is the kind that every version opens.
+        p.texts = []
+        assert p.era() == 0
+    }
+}
+
+test "an old title looks as it did, also while its clip fades" { provide { std.tasks.PoolTasks, std.sys.Host } {
+    let z = Size { w: 320, h: 180 }
+    let c = Clip { title: "Old lake", size: 14, position: 60, color: "#ffd84d", fade_in: 1.0, fade_out: 2.0 }
+    let still = sample_frame(0)
+    let lab = Lab {}
+    let plain = c.clone()
+    plain.fade_in = 0.0
+    plain.fade_out = 0.0
+    let under = compose(still, plain, z, 1.0, false, mut lab)
+    let t = c.title_text(10.0)
+    let face = Typeface.open(read_file("assets/fonts/Manrope-700.ttf") ?? []) ?? Typeface {}
+    let l = face.text(t.face(), Pen {}, z)
+    assert l.w > 60
+    for at in [0.0f64, 0.25, 0.5, 2.0, 3.5, 4.9] {
+        let now = compose(still, c, z, at, false, mut lab)
+        lay(mut now, l, t.level(10.0 + at).to_f32(), t.dark)
+        let level = c.level(at)
+        let worst: f64 = 0.0
+        for y in 0..l.h { for x in 0..l.w { for k in 0..3u64 {
+            let i = ((l.y + y) * z.w + l.x + x) * 4 + k
+            let j = (y * l.w + x) * 4
+            let a = l.rgba[j + 3].to_f64() / 255.0
+            // How versions before 2.2 drew a title: over the picture first, and then both faded together.
+            let was = (under.rgba[i].to_f64() * (1.0 - a) + l.rgba[j + k].to_f64() * a) * level
+            worst = std.num.max(worst, (now.rgba[i].to_f64() - was).abs())
+        } } }
+        assert worst < 1.6
+    }
+} }
+
+test "texts show in their own time, over each other in order, and fade on their own" {
+    let p = Project { texts: [Text { words: "a", start: 1.0, length: 2.0, fade_in: 1.0 }, Text { words: "b", start: 2.0, length: 4.0 }, Text { words: " ", start: 0.0, length: 9.0 }] }
+    let pens = pens_of(p.texts, [])
+    // The very end shows the last picture, with what is on it.
+    for (at, want) in [(0.5f64, ""), (1.0, "a"), (2.5, "ab"), (3.0, "b"), (5.9, "b"), (6.0, "b")] {
+        let out = ""
+        for w in words_at(p.texts, pens, at, 6.0) { out = "${out}${w.text.words}" }
+        assert out == want
+    }
+    assert p.texts[0].level(1.5) == 0.5 && p.texts[0].level(2.9) == 1.0
+    assert text_rows(p.texts) == [0u64, 1, 2] && rows_in(text_rows(p.texts)) == 3
+}
+
+test "texts stay at their own time when the clips beneath them change" {
+    let s = sample_app()
+    s.seek(5.0, true)
+    s.act(.AddText)
+    let t = s.p.texts[0].clone()
+    assert t.start == 5.0 && t.length == 4.0 && s.side() == .Text && s.field.value == NEW_WORDS
+    s.choose(.Clip, 0)
+    s.act(.Later)
+    s.choose(.Clip, 0)
+    s.act(.Delete)
+    assert s.length == 4.0 && s.p.texts == [t.clone()]
+    // It lies after the movie now, and the timeline still reaches it.
+    assert s.reach().span > 9.0
+    s.choose(.Text, 0)
+    s.act(.Delete)
+    assert s.p.texts.len() == 0 && s.lane == .Clip
+    s.act(.Undo)
+    assert s.p.texts == [t.clone()]
+}
+
+test "a text splits, doubles and changes its look, each as one edit" {
+    let s = sample_app()
+    s.seek(2.0, true)
+    s.act(.AddText)
+    let n = s.undo.len()
+    s.act(.Turn { dial: .FadeIn, slide: .Begin { n: 50 } })
+    s.act(.Turn { dial: .FadeIn, slide: .End })
+    s.act(.Turn { dial: .FadeOut, slide: .Begin { n: 100 } })
+    s.act(.Turn { dial: .FadeOut, slide: .End })
+    s.seek(3.0, true)
+    assert s.lane == .Text
+    s.act(.Split)
+    assert s.p.texts.len() == 2 && s.index == 1 && s.p.texts[0].length == 1.0 && s.p.texts[1].start == 3.0 && s.p.texts[1].length == 3.0
+    // Nobody sees the cut.
+    assert s.p.texts[0].fade_in == 0.5 && s.p.texts[0].fade_out == 0.0 && s.p.texts[1].fade_in == 0.0 && s.p.texts[1].fade_out == 1.0
+    s.act(.Duplicate)
+    assert s.p.texts.len() == 3 && s.p.texts[2].start == 6.0 && s.undo.len() == n + 4
+    for mark in [Mark.Bold, .Italic, .Underline, .Strike] { s.act(.Style { mark }) }
+    let t = s.p.texts[2].clone()
+    assert !t.bold && t.italic && t.underline && t.strike && s.undo.len() == n + 8
+    s.act(.Font { name: "Arial" })
+    s.act(.Paint { color: "#ff5c7a" })
+    assert s.p.texts[2].font == "Arial" && s.p.texts[2].color == "#ff5c7a" && s.p.texts[1].font == OWN_FONT
+    s.act(.Undo)
+    s.act(.Undo)
+    assert s.p.texts[2].font == OWN_FONT
+}
+
+test "turning the lines to a side leaves them where they are" {
+    let s = sample_app()
+    s.act(.AddText)
+    s.shown.spots = [Spot { i: 0, x: 0.3, y: 0.4, w: 0.4, h: 0.1 }]
+    s.act(.Align { to: "left" })
+    assert (s.p.texts[0].x - 0.3).abs() < 0.0001 && s.p.texts[0].align == "left"
+    s.act(.Align { to: "right" })
+    assert (s.p.texts[0].x - 0.7).abs() < 0.0001
+}
+
+test "bold and slant come from the family, and a font that isn't here is replaced and named" {
+    let all: Vec<Family> = [
+        Family { name: OWN_FONT, cuts: [Cut { file: "own.ttf" }, Cut { file: "own-bold.ttf", weight: 700 }] }
+        Family { name: "Plain", cuts: [Cut { file: "plain.ttf" }] }
+        Family { name: "Full", cuts: [Cut { file: "f.ttf" }, Cut { file: "fb.ttf", weight: 700 }, Cut { file: "fi.ttf", italic: true }, Cut { file: "fbi.ttf", weight: 700, italic: true }] }
+    ]
+    assert pen_for(all, "Full", true, true) == (Pen { file: "fbi.ttf" }) && pen_for(all, "Full", false, true) == (Pen { file: "fi.ttf" })
+    assert pen_for(all, "Plain", true, true) == (Pen { file: "plain.ttf", bolder: true, slant: true })
+    assert pen_for(all, "Gone", true, false) == (Pen { file: "own-bold.ttf" })
+    let s = sample_app()
+    s.fonts = all.clone()
+    s.act(.AddText)
+    assert s.font_missing() is .None
+    s.act(.Font { name: "Gone" })
+    s.warn_fonts()
+    assert s.font_missing() == .Some("Gone") && s.note.contains("Gone") && s.note.contains(OWN_FONT)
+    assert s.p.texts[0].font == "Gone"
+}
+
+test "the fonts of this computer are found, and each can be read" { provide { std.sys.Host } {
+    let all = find_fonts("", font_folders())
+    assert all.len() > 10 && all[0].name == OWN_FONT
+    for i in 2..all.len() { assert all[i].name != all[i - 1].name }
+    let bad: u64 = 0
+    for i in 1..std.num.min(all.len(), 40) { let p = pen_for(all, all[i].name, false, false); let f = Typeface.open(read_file(p.file) ?? [], p.at) ?? Typeface {}; if f.text(Text { words: "Hamburg" }, p, Size { w: 640, h: 360 }).w < 20 { bad += 1 } }
+    assert bad == 0
+} }

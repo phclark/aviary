@@ -13,8 +13,8 @@ const QUEUE: u64 = 6
 
 enum See {
     /// One picture, for a playhead that is standing still.
-    Show { round: u64, clip: Clip, t: f64, size: Size, original: bool, whole: bool = false }
-    Play { round: u64, project: Project, from: f64, size: Size }
+    Show { round: u64, clip: Clip, t: f64, size: Size, original: bool, whole: bool = false, words: Vec<Word> = [], at: f64 = 0.0 }
+    Play { round: u64, project: Project, from: f64, size: Size, pens: Vec<Pen> = [] }
     /// Stops playing. `close` also lets go of the files.
     Rest { close: bool }
 }
@@ -22,7 +22,7 @@ enum See {
 /// A finished picture. While playing, `at` is when to show it, `i` is its clip and `simple` says that
 /// its detail was left out. Standing still it comes with a small one of the clip without adjustments,
 /// and `took` is how many nanoseconds both needed.
-struct Shot { round: u64, at: f64, i: u64, picture: shell.Pixels, simple: bool = false, whole: bool = false, small: shell.Pixels = shell.Pixels { w: 0, h: 0, rgba: [] }, took: u64 = 0 }
+struct Shot { round: u64, at: f64, i: u64, picture: shell.Pixels, simple: bool = false, whole: bool = false, small: shell.Pixels = shell.Pixels { w: 0, h: 0, rgba: [] }, took: u64 = 0, spots: Vec<Spot> = [] }
 
 /// Movie time as heard. `base` is the wall clock's reading, in nanoseconds, when the movie was at 0.
 struct Clock {
@@ -57,9 +57,9 @@ priv fn pause_ms(n: i64) needs { std.tasks.Tasks } { try { std.tasks.sleep(std.t
 priv fn called<T: std.Portable>(inbox: std.sync.Channel<T>) -> bool { inbox.len() > 0 || inbox.is_closed() }
 
 /// Makes pictures until its inbox closes. Only the newest request matters.
-fn watch(inbox: std.sync.Channel<See>, stills: std.sync.Channel<Shot>, shots: std.sync.Channel<Shot>, clock: Clock, font: str) needs { reel.Win, reel.Mac, std.Unsafe, std.sys.Fs, desk.Wic, desk.ImageIO, std.tasks.Tasks } {
+fn watch(inbox: std.sync.Channel<See>, stills: std.sync.Channel<Shot>, shots: std.sync.Channel<Shot>, clock: Clock) needs { reel.Win, reel.Mac, std.Unsafe, std.sys.Fs, desk.Wic, desk.ImageIO, std.tasks.Tasks } {
     let _ = reel.enter()
-    let shelf = Shelf { face: Typeface.open(read_file(font) ?? []) }
+    let shelf = Shelf {}
     loop {
         let ask = try { inbox.recv()? } catch { _ => { break } }
         loop {
@@ -68,13 +68,13 @@ fn watch(inbox: std.sync.Channel<See>, stills: std.sync.Channel<Shot>, shots: st
         }
         match ask {
             .Rest { close } => if close { shelf.clear() }
-            .Show { round, clip, t, size, original, whole } => {
+            .Show { round, clip, t, size, original, whole, words, at } => {
                 let begun = std.perf.now_ns()
-                let picture = shelf.frame(if original { clip.original() } else { clip.clone() }, size, t, false)
+                let (picture, spots) = shelf.picture(if original { clip.original() } else { clip.clone() }, size, t, false, words, at)
                 let small = shelf.sample(clip, t)
-                let _ = stills.try_send(Shot { round, at: t, i: 0, picture: move picture, whole, small: move small, took: std.perf.now_ns() - begun })
+                let _ = stills.try_send(Shot { round, at: t, i: 0, picture: move picture, whole, small: move small, took: std.perf.now_ns() - begun, spots: move spots })
             }
-            .Play { round, project, from, size } => roll(mut shelf, round, project, from, size, inbox, shots, clock)
+            .Play { round, project, from, size, pens } => roll(mut shelf, round, project, from, size, pens, inbox, shots, clock)
         }
     }
     shelf.clear()
@@ -88,16 +88,21 @@ fn Clip.simple(c: Clip) -> Clip {
     out.retouch.take(e)
     move out
 }
+/// What decides how a photo looks at one moment. As long as it stays the same, so does the picture.
+@derive(Eq)
+struct Seen { i: u64, level: f64, words: Vec<(u64, f64)> }
+fn Seen.of(i: u64, level: f64, words: Vec<Word>, t: f64) -> Seen { let out = Seen { i, level, words: [] }; for w in words { out.words.push((w.i, w.text.level(t))) }; move out }
+
 /// Most of the time between two pictures. Slower than this, and playing would fall behind.
 const SLOW: f64 = 0.8 / FPS
 
-priv fn roll(mut shelf: Shelf, round: u64, p: Project, from: f64, z: Size, inbox: std.sync.Channel<See>, shots: std.sync.Channel<Shot>, clock: Clock) needs { reel.Win, reel.Mac, std.Unsafe, std.sys.Fs, desk.Wic, desk.ImageIO, std.tasks.Tasks } {
+priv fn roll(mut shelf: Shelf, round: u64, p: Project, from: f64, z: Size, pens: Vec<Pen>, inbox: std.sync.Channel<See>, shots: std.sync.Channel<Shot>, clock: Clock) needs { reel.Win, reel.Mac, std.Unsafe, std.sys.Fs, desk.Wic, desk.ImageIO, std.tasks.Tasks } {
     let starts = p.starts()
     let length = starts[starts.len() - 1]
     let n = (from * FPS + HAIR).floor().to_u64()
     let made: u64 = 0
     // The last picture sent, when it was a photo that hasn't changed since.
-    let same: (u64, f64) = (std.u64.MAX, 0.0)
+    let same: Option<Seen> = .None
     // How long pictures with detail take on average, and whether that turned out to be too long.
     let pace: f64 = 0.0
     let simple = false
@@ -108,13 +113,14 @@ priv fn roll(mut shelf: Shelf, round: u64, p: Project, from: f64, z: Size, inbox
         let (i, local) = moment(starts, t)
         n += 1
         let c = p.clips[i]
-        let level = c.level(local)
-        if c.photo() && same.0 == i && same.1 == level { continue }
-        same = (if c.photo() { i } else { std.u64.MAX }, level)
+        let words = words_at(p.texts, pens, t, length)
+        let now = if c.photo() { Option<Seen>.Some(Seen.of(i, c.level(local), words, t)) } else { Option<Seen>.None }
+        if now is .Some(_) && now == same { continue }
+        same = move now
         let bare = c.simple()
         let costly = bare != c
         let begun = std.perf.now_ns()
-        let picture = shelf.frame(if simple { bare } else { c.clone() }, z, local, false)
+        let (picture, spots) = shelf.picture(if simple { bare } else { c.clone() }, z, local, false, words, t)
         if costly && !simple {
             let took = (std.perf.now_ns() - begun).to_f64() / 1.0e9
             pace = if pace == 0.0 { took } else { pace * 0.8 + took * 0.2 }
@@ -122,7 +128,7 @@ priv fn roll(mut shelf: Shelf, round: u64, p: Project, from: f64, z: Size, inbox
             if made > 8 && pace > SLOW { simple = true }
         }
         while shots.len() >= QUEUE { if called(inbox) { return }; pause_ms(3) }
-        let _ = shots.try_send(Shot { round, at: t, i, picture: move picture, simple: simple && costly })
+        let _ = shots.try_send(Shot { round, at: t, i, picture: move picture, simple: simple && costly, spots: move spots })
         made += 1
         if made == 3 { clock.ready.store(round, .Release) }
     }

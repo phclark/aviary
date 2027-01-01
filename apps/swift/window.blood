@@ -12,20 +12,16 @@ fn App.stock(mut s: App, mut sh: ui.Window, folder: str) needs { ui.WindowHost, 
     s.shown.art = shell.Art {}
     s.shown.art_scale = s.info.scale
     for name in [
-        "layout-grid", "film", "chevron-left", "chevron-right", "columns-2", "undo-2", "redo-2", "music-2", "scissors", "copy-plus", "trash-2", "skip-back", "play", "pause", "skip-forward"
-        "volume-2", "volume-x", "square-dashed", "zoom-out", "zoom-in", "maximize", "minimize", "plus", "rotate-ccw", "rotate-cw", "flip-vertical-2", "flip-horizontal-2", "wand-sparkles", "x"
+        "layout-grid", "film", "panel-right", "undo-2", "redo-2", "music-2", "type", "bold", "italic", "underline", "strikethrough", "align-left", "align-center", "align-right", "scissors", "copy-plus", "trash-2", "skip-back", "play", "pause", "skip-forward"
+        "volume-2", "volume-x", "square-dashed", "zoom-out", "zoom-in", "maximize", "minimize", "plus", "rotate-ccw", "rotate-cw", "flip-vertical-2", "flip-horizontal-2", "x"
     ] {
         s.icon(mut sh, folder, name, name, 18.0, shell.TEXT)
         s.icon(mut sh, folder, "${name} lit", name, 18.0, ACCENT)
         s.icon(mut sh, folder, "${name} dim", name, 18.0, 0x767a84)
     }
-    for (_, _, name) in TOOLS {
-        s.icon(mut sh, folder, "${name} big", name, 21.0, shell.TEXT)
-        s.icon(mut sh, folder, "${name} big lit", name, 21.0, ACCENT)
-        s.icon(mut sh, folder, "${name} big dim", name, 21.0, 0x7c8085)
-    }
-    for name in ["type", "sliders-horizontal", "copy", "scaling"] { s.icon(mut sh, folder, "${name} lit", name, 18.0, ACCENT) }
-    for name in ["scissors", "timer", "volume-2", "sun", "palette", "scan"] { s.icon(mut sh, folder, "${name} small", name, 16.0, ACCENT) }
+    for (name, rgb) in [("file-plus-2", DEEP), ("folder-open", shell.TEXT)] { s.icon(mut sh, folder, "${name} start", name, 26.0, rgb) }
+    for name in ["crop", "trash-2"] { s.icon(mut sh, folder, "${name} mid", name, 16.0, shell.TEXT) }
+    for name in ["sun", "palette", "scan"] { s.icon(mut sh, folder, "${name} small", name, 16.0, ACCENT) }
     for name in ["chevron-down", "chevron-right"] { s.icon(mut sh, folder, "${name} small", name, 14.0, shell.TEXT) }
     s.icon(mut sh, folder, "music-2 large", "music-2", 32.0, ACCENT)
     s.icon(mut sh, folder, "check dark", "check", 12.0, DEEP)
@@ -52,10 +48,22 @@ fn App.fine(s: App) -> Size {
 fn App.sight(s: App) -> Option<Sight> {
     if s.playing || s.p.clips.len() == 0 { return .None }
     if s.crop.on { if s.selected() is .Some(c) { return .Some(s.crop_sight(c)) } }
+    let texts = s.live_texts()
+    let pens = pens_of(texts, s.fonts)
+    // While an edge of a clip is dragged, the picture is the one at that edge.
+    if s.trimming() is .Some(e) { return .Some(Sight { clip: e.0.clone(), t: e.1, size: s.fine(), original: false, words: words_at(texts, pens, e.2, s.length), at: e.2 }) }
+    if s.staged() is .Some(p) { texts = p.texts.clone() }
     let i = s.active()
     let c = s.p.clips[i].clone()
-    if !s.track && s.index == i { if s.draft is .Some(d) { c = d.clone() } }
-    .Some(Sight { clip: c, t: s.t - s.starts[i], size: s.fine(), original: s.comparing })
+    if s.lane == .Clip && s.index == i { if s.draft is .Some(d) { c = d.clone() } }
+    .Some(Sight { clip: c, t: s.t - s.starts[i], size: s.fine(), original: s.comparing, words: words_at(texts, pens, s.t, s.length), at: s.t })
+}
+
+/// The shape the pointer has where the app decides it: arrows over an edge that can be dragged.
+fn App.pointer(s: App) -> ui.PointerCursor {
+    let hold = if s.pull.hold != .None { s.pull.hold } else if s.hover is .Some(h) { h.2 } else { Hold.None }
+    if hold == .TrimStart || hold == .TrimEnd { return .ResizeEW }
+    if s.carry is .Some(_) || s.hover is .Some(h) && h.0 == .Text { .Pointer } else { .Default }
 }
 
 test "the preview shows a clip as it is being changed, at the window's own size" {
@@ -64,7 +72,8 @@ test "the preview shows a clip as it is being changed, at the window's own size"
     s.seek(6.0, true)
     s.act(.Turn { dial: .Scale, slide: .Begin { n: 150 } })
     let v = s.sight() ?? Sight { clip: Clip {}, t: 0.0, size: Size { w: 0, h: 0 }, original: true }
-    assert v.clip.path == "b" && v.clip.zoom == 1.5 && v.t == 1.0 && v.size == (Size { w: 1163, h: 654 })
+    assert v.clip.path == "b" && v.clip.zoom == 1.5 && v.t == 1.0 && v.size.h == s.stage().h.to_u64()
+    s.open = false
     s.info = ui.WindowInfo { w: 1376.0, h: 862.0, scale: 2.0 }
     assert s.fine() == (Size { w: 1920, h: 1080 })
 }
@@ -73,6 +82,7 @@ test "the preview shows a clip as it is being changed, at the window's own size"
 /// window is being resized, when the old pictures stretch rather than being made again.
 fn App.sync(mut s: App, mut sh: ui.Window, settled: bool) -> bool needs { ui.WindowHost, std.tasks.Tasks } {
     let changed = false
+    let _ = sh.set_cursor(s.pointer())
     match std.mem.replace(mut s.shown.fresh, Option<shell.Pixels>.None) {
         .None => ()
         .Some(p) => {
@@ -91,25 +101,25 @@ fn App.sync(mut s: App, mut sh: ui.Window, settled: bool) -> bool needs { ui.Win
     if s.board { for i in 0..s.media.len() { if s.media[i].art.is_none() && s.media[i].picture.w > 0 { let id = ui.ImageId.none(); put(mut sh, mut id, s.media[i].picture); s.media[i].art = id; changed = true } } }
     if !s.ready() || s.board || !settled { return changed }
     let p = s.plan()
-    let f = foot(p, s.p.tracks.len())
+    let f = s.foot()
     if !s.quiet && !s.crop.on {
-        let r = reach(s.view, f, s.length)
+        let r = s.reach()
         let key = s.film_key(f, r)
         if s.shown.film_key != .Some(key.clone()) { put(mut sh, mut s.shown.film, s.film(f, r)); s.shown.film_key = .Some(move key); changed = true }
     }
-    if s.side == .Clip { if s.panel() is .Some(a) { if s.live() is .Some(c) { if !c.photo() {
+    if s.side() == .Clip { if s.panel() is .Some(a) { if s.live() is .Some(c) { if !c.photo() {
         let (w, h) = (a.w - 32.0, (if s.narrow() { 63.0f32 } else { 81.0 }) - 31.0)
         // Only what the strip shows, so the volume slider doesn't repaint it.
         let part = Clip { path: c.path.clone(), begin: c.begin, end: c.end, length: c.length }
         let key = TrimKey { clip: part.clone(), w, h, scale: s.info.scale, media: s.media_round }
         if s.shown.trim_key != .Some(key.clone()) { put(mut sh, mut s.shown.trim, s.trimmer(part, w, h)); s.shown.trim_key = .Some(move key); changed = true }
     } } } }
-    if s.side == .Looks && !s.crop.on { if s.sync_looks(mut sh) { changed = true } }
+    if s.side() == .Styles && s.beside() { if s.sync_looks(mut sh) { changed = true } }
     if s.sync_glass(mut sh, p, f) { changed = true }
     changed
 }
 
-/// Paints the six looks from the picture under the playhead. Each shows the look at full strength on the
+/// Paints the six styles from the picture under the playhead. Each shows the look at full strength on the
 /// clip as it came, as in Kestrel, so that they can be told apart.
 priv fn App.sync_looks(mut s: App, mut sh: ui.Window) -> bool needs { ui.WindowHost, std.tasks.Tasks } {
     let a = match s.panel() { .Some(a) => a, .None => { return false } }
@@ -141,10 +151,10 @@ priv fn App.sync_glass(mut s: App, mut sh: ui.Window, p: Plan, f: Foot) -> bool 
     let still = !s.playing
     let open: Option<shell.Area> = if s.menu.open is .Some(i) { .Some(s.sheet_area(s.menus(), i)) } else { .None }
     let places: [Option<shell.Area>; 6] = [
-        if still { .Some(p.rail) } else { .None }, if s.ruled() is .Some(_) { .Some(p.ruler) } else { .None }, s.panel()
+        if still { .Some(p.icons) } else { .None }, .None, s.panel()
         if still { .Some(p.export) } else { .None }, .Some(if s.crop.on { s.crop_tray() } else { f.box }), move open
     ]
-    let curves: [f32; 6] = [19.0, 17.0, 18.0, 10.0, if f.tight { 16.0 } else { 20.0 }, 12.0]
+    let curves: [f32; 6] = [12.0, 0.0, 18.0, 10.0, if f.tight { 16.0 } else { 20.0 }, 12.0]
     let m = s.screen()
     if s.shown.back is .Some(b) {
         for i in 0..6u64 { if places[i] is .Some(a) {
