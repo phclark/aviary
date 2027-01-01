@@ -17,6 +17,7 @@ pub extern service Win {
     fn open_box(mut b: FileBox) -> i32 = "GetOpenFileNameW"
     fn save_box(mut b: FileBox) -> i32 = "GetSaveFileNameW"
     fn active() -> u64 = "GetActiveWindow"
+    fn twice() -> u32 = "GetDoubleClickTime"
     fn named(cls: u64, @ptr title: [u16]) -> u64 = "FindWindowW"
     fn module_path(module: u64, mut out: [u16]) -> u32 = "GetModuleFileNameW"
     fn load(@ptr name: [u16]) -> u64 = "LoadLibraryW"

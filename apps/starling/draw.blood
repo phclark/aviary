@@ -63,7 +63,7 @@ fn draw(_id: ui.app.Main, s: App, mut v: ui.View<Msg>) {
         let (x, y) = (ev.x, ev.y)
         let (alt, shift) = (ev.mods.opt, ev.mods.shift)
         let t: Option<Touch> = match ev.kind {
-            .Down { button, clicks } => if button == .Right { .Some(.Menu) } else if button == .Left { .Some(.Down { clicks }) } else { .None }
+            .Down { button, .. } => if button == .Right { .Some(.Menu) } else if button == .Left { .Some(.Down { at: ev.time_ns }) } else { .None }
             .Move => if holding { .Some(.Move) } else { .None }
             .Up { button } => if button == .Left { .Some(.Up) } else { .None }
             .Cancel => .Some(.Lost)
@@ -115,7 +115,7 @@ priv fn top_bar(mut v: ui.View<Msg>, s: App, p: Plan) {
     let h = s.header()
     let y = h.y
     // The transport and the buttons on the right are no empty header, even where they are switched off.
-    let right = h.last - h.step * (if h.compare { 2.0 } else { 1.0 })
+    let right = h.last - h.step
     shell.grip(mut v, s.grip, p.w, p.head, [h.transport, area(right, y - 18.0, h.export.x + h.export.w - right, 36.0)], |step| Msg.Grip { step })
     shell.picture(mut v, "mark", area(h.mark, y - 14.5, 29.0, 29.0), s.shown.art.get(icon_name("bird", 29.0, 0)))
     if h.wordmark { text(mut v, "wordmark", h.mark + 35.0, y, "Starling", 19.0, TEXT, .Left) }
@@ -129,7 +129,6 @@ priv fn top_bar(mut v: ui.View<Msg>, s: App, p: Plan) {
     let size = h.step - 2.0
     button(mut v, s, "Redo", h.last, y, size, "", "redo-2", Look { h: size, off: !s.can_step(false) }, .Redo)
     button(mut v, s, "Undo", h.last - h.step, y, size, "", "undo-2", Look { h: size, off: !s.can_step(true) }, .Undo)
-    if h.compare { compare_button(mut v, s, "Compare", h.last - h.step * 2.0, y, size, "", s.trying is .Some(_) || s.doc.song.finish != 0.0 || s.doc.song.finish_gain != 0.0) }
 }
 
 /// The transport in the header. An open panel draws it over its shade, for playing along.
@@ -145,10 +144,10 @@ fn controls(mut v: ui.View<Msg>, s: App) {
 
 /// A button that works for as long as it is held down.
 fn compare_button(mut v: ui.View<Msg>, s: App, name: str, x: f32, y: f32, w: f32, label: str, on: bool) {
-    button(mut v, s, name, x, y, w, label, if label.len() > 0 { "" } else { "columns-2" }, Look { h: if label.len() > 0 { 28.0 } else { w }, off: !on, on: s.comparing, tip: "Hold to compare" }, .None)
+    button(mut v, s, name, x, y, w, label, "", Look { off: !on, on: s.comparing, tip: "Hold to compare" }, .None)
     if !on { return }
     let clear = v.style(ui.Style { bg: .Some(ui.Color.clear()) })
-    let high = if label.len() > 0 { 28.0 } else { w }
+    let high: f32 = 28.0
     v.stack("${name} hold", shell.at(area(x, y - high / 2.0, w, high))) { mut v =>
         v.col("area", ui.Box { w: shell.pt(w), h: shell.pt(high), style: clear }) { mut _v => }
         v.on_input_masked(ui.InputMask.of(.Down).with(.Up).with(.Cancel), |move ev| match ev.kind { .Down { .. } => ui.Reply<Msg>.Send(Msg.Compare { on: true }), _ => ui.Reply<Msg>.Send(Msg.Compare { on: false }) })
@@ -411,7 +410,7 @@ priv fn details(mut v: ui.View<Msg>, s: App) {
     if most > 0.0 { let total = view + most; box(mut v, "details bar", area(a.x + a.w - 6.0, a.y + 46.0 + std.num.min(s.details_at, most) * view / total, 3.0, view * view / total), 0x5a5c63, 1.5) }
 }
 
-priv fn detail_name(d: Detail) -> str { match d { .Input => "Input", .Meter => "Meter", .Level => "Level", .Pan => "Pan", .Room => "Room", .Output => "Output", .Sound => "Sound", .Options => "Options", .Split => "Split" } }
+priv fn detail_name(d: Detail) -> str { match d { .Input => "Input", .Meter => "Meter", .Level => "Level", .Pan => "Pan", .Room => "Room", .Output => "Output", .Sound => "Sound", .Options => "Options" } }
 
 priv fn detail(mut v: ui.View<Msg>, s: App, t: Track, d: Detail, a: shell.Area) {
     let y = a.y + a.h / 2.0
@@ -421,7 +420,6 @@ priv fn detail(mut v: ui.View<Msg>, s: App, t: Track, d: Detail, a: shell.Area) 
         .Output => button(mut v, s, "Output", a.x, y, a.w, "Output  ·  ${if s.doc.song.find(t.bus) is .Some(b) { s.doc.song.tracks[b].name.clone() } else { "Main" }}", "", Look { menu: true }, .Pop { pop: .Output, x: s.info.w - 240.0, y: s.info.h / 2.0 })
         .Sound => button(mut v, s, "Sound and presets", a.x, y, a.w, "Sound and presets", "", Look { menu: true }, .Pop { pop: .Sound, x: s.info.w - 240.0, y: s.info.h / 2.0 })
         .Options => button(mut v, s, "Track options", a.x, y, a.w, "Track options", "", Look { menu: true }, .Pop { pop: .Track, x: s.info.w - 240.0, y: s.info.h / 3.0 })
-        .Split => button(mut v, s, "Split clip", a.x, y, a.w, "Split at playhead", "scissors", Look { row: "Split at Playhead" }, .Split)
         .Level | .Pan | .Room => {
             let name = detail_name(d)
             if follows(mut v, s, t, name, a.x, y, a.w, "Details") { return }
@@ -560,9 +558,9 @@ priv fn question(mut v: ui.View<Msg>, s: App, p: Plan, ask: Ask) {
             let b = area(a.x + 20.0, y + (i - first).to_f32() * 28.0, w - 40.0, 27.0)
             let style = v.style(ui.Style { radius: 7.0, bg: .Some(if i == at { shell.veil(VIOLET, 0.17) } else { ui.Color.clear() }), hover_bg: .Some(shell.veil(0xffffff, 0.1)) })
             v.stack("choice ${i}", shell.at(b)) { mut v =>
-                v.button_box("press", "", shell.pt(b.w), shell.pt(b.h), style, .Row { i, clicks: 1u32 })
+                v.button_box("press", "", shell.pt(b.w), shell.pt(b.h), style, .Row { i })
                 v.describe_label(list[i])
-                v.on_input_masked(ui.InputMask.of(.Down).with(.Wheel), |move ev| { if ev.kind is .Down { clicks, .. } { if clicks == 2u32 { return ui.Reply<Msg>.Send(Msg.Row { i, clicks }) } }; if ev.kind is .Wheel { dy, .. } { return ui.Reply<Msg>.Send(Msg.Walk { by: if dy > 0.0 { -1 } else { 1 } }) }; ui.Reply<Msg>.Pass })
+                v.on_input_masked(ui.InputMask.of(.Down).with(.Wheel), |move ev| { if ev.kind is .Down { .. } { return ui.Reply<Msg>.Send(Msg.Row { i, at: ev.time_ns, y: ev.y }) }; if ev.kind is .Wheel { dy, .. } { return ui.Reply<Msg>.Send(Msg.Walk { by: if dy > 0.0 { -1 } else { 1 } }) }; ui.Reply<Msg>.Pass })
             }
             text(mut v, "choice text ${i}", b.x + 10.0, b.y + 13.5, list[i], 13.0, if i == at { VIOLET } else { TEXT }, .Left, b.w - 20.0)
         }

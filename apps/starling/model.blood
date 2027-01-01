@@ -206,8 +206,9 @@ fn Track.paste_take(mut t: Track, take: Clip, left: f64, right: f64, mut ids: Id
 }
 
 /// Cuts the clip at a beat in two. False when no clip is there.
-fn Track.split(mut t: Track, beat: f64, mut ids: Ids) -> bool {
+fn Track.split(mut t: Track, beat: f64, mut ids: Ids, only: Option<u64> = .None) -> bool {
     for i in 0..t.clips.len() {
+        if only is .Some(k) && k != i { continue }
         let c = t.clips[i].clone()
         if !(c.start < beat && beat < c.end()) { continue }
         match (c.slice(c.start, beat, mut ids), c.slice(beat, c.end(), mut ids)) {

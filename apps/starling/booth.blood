@@ -128,6 +128,8 @@ fn prepare(inbox: std.sync.Channel<Play>, back: std.sync.Channel<Back>, x: Excha
     let queue: Vec<Play> = []
     // Inputs that wait for the person to allow the microphone.
     let wishes: Vec<Wish> = []
+    // What the system plays through, asked every second once an output is in use.
+    let (usual, asked): (str, u64) = ("", 0)
     loop {
         loop { if inbox.try_recv() is .Ok(p) { queue.push(move p) } else { break } }
         if queue.len() == 0 {
@@ -137,6 +139,11 @@ fn prepare(inbox: std.sync.Channel<Play>, back: std.sync.Channel<Back>, x: Excha
                 .Given => { for w in std.mem.take(mut wishes) { connect(x, back, w.place, w.port, true, sim) } }
                 .Refused => { for w in std.mem.take(mut wishes) { let _ = back.try_send(.Refused { place: w.place, why: NO_LEAVE }) } }
             } }
+            if !sim && asked != 0 && std.sys.Clock.now() > asked + 1_000_000_000 {
+                asked = std.sys.Clock.now()
+                let now = jacks.usual_output()
+                if now != usual { usual = now; look_around(back, sim) }
+            }
             if inbox.is_closed() { break }
             if inbox.recv_timeout(20_000_000) is .Ok(p) { queue.push(move p) }
             continue
@@ -155,6 +162,7 @@ fn prepare(inbox: std.sync.Channel<Play>, back: std.sync.Channel<Back>, x: Excha
             .Pass { order } => { let _ = x.orders.try_send(move order) }
             .Connect { place, port, input } => {
                 let leave = if input && !sim { jacks.microphone() } else { jacks.Leave.Given }
+                if !input && asked == 0 { asked = std.sys.Clock.now(); if !sim { usual = jacks.usual_output() } }
                 match leave {
                     .Given => connect(x, back, place, port, input, sim)
                     .Refused => { let _ = back.try_send(.Refused { place, why: NO_LEAVE }) }

@@ -140,6 +140,13 @@ priv fn device_ids() -> Vec<u32> needs { Mac } {
     move out
 }
 
+fn mac_usual() -> str needs { Mac } {
+    let token = Mac.pool()
+    defer Mac.drain(token)
+    let id = fact(1u32, "dOut", "glob")
+    if id == 0 { "" } else { label(id.to_u32(), "uid ") }
+}
+
 fn mac_devices() -> Vec<Device> needs { Mac } {
     let token = Mac.pool()
     defer Mac.drain(token)

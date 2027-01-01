@@ -46,8 +46,9 @@ $S --sim --home .work/home --size 1024x700 --do "Example 1;Track 4;Open Notes;Oc
 | `Panel Devices`, also `Outputs`, `Library`, `Record`, `Recover`, `Mastering`, `Update`, `Export song` | Opens that panel. `Close` closes it |
 | `Bar 1` | Opens the second menu, so the picture shows it |
 | `Output Main s1`, `Output Input m1`, `Arm 8`, `Live 8`, `Record` | Connects a pretended device and records a soft tone that is not there |
+| `Play` | Plays through the pretended system output. Nothing asks for a device on the first play |
 | `Restore 1` | Opens the first recovery copy |
-| `Click 400 300`, `Menu 400 300` | Presses on the song, notes or mixer at that point, or opens its menu |
+| `Click 400 300`, `Menu 400 300` | Presses on the song, notes or mixer at that point, or opens its menu. `Menu` on a clip shows both Split rows |
 | `Yes`, `No`, `Escape` | Answers a question |
 | `Wait 500`, `Shot file.png` | Waits half a second, or takes a picture in between |
 | `Check Now` | Presses the button of that name in About. Set `AVIARY_UPDATE_URL=http://127.0.0.1:9/list` to see it without an answer |
@@ -58,7 +59,7 @@ An unknown step says so and ends the program.
 
 Without a window, `$S song.starling --export mix.wav`, `--midi notes.mid`, `--save copy.starling`, `--loop` and `--master` write files. `$S --example 1 --pace` times the engine, and `--heavy` does it with a song three times as full. Only the processor's own work counts there. The pauses that the system made are printed apart.
 
-`--do` skips the pointer. Presses, drags, the wheel and keys are proven by `./nest test starling`, whose `pointer_tests.blood` sends them through the drawn window. Add a case there when you change what a press does.
+`--do` skips the pointer. Presses, drags, the wheel and keys are proven by `./nest test starling`, whose `pointer_tests.blood` sends them through the drawn window. `heads_tests.blood` double-clicks every free spot of the track headers. Add a case there when you change what a press does.
 
 `Open or Import…` and `Save As…` open the system's own dialogs and wait for a person. Leave the dialogs to them.
 

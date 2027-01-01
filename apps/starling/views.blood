@@ -69,6 +69,12 @@ fn App.go(mut s: App, tool: Tool) {
     s.details = false
 }
 
+/// Opens what makes the chosen track's sound: its instrument, the window of its plug-in, or its effects.
+fn App.open_sound(mut s: App) {
+    if s.kind() == "Plugin" { if s.hosted(s.selected) is .Some(h) && h.alive() { s.show_plug(s.selected.clone()); return } }
+    s.open(if controls_of(s.kind()).len() > 0 { .Instrument } else { .Chain })
+}
+
 fn App.open(mut s: App, edit: Edit) {
     s.hush_take()
     if !s.ready() || s.at() is .None { return }

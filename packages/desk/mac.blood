@@ -107,6 +107,7 @@ pub extern service Mac {
     @objc("locationInWindow") fn event_place(event: Cocoa) -> Spot
     @objc("timestamp") fn event_time(event: Cocoa) -> f64
     @objc_class("NSEvent") fn event_class() -> Cocoa
+    @objc("doubleClickInterval") fn twice(cls: Cocoa) -> f64
     @objc("pressedMouseButtons") fn pressed(cls: Cocoa) -> u64
     @objc("mouseEventWithType:location:modifierFlags:timestamp:windowNumber:context:eventNumber:clickCount:pressure:")
     fn mouse_event(cls: Cocoa, kind: u64, move place: Spot, mods: u64, time: f64, window: i64, context: u64, n: i64, clicks: i64, pressure: f32) -> Option<Cocoa>

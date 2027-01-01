@@ -84,6 +84,7 @@ Its source is under the tag [`starling-v0.1.0`](https://github.com/phclark/aviar
 - **Refresh devices** works while devices are in use.
 - A new output or an edited song takes over without a gap, and echoes ring on after an edit or Stop.
 - Notes are recorded when a key was struck, also those from the computer's keyboard.
+- With nothing chosen, Main follows the system's output, and it stands in for a chosen one that is missing. `Deck.stand_by` holds every rule about when it may not. `usual_tests.blood` proves them.
 - A song's MIDI outputs open when something is first to be heard.
 - StarlingMCP is a small program without the MCP Python SDK. Its tools, schemas and answers are the same, apart from the wording of a few errors about wrong types. It doesn't offer `completion/complete` or subscriptions.
 - An update is put in place by renaming, and the next start repairs one that was cut short. As in 0.1.0, the old version comes back when the new one doesn't open its window.

@@ -13,7 +13,7 @@ fn Panel.title(p: Panel) -> str {
 /// A menu that belongs to something in the window rather than to the bar.
 @derive(Eq)
 enum Pop {
-    Track, Clip { drawer: bool }, Note, Ruler { beat: f64 }, Empty { beat: f64 }, Below, Sections, Lane { point: Option<u64> }
+    Track, Clip { drawer: bool, at: Option<f64> }, Note, Ruler { beat: f64 }, Empty { beat: f64 }, Below, Sections, Lane { point: Option<u64> }
     Output, Sound, Effects, Packs, Route, Insert, Recording, Learn, Control { id: str, name: str }, Tempo, Takes, Voice, Editor
     Detector, Scale, Trims, Device { slot: str, all: bool }, MidiIn, MidiOut, Channels { midi: bool }, Playing, Through { all: bool }
 }
@@ -39,7 +39,7 @@ enum Ask {
 @derive(Copy, Eq) enum Reply { Yes, No, Cancel }
 
 /// What the pointer does over the window where no button is in its way.
-@derive(Copy, Eq) enum Touch { Down { clicks: u32 }, Menu, Move, Up, Lost, Wheel { dx: f32, dy: f32 } }
+@derive(Copy, Eq) enum Touch { Down { at: u64 }, Menu, Move, Up, Lost, Wheel { dx: f32, dy: f32 } }
 
 enum Msg {
     Window { info: ui.WindowInfo }, Menu { step: shell.MenuStep }, Pop { pop: Pop, x: f32, y: f32 }, Snap, None
@@ -49,18 +49,18 @@ enum Msg {
     Pick { id: str }, Choose { id: str }, Lane { name: str }, Automate, Write, ClearLane, DropPoint { i: u64 }, Manual { id: str, name: str }, EditLane { id: str, name: str }
     Zoom { by: f64 }, Fit, Quiet, Full, Mute { id: str }, Solo { id: str }, Live { id: str }, Arm { id: str }, Disarm, LiveOff
     Undo, Redo, Say { text: str }, Play, Stop, Record, Rewind, Loop, Click, CountIn { bars: u64 }, ClearPunch, SetLoop { from: f64, to: f64 }, Seek { beat: f64 }, Silence
-    Split, NewClip, NewClipAt { beat: f64 }, Duplicate, DeleteClip, Delete, MuteClip, Octave { by: i64 }, Step { by: i64 }, ToStep { i: u64 }, TapPad { pitch: i64 }, Nearby { by: i64 }, List { clips: bool }, Sampler
+    Split, SplitHere { beat: f64 }, NewClip, NewClipAt { beat: f64 }, Duplicate, DeleteClip, Delete, MuteClip, Octave { by: i64 }, Step { by: i64 }, ToStep { i: u64 }, TapPad { pitch: i64 }, Nearby { by: i64 }, List { clips: bool }, Sampler
     Trim, Listen, UseTake, Degree { i: u64, keep: bool }, Harmony, Key { i: i64 }, Minor
     Add { kind: str }, Voice { kind: str }, RemoveTrack, Bus { id: str }, Detector { id: str }, MidiSource { name: str }, MidiOut { name: str }, Channel { n: i64, midi: bool }, Clock, Return
     AddEffect { name: str }, AddPack { name: str }, Branch { name: str }, Bypass, MoveEffect { by: i64 }, RemoveEffect
     PlugIn { goal: Goal }, TryPlugIn { goal: Goal, path: str }, ShowPlugIn { id: str }, Reconnect { id: str }, NotNow
     Try { name: str }, Keep, Preset { path: str }, LoadPack { path: str }, StorePreset { name: str }, StorePack { name: str }, ResetTrack
     Keys, KeyDown { ch: u32, again: bool }, KeyUp { ch: u32 }, KeysOff
-    Assign { slot: str, id: str }, Unassign { slot: str }, Refresh { slot: str }, Midi { name: str }, Phones { id: str, on: bool }, PhonesOnly, MuteSlot { slot: str }, ClickSlot { slot: str }, Custom { on: bool }, Resume, PlayThrough { id: str }, Learn { name: str }, ClearLearned, Map { to: Mapping }
-    ExportLoop { on: bool }, CheckPeak, WriteFile { midi: bool }, WriteLoud, ShowFolder, Analyze, Compare { on: bool }, KeepMaster
+    Assign { slot: str, id: str }, UseUsual, Unassign { slot: str }, Refresh { slot: str }, Midi { name: str }, Phones { id: str, on: bool }, PhonesOnly, MuteSlot { slot: str }, ClickSlot { slot: str }, Custom { on: bool }, Resume, PlayThrough { id: str }, Learn { name: str }, ClearLearned, Map { to: Mapping }
+    ExportLoop { on: bool }, CheckPeak, WriteFile { midi: bool }, WriteLoud, ShowFolder, Analyze, Compare { on: bool }, CompareKept, KeepMaster
     GetUpdate, RestartUpdate, Visit { url: str }, About { step: shell.AboutStep }, Grip { step: shell.GripStep }
     New, Example { i: u64 }, Browse, Save { choose: bool }, Export, Restore { path: str }, Discard { path: str }, DiscardNow { path: str }, StopWork, Quit
-    Ask { aim: Aim }, Answer { reply: Reply }, Typed { text: str }, Row { i: u64, clicks: u32 }, Walk { by: i64 }
+    Ask { aim: Aim }, Answer { reply: Reply }, Typed { text: str }, Row { i: u64, at: u64 = 0, y: f32 = 0.0 }, Walk { by: i64 }
 }
 
 /// Work for the main loop: everything that asks the system or takes long.
@@ -113,6 +113,8 @@ struct App {
     quiet: bool = false, full: bool = false
     menu: shell.MenuAt = shell.MenuAt {}, pop: Option<Pop> = .None, ask: Option<Ask> = .None
     say: str = "", say_until: u64 = 0
+    /// The last press, and how soon another one makes it a double click.
+    last_tap: Tap = Tap {}, double_time: u64 = 500_000_000
     grab: Grab = .None, wheel_on: u8 = 0, wheel_rest: f64 = 0.0
     deck: Deck = Deck {}
     /// The track as it was before a sound was tried on it.
@@ -225,7 +227,8 @@ fn App.act(mut s: App, move m: Msg) {
         .SetLoop { from, to } => s.set_loop(from, to)
         .Seek { beat } => s.seek(beat)
         .Silence => { s.halt(); s.deck.live.clear(); s.taps.clear(); s.deck.touched = true; s.jobs.push(.Silence) }
-        .Split => s.split()
+        .Split => s.split(s.deck.beat)
+        .SplitHere { beat } => s.split(beat)
         .NewClip => s.new_clip(s.deck.beat)
         .NewClipAt { beat } => s.new_clip(beat)
         .Duplicate => s.duplicate(1)
@@ -280,6 +283,7 @@ fn App.act(mut s: App, move m: Msg) {
         .KeysOff => s.let_go()
         .Assign { slot, id } => s.assign(slot, id)
         .Unassign { slot } => s.unassign(slot)
+        .UseUsual => s.use_usual()
         .Refresh { slot } => { s.jobs.push(.Ports); s.open_pop(.Device { slot, all: false }, s.info.w / 2.0 - 120.0, s.info.h / 3.0) }
         .Midi { name } => s.use_midi(name)
         .Phones { id, on } => s.phones(id, on)
@@ -299,6 +303,7 @@ fn App.act(mut s: App, move m: Msg) {
         .ShowFolder => s.jobs.push(.ShowFolder)
         .Analyze => if s.deck.recording { s.tell("Stop recording before analyzing the mix") } else { s.jobs.push(.Analyze) }
         .Compare { on } => s.compare(on)
+        .CompareKept => { let on = !s.comparing; s.compare(on); s.tell(if on { "Playing the original · Choose the row again to go back" } else { "Playing your changes" }) }
         .KeepMaster => s.keep_master()
         .GetUpdate => if !s.news.loading { s.news.loading = true; s.news.say = "Downloading…"; s.jobs.push(.GetUpdate) }
         .RestartUpdate => s.jobs.push(.RestartUpdate)
@@ -318,7 +323,7 @@ fn App.act(mut s: App, move m: Msg) {
         .Ask { aim } => s.ask_for(aim)
         .Answer { reply } => s.answer(reply)
         .Typed { text } => s.typed(text)
-        .Row { i, clicks } => s.choose_row(i, clicks)
+        .Row { i, at, y } => if s.taps_twice(at, 0.0, y) { s.answer(.Yes) } else { s.choose_row(i) }
         .Walk { by } => s.walk(by)
     }
 }

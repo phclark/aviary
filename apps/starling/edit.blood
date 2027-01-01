@@ -44,12 +44,14 @@ fn App.set_loop(mut s: App, from: f64, to: f64) {
     s.end()
 }
 
-fn App.split(mut s: App) {
-    let beat = s.deck.beat
+/// Cuts the chosen clip, or the first one there when that isn't at `beat`.
+fn App.split(mut s: App, beat: f64) {
     let i = s.at() ?? 0
     if !s.ready() || !s.doc.song.tracks[i].clips.any({ c => c.start < beat && beat < c.end() }) { s.tell("Move the playhead over a clip to split it"); return }
     s.begin()
-    let _ = s.doc.song.tracks[i].split(beat, mut s.ids)
+    let mine = if s.spot() is .Some(p) { Option<u64>.Some(p.1) } else { Option<u64>.None }
+    if mine is .Some(k) { let c = s.doc.song.tracks[i].clips[k]; if !(c.start < beat && beat < c.end()) { mine = .None } }
+    let _ = s.doc.song.tracks[i].split(beat, mut s.ids, mine)
     s.end()
 }
 

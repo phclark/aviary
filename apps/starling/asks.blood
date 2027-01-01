@@ -134,12 +134,11 @@ priv fn App.use_words(mut s: App, aim: Aim, t: str) {
     }
 }
 
-/// Chooses a row of the list. A double click also takes it.
-fn App.choose_row(mut s: App, i: u64, clicks: u32) {
+/// Chooses a row of the list. The list may move then, so a double click takes what its first press chose.
+fn App.choose_row(mut s: App, i: u64) {
     let ask: Option<Ask> = match s.ask { .Some(.Choose { title, rows, of, .. }) => if i < rows.len() { .Some(.Choose { title: title.clone(), rows: rows.clone(), at: i, of: of.clone() }) } else { .None }, _ => .None }
     if ask is .None { return }
     s.ask = move ask
-    if clicks >= 2u32 { s.answer(.Yes) }
 }
 
-fn App.walk(mut s: App, by: i64) { if s.ask is .Some(.Choose { at, rows, .. }) { let to = std.num.clamp(at.to_i64() + by, 0, rows.len().to_i64() - 1).to_u64(); s.choose_row(to, 1u32) } }
+fn App.walk(mut s: App, by: i64) { if s.ask is .Some(.Choose { at, rows, .. }) { let to = std.num.clamp(at.to_i64() + by, 0, rows.len().to_i64() - 1).to_u64(); s.choose_row(to) } }

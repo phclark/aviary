@@ -462,6 +462,7 @@ fn run(k: Desks, o: Launch, home: str, folder: str, rooms: str, mut u: update.Up
     let sized: (f32, f32, f32) = (0.0, 0.0, 0.0)
     let (sized_at, awake): (u64, u64) = (0, 0)
     let (calm, step, hold): (u64, u64, u64) = (0, 0, 0)
+    s.double_time = desk.double_click_time()
     let bar: Vec<desk.MenuRow> = []
     let bar_msgs: Vec<Option<Msg>> = []
     while r.next(mut s, |s, mut sh| {
@@ -586,7 +587,7 @@ fn run(k: Desks, o: Launch, home: str, folder: str, rooms: str, mut u: update.Up
             if name.starts_with("Drag ") {
                 let part = name.split(" ")
                 let (x, y) = ((std.num.parse_f64(part[1]) ?? 0.0).to_f32(), (std.num.parse_f64(part[2]) ?? 0.0).to_f32())
-                s.act(.Touch { t: .Down { clicks: 1u32 }, x, y, alt: true, shift: false })
+                s.act(.Touch { t: .Down { at: 0 }, x, y, alt: true, shift: false })
                 d.timing = Timing { left: 400, drag: .Some((x, y)) }
                 continue
             }
@@ -640,7 +641,7 @@ fn App.named_step(s: App, name: str) -> Vec<Msg> {
         "Escape" => return [Msg.Escape]
         "Check" => if name == "Check Now" { return [Msg.About { step: .Look }] }
         "Close" => return [Msg.Dismiss]
-        "Click" => if part.len() == 3 { let (x, y) = ((std.num.parse_f64(part[1]) ?? 0.0).to_f32(), n.to_f32()); return [Msg.Touch { t: .Down { clicks: 1u32 }, x, y, alt: false, shift: false }, Msg.Touch { t: .Up, x, y, alt: false, shift: false }] }
+        "Click" => if part.len() == 3 { let (x, y) = ((std.num.parse_f64(part[1]) ?? 0.0).to_f32(), n.to_f32()); return [Msg.Touch { t: .Down { at: 0 }, x, y, alt: false, shift: false }, Msg.Touch { t: .Up, x, y, alt: false, shift: false }] }
         "Menu" => if part.len() == 3 { return [Msg.Touch { t: .Menu, x: (std.num.parse_f64(part[1]) ?? 0.0).to_f32(), y: n.to_f32(), alt: false, shift: false }] }
         "Bar" => return [Msg.Menu { step: .Toggle { i } }]
         "Mix" => if part.len() == 2 { return [Msg.Go { tool: .Mix }, Msg.Touch { t: .Wheel { dx: 0.0, dy: 0.0 - n.to_f32() }, x: s.info.w / 2.0, y: s.info.h / 2.0, alt: false, shift: false }] }

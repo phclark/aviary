@@ -1,0 +1,61 @@
+/// How an instrument or effect describes its controls. Starling draws every panel, saves every song and
+/// offers every automation lane from these descriptions, so nothing about a control is written twice.
+namespace tone
+
+/// Samples per second. Everything runs at this rate.
+pub const RATE: u64 = 48000
+/// The most samples a block has. Blocks may be shorter.
+pub const BLOCK: u64 = 256
+
+/// How a slider spreads its range. `Bent` gives the low end more room, for times and frequencies.
+@derive(Copy, Eq) pub enum Curve { Even, Bent }
+
+@derive(Eq)
+pub struct Control {
+    /// Kept in songs, so it never changes after a release. Unique within its instrument or effect.
+    id: str
+    /// What people read: one or two plain words.
+    name: str
+    /// The section of the panel it belongs to, such as "Filter".
+    group: str
+    low: f64 = 0.0, high: f64 = 100.0, usual: f64 = 0.0
+    /// Written after the number: "%", "Hz", "ms", "dB", "st". Empty for plain numbers.
+    unit: str = ""
+    curve: Curve = .Even
+    /// For a choice between named things. The value is then the place in this list.
+    choices: Vec<str> = []
+    /// One short sentence for its note: what a person hears when they turn it up.
+    hint: str = ""
+    /// Shown at once. The rest waits behind More.
+    front: bool = false
+}
+
+/// The value that this control can really have.
+pub fn Control.keep(c: Control, v: f64) -> f64 {
+    if !(v >= c.low) { return c.low }
+    let n = std.num.min(v, c.high)
+    if c.choices.len() > 0 { n.round() } else { n }
+}
+
+/// Where a value sits on its slider, from 0 to 1, and back.
+pub fn Control.share(c: Control, v: f64) -> f64 {
+    if c.high <= c.low { return 0.0 }
+    let x = (c.keep(v) - c.low) / (c.high - c.low)
+    match c.curve { .Even => x, .Bent => std.f64.cbrt(x) }
+}
+pub fn Control.at(c: Control, share: f64) -> f64 {
+    let x = std.num.clamp(share, 0.0, 1.0)
+    c.keep(c.low + (c.high - c.low) * (match c.curve { .Even => x, .Bent => x * x * x }))
+}
+
+/// A sound that comes with the app. Controls it doesn't name have their usual value.
+@derive(Eq)
+pub struct Preset { name: str, group: str, values: Vec<(str, f64)> = [] }
+
+test "a slider goes to a value and back, and choices are whole" {
+    let c = Control { id: "cutoff", name: "Cutoff", group: "Filter", low: 20.0, high: 20000.0, usual: 2000.0, curve: .Bent }
+    for v in [20.0f64, 440.0, 2000.0, 20000.0] { assert (c.at(c.share(v)) - v).abs() < 1.0e-6 * v }
+    assert c.keep(5.0) == 20.0 && c.keep(0.0 / 0.0) == 20.0 && c.at(2.0) == 20000.0
+    let w = Control { id: "wave", name: "Wave", group: "Oscillator", high: 2.0, choices: ["Sine", "Saw", "Square"] }
+    assert w.keep(1.4) == 1.0 && w.keep(9.0) == 2.0
+}

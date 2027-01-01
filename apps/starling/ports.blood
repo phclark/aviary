@@ -5,10 +5,15 @@ namespace starling
 /// A device the computer offers. `twin` counts those that share a name and a system, and is 0 otherwise.
 @derive(Eq) struct Port { id: str, name: str, host: str = "", channels: i64 = 2, usual: bool = false, inputs: i64 = 0, twin: u64 = 0 }
 /// A device in use. `slot` is Main or Headphones for an output and the source's name for an input.
-@derive(Eq) struct Wire { slot: str, port: Port, drops: i64 = 0 }
+/// `usual` means that it is in use because the system plays through it, not because the person chose it here.
+@derive(Eq) struct Wire { slot: str, port: Port, drops: i64 = 0, usual: bool = false }
 
 /// The track that will listen to an input.
 struct Asking { name: str, track: str, port: Port }
+
+/// Where Main plays without a device of its own. `Auto` follows the system unless only headphones are set up.
+/// `Usual` follows it because the person said so. `Nothing` keeps quiet until something is chosen.
+@derive(Copy, Eq, Show) enum Way { Auto, Usual, Nothing }
 
 struct Deck {
     beat: f64 = 0.0, playing: bool = false, recording: bool = false
@@ -46,6 +51,12 @@ struct Deck {
     /// The outputs and MIDI inputs to come back to, and whether that has been done. `waiting` is set while
     /// something waits for it.
     kept: Vec<Kept> = [], kept_midi: Vec<str> = [], restored: bool = true, waiting: bool = false
+    /// What the person wants for Main when it has no device of its own in `kept`.
+    main: Way = Way.Auto
+    /// Main was lost while in use and may go on through the system's output: what was lost.
+    regain: str = ""
+    /// When the devices were last looked up because the chosen one is missing.
+    looked_at: u64 = 0
     /// When a knob last turned a control.
     turned_at: u64 = 0
     /// The takes being recorded: track, beat where it starts, and length in beats.
@@ -60,7 +71,7 @@ struct Deck {
 fn Deck.fresh(d: Deck) -> Deck {
     Deck {
         round: d.round + 1, click: d.click, count_bars: d.count_bars, phones_only: d.phones_only, muted: d.muted.clone(), outputs: d.outputs.clone(), midi_in: d.midi_in.clone(), midi_out: d.midi_out.clone(), paused: d.paused
-        keys: d.keys.clone(), kept: d.kept.clone(), kept_midi: d.kept_midi.clone(), restored: d.restored, main_click: d.main_click, head_click: d.head_click
+        keys: d.keys.clone(), kept: d.kept.clone(), kept_midi: d.kept_midi.clone(), restored: d.restored, main: d.main, regain: d.regain.clone(), main_click: d.main_click, head_click: d.head_click
         main_level: d.main_level, head_level: d.head_level, click_gain: d.click_gain, offset: d.offset, touched: true
         speakers: d.speakers.clone(), microphones: d.microphones.clone(), keyboards: d.keyboards.clone(), synths: d.synths.clone()
     }
@@ -117,7 +128,78 @@ fn App.warned(mut s: App, move then: Msg) -> bool {
 
 fn App.heard(s: App) -> bool { s.deck.outputs.any { o => !s.deck.muted.contains(o.slot) && !(if o.slot == "Main" { s.deck.phones_only } else { s.deck.paused }) } }
 
-/// True when something can be heard. If not, it asks where to play, and `then` goes on after that.
+fn Deck.usual(d: Deck) -> Option<Port> { for p in d.speakers { if p.usual { return .Some(p.clone()) } }; .None }
+/// Whether Main goes where the system plays.
+fn Deck.follows(d: Deck) -> bool { !(d.kept.any { k => k.slot == "Main" }) && (d.main == .Usual || d.main == .Auto && !(d.kept.any { k => k.slot == "Headphones" }) && d.out("Headphones") is .None) }
+fn Deck.usual_name(d: Deck) -> str { if d.usual() is .Some(p) { "System default (${p.brief()})" } else { "System default" } }
+/// What Main says of itself.
+fn Deck.main_name(d: Deck) -> str {
+    if d.out("Main") is .Some(w) { return if w.usual && d.follows() { "System default (${w.port.brief()})" } else { w.port.brief() } }
+    if d.follows() { return d.usual_name() }
+    for k in d.kept { if k.slot == "Main" { return k.name.clone() } }
+    "Choose output"
+}
+
+/// Where Main may play now: the device that was chosen, or else the system's. Never while something is
+/// private, never in place of headphones, and never where the person wants silence.
+fn Deck.stand_by(d: Deck) -> Option<Wire> {
+    if d.phones_only || d.paused || d.out("Main") is .Some(_) { return .None }
+    let private: Vec<str> = []
+    if d.out("Headphones") is .Some(h) { private.push(h.port.id.clone()) }
+    for k in d.kept { if k.slot == "Headphones" { if k.find(d.speakers) is .Some(h) { private.push(h.id.clone()) } } }
+    let chosen = false
+    for k in d.kept { if k.slot == "Main" { chosen = true; if k.find(d.speakers) is .Some(p) && !private.contains(p.id) { return .Some(Wire { slot: "Main", port: p.clone() }) } } }
+    if d.regain == "" && !chosen && !d.follows() { return .None }
+    if d.usual() is .Some(p) && !private.contains(p.id) { return .Some(Wire { slot: "Main", port: p.clone(), usual: true }) }
+    .None
+}
+
+/// Main moves to `w` by itself. A microphone that was live could howl there, so it stops, and the
+/// returned words say so.
+fn App.stand_in(mut s: App, w: Wire) -> str {
+    s.deck.outputs.retain { o => o.slot != "Main" }
+    s.deck.outputs.push(w.clone())
+    s.deck.touched = true
+    s.deck.regain = ""
+    let open = [t.id.clone() for t in s.doc.song.tracks if (t.kind == "Audio" || t.kind == "External") && s.deck.live.contains(t.id) && !s.deck.phones.contains(t.id)]
+    if open.len() == 0 { return "" }
+    s.deck.live.retain { id => !open.contains(id) }
+    " · Live is off"
+}
+
+/// Keeps Main where it belongs after the system's output changed or a device came or went. A take keeps
+/// its output until it is over, unless that is gone.
+fn App.follow(mut s: App) {
+    let d = s.deck.clone()
+    if d.regain != "" {
+        if d.stand_by() is .Some(w) { let more = s.stand_in(w); s.tell("${d.regain} disconnected · Playing through ${w.port.brief()}${more}") }
+        return
+    }
+    if d.recording || d.settling { return }
+    if d.out("Main") is .Some(now) && now.usual {
+        d.outputs.retain { o => o.slot != "Main" }
+        if d.stand_by() is .Some(w) { if w.port.id != now.port.id {
+            let more = s.stand_in(w)
+            s.tell("Playing through ${w.port.brief()}${if w.usual { "" } else { " again" }}${more}")
+        } else if !w.usual { let _ = s.stand_in(w) } }
+    }
+}
+
+/// Main follows the system from now on.
+fn App.use_usual(mut s: App) {
+    if s.deck.recording { s.tell("Stop the take before switching devices"); return }
+    if s.deck.live.len() > 0 && !s.warned(.UseUsual) { return }
+    let p = s.deck.usual()
+    if p is .Some(u) { if s.deck.out("Headphones") is .Some(h) && h.port.id == u.id { s.fault("The system plays through the device you use as headphones."); return } }
+    s.deck.kept.retain { k => k.slot != "Main" }
+    s.deck.main = .Usual
+    s.deck.outputs.retain { w => w.slot != "Main" }
+    if p is .Some(u) { s.deck.outputs.push(Wire { slot: "Main", port: u.clone(), usual: true }) }
+    s.deck.touched = true
+}
+
+/// True when something can be heard. If not, it opens the system's output or asks where to play, and
+/// `then` goes on after that.
 fn App.hear_through(mut s: App, move then: Msg) -> bool {
     if s.heard() { s.open_synths(); return true }
     // The outputs of last time come back first, now that something is to be heard.
@@ -129,8 +211,13 @@ fn App.hear_through(mut s: App, move then: Msg) -> bool {
     }
     s.resume = .Some(then)
     s.jobs.push(.Ports)
-    s.open_pop(.Through { all: false }, s.info.w / 2.0 - 160.0, s.plan().head + 6.0)
+    // What the system plays through now is only known once the devices were looked up.
+    if s.deck.follows() { s.deck.waiting = true; return false }
+    s.ask_output()
     false
+}
+fn App.ask_output(mut s: App) {
+    s.open_pop(.Through { all: false }, s.info.w / 2.0 - 160.0, s.plan().head + 6.0)
 }
 
 /// Opens the MIDI outputs that the song's tracks use.
@@ -322,6 +409,9 @@ fn App.assign(mut s: App, slot: str, id: str) {
 
 /// Remembers an output for the next time.
 priv fn App.keep_output(mut s: App, slot: str, p: Port) {
+    if slot == "Main" { s.deck.main = .Auto; s.deck.regain = "" }
+    // Main goes on following the system beside the headphones, the next time as well.
+    if slot == "Headphones" && s.deck.follows() && s.deck.out("Main") is .Some(_) { s.deck.main = .Usual }
     s.deck.kept.retain { k => k.slot != slot }
     s.deck.kept.push(Kept { slot: slot.clone(), name: p.name.clone(), host: p.host.clone(), inputs: p.inputs, outputs: p.channels, id: p.id.clone() })
 }
@@ -330,6 +420,7 @@ priv fn App.keep_output(mut s: App, slot: str, p: Port) {
 fn App.unassign(mut s: App, slot: str) {
     if s.deck.recording { s.tell("Stop the take before switching devices"); return }
     s.deck.kept.retain { k => k.slot != slot }
+    if slot == "Main" { s.deck.main = .Nothing; s.deck.regain = "" }
     for t in s.doc.song.tracks { if t.source == slot { s.deck.live.retain { id => id != t.id }; s.deck.armed.retain { id => id != t.id } } }
     if slot == "Headphones" && s.deck.out(slot) is .Some(_) { s.deck.paused = true }
     s.deck.detach(slot)

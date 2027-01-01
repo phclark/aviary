@@ -15,6 +15,13 @@ pub fn devices() -> Vec<Device> needs { Win, Mac, std.Unsafe } {
     []
 }
 
+/// The id of the output that the person chose in the system, or nothing. Quick enough to ask every second.
+pub fn usual_output() -> str needs { Win, Mac, std.Unsafe } {
+    if std.os.target() is .Windows { return win_usual() }
+    if std.os.target() is .MacOs { return mac_usual() }
+    ""
+}
+
 /// The time in nanoseconds, by the clock that devices stamp their sound with.
 pub fn now() -> u64 needs { Win, Mac } {
     if std.os.target() is .Windows { return win_now() }

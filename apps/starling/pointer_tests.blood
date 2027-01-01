@@ -61,7 +61,7 @@ fn Hand.key(mut h: Hand, mut s: App, c: u8) { h.send(mut s, .Key { key: .Char { 
 /// Runs what an action would, then draws.
 fn Hand.do(mut h: Hand, mut s: App, move m: Msg) { s.act(move m); h.frame(s) }
 
-priv fn night(w: f32, h: f32) -> App {
+fn night(w: f32, h: f32) -> App {
     let (song, bank) = example(0, Ids.fixed(3))
     let s = App { info: ui.WindowInfo { w, h } }
     s.take(move song, move bank, "")
@@ -69,7 +69,7 @@ priv fn night(w: f32, h: f32) -> App {
     move s
 }
 /// The song as it is drawn now.
-priv fn seen(s: App) -> Grid { s.grid() ?? Grid { start: 0.0, end: 0.0, top: 0.0, y: 0.0, bottom: 0.0, row: 1.0, first: 0, rows: 0, scale: 1.0, origin: 0.0 } }
+fn seen(s: App) -> Grid { s.grid() ?? Grid { start: 0.0, end: 0.0, top: 0.0, y: 0.0, bottom: 0.0, row: 1.0, first: 0, rows: 0, scale: 1.0, origin: 0.0 } }
 
 test "a clip is chosen by a press, moved by its middle, trimmed by its edges, and each is one undo step" {
     let s = night(1376.0, 862.0)
@@ -280,7 +280,7 @@ test "every icon button has a note with the shortcut of its menu row" {
     let h = Hand.new(s)
     let all = shell.hints(h.scene)
     let menus = s.menus()
-    for want in [("Undo", shell.Keys.Main { ch: key("z") }), ("Sound library", shell.Keys.Plain { ch: key("b") }), ("Play", shell.Keys.Named { key: .Space }), ("Start or finish recording", shell.Keys.Plain { ch: key("r") }), ("Loop the selected bars", shell.Keys.Plain { ch: key("l") }), ("Fit song", shell.Keys.Plain { ch: key("0") }), ("Zoom in", shell.Keys.Plain { ch: key("=") }), ("Add a track", shell.Keys.Main { ch: key("t") }), ("Devices", shell.Keys.None), ("Hold to compare", shell.Keys.None)] {
+    for want in [("Undo", shell.Keys.Main { ch: key("z") }), ("Sound library", shell.Keys.Plain { ch: key("b") }), ("Play", shell.Keys.Named { key: .Space }), ("Start or finish recording", shell.Keys.Plain { ch: key("r") }), ("Loop the selected bars", shell.Keys.Plain { ch: key("l") }), ("Fit song", shell.Keys.Plain { ch: key("0") }), ("Zoom in", shell.Keys.Plain { ch: key("=") }), ("Add a track", shell.Keys.Main { ch: key("t") }), ("Devices", shell.Keys.None)] {
         let found = false
         for n in all { if n.0 == want.0 { found = true; assert (shell.keys_of(menus, n.1) ?? "") == want.1.label() } }
         assert found
@@ -323,27 +323,23 @@ test "a second press on a track's name opens its instrument, or its effects when
     assert s.edit == .Notes
 }
 
-test "Automation is in the strip and Split in Details, at every size" {
+test "Automation is in the strip, at every size" {
     for z in [(780.0f32, 500.0f32), (1024.0, 700.0), (1376.0, 862.0)] {
         let s = night(z.0, z.1)
         let h = Hand.new(s)
         h.do(mut s, .Pick { id: s.doc.song.tracks[3].id.clone() })
         h.do(mut s, .Details)
         let menus = s.menus()
-        let (found, a, b) = (0u64, area(0.0, 0.0, 0.0, 0.0), area(0.0, 0.0, 0.0, 0.0))
+        let (found, a) = (0u64, area(0.0, 0.0, 0.0, 0.0))
         for n in shell.hints(h.scene) {
             if n.1 == "Automation" { a = n.2; found += 1; assert shell.keys_of(menus, n.1) == .Some("A") }
-            if n.1 == "Split at Playhead" { b = n.2; found += 1; assert shell.keys_of(menus, n.1) == .Some("X") }
+            assert n.1 != "Split at Playhead"
         }
-        assert found == 2
+        assert found == 1 && shell.keys_of(menus, "Split at Playhead") == .Some("X")
         h.click(mut s, a.x + a.w / 2.0, a.y + a.h / 2.0)
         assert s.lane == "Level"
         h.click(mut s, a.x + a.w / 2.0, a.y + a.h / 2.0)
         assert s.lane == ""
-        let clips = s.doc.song.tracks[3].clips.len()
-        h.do(mut s, .Seek { beat: 2.0 })
-        h.click(mut s, b.x + b.w / 2.0, b.y + b.h / 2.0)
-        assert s.doc.song.tracks[3].clips.len() == clips + 1
     }
 }
 

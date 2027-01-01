@@ -40,7 +40,7 @@ fn App.step_by(mut s: App, by: i64) {
 
 /// A pad or key touched for a moment.
 fn App.tap(mut s: App, pitch: i64) {
-    if s.deck.outputs.len() == 0 && (s.edit != .Instrument || s.panel is .Some(_)) { s.tell("Press Play to choose an output and hear notes"); return }
+    if s.deck.outputs.len() == 0 && !s.deck.follows() && (s.edit != .Instrument || s.panel is .Some(_)) { s.tell("Press Play to choose an output and hear notes"); return }
     if !s.hear_through(.TapPad { pitch }) { return }
     s.sound_note(s.selected, pitch, true)
     s.taps.push((s.now + 300_000_000, s.selected.clone(), pitch))

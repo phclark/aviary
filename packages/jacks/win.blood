@@ -140,6 +140,16 @@ priv fn id_of(device: u64) -> str needs { Win, std.Unsafe } {
     s
 }
 
+fn win_usual() -> str needs { Win, std.Unsafe } {
+    let all = enumerator()
+    if all == 0 { return "" }
+    defer let_go(all)
+    let device: u64 = 0
+    if Win.call_nno(slot(all, 4), all, 0, 0, mut device) < 0i32 { return "" }
+    defer let_go(device)
+    id_of(device)
+}
+
 fn win_devices() -> Vec<Device> needs { Win, std.Unsafe } {
     let out: Vec<Device> = []
     let all = enumerator()

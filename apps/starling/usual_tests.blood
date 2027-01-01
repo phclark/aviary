@@ -1,0 +1,172 @@
+/// Where Main plays when nobody chose: the system's output, and never where something private is.
+/// All devices here are pretended.
+namespace starling
+
+priv fn a_desk(id: str, usual: bool) -> Port { Port { id: id.clone(), name: "Desk ${id}", host: "W", usual } }
+priv fn App.came(mut s: App, mut t: Told, speakers: Vec<Port>) { s.answer_back(mut t, .Ports { speakers: speakers.clone(), microphones: [], keyboards: [], synths: [] }) }
+priv fn App.main_is(s: App, id: str) -> bool { if s.deck.out("Main") is .Some(w) { w.port.id == id } else { id == "" } }
+priv fn still_room() -> App { let s = night(1024.0, 700.0); s.deck.speakers = []; let _ = s.deck.key("Main"); move s }
+
+test "the first play goes to the system's output without a question" {
+    let (s, t) = (still_room(), Told {})
+    assert s.deck.main_name() == "System default"
+    s.act(.Play)
+    assert !s.deck.playing && s.pop is .None && s.jobs.any({ j => j is .Ports })
+    s.came(mut t, [a_desk("a", false), a_desk("b", true)])
+    assert s.deck.playing && s.pop is .None && s.main_is("b") && s.deck.main_name() == "System default (Desk b)"
+    // Nothing of it is a choice, so the next start follows the system again.
+    assert s.deck.kept.len() == 0 && s.deck.main == .Auto
+    // The person changes the system's output, and Main goes along while it plays.
+    s.came(mut t, [a_desk("a", true), a_desk("b", false)])
+    assert s.main_is("a") && s.deck.playing && s.say == "Playing through Desk a"
+    // It is unplugged, and the system goes back to the other one.
+    s.word(mut t, .Lost { place: MAIN })
+    assert s.main_is("") && s.say == "Desk a disconnected. Check Devices."
+    s.came(mut t, [a_desk("b", true)])
+    assert s.main_is("b") && s.say == "Desk a disconnected · Playing through Desk b" && s.deck.playing
+}
+
+test "a chosen output wins and is kept, gives way to the system's while it is missing, and comes back" {
+    let (s, t) = (still_room(), Told {})
+    let all: Vec<Port> = [a_desk("a", false), a_desk("b", true)]
+    s.came(mut t, all)
+    s.act(.Assign { slot: "Main", id: "a" })
+    s.came(mut t, [a_desk("a", false), a_desk("b", false), a_desk("c", true)])
+    assert s.main_is("a") && !s.deck.follows() && s.deck.main_name() == "Desk a"
+    let (n, u) = (still_room(), Told {})
+    n.deck.recall(std.bytes.of_str(s.deck.listening()))
+    n.act(.Play)
+    n.came(mut u, [a_desk("b", true)])
+    assert n.deck.playing && n.main_is("b") && n.say == "Desk a is missing · Playing through Desk b"
+    assert n.deck.kept.len() == 1 && n.deck.kept[0].id == "a" && n.deck.main_name() == "Desk b"
+    // It is not taken away in the middle of a take.
+    n.deck.recording = true
+    n.came(mut u, all)
+    assert n.main_is("b")
+    n.deck.recording = false
+    n.follow()
+    assert n.main_is("a") && n.say == "Playing through Desk a again"
+    // Lost while in use, and back at once.
+    n.word(mut u, .Lost { place: MAIN })
+    n.came(mut u, all)
+    assert n.main_is("a") && n.deck.regain == ""
+}
+
+test "System default is a choice, and so is silence" {
+    let (s, t) = (still_room(), Told {})
+    s.came(mut t, [a_desk("a", false), a_desk("b", true)])
+    s.act(.Assign { slot: "Main", id: "a" })
+    s.pop = .Some(.Device { slot: "Main", all: false })
+    let row = Option<Msg>.None
+    for r in s.pop_rows(.Device { slot: "Main", all: false }) { if r.label == "System default (Desk b)" { row = r.msg.clone() } }
+    s.act(row ?? Msg.Escape)
+    assert s.main_is("b") && s.deck.follows() && s.deck.kept.len() == 0
+    let n = Deck {}
+    n.recall(std.bytes.of_str(s.deck.listening()))
+    assert n.main == .Usual && n.follows()
+    s.act(.Unassign { slot: "Main" })
+    assert s.main_is("") && !s.deck.follows()
+    n.recall(std.bytes.of_str(s.deck.listening()))
+    assert n.main == .Nothing && !n.follows()
+    // Play asks then, and doesn't open anything by itself.
+    s.act(.Play)
+    assert s.main_is("") && s.pop is .Some(.Through { .. }) && !s.deck.playing
+    s.came(mut t, [a_desk("a", true)])
+    assert s.main_is("")
+}
+
+test "what is private never reaches the system's output" {
+    let all: Vec<Port> = [a_desk("a", true), a_desk("b", false)]
+    for how in 0..6u64 {
+        let (s, t) = (still_room(), Told {})
+        s.came(mut t, all)
+        match how {
+            // Only headphones were ever set up.
+            0 => { s.act(.Assign { slot: "Headphones", id: "b" }); s.deck.detach("Headphones") }
+            // The system plays through the headphones.
+            1 => { s.act(.Assign { slot: "Main", id: "b" }); s.act(.Assign { slot: "Headphones", id: "a" }); s.word(mut t, .Lost { place: MAIN }); s.deck.kept.retain { k => k.slot != "Main" } }
+            // The headphones were unplugged, and then the main output.
+            2 => { s.act(.Assign { slot: "Main", id: "b" }); s.act(.Assign { slot: "Headphones", id: "c" }); s.deck.paused = true; s.word(mut t, .Lost { place: MAIN }) }
+            // Both are one device, and Main goes first.
+            3 => { s.act(.Assign { slot: "Main", id: "b" }); s.word(mut t, .Lost { place: MAIN }); s.word(mut t, .Lost { place: PHONES }) }
+            // Headphones only.
+            4 => { s.act(.Assign { slot: "Main", id: "b" }); s.deck.phones_only = true; s.word(mut t, .Lost { place: MAIN }) }
+            // The device of the headphones becomes the system's output.
+            _ => { s.deck.outputs = [Wire { slot: "Main", port: a_desk("c", false), usual: true }, Wire { slot: "Headphones", port: a_desk("a", false) }]; s.deck.main = .Usual }
+        }
+        s.came(mut t, all)
+        s.act(.Play)
+        s.came(mut t, all)
+        s.came(mut t, [a_desk("a", true)])
+        s.follow()
+        for w in s.deck.outputs { if w.slot == "Main" { assert how == 5 && w.port.id == "c" } }
+    }
+}
+
+test "Main goes on following beside new headphones, and a live microphone stops when Main moves by itself" {
+    let (s, t) = (still_room(), Told {})
+    s.act(.Play)
+    s.came(mut t, [a_desk("a", true), a_desk("b", false), a_desk("c", false)])
+    s.act(.Assign { slot: "Headphones", id: "b" })
+    assert s.main_is("a") && s.deck.main == .Usual && s.deck.follows()
+    let (mic, quiet, keys) = (s.doc.song.tracks[7].id.clone(), s.doc.song.tracks[7].clone(), s.doc.song.tracks[2].id.clone())
+    quiet.id = "quiet"
+    s.doc.song.tracks.push(quiet)
+    s.deck.live = [mic.clone(), "quiet", keys.clone()]
+    s.deck.phones = ["quiet"]
+    s.came(mut t, [a_desk("a", false), a_desk("b", false), a_desk("c", true)])
+    assert s.main_is("c") && s.deck.live == ["quiet", keys] && s.say == "Playing through Desk c · Live is off"
+}
+
+test "the original can be compared from the Play menu" {
+    let s = night(780.0, 500.0)
+    s.doc.song.finish = 0.0
+    s.doc.song.finish_gain = 0.0
+    let can = false
+    for m in s.menus() { for it in m.items { if it.label == "Compare with Original" { can = it.msg is .Some(_) && it.on } } }
+    assert !can
+    s.doc.song.finish = 0.5
+    s.act(.CompareKept)
+    assert s.comparing && s.say.starts_with("Playing the original")
+    s.act(.CompareKept)
+    assert !s.comparing
+}
+
+test "a clip's menu splits at the playhead or the pointer, and says why it can't" {
+    for z in [(780.0f32, 500.0f32), (1024.0, 700.0), (1376.0, 862.0)] {
+        let s = night(z.0, z.1)
+        let h = Hand.new(s)
+        let g = seen(s)
+        let c = s.doc.song.tracks[3].clips[0].clone()
+        let beat = c.start + c.length * 0.4
+        h.do(mut s, .Seek { beat: c.end() + 1.0 })
+        h.press(mut s, g.x(beat), g.middle(3), .Right)
+        assert s.pop is .Some(.Clip { .. })
+        let rows = s.pop_rows(s.pop ?? Pop.Track)
+        let (no, here) = (false, Option<Msg>.None)
+        for r in rows { if r.label == "Split at playhead  ·  Not on this clip" { no = !r.on }; if r.label.starts_with("Split here") { here = r.msg.clone() } }
+        assert no && here is .Some(_)
+        let clips = s.doc.song.tracks[3].clips.len()
+        h.do(mut s, here ?? Msg.Escape)
+        let all = s.doc.song.tracks[3].clips
+        assert all.len() == clips + 1 && (all.any { k => (k.start - beat).abs() <= 0.13 && k.start > c.start })
+        h.do(mut s, .Undo)
+        h.do(mut s, .Seek { beat: c.start + 1.0 })
+        h.press(mut s, g.x(beat), g.middle(3), .Right)
+        let at = Option<Msg>.None
+        for r in s.pop_rows(s.pop ?? Pop.Track) { if r.label == "Split at playhead" && r.on { at = r.msg.clone() } }
+        h.do(mut s, at ?? Msg.Escape)
+        assert s.doc.song.tracks[3].clips.len() == clips + 1
+    }
+}
+
+test "of two clips on one place the chosen one is split" {
+    let s = night(1024.0, 700.0)
+    let c = s.doc.song.tracks[3].clips[0].clone()
+    c.id = "copy"
+    s.doc.song.tracks[3].clips.push(c.clone())
+    let last = s.doc.song.tracks[3].clips.len() - 1
+    s.select(s.doc.song.tracks[3].id.clone(), .Some(last))
+    s.act(.SplitHere { beat: c.start + 1.0 })
+    assert s.doc.song.tracks[3].clips[0].length == c.length && s.doc.song.tracks[3].clips[last].length == 1.0
+}
