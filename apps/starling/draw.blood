@@ -165,21 +165,20 @@ priv fn transport(mut v: ui.View<Msg>, s: App, x: f32, compact: bool) {
     button(mut v, s, "Loop", x + 280.0, y, 36.0, "", "loop", Look { on: s.doc.song.looping, tip: "Loop the selected bars" }, .Loop)
 }
 
-const TOOLS: [(str, str); 7] = [("Song", "song"), ("Mix", "mix"), ("Patch", "patch"), ("Split", "scissors"), ("Automate", "curve"), ("Outputs", "headphones"), ("Devices", "settings")]
+const TOOLS: [(str, str); 5] = [("Song", "song"), ("Mix", "mix"), ("Patch", "patch"), ("Outputs", "headphones"), ("Devices", "settings")]
 
 priv fn rail(mut v: ui.View<Msg>, s: App, p: Plan) {
     glass(mut v, s, "dock", p.dock, 19.0)
     for i in 0..TOOL_COUNT {
         let (label, symbol) = TOOLS[i]
         let a = p.tool(i)
-        let on = match i { 0 => s.tool == .Song, 1 => s.tool == .Mix, 2 => s.tool == .Patch, 4 => s.lane != "", 5 => s.panel == .Some(.Outputs) || s.deck.phones_only, 6 => s.panel == .Some(.Devices), _ => false }
-        if i == 3 || i == 5 { shell.rule(mut v, "rail line ${i}", p.dock.x + 12.0, a.y - 7.0, p.dock.w - 24.0) }
-        let able = s.ready() || i == 0 || i > 4
+        let on = match i { 0 => s.tool == .Song, 1 => s.tool == .Mix, 2 => s.tool == .Patch, 3 => s.panel == .Some(.Outputs) || s.deck.phones_only, _ => s.panel == .Some(.Devices) }
+        if i == 3 { shell.rule(mut v, "rail line", p.dock.x + 12.0, a.y - 7.0, p.dock.w - 24.0) }
+        let able = s.ready() || i == 0 || i > 2
         let art = s.shown.art.get(icon_name(symbol, 21.0, if on { VIOLET } else if able { TEXT } else { OFF }))
-        let row = if i == 3 { "Split at Playhead" } else if i == 4 { "Automation" } else { label }
-        if !able { shell.picture(mut v, "tool ${label} off", a.inset((a.w - 21.0) / 2.0), art); shell.hint_at(mut v, "tool ${label} note", a, label, row); continue }
-        let msg = match i { 0 => Msg.Go { tool: .Song }, 1 => Msg.Go { tool: .Mix }, 2 => Msg.Go { tool: .Patch }, 3 => Msg.Split, 4 => Msg.Automate, 5 => Msg.Panel { panel: .Outputs }, _ => Msg.Panel { panel: .Devices } }
-        shell.tool(mut v, "tool ${label}", "${label}${if on { ", on" } else { "" }}", a, art, 21.0, on, VIOLET, move msg, row)
+        if !able { shell.picture(mut v, "tool ${label} off", a.inset((a.w - 21.0) / 2.0), art); shell.hint_at(mut v, "tool ${label} note", a, label); continue }
+        let msg = match i { 0 => Msg.Go { tool: .Song }, 1 => Msg.Go { tool: .Mix }, 2 => Msg.Go { tool: .Patch }, 3 => Msg.Panel { panel: .Outputs }, _ => Msg.Panel { panel: .Devices } }
+        shell.tool(mut v, "tool ${label}", "${label}${if on { ", on" } else { "" }}", a, art, 21.0, on, VIOLET, move msg)
     }
 }
 
@@ -210,7 +209,10 @@ priv fn strip(mut v: ui.View<Msg>, s: App, p: Plan) {
     w = (if compact { 92.0f32 } else { 110.0 })
     button(mut v, s, "Instrument", x, y, w, "Instrument", "", Look { on: s.edit == .Instrument, off: !plays }, .Edit { edit: .Instrument }); x += w + gap
     w = (if compact { 65.0f32 } else { 87.0 })
-    button(mut v, s, "Effects", x, y, w, "Effects", "", Look { on: s.edit == .Chain }, .Edit { edit: .Chain }); x += w + gap * 2.0
+    button(mut v, s, "Effects", x, y, w, "Effects", "", Look { on: s.edit == .Chain }, .Edit { edit: .Chain }); x += w + gap
+    let worded = p.tray.w >= 1150.0
+    w = (if worded { 118.0f32 } else { 36.0 })
+    button(mut v, s, "Automation", x, y, w, if worded { "Automation" } else { "" }, "curve", Look { on: s.lane != "", line: .Some(true) }, .Automate); x += w + gap * 2.0
     let side = (if compact { 68.0f32 } else { 105.0 })
     button(mut v, s, "Details", p.right - side - 9.0, y, side, "Details", if compact { "" } else { "sliders-horizontal" }, Look { on: s.details, row: "Track Details" }, .Details)
     recorder(mut v, s, x, y, p.right - side - 9.0 - gap * 2.0 - x, compact)
@@ -377,6 +379,11 @@ priv fn details(mut v: ui.View<Msg>, s: App) {
     let (a, most) = s.details_box()
     let t = match s.at() { .Some(i) => s.doc.song.tracks[i].clone(), .None => { return } }
     glass(mut v, s, "details", a, 18.0)
+    // The playhead shines through while it passes beneath.
+    if s.grid() is .Some(g) {
+        let x = g.x(s.deck.beat)
+        for k in 0..3u64 { let w = 5.0 + k.to_f32() * 7.0; if x - w / 2.0 > a.x + 1.0 && x + w / 2.0 < a.x + a.w - 1.0 { shell.fill(mut v, "details glow ${k}", area(x - w / 2.0, a.y + 46.0, w, a.h - 64.0), ui.Style { bg: .Some(shell.veil(0xffffff, 0.035)) }) } }
+    }
     let y = a.y + 23.0
     icon(mut v, s, "details icon", "sliders-horizontal", a.x + 25.0, y, 18.0, VIOLET)
     text(mut v, "details title", a.x + 43.0, y, "Details", 16.0, TEXT, .Left)
@@ -396,7 +403,7 @@ priv fn details(mut v: ui.View<Msg>, s: App) {
     if most > 0.0 { let total = view + most; box(mut v, "details bar", area(a.x + a.w - 6.0, a.y + 46.0 + std.num.min(s.details_at, most) * view / total, 3.0, view * view / total), 0x5a5c63, 1.5) }
 }
 
-priv fn detail_name(d: Detail) -> str { match d { .Input => "Input", .Meter => "Meter", .Level => "Level", .Pan => "Pan", .Room => "Room", .Output => "Output", .Sound => "Sound", .Options => "Options" } }
+priv fn detail_name(d: Detail) -> str { match d { .Input => "Input", .Meter => "Meter", .Level => "Level", .Pan => "Pan", .Room => "Room", .Output => "Output", .Sound => "Sound", .Options => "Options", .Split => "Split" } }
 
 priv fn detail(mut v: ui.View<Msg>, s: App, t: Track, d: Detail, a: shell.Area) {
     let y = a.y + a.h / 2.0
@@ -406,6 +413,7 @@ priv fn detail(mut v: ui.View<Msg>, s: App, t: Track, d: Detail, a: shell.Area) 
         .Output => button(mut v, s, "Output", a.x, y, a.w, "Output  ·  ${if s.doc.song.find(t.bus) is .Some(b) { s.doc.song.tracks[b].name.clone() } else { "Main" }}", "", Look { menu: true }, .Pop { pop: .Output, x: s.info.w - 240.0, y: s.info.h / 2.0 })
         .Sound => button(mut v, s, "Sound and presets", a.x, y, a.w, "Sound and presets", "", Look { menu: true }, .Pop { pop: .Sound, x: s.info.w - 240.0, y: s.info.h / 2.0 })
         .Options => button(mut v, s, "Track options", a.x, y, a.w, "Track options", "", Look { menu: true }, .Pop { pop: .Track, x: s.info.w - 240.0, y: s.info.h / 3.0 })
+        .Split => button(mut v, s, "Split clip", a.x, y, a.w, "Split at playhead", "scissors", Look { row: "Split at Playhead" }, .Split)
         .Level | .Pan | .Room => {
             let name = detail_name(d)
             if follows(mut v, s, t, name, a.x, y, a.w, "Details") { return }

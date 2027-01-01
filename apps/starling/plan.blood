@@ -19,7 +19,7 @@ struct Plan {
     dock: shell.Area, cell: f32, tray: shell.Area
 }
 
-const TOOL_COUNT: u64 = 7
+const TOOL_COUNT: u64 = 5
 
 fn plan(w: f32, h: f32, quiet: bool) -> Plan {
     let small = w < 1030.0 || h < 620.0
@@ -28,34 +28,35 @@ fn plan(w: f32, h: f32, quiet: bool) -> Plan {
     let bottom = h - (if compact { 56.0 } else { 64.0 })
     let right = w - (if small { 12.0 } else { 22.0 })
     let cell = std.num.min(if compact { 44.0 } else { 48.0 }, (bottom - head - 44.0) / TOOL_COUNT.to_f32())
-    // Two thin lines part the views, what acts on the song, and the devices.
-    let tall = cell * TOOL_COUNT.to_f32() + 32.0
+    // A thin line parts the views from the devices.
+    let tall = cell * TOOL_COUNT.to_f32() + 22.0
     let dock = area(if compact { 10.0 } else { 18.0 }, (head + (bottom - head - tall) / 2.0).round(), if compact { 48.0 } else { 56.0 }, tall)
     let x = if quiet { 14.0 } else { dock.x + dock.w + (if small { 10.0 } else { 14.0 }) }
     let edge = if quiet { x } else { dock.x }
     Plan { w, h, head, x, right, top: if quiet { 50.0 } else { head }, bottom, small, short: h < 680.0, dock, cell, tray: area(edge, bottom + 3.0, right - edge, 46.0) }
 }
 
-/// Where the i-th of the seven tools sits.
+/// Where the i-th of the five tools sits.
 fn Plan.tool(p: Plan, i: u64) -> shell.Area {
     let size = std.num.min(p.cell - 2.0, p.dock.w - 10.0)
-    let gap: f32 = if i < 3 { 0.0 } else if i < 5 { 10.0 } else { 20.0 }
+    let gap: f32 = if i < 3 { 0.0 } else { 10.0 }
     area(p.dock.x + (p.dock.w - size) / 2.0, p.dock.y + 6.0 + p.cell * i.to_f32() + (p.cell - size) / 2.0 + gap, size, size)
 }
 
-test "the tools stand in three groups between the header and the strip" {
+test "the tools stand in two groups between the header and the strip" {
     for z in [(780.0f32, 500.0f32), (810.0, 565.0), (1024.0, 700.0), (1376.0, 862.0)] {
         let p = plan(z.0, z.1, false)
         assert p.dock.y >= p.head && p.dock.y + p.dock.h <= p.bottom && p.tool(0).w >= 38.0
-        for i in 0..6u64 { assert p.tool(i).y + p.tool(i).h + (if i == 2 || i == 4 { 10.0 } else { 0.0 }) <= p.tool(i + 1).y }
-        assert p.tool(6).y + p.tool(6).h < p.dock.y + p.dock.h && p.x > p.dock.x + p.dock.w
+        for i in 0..4u64 { assert p.tool(i).y + p.tool(i).h + (if i == 2 { 10.0 } else { 0.0 }) <= p.tool(i + 1).y }
+        assert p.tool(4).y + p.tool(4).h < p.dock.y + p.dock.h && p.x > p.dock.x + p.dock.w
         assert p.tray.y + p.tray.h < p.h && p.tray.x == p.dock.x && p.tray.x + p.tray.w == p.right
     }
 }
 
-/// The song's rows: where beats and tracks fall.
+/// The song's rows: where beats and tracks fall. They take the pointer down to `bottom`, and are painted
+/// on beneath the glass down to `under`.
 @derive(Copy, Eq)
-struct Grid { start: f32, y: f32, end: f32, bottom: f32, top: f32, row: f32, rows: u64, scale: f64, origin: f64, first: u64 }
+struct Grid { start: f32, y: f32, end: f32, bottom: f32, top: f32, row: f32, rows: u64, scale: f64, origin: f64, first: u64, under: f32 = 0.0 }
 
 fn Grid.x(g: Grid, beat: f64) -> f32 { g.start + ((beat - g.origin) * g.scale).to_f32() }
 fn Grid.beat(g: Grid, x: f32) -> f64 { std.num.max(0.0, g.origin + (x - g.start).to_f64() / g.scale) }
@@ -70,15 +71,17 @@ fn rows_in(available: f32) -> (u64, f32) {
     (n.to_u64(), available / n.to_f32())
 }
 
+/// `side` is how much of the song's right end lies beneath Details. It scrolls that much past its end.
 fn grid(p: Plan, side: f32, top: f32, bottom: f32, bars: f64, look: Sight, tracks: u64) -> Grid {
     let start = p.x + (if p.small { 211.0 } else { 242.0 })
-    let end = p.right - side
+    let end = p.right
     let span = bars * 4.0 / look.zoom
-    let origin = std.num.clamp(look.origin, 0.0, std.num.max(0.0, bars * 4.0 - span))
+    let scale = (end - start).to_f64() / span
+    let origin = std.num.clamp(look.origin, 0.0, std.num.max(0.0, bars * 4.0 - span + side.to_f64() / scale))
     let y = top + 47.0
     let (rows, row) = rows_in(bottom - y)
     let first = std.num.clamp(look.scroll.to_i64(), 0, std.num.max(0, tracks.to_i64() - rows.to_i64())).to_u64()
-    Grid { start, y, end, bottom, top, row, rows, scale: (end - start).to_f64() / span, origin, first }
+    Grid { start, y, end, bottom, top, row, rows, scale, origin, first, under: p.h }
 }
 
 /// Bars between two numbers of the ruler, so that they never touch.
@@ -92,6 +95,9 @@ test "beats and pixels turn into each other, at any zoom" {
     let p = plan(1376.0, 862.0, false)
     let g = grid(p, 0.0, 120.0, p.bottom, 32.0, Sight { zoom: 4.0, origin: 500.0 }, 9)
     assert g.origin == 96.0 && g.x(96.0) == g.start && g.beat(g.end) == 128.0
+    // Beneath Details the last bar can still be brought into the open.
+    let d = grid(p, 264.0, 120.0, p.bottom, 32.0, Sight { zoom: 4.0, origin: 500.0 }, 9)
+    assert d.end == g.end && d.scale == g.scale && (d.x(128.0) - (d.end - 264.0)).abs() < 0.1
     assert g.rows == 13 || g.rows == 12
     assert g.first == 0 && grid(p, 0.0, 120.0, 300.0, 8.0, Sight { scroll: 99.0 }, 9).first == 6
 }

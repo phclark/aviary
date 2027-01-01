@@ -9,7 +9,7 @@ The parts live in `packages/shell`: glass, text, buttons, sliders, menus and ico
 - Show the work in its true proportions and keep the middle free. Fill unused space with a dim, blurred copy of the same picture. What the window shows around the work never reaches an exported file.
 - Upper left: the bird, the name, the library and the menu. Upper right: compare, undo, redo and an outlined export button that names what it exports, such as **Export photo**. They sit on a short dark fade.
 - Left: a narrow rail with one line icon for each tool. Each has a hint and can be reached with the keyboard. The chosen tool sits on a patch of the accent color. A tool that acts at once, such as Split, does not open a panel too.
-- Right: one panel with details. Opening it does not move the work. Its top holds an icon, a title, a reset for this panel and a close button. Put the most used controls first. In a long panel, one group is open at a time.
+- Right: one panel with details. Opening it does not move the work. What can scroll, such as a song, scrolls past its end by the panel's width while it is open, so that everything can be brought out from beneath it. Its top holds an icon, a title, a reset for this panel and a close button. Put the most used controls first. In a long panel, one group is open at a time.
 - Bottom: a tray for things that need width, such as a timeline or a row of looks. It takes its space before the panel does. The quick slider hides when the panel already has that control.
 - Text fields, exact crop edges and long export settings may take space of their own.
 
@@ -31,7 +31,7 @@ Compact starts below 930 wide or 520 high. Rows are shorter when the panel has l
 
 ## Glass and type
 
-- Glass is a blurred, smaller copy of the work, never of the interface, under 74% graphite `#101316`. It has a thin light edge, a faint reflection at the top, a soft shadow and corners of 18 to 19.
+- Glass is a blurred, smaller copy of the work, never of the interface, under 74% graphite `#101316`. It has a thin light edge, a faint reflection at the top, a soft shadow and corners of 18 to 19. Work that is mostly dark and thin, such as a song, runs on beneath every pane, and its clips shine through as soft light. Make a pane again only when what lies behind it has changed.
 - Type is Manrope: 19 for the app's name, 16 for panel titles, 14 for groups, 13 for names and values, 11 to 12 for small readings. Values line up on the right.
 - Icons are Lucide at 17 to 21.
 - One accent color marks what is chosen, active slider tracks, values and selection edges. Slider handles are white. Show what is active by shape too, not by color alone.

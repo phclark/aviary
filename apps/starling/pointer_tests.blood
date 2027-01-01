@@ -280,7 +280,7 @@ test "every icon button has a note with the shortcut of its menu row" {
     let h = Hand.new(s)
     let all = shell.hints(h.scene)
     let menus = s.menus()
-    for want in [("Undo", shell.Keys.Main { ch: key("z") }), ("Sound library", shell.Keys.Plain { ch: key("b") }), ("Play", shell.Keys.Named { key: .Space }), ("Start or finish recording", shell.Keys.Plain { ch: key("r") }), ("Loop the selected bars", shell.Keys.Plain { ch: key("l") }), ("Split", shell.Keys.Plain { ch: key("x") }), ("Automate", shell.Keys.Plain { ch: key("a") }), ("Fit song", shell.Keys.Plain { ch: key("0") }), ("Zoom in", shell.Keys.Plain { ch: key("=") }), ("Add a track", shell.Keys.Main { ch: key("t") }), ("Devices", shell.Keys.None), ("Hold to compare", shell.Keys.None)] {
+    for want in [("Undo", shell.Keys.Main { ch: key("z") }), ("Sound library", shell.Keys.Plain { ch: key("b") }), ("Play", shell.Keys.Named { key: .Space }), ("Start or finish recording", shell.Keys.Plain { ch: key("r") }), ("Loop the selected bars", shell.Keys.Plain { ch: key("l") }), ("Fit song", shell.Keys.Plain { ch: key("0") }), ("Zoom in", shell.Keys.Plain { ch: key("=") }), ("Add a track", shell.Keys.Main { ch: key("t") }), ("Devices", shell.Keys.None), ("Hold to compare", shell.Keys.None)] {
         let found = false
         for n in all { if n.0 == want.0 { found = true; assert (shell.keys_of(menus, n.1) ?? "") == want.1.label() } }
         assert found
@@ -299,4 +299,79 @@ test "every icon button has a note with the shortcut of its menu row" {
         let (first, _) = s.tips.watch(h.scene, 3_000_000_000, || s.menus())
         assert !first.watch(h.scene, 4_000_000_000, || s.menus()).0.open
     } }
+}
+
+test "a second press on a track's name opens its instrument, or its effects when it has none" {
+    let s = night(1376.0, 862.0)
+    let h = Hand.new(s)
+    let g = seen(s)
+    let x = g.start - 150.0
+    h.click(mut s, x, g.middle(3))
+    assert s.selected == s.doc.song.tracks[3].id && s.edit == .None
+    h.press(mut s, x, g.middle(3))
+    assert s.edit == .Instrument && !s.details
+    h.do(mut s, .Open { edit: .None })
+    let audio: u64 = 7
+    assert s.doc.song.tracks[audio].kind == "Audio"
+    h.click(mut s, x, g.middle(audio))
+    h.press(mut s, x, g.middle(audio))
+    assert s.selected == s.doc.song.tracks[audio].id && s.edit == .Chain
+    h.do(mut s, .Open { edit: .None })
+    // A clip still opens as a clip, and empty space still makes one.
+    h.click(mut s, g.x(4.0), g.middle(3))
+    h.press(mut s, g.x(4.0), g.middle(3))
+    assert s.edit == .Notes
+}
+
+test "Automation is in the strip and Split in Details, at every size" {
+    for z in [(780.0f32, 500.0f32), (1024.0, 700.0), (1376.0, 862.0)] {
+        let s = night(z.0, z.1)
+        let h = Hand.new(s)
+        h.do(mut s, .Pick { id: s.doc.song.tracks[3].id.clone() })
+        h.do(mut s, .Details)
+        let menus = s.menus()
+        let (found, a, b) = (0u64, area(0.0, 0.0, 0.0, 0.0), area(0.0, 0.0, 0.0, 0.0))
+        for n in shell.hints(h.scene) {
+            if n.1 == "Automation" { a = n.2; found += 1; assert shell.keys_of(menus, n.1) == .Some("A") }
+            if n.1 == "Split at Playhead" { b = n.2; found += 1; assert shell.keys_of(menus, n.1) == .Some("X") }
+        }
+        assert found == 2
+        h.click(mut s, a.x + a.w / 2.0, a.y + a.h / 2.0)
+        assert s.lane == "Level"
+        h.click(mut s, a.x + a.w / 2.0, a.y + a.h / 2.0)
+        assert s.lane == ""
+        let clips = s.doc.song.tracks[3].clips.len()
+        h.do(mut s, .Seek { beat: 2.0 })
+        h.click(mut s, b.x + b.w / 2.0, b.y + b.h / 2.0)
+        assert s.doc.song.tracks[3].clips.len() == clips + 1
+    }
+}
+
+test "the end of the song comes out from beneath Details, which stays clear of the overview and zoom" {
+    for z in [(780.0f32, 500.0f32), (1376.0, 862.0)] {
+        let s = night(z.0, z.1)
+        let h = Hand.new(s)
+        let before = seen(s)
+        h.do(mut s, .Pick { id: s.doc.song.tracks[3].id.clone() })
+        h.do(mut s, .Details)
+        let g = seen(s)
+        let (box, _) = s.details_box()
+        // Opening it moves nothing.
+        assert g == before && g.x(s.bars() * 4.0) > box.x && s.strip().zoom_y + 16.0 <= box.y
+        h.mods = ui.Mods { shift: true }
+        for i in 0..80u64 { h.send(mut s, .Wheel { x: g.start + 60.0, y: g.middle(2), dy: 120.0 }) }
+        h.mods = ui.Mods {}
+        assert seen(s).x(s.bars() * 4.0) <= box.x
+        // A press on it stays on it.
+        let (clip, beat) = (s.clip, s.deck.beat)
+        h.click(mut s, box.x + 60.0, box.y + 20.0)
+        assert s.clip == clip && s.deck.beat == beat && s.details
+        // Zooming brings the playhead into the open part.
+        h.do(mut s, .Seek { beat: s.bars() * 4.0 - 8.0 })
+        h.do(mut s, .Zoom { by: 4.0 })
+        let x = seen(s).x(s.deck.beat)
+        assert x > g.start && x < box.x
+        h.do(mut s, .Details)
+        assert (seen(s).x(s.bars() * 4.0) - g.end).abs() < 1.0 || s.look.origin < 1.0
+    }
 }

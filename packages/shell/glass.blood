@@ -28,7 +28,7 @@ pub fn fit(w: u64, h: u64, room: Area) -> Area {
 }
 
 const GRAPHITE: [f32; 3] = [16.0, 19.0, 22.0]
-const SMALL: f32 = 216.0
+pub const SMALL: f32 = 216.0
 /// Room around a tile for its shadow, in points.
 pub const HALO: f32 = 10.0
 
@@ -84,6 +84,19 @@ pub fn Backdrop.of(p: Pixels) -> Backdrop {
     blur_axis(rgb.view_of(), mut half.items.slice_mut(0, w * h * 3), w, h, true, kernel.view_of())
     blur_axis(half.view_of(), mut rgb.items.slice_mut(0, w * h * 3), w, h, false, kernel.view_of())
     Backdrop { w, h, rgb: move rgb }
+}
+
+/// A number that changes with what a panel at `box` would show, so that one over something still needn't
+/// be made again. `media` is where the picture sits in the window.
+pub fn Backdrop.behind(b: Backdrop, box: Area, media: Area) -> u64 {
+    let (kx, ky) = (b.w.to_f32() / media.w, b.h.to_f32() / media.h)
+    let x0 = std.num.clamp((box.x - media.x - HALO) * kx - 1.0, 0.0, (b.w - 1).to_f32()).to_u64()
+    let x1 = std.num.min(b.w, std.num.max(0.0, (box.x + box.w - media.x + HALO) * kx + 2.0).to_u64())
+    let y0 = std.num.clamp((box.y - media.y - HALO) * ky - 1.0, 0.0, (b.h - 1).to_f32()).to_u64()
+    let y1 = std.num.min(b.h, std.num.max(0.0, (box.y + box.h - media.y + HALO) * ky + 2.0).to_u64())
+    let sum: u64 = 7
+    for y in y0..y1 { for i in (y * b.w + x0) * 3..(y * b.w + x1) * 3 { sum = (sum * 31 + (b.rgb[i] * 4.0).to_u64()) % 1_000_000_007 } }
+    sum
 }
 
 /// Bilinear sample at 0..1 coordinates. Anything outside repeats the nearest edge.

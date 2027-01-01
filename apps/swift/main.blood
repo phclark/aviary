@@ -532,7 +532,7 @@ fn run(k: Desks, mut u: update.Updater) -> bool needs { std.Unsafe, std.tasks.Ta
             if name.starts_with("Tip ") {
                 let found = false
                 if r.find_slot(id) is .Some(at) { let leased = r.take_slot(at); if move leased is .Some(w) { let menus = s.menus(); found = s.tips.pin(w.session.scene, name[4..name.len()].clone(), menus); r.restore_slot(at, move w) } }
-                if !found { say("No button called ${name}"); d.leaving = true }
+                if !found { say("No button called ${name[4..name.len()]}"); d.leaving = true }
                 r.invalidate(id)
                 continue
             }

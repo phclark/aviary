@@ -55,7 +55,7 @@ fn App.press(mut s: App, x: f32, y: f32, double: bool) {
     let i = ((y - g.y) / g.row).to_u64() + g.first
     if i >= std.num.min(n, g.first + g.rows) { return }
     let id = s.doc.song.tracks[i].id.clone()
-    if x < g.start { s.select(id, .None); if double { s.show_details() }; return }
+    if x < g.start { s.select(id, .None); if double { s.open(if controls_of(s.kind()).len() > 0 { .Instrument } else { .Chain }) }; return }
     let beat = g.beat(x)
     if s.lane != "" {
         if id != s.selected { s.select(id, .None); return }

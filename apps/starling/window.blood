@@ -9,10 +9,10 @@ priv fn put(mut sh: ui.Window, mut id: ui.ImageId, p: shell.Pixels) needs { ui.W
 /// Every icon in the window: its name, size and color.
 fn icons() -> Vec<(str, f32, u32)> {
     let out: Vec<(str, f32, u32)> = []
-    for name in ["play", "pause", "stop", "loop", "undo-2", "redo-2", "columns-2", "arrow-up-from-line", "layout-grid", "chevron-left", "chevron-right", "plus", "x", "expand", "shrink", "rotate-ccw", "ear", "ellipsis", "zoom-in", "zoom-out", "square-dashed"] {
+    for name in ["play", "pause", "stop", "loop", "undo-2", "redo-2", "columns-2", "arrow-up-from-line", "layout-grid", "chevron-left", "chevron-right", "plus", "x", "expand", "shrink", "rotate-ccw", "ear", "ellipsis", "zoom-in", "zoom-out", "square-dashed", "curve"] {
         for rgb in [TEXT, VIOLET, OFF] { out.push((name.clone(), 18.0, rgb)) }
     }
-    for name in ["plus", "sliders-horizontal", "curve", "folder-open", "music-2", "headphones", "volume-2"] {
+    for name in ["plus", "sliders-horizontal", "curve", "folder-open", "music-2", "headphones", "volume-2", "scissors"] {
         for rgb in [TEXT, VIOLET, OFF] { out.push((name.clone(), 16.0, rgb)) }
     }
     let kinds: [str; 7] = ["Synth", "Kit", "Sampler", "Audio", "External", "Plugin", "Bus"]
@@ -51,8 +51,7 @@ fn App.sync(mut s: App, mut sh: ui.Window, folder: str, settled: bool) -> bool n
     if (s.shown.sky_w, s.shown.sky_h, s.shown.sky_scale) != (s.info.w, s.info.h, s.info.scale) && (settled || s.shown.sky.is_none()) {
         let p = sky((s.info.w * s.info.scale).round().to_u64(), (s.info.h * s.info.scale).round().to_u64(), s.info.scale)
         put(mut sh, mut s.shown.sky, p)
-        s.shown.soft = .Some(shell.Backdrop.of(p))
-        s.shown.round += 1
+        s.shown.soft = .None
         s.shown.back_w = p.w
         s.shown.back_h = p.h
         s.shown.back = std.mem.take(mut p.rgba)
@@ -63,8 +62,8 @@ fn App.sync(mut s: App, mut sh: ui.Window, folder: str, settled: bool) -> bool n
         s.shown.over.key = ""
         changed = true
     }
-    if settled && s.sync_glass(mut sh) { changed = true }
-    if !s.ready() || !settled { return changed }
+    if !settled { return changed }
+    if !s.ready() { return s.sync_glass(mut sh) || changed }
     if s.grid() is .Some(g) {
         let bands = s.bands(g)
         while s.shown.song.len() < bands.len() { s.shown.song.push(Sheet {}) }
@@ -82,23 +81,36 @@ fn App.sync(mut s: App, mut sh: ui.Window, folder: str, settled: bool) -> bool n
         let key = s.inner_key(a)
         if key != s.shown.inner.key { put(mut sh, mut s.shown.inner.id, s.inner_picture(a)); s.shown.inner.key = move key; changed = true }
     }
-    changed
+    s.sync_glass(mut sh) || changed
 }
 
-/// Makes the panes that are new, moved or over another background, and forgets those that are gone.
+/// How often the glass follows what moves beneath it. It is so soft that more can't be seen.
+const GLASS_REST: u64 = 60_000_000
+
+/// Makes the panes that are new, moved or over something else than before, and forgets those that are gone.
 priv fn App.sync_glass(mut s: App, mut sh: ui.Window) -> bool needs { ui.WindowHost, std.tasks.Tasks } {
+    let key = ""
+    if s.grid() is .Some(_) { for band in s.shown.song { key = "${key} ${band.key}" } }
+    // Something moved just now: asking for another picture brings the loop back here soon.
+    let late = s.shown.soft is .Some(_) && key != s.shown.soft_key && s.now - s.shown.soft_at < GLASS_REST
+    if !late && (s.shown.soft is .None || key != s.shown.soft_key) {
+        s.shown.soft = .Some(shell.Backdrop.of(s.behind()))
+        s.shown.soft_key = move key
+        s.shown.soft_at = s.now
+    }
     let b = match s.shown.soft { .Some(b) => b, .None => { return false } }
     let want = s.glasses()
-    let changed = false
+    let changed = late
     let all = area(0.0, 0.0, s.info.w, s.info.h)
     for w in want {
         let old = ui.ImageId.none()
         let fresh = false
-        for t in s.shown.glass { if t.key == w.0 { old = t.id; fresh = t.area == w.1 && t.scale == s.info.scale && t.round == s.shown.round } }
+        let round = b.behind(w.1, all)
+        for t in s.shown.glass { if t.key == w.0 { old = t.id; fresh = t.area == w.1 && t.scale == s.info.scale && t.round == round } }
         if fresh { continue }
         put(mut sh, mut old, b.panel(w.1, w.2, all, s.info.scale))
         s.shown.glass.retain { t => t.key != w.0 }
-        s.shown.glass.push(Tile { key: w.0.clone(), area: w.1, id: old, scale: s.info.scale, round: s.shown.round })
+        s.shown.glass.push(Tile { key: w.0.clone(), area: w.1, id: old, scale: s.info.scale, round })
         changed = true
     }
     for t in s.shown.glass { if !want.any({ w => w.0 == t.key }) { sh.release_image(t.id) } }

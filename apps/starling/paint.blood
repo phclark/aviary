@@ -14,23 +14,23 @@ priv fn fall(n: u64, at: f32, reach: f32) -> Vec<f32> {
     move out
 }
 
-/// The window's background: near black, with a soft violet light on the left, a blue one on the right,
-/// and the short dark fade that the header sits on.
+/// The window's background: near black, with a soft violet light on the left, a blue one on the right
+/// and a rose one below, so that every pane of glass has something to show, and the short dark fade that the header sits on.
 fn sky(w: u64, h: u64, scale: f32) -> shell.Pixels {
     let p = shell.Pixels.new(w, h)
     let under = parts(INK)
-    let lights: [(f32, f32, f32, [f32; 3]); 2] = [(0.26, 0.34, 0.34, [38.0, 27.0, 66.0]), (0.86, 0.82, 0.36, [14.0, 30.0, 58.0])]
+    let lights: [(f32, f32, f32, [f32; 3]); 3] = [(0.12, 0.42, 0.30, [46.0, 30.0, 86.0]), (0.92, 0.62, 0.30, [11.0, 40.0, 76.0]), (0.46, 1.06, 0.24, [62.0, 21.0, 64.0])]
     // Each light fades the same way along both sides, so a share for every column and row is enough.
     let across = [fall(w, l.0, l.2) for l in lights]
     let down = [fall(h, l.1, l.2 * 1.2) for l in lights]
     for y in 0..h {
         let fade = 1.0 - 0.6 * std.num.max(0.0, 1.0 - y.to_f32() / (108.0 * scale))
         for x in 0..w {
-            let (a, b) = (across[0][x] * down[0][y], across[1][x] * down[1][y])
+            let (a, b, d) = (across[0][x] * down[0][y], across[1][x] * down[1][y], across[2][x] * down[2][y])
             // A fixed pattern smaller than one step of color keeps the slow change free of stripes.
             let grain = ((x * 5 + y * 11) % 16).to_f32() / 16.0
             let i = (y * w + x) * 4
-            for c in 0..3u64 { p.rgba[i + c] = ((under[c].to_f32() + lights[0].3[c] * a + lights[1].3[c] * b) * fade + grain).to_u8() }
+            for c in 0..3u64 { p.rgba[i + c] = ((under[c].to_f32() + lights[0].3[c] * a + lights[1].3[c] * b + lights[2].3[c] * d) * fade + grain).to_u8() }
             p.rgba[i + 3] = 255u8
         }
     }
@@ -188,15 +188,16 @@ priv fn App.song_stamp(s: App) -> u64 {
     h
 }
 
-/// The song is painted in bands, so that a drag repaints one row: the ruler, each row, and the rest.
+/// The song is painted in bands, so that a drag repaints one row: the ruler and each row, also the ones
+/// beneath the glass at the bottom.
 /// Their edges lie on whole pixels.
 fn App.bands(s: App, g: Grid) -> Vec<shell.Area> {
     let a = song_area(g)
     let k = s.info.scale
     let out: Vec<shell.Area> = []
     let y = (a.y * k).round() / k
-    for i in 0..g.rows + 2 {
-        let low = ((if i == g.rows + 1 { g.bottom } else { std.num.min(g.bottom, g.y + g.row * i.to_f32()) }) * k).round() / k
+    for i in 0..((g.under - g.y) / g.row).ceil().to_u64() + 1 {
+        let low = (std.num.min(g.under, g.y + g.row * i.to_f32()) * k).round() / k
         if low > y { out.push(area(a.x, y, a.w, low - y)) }
         y = low
     }
@@ -207,7 +208,7 @@ fn App.bands(s: App, g: Grid) -> Vec<shell.Area> {
 priv fn App.reach_of(s: App, g: Grid, a: shell.Area) -> (u64, u64) {
     let first = ((a.y + 1.0 - g.y) / g.row).floor()
     let n = s.doc.song.tracks.len()
-    if first < 0.0 || first >= g.rows.to_f32() { return (n, n) }
+    if first < 0.0 { return (n, n) }
     let i = g.first + first.to_u64()
     (std.num.min(n, i), std.num.min(n, i + 1))
 }
@@ -222,7 +223,7 @@ fn App.band_key(s: App, g: Grid, a: shell.Area) -> str {
     stamp(mut h, s.waves.len())
     if s.spot() is .Some(p) { if p.0 >= from && p.0 < to { stamp(mut h, p.1 + 1) } }
     stamp_f(mut h, g.scale); stamp_f(mut h, g.origin); stamp(mut h, g.first)
-    for v in [g.start, g.y, g.end, g.bottom, g.top, g.row, s.info.scale, a.y, a.h] { stamp_f(mut h, v.to_f64()) }
+    for v in [g.start, g.y, g.end, g.under, g.top, g.row, s.info.scale, a.y, a.h] { stamp_f(mut h, v.to_f64()) }
     if song.looping { stamp_f(mut h, song.loop_in); stamp_f(mut h, song.loop_out) }
     if s.deck.punch is .Some(p) { stamp_f(mut h, p.0); stamp_f(mut h, p.1) }
     if s.lane != "" { if s.at() is .Some(i) { if i + 1 >= from && i <= to {
@@ -238,12 +239,36 @@ fn App.hushed(s: App, t: Track) -> bool { t.mute || (!t.solo && s.soloing()) }
 fn App.soloing(s: App) -> bool { s.doc.song.tracks.any { t => t.solo } }
 
 /// The area the song's pictures cover.
-fn song_area(g: Grid) -> shell.Area { area(g.start - 3.0, g.top, g.end - g.start + 8.0, g.bottom - g.top) }
+fn song_area(g: Grid) -> shell.Area { area(g.start - 3.0, g.top, g.end - g.start + 8.0, g.under - g.top) }
 
 fn App.band_picture(s: App, g: Grid, a: shell.Area) -> shell.Pixels {
     let b = Board.over(s, a)
+    let (from, to) = s.reach_of(g, a)
+    s.paint_song(mut b, g, from, to)
+    move b.p
+}
+
+/// What lies behind the glass: the background and the song on it, as small as the glass needs it.
+fn App.behind(s: App) -> shell.Pixels {
+    let k = shell.SMALL / std.num.max(s.info.w, s.info.h)
+    let b = Board { p: shell.Pixels.new(std.num.max(1.0, (s.info.w * k).round()).to_u64(), std.num.max(1.0, (s.info.h * k).round()).to_u64()), x: 0.0, y: 0.0, scale: k }
+    for y in 0..b.p.h { for x in 0..b.p.w {
+        let o = ((y * 2 + 1) * s.shown.back_h / (b.p.h * 2) * s.shown.back_w + (x * 2 + 1) * s.shown.back_w / (b.p.w * 2)) * 4
+        for c in 0..4u64 { b.p.rgba[(y * b.p.w + x) * 4 + c] = s.shown.back[o + c] }
+    } }
+    let g = match s.grid() { .Some(g) => g, .None => { return move b.p } }
+    s.paint_song(mut b, g, g.first, s.doc.song.tracks.len())
+    // Clips are faint shapes with thin notes, which would be lost in the blur. As lights they come through.
+    for i in g.first..s.doc.song.tracks.len() { let t = s.doc.song.tracks[i]; for c in t.clips {
+        b.fill(area(g.x(c.start), g.middle(i) - g.row * 0.3, (c.length * g.scale).to_f32(), g.row * 0.6), 0.0, if c.muted || s.hushed(t) { OFF } else { VIOLET }, 0.4)
+    } }
+    move b.p
+}
+
+/// Paints the loop, the bars and the tracks from one to another.
+priv fn App.paint_song(s: App, mut b: Board, g: Grid, from: u64, to: u64) {
     let song = s.doc.song
-    let height = g.bottom - g.top
+    let height = g.under - g.top
     if song.looping {
         let (x1, x2) = (g.x(song.loop_in), g.x(song.loop_out))
         b.fill(area(x1, g.top, x2 - x1, height), 5.0, 0xa675ff, 0.086)
@@ -259,16 +284,14 @@ fn App.band_picture(s: App, g: Grid, a: shell.Area) -> shell.Pixels {
     let n: u64 = 0
     while n.to_f64() < s.bars() {
         let x = g.x(n.to_f64() * 4.0)
-        if x >= g.start - 1.0 && x < g.end { b.fill(area(x - 0.5, g.y, 1.0, g.bottom - g.y), 0.0, 0x2b2d34, 1.0) }
+        if x >= g.start - 1.0 && x < g.end { b.fill(area(x - 0.5, g.y, 1.0, g.under - g.y), 0.0, 0x2b2d34, 1.0) }
         n += g.step()
     }
-    let (from, to) = s.reach_of(g, a)
     for i in from..to {
         let quiet = s.hushed(song.tracks[i])
         for k in 0..song.tracks[i].clips.len() { s.paint_clip(mut b, g, i, k, g.middle(i), quiet) }
     }
     if s.lane != "" { if s.at() is .Some(i) { if i >= g.first && i + 1 >= from && i <= to { s.paint_lane(mut b, g, i, g.middle(i)) } } }
-    move b.p
 }
 
 priv fn App.paint_clip(s: App, mut b: Board, g: Grid, i: u64, k: u64, cy: f32, quiet: bool) {
@@ -457,5 +480,5 @@ test "a note repaints its own row, a level none, and the bands leave no gap" {
     assert [i for i in 0..bands.len() if now[i] != was[i]] == [4]
     let y = song_area(g).y
     for a in bands { assert (a.y - y).abs() < 0.01; y = a.y + a.h; let p = s.band_picture(g, a); assert p.w == a.w.round().to_u64() && p.h == a.h.round().to_u64() }
-    assert y == g.bottom
+    assert y == g.under
 }

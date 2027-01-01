@@ -47,7 +47,7 @@ test "nothing in the header overlaps, at any width" {
 
 fn App.strip(s: App) -> Strip {
     let p = s.plan()
-    let w = p.right - p.x - s.side_width()
+    let w = p.right - p.x
     let buttons = s.tool == .Song && !s.quiet
     if buttons { w -= 120.0 }
     let h: f32 = if p.small { 14.0 } else if s.doc.song.end() > 0.0 { 20.0 } else { 7.0 }
@@ -58,7 +58,7 @@ fn App.overview(s: App) -> Option<shell.Area> { if s.ready() && !s.focused() { .
 /// The work area's top, under the overview when that is there.
 fn App.work_top(s: App) -> f32 { if s.focused() { s.plan().top } else { s.strip().next } }
 
-/// How much room Details takes from the song.
+/// How much of the song's right end lies beneath Details.
 fn App.side_width(s: App) -> f32 { if s.details && !s.quiet && s.tool == .Song { if s.info.w < 930.0 { 238.0 } else { 264.0 } } else { 0.0 } }
 
 fn App.beside(s: App) -> bool { let p = s.plan(); let k = s.kind(); p.right - p.x >= 1080.0 && (k == "Synth" || k == "Kit" || k == "Sampler") }
@@ -185,7 +185,7 @@ fn App.panel_box(s: App) -> Option<shell.Area> {
 }
 
 /// A row of the details panel.
-@derive(Copy, Eq) enum Detail { Input, Meter, Level, Pan, Room, Output, Sound, Options }
+@derive(Copy, Eq) enum Detail { Input, Meter, Level, Pan, Room, Output, Sound, Options, Split }
 
 fn App.detail_rows(s: App) -> Vec<(Detail, f32)> {
     let low = s.details_bottom() < 605.0
@@ -197,14 +197,15 @@ fn App.detail_rows(s: App) -> Vec<(Detail, f32)> {
         out.push((d, if auto { 40.0 } else if low { 35.0 } else { 42.0 }))
     }
     for d in [Detail.Output, .Sound, .Options] { out.push((d, 40.0)) }
+    if t.kind != "Bus" { out.push((.Split, 40.0)) }
     out
 }
 
-/// The details panel: its box and how far its rows can scroll.
+/// The details panel: its box and how far its rows can scroll. It lies over the song, under the overview.
 fn App.details_bottom(s: App) -> f32 { (if s.drawer() is .Some(d) { d.y } else { s.plan().bottom }) - 8.0 }
 fn App.details_box(s: App) -> (shell.Area, f32) {
     let bottom = s.details_bottom()
-    let top = std.num.max(s.plan().head + 6.0, std.num.min(std.num.max(64.0, (s.info.h * 0.116).round()), std.num.max(60.0, bottom - 550.0)))
+    let top = s.strip().next + 4.0
     let narrow = s.info.w < 930.0
     let w: f32 = if narrow { 224.0 } else { 244.0 }
     let total: f32 = 8.0
@@ -242,11 +243,13 @@ fn App.glasses(s: App) -> Vec<(str, shell.Area, f32)> {
         out.push(("strip", p.tray, 16.0))
         if s.drawer() is .Some(d) { out.push(("drawer", d, 18.0)) }
         if s.side_width() > 0.0 { out.push(("details", s.details_box().0, 18.0)) }
-    } else if s.panel is .None { out.push(("start", s.start_box().0, 18.0)) }
+    }
+    if s.panel_box() is .Some(a) { out.push(("panel", a, 18.0)) }
+    else if !s.ready() { out.push(("start", s.start_box().0, 18.0)) }
     move out
 }
 
-test "panes of glass never cover each other" {
+test "panes of glass over the work never cover each other" {
     let (song, bank) = example(0, Ids.fixed(3))
     let s = App {}
     s.take(move song, move bank, "")

@@ -174,7 +174,9 @@ fn App.set_lane(mut s: App, name: str) {
 
 fn App.zoom(mut s: App, by: f64) {
     s.look.zoom = std.num.clamp(s.look.zoom * by, 1.0, 128.0)
-    s.look.origin = std.num.max(0.0, s.deck.beat - s.bars() * 2.0 / s.look.zoom)
+    // The playhead comes to the middle of what Details leaves open.
+    let open = if s.grid() is .Some(g) { 1.0 - (s.side_width() / (g.end - g.start)).to_f64() } else { 1.0 }
+    s.look.origin = std.num.max(0.0, s.deck.beat - s.bars() * 2.0 * open / s.look.zoom)
 }
 
 /// Undo or redo one step. The chosen clip stays chosen when it is still there.

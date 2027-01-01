@@ -17,7 +17,7 @@ fn panel_view(mut v: ui.View<Msg>, s: App, p: Plan) {
     shade(mut v, "scrim top", top, 0x000000, 0.55)
     shell.block(mut v, "scrim block", top)
     if !s.quiet { controls(mut v, s) }
-    card(mut v, "panel", a, 18.0)
+    glass(mut v, s, "panel", a, 18.0)
     shell.block(mut v, "panel block", a)
     text(mut v, "panel title", a.x + 23.0, a.y + 25.0, which.title(), 16.0, TEXT, .Left)
     button(mut v, s, "Dismiss", a.x + a.w - 44.0, a.y + 25.0, 32.0, "", "x", Look { h: 32.0, tip: "Close" }, .Dismiss)

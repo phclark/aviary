@@ -85,3 +85,18 @@ test "a note stays inside the window and off its button, and clicks go through i
     for ev in [ui.Input.Move { x: 230.0, y: 270.0 }, .Down { x: 230.0, y: 270.0 }, .Up { x: 230.0, y: 270.0 }] { d.send(mut s, ev) }
     assert s.pressed == 4
 }
+
+test "assistive tools hear the button's name and nothing of the note" {
+    let s = Bar {}
+    let d = Desk2.new(s)
+    let a = ui.engine.Access.new(256)
+    a.begin()
+    a.sync(d.scene.slab.v.decl, d.scene.slab.shown, d.scene.eph, true)
+    let named = 0u64
+    for id in d.scene.slab.v.decl.id {
+        let said = a.speak(id)
+        assert !said.contains("\t") && (!said.contains("Undo") || said.starts_with("Undo,"))
+        if said.starts_with("A long name at the edge") { named += 1; assert said == "A long name at the edge, button" }
+    }
+    assert named > 0
+}

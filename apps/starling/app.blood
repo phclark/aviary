@@ -80,12 +80,12 @@ struct Shown {
     art: shell.Art = shell.Art {}, art_scale: f32 = 0.0
     comb: ui.ImageId = ui.ImageId.none()
     sky: ui.ImageId = ui.ImageId.none(), sky_w: f32 = 0.0, sky_h: f32 = 0.0, sky_scale: f32 = 0.0, back: Vec<u8> = [], back_w: u64 = 0, back_h: u64 = 0
-    /// What the glass shows, and the panes made from it. `round` goes up with every new background.
-    soft: Option<shell.Backdrop> = .None, glass: Vec<Tile> = [], round: u64 = 0
+    /// What the glass shows, what that was made from and when, and the panes.
+    soft: Option<shell.Backdrop> = .None, soft_key: str = "", soft_at: u64 = 0, glass: Vec<Tile> = []
     song: Vec<Sheet> = [], over: Sheet = Sheet {}, inner: Sheet = Sheet {}
     songs: [ui.ImageId; 3] = [ui.ImageId.none(), ui.ImageId.none(), ui.ImageId.none()]
 }
-/// One pane of glass.
+/// One pane of glass. `round` is a number for what lies behind it.
 struct Tile { key: str, area: shell.Area, id: ui.ImageId, scale: f32, round: u64 }
 /// A painted picture of a changing part of the song.
 struct Sheet { id: ui.ImageId = ui.ImageId.none(), key: str = "", area: shell.Area = shell.Area { x: 0.0, y: 0.0, w: 0.0, h: 0.0 } }
