@@ -188,6 +188,7 @@ fn Repo.package(r: Repo, name: str) needs { Sys } fails { Oops } {
     }
     let data = bytes(to)?
     say("ok    package dist/${file}  ${data.len() / 100_000 / 10}.${data.len() / 100_000 % 10} MB\n      sha256 ${std.enc.hex_str(std.crypto.sha256(data))}")
+    r.installer(a, to)?
 }
 
 fn Repo.start(r: Repo, name: str, args: [str]) -> bool needs { Sys } fails { Oops } {

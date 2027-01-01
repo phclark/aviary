@@ -58,6 +58,6 @@ Use plain words and short sentences. Say what something does and stop. No hype, 
 
 1. Set the version with `./nest version kestrel 2.1.0` and commit it. `apps/<name>/VERSION` is the only place that holds it.
 2. Once that commit is on `main` and its build passes, push the tag `kestrel-v2.1.0`.
-3. The release workflow packages both systems, then publishes one release with both zips and `SHA256SUMS.txt`. If either system fails, nothing is published.
+3. The release workflow packages both systems, then publishes one release with the installers, both zips and `SHA256SUMS.txt`. If either system fails, nothing is published.
 
 Installed apps find the new release themselves, so its tag and file names must not change. Only push a tag when the person asked for a release.

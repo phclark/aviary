@@ -106,6 +106,7 @@ pub fn Updater.open(home: str, notes: str = "", quiet: bool = false) -> Updater 
     u.data = if notes != "" { notes.clone() } else { data_folder(u.me.app) }
     if u.data != "" { u.look_back() }
     settle(u.place)
+    tell_installer(u.me.app, u.me.version, u.place.base, brought(u.place))
     let other = std.sys.Env.var("AVIARY_UPDATE_URL") ?? ""
     u.local = other != ""
     u.feed = if u.local { other } else { FEED }

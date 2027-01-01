@@ -12,6 +12,7 @@
 | `packages/update` | Finds, checks and installs new releases |
 | `assets` | Fonts and icons every app ships |
 | `tools/nest` | The task runner: checks, tests, builds and packages. Start it with `./nest` |
+| `tools/setup` | The Windows installer and uninstaller of every app |
 | `tools/hooks` | Git hooks |
 | `tools/release-proof` | Offers a packaged app as a newer release on this computer, to prove an update before it is out |
 | `tools/jack-proof`, `tools/reel-proof` | Small programs that show what sound devices and movie files do on this computer |

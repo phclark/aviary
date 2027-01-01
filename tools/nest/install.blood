@@ -1,0 +1,91 @@
+/// The installer people download: a setup program on Windows, a disk image on the Mac. Both are made from
+/// the finished zip, so they install the very files that an update brings.
+namespace nest
+
+/// What the setup program is told about the app. `tools/setup/box.blood` reads it.
+@derive(std.Json) struct Label { key: str, title: str, program: str, version: str, accent: str, kinds: Vec<LabelKind> }
+@derive(std.Json) struct LabelKind { name: str, endings: Vec<str> }
+
+fn label(a: App) -> str {
+    let accent = std.json.Cursor.new(a.raw).str_or("accent", "") ?? ""
+    std.json.encode(Label { key: a.id.clone(), title: a.name.clone(), program: a.name.clone(), version: a.version.clone(), accent, kinds: [LabelKind { name: d.name.clone(), endings: d.endings.clone() } for d in a.documents] })
+}
+
+/// The setup program with everything it carries at its end.
+fn loaded(program: [u8], face: [u8], zip_: [u8], note: str) -> Vec<u8> {
+    let out = std.bytes.Bytes.with_capacity(program.len + face.len + zip_.len + note.len() + 40)
+    out.push_bytes(program); out.push_bytes(face); out.push_bytes(zip_); out.push_str(note)
+    for n in [face.len, zip_.len, note.len()] { out.push_u64_le(n) }
+    out.push_str("aviary setup 01\n")
+    std.bytes.Bytes.into_vec(move out)
+}
+
+/// Makes the installer next to the zip and names it in one line.
+fn Repo.installer(r: Repo, a: App, packed: str) needs { Sys } fails { Oops } {
+    let file = "${a.name}-${a.version}-${system()}${if windows() { "-setup.exe" } else { ".dmg" }}"
+    let to = "${r.root}/dist/${file}"
+    erase(to)?
+    if windows() { write(to, r.setup_program(a, packed)?)? } else { r.disk_image(a, packed, to)? }
+    let data = bytes(to)?
+    say("ok    package dist/${file}  ${data.len() / 100_000 / 10}.${data.len() / 100_000 % 10} MB\n      sha256 ${std.enc.hex_str(std.crypto.sha256(data))}")
+}
+
+fn Repo.setup_program(r: Repo, a: App, packed: str) -> Vec<u8> needs { Sys } fails { Oops } {
+    let t = if r.find("setup") is .Some(t) { t } else { fail Oops { why: "tools/setup is not in workspace.blood" } }
+    // A Python app may keep its bird further down.
+    let drawing = ""
+    for f in r.files { if under(f, r.dir_of(a.id)) && leaf(f) == "app.svg" && (drawing == "" || f.len() < drawing.len()) { drawing = f.clone() } }
+    if drawing == "" { fail Oops { why: "apps/${a.id} has no app.svg" } }
+    let bird = read(r.at(drawing))?
+    // Built in a copy of its own, with the app's icon and version.
+    let at = r.view("setup")?
+    let build = "${r.root}/.work/view/${a.id}-setup"
+    let files = read("${at}/.files")?.lines()
+    if there("${build}/.files") { for f in read("${build}/.files")?.lines() { if !files.contains(f) { erase("${build}/${f}")? } } } else { erase(build)? }
+    for f in files { refresh("${at}/${f}", "${build}/${f}")? }
+    write("${build}/.files", std.text.join(files, "\n"))?
+    for f in ["workspace.blood", "package.lock"] { refresh("${at}/${f}", "${build}/${f}")? }
+    let manifest_ = read("${at}/${t.dir}/package.blood")?
+    let named = App { id: a.id.clone(), name: "${a.name} Setup", version: a.version.clone() }
+    write("${build}/${t.dir}/package.blood", stamped(manifest_.replace("version: \"${manifest(manifest_).version}\"", "version: \"${a.version}\""), named)?)?
+    write("${build}/${t.dir}/app.ico", ico(tile(bird)?)?)?
+    let exe = "${r.root}/.work/package/${a.id}-setup.exe"
+    write("${r.root}/.work/package/.keep", "")?
+    let _ = must([r.blood.clone(), "build", "setup.main", "-o", exe.clone(), "--release"], build)?
+    let face = zip.Archive.new()
+    for (name, from) in [("Manrope-500.ttf", "assets/fonts/Manrope-500.ttf"), ("Manrope-600.ttf", "assets/fonts/Manrope-600.ttf"), ("Manrope-700.ttf", "assets/fonts/Manrope-700.ttf"), ("Manrope-LICENSE.txt", "assets/fonts/Manrope-LICENSE.txt"), ("check.svg", "assets/icons/check.svg"), ("icons-LICENSE.txt", "assets/icons/LICENSE"), ("bird.svg", drawing.clone())] {
+        try { face.put(name, bytes(r.at(from))?, .Deflated)? } catch { Oops { why } => fail Oops { why }, _ => fail Oops { why: "cannot pack ${from}" } }
+    }
+    loaded(bytes(exe)?, zip.Archive.to_bytes(face), bytes(packed)?, label(a))
+}
+
+/// A disk image with the app and a link to Applications. The app comes out of the zip, so it is the same
+/// signed bundle, and its signature is checked again here.
+fn Repo.disk_image(r: Repo, a: App, packed: str, to: str) needs { Sys } fails { Oops } {
+    let stage = "${r.root}/.work/disk/${a.id}"
+    erase(stage)?
+    write("${stage}/.keep", "")?
+    erase("${stage}/.keep")?
+    let _ = must(["ditto", "-x", "-k", packed.clone(), stage.clone()], r.root)?
+    let app = "${stage}/${a.name}.app"
+    if !there(app) { fail Oops { why: "${leaf(packed)} holds no ${a.name}.app" } }
+    let _ = must(["codesign", "--verify", "--deep", "--strict", app], r.root)?
+    let _ = must(["ln", "-s", "/Applications", "${stage}/Applications"], r.root)?
+    let words: [str] = ["hdiutil", "create", "-volname", a.name.clone(), "-srcfolder", stage.clone(), "-fs", "HFS+", "-format", "UDZO", "-ov", to.clone()]
+    // macOS sometimes still holds the image it has just written and calls it busy.
+    let made = run(words, r.root)
+    for _ in 0..3u64 { if made.ok { break }; std.sys.Clock.sleep(std.time.millis(3000)); made = run(words, r.root) }
+    if !made.ok { fail Oops { why: "hdiutil failed\n${made.out.trim()}" } }
+    let _ = must(["hdiutil", "verify", to.clone()], r.root)?
+    erase(stage)?
+}
+
+test "the setup program learns the app's name, files and color" {
+    let a = App { id: "kite", name: "Kite", version: "1.2.3", documents: [Document { name: "Kite \"plan\"", endings: ["kit", "kte"], role: "Editor" }], raw: "{\"accent\":\"70edf5\"}" }
+    assert label(a) == "{\"key\":\"kite\",\"title\":\"Kite\",\"program\":\"Kite\",\"version\":\"1.2.3\",\"accent\":\"70edf5\",\"kinds\":[{\"name\":\"Kite \\\"plan\\\"\",\"endings\":[\"kit\",\"kte\"]}]}"
+}
+
+test "the setup program carries its parts in a settled order" {
+    let b = loaded([1u8, 2u8], [3u8], [4u8, 5u8, 6u8], "{}")
+    assert b.len() == 2 + 1 + 3 + 2 + 40 && b[2] == 3u8 && b[3] == 4u8 && b[8] == 1u8 && b[16] == 3u8 && b[24] == 2u8 && b[32] == 'a' && b[47] == '\n'
+}

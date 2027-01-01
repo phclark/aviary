@@ -15,11 +15,15 @@ Every action is in the menus with its key. Your original files are never changed
 - Which camera raw files open depends on the codecs your system has. AVIF, JPEG 2000 and JPEG XL files open only where the system reads them, and Kestrel can't write them.
 - JPEGs are never progressive, and WebP is always lossless.
 
+## Install
+
+Get the newest version under [Releases](https://github.com/phclark/aviary/releases). On Windows, open the `-setup.exe` file. It installs for your account, without an administrator, and you can remove it in Windows Settings under Apps. On a Mac, open the `.dmg` file and drag the app to Applications. To do without an installer, unpack the zip anywhere.
+
 ## Updates
 
 A downloaded Kestrel asks GitHub for a newer release at most once a day. It checks the download against the published SHA-256, unpacks it beside the app and puts it in when you choose **Restart now** or next open Kestrel. If the new version doesn't open on your computer, the one you had comes back and says so. Nothing else is sent. A copy built from source never checks.
 
-The apps are not signed by a registered developer, so Windows SmartScreen and macOS Gatekeeper warn the first time. On a Mac, open **System Settings → Privacy & Security** and choose **Open Anyway**.
+The apps are not signed by a registered developer, so Windows SmartScreen and macOS Gatekeeper warn the first time. On Windows, choose **More info**, then **Run anyway**. On a Mac, open **System Settings → Privacy & Security** and choose **Open Anyway**.
 
 ## Build
 
@@ -30,4 +34,4 @@ From the top folder, on Windows with Git and [LLVM](https://releases.llvm.org) 1
 ./nest run kestrel
 ```
 
-`./nest package kestrel` writes the download to `dist`.
+`./nest package kestrel` writes the installer and the zip to `dist`.

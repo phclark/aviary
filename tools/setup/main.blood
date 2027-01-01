@@ -1,0 +1,97 @@
+/// The program: reads what it carries, then shows the window or works quietly.
+namespace setup
+
+/// What was asked for on the command line.
+struct Wish { quiet: bool = false, remove: bool = false, desktop: bool = false, folder: str = "", refresh: Option<Vec<str>> = .None, show: str = "", shot: str = "", scale: f32 = 0.0, wrong: str = "" }
+
+fn wish(args: [str]) -> Wish {
+    let w = Wish {}
+    let i: u64 = 0
+    while i < args.len {
+        let next = if i + 1 < args.len { args[i + 1].clone() } else { "" }
+        let used: u64 = 1
+        match args[i] {
+            "--quiet" => w.quiet = true
+            "--uninstall" => w.remove = true
+            "--desktop" => w.desktop = true
+            "--folder" => { w.folder = move next; used = 2; if w.folder == "" { w.wrong = "--folder needs a folder" } }
+            "--refresh" => { w.refresh = .Some(args[i + 1..args.len].to_vec()); return move w }
+            // For pictures of each page.
+            "--show" => { w.show = move next; used = 2 }
+            "--shot" => { w.shot = move next; used = 2 }
+            "--text" => { w.scale = (std.num.parse_f64(next) ?? 1.0).to_f32(); used = 2 }
+            _ => w.wrong = "There is no option ${args[i]}"
+        }
+        i += used
+    }
+    move w
+}
+
+test "options are read, and a wrong one is named" {
+    let w = wish(["--quiet", "--folder", "D:/My Apps", "--desktop"])
+    assert w.quiet && w.folder == "D:/My Apps" && w.desktop && !w.remove && w.wrong == ""
+    assert wish(["--uninstal"]).wrong == "There is no option --uninstal" && wish(["--folder"]).wrong != ""
+    assert wish(["--refresh", "assets", "--quiet"]).refresh == .Some(["assets", "--quiet"])
+}
+
+bundle All = { Os, std.sys.Fs, std.sys.Process, std.sys.Env, std.sys.Clock, std.sys.Stdio }
+
+fn say(text: str) needs { std.sys.Stdio } { let _ = try std.sys.Stdio.write_out("${text}\n") }
+
+/// The uninstaller: this program without the app.
+fn helper(all: [u8], b: Box) -> Vec<u8> { sealed(all[0..b.bare], b.face.view_of(), [], b.goods.note) }
+
+fn quiet(all: [u8], b: Box, w: Wish, p: Places, own: bool) -> u8 needs { All } {
+    try {
+        if w.remove { remove_app(b.goods, p, own)?; say("${b.goods.title} is uninstalled"); return 0u8 }
+        let to = plan(b.goods, p, w.folder)?
+        let j = begin(b, to.folder, to.had)?
+        while !j.unpack()? {}
+        let r = j.put(p.notes)?
+        let trouble = register(mut r, b.goods, p, w.desktop, helper(all, b).view_of())
+        say(if trouble == "" { "${b.goods.title} ${b.goods.version} is installed in ${back(r.folder)}" } else { trouble })
+        0u8
+    } catch { Halt { stop, why } => { std.sys.Stdio.eprintln(why); stop.code() } }
+}
+
+/// The app has changed its own version. Nobody waits for this, so it says nothing.
+fn refresh(g: Goods, p: Places, parts: [str]) needs { Os, std.sys.Fs } {
+    // Two can run at once: one from the version that closed, one from the version that opened.
+    let lock = try { std.sys.Fs.open("${p.notes}/record.lock", std.sys.OpenHow.ReadWriteCreate)? } catch { std.sys.IoError { .. } => { return } }
+    defer std.sys.Fs.close_quiet(move lock)
+    let _ = try std.sys.Fs.lock(lock, std.os.FlockMode.Exclusive)
+    if current(p.notes, g) is .Some((r, v)) {
+        let r = move r
+        if parts.len == 0 && r.version == v { return }
+        r.refresh(v, parts)
+        if (try r.keep(p.notes)) is .Ok(_) { relist(r, p) }
+    }
+}
+
+/// The uninstaller can't delete itself while it runs, so Windows' command line does it a moment later. It
+/// starts in the folder and uses fixed names only, and `rd` removes a folder only when it is empty.
+fn leave_nothing(g: Goods, p: Places) needs { Shell32, std.sys.Env } {
+    let _ = run_hidden("/d /q /s /c \"(for /l %i in (1,1,60) do @if exist uninstall.exe (del /f /q uninstall.exe & if exist uninstall.exe ping -n 2 127.0.0.1 >nul)) & cd .. & rd ${g.key} & cd .. & rd setup & cd .. & rd Aviary\"", p.notes)
+}
+
+pub fn main() -> u8 needs { std.sys.Env, std.sys.Fs, std.sys.Stdio, std.sys.Process, std.sys.Clock } {
+    if !(std.os.target() is .Windows) { say("This program is for Windows"); return 1u8 }
+    provide { std.Unsafe } { provide { Reg, Shell32, desk.Win, desk.Mac, desk.WinLaunch, desk.MacLaunch, ui.WindowHost } { start() } }
+}
+
+fn start() -> u8 needs { All, desk.Win, desk.Mac, desk.WinLaunch, desk.MacLaunch, ui.WindowHost } {
+    let w = wish(std.os.args())
+    let self_ = (std.sys.Process.self_path() ?? "").replace("\\", "/")
+    let all = std.sys.Fs.read(self_) ?? []
+    let b = open_box(all.view_of()) ?? {
+        if w.quiet || w.refresh is .Some(_) { std.sys.Stdio.eprintln("This file is not complete. Download it again"); return 1u8 }
+        return broken()
+    }
+    let p = places(b.goods.key)
+    if w.refresh is .Some(parts) { refresh(b.goods, p, parts); return 0u8 }
+    if w.wrong != "" { std.sys.Stdio.eprintln("${w.wrong}. Options: --quiet, --folder FOLDER, --desktop, --uninstall"); return Stop.Words.code() }
+    let own = update.same_folder(self_, "${p.notes}/uninstall.exe")
+    let code = if w.quiet { quiet(all.view_of(), b, w, p, own) } else { window(all.view_of(), b, w, p, own) }
+    if own && !there("${p.notes}/record.json") { leave_nothing(b.goods, p) }
+    code
+}
