@@ -29,7 +29,7 @@ fn mac_ports(input: bool) -> Vec<str> needs { Mac } {
     defer Mac.drain(token)
     // News about what was plugged in comes through this thread's own loop.
     let _ = Mac.turn(words("kCFRunLoopDefaultMode"), 0.0, false)
-    [full_name(if input { Mac.in_at(i) } else { Mac.out_at(i) }) for i in 0..(if input { Mac.ins() } else { Mac.outs() })]
+    apart([full_name(if input { Mac.in_at(i) } else { Mac.out_at(i) }) for i in 0..(if input { Mac.ins() } else { Mac.outs() })])
 }
 
 fn mac_wires(mut w: Wires) needs { Mac } {

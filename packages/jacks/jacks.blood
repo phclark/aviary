@@ -25,6 +25,14 @@ pub fn now() -> u64 needs { Win, Mac } {
 /// Puts this thread ahead of everything that isn't sound.
 pub fn hurry() needs { Win, Mac } { if std.os.target() is .Windows { win_hurry() } else if std.os.target() is .MacOs { mac_hurry() } }
 
+/// How much the processor has worked for this thread, in a unit of the system's own. It stands still while
+/// the system lets the thread wait, so next to `now` it tells slow work from a pause.
+pub fn worked() -> u64 needs { Win, Mac } {
+    if std.os.target() is .Windows { let n: u64 = 0; let _ = Win.cycles(-2, mut n); return n }
+    if std.os.target() is .MacOs { return Mac.ticks(16u32) }
+    0
+}
+
 @derive(Copy, Eq) enum Kind { Sim, Win, Mac }
 
 pub struct Jack {

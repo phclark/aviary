@@ -1,0 +1,82 @@
+/// A small desk as many people have it: one interface with two inputs, and a small keyboard with pads and
+/// strips that shows up as two MIDI ports. All of it pretended.
+namespace starling
+
+/// How strong a tone is in one side of a stereo take, from its second half second on.
+priv fn tone_in(pcm: [f32], side: u64, hz: f64) -> f64 {
+    let (a, b): (f64, f64) = (0.0, 0.0)
+    for i in 24000..72000u64 { let w = std.f64.TAU * hz * i.to_f64() / HZ; let v = pcm[i * 2 + side].to_f64(); a += v * w.sin(); b += v * w.cos() }
+    (a * a + b * b).sqrt() / 24000.0
+}
+
+test "two inputs of one interface are two mono tracks and a stereo one, at every rate it has" { provide { std.sys.Host, std.Unsafe } { provide { jacks.Win, jacks.Mac } {
+    // Windows hands over 10 ms at a time. A Mac is asked for 5.3 ms.
+    for (rate, block) in [(44100u64, 441u64), (48000u64, 256u64), (96000u64, 960u64), (192000u64, 1024u64)] {
+        let g = Rig.new()
+        let s = Song { bpm: 60.0, tracks: [
+            Track { name: "Voice", kind: "Audio", id: "a", source: "5", channel: 1, gain: 0.0 }, Track { name: "Guitar", kind: "Audio", id: "b", source: "5", channel: 2, gain: 0.0 }
+            Track { name: "Both", kind: "Audio", id: "c", source: "5", gain: 0.0 }
+        ] }
+        // The voice is a low tone in input 1, and the guitar a higher, softer one in input 2.
+        let hears = Vec.filled<f32>(rate * 2, 0.0)
+        for i in 0..rate { let t = std.f64.TAU * i.to_f64() / rate.to_f64(); hears[i * 2] = ((t * 300.0).sin() * 0.5).to_f32(); hears[i * 2 + 1] = ((t * 2000.0).sin() * 0.25).to_f32() }
+        g.speaker(MAIN, block, rate, 2, jacks.Sim { outside: 3_000_000 })
+        g.microphone(5, block, rate, 2, jacks.Sim { hears: move hears, outside: 2_000_000, late: 500_000 })
+        g.song(s, ["a"], ["a", "b", "c"], [])
+        g.run(3.0)
+        g.go(0, 0, true)
+        g.run(2.0)
+        g.round += 1
+        g.order(.Record { round: g.round, on: false })
+        g.run(0.7)
+        let list = g.takes()
+        assert list.len() == 3 && g.asked == 0 && g.e.lost == 0
+        assert g.e.ins[0].link.drops == 0 && g.e.outs[0].drops == 0
+        for t in list {
+            let (low, high) = ((tone_in(t.pcm, 0, 300.0), tone_in(t.pcm, 1, 300.0)), (tone_in(t.pcm, 0, 2000.0), tone_in(t.pcm, 1, 2000.0)))
+            let (one, two): ((f64, f64), (f64, f64)) = match t.track { 10 => ((0.5, 0.5), (0.0, 0.0)), 11 => ((0.0, 0.0), (0.25, 0.25)), _ => ((0.5, 0.0), (0.0, 0.25)) }
+            for (v, want) in [(low.0, one.0), (low.1, one.1), (high.0, two.0), (high.1, two.1)] { assert (v - want).abs() < 0.002 }
+        }
+        g.close()
+    }
+} } }
+
+test "keys, pads, strips and the pedal of a keyboard with two ports reach the tracks they are meant for" { provide { std.sys.Host, std.Unsafe } { provide { jacks.Win, jacks.Mac } {
+    let g = Rig.new()
+    // The keys play on channel 1 and the pads on 10, both through the first port.
+    let s = Song { bpm: 60.0, tracks: [Track { name: "Keys", id: "k", channel: 1, gain: 0.0 }, Track { name: "Drums", kind: "Kit", id: "d", channel: 10, gain: 0.0 }, Track { name: "All", id: "a", gain: 0.0 }] }
+    g.speaker(MAIN, 480, 48000, 2, jacks.Sim {})
+    g.song(s, ["k", "d", "a"], ["k", "d", "a"], [])
+    g.run(0.1)
+    for e in mut g.e.racks[0].ears { if e.key != 12 { e.port = 8 } }
+    g.go(0, 0, true)
+    g.run(0.5)
+    let send = [
+        (8u64, 0x90u8, 60u8, 90u8), (8, 0x99u8, 36u8, 100u8), (8, 0x89u8, 36u8, 0u8)
+        // The strips: pitch goes up and springs back, modulation stays where it was left.
+        (8, 0xE0u8, 0u8, 96u8), (8, 0xE0u8, 0u8, 64u8), (8, 0xB0u8, 1u8, 80u8)
+        // The pedal keeps the key that comes up. A pad on the other channel does not wait for it.
+        (8, 0xB0u8, 64u8, 127u8), (8, 0x80u8, 60u8, 0u8), (8, 0x99u8, 38u8, 70u8), (8, 0x89u8, 38u8, 0u8)
+        // The second port is for programs that know this keyboard. Only the track that takes everything hears it.
+        (9, 0x90u8, 72u8, 50u8), (9, 0x80u8, 72u8, 0u8)
+    ]
+    for (from, a, b, c) in send { let _ = g.x.touches.try_send(Strike { from, bytes: [a, b, c], at: g.now }); g.run(0.02) }
+    g.run(0.5)
+    for e in g.e.racks[0].ears { if e.key == 10 { assert e.voices.len() == 1 && e.voices[0].pitch == 60 && e.voices[0].held < 0 } }
+    let _ = g.x.touches.try_send(Strike { from: 8, bytes: [0xB0u8, 64u8, 0u8], at: g.now })
+    g.run(0.3)
+    for e in g.e.racks[0].ears { for v in e.voices { assert v.held >= 0 } }
+    g.round += 1
+    g.order(.Halt { round: g.round })
+    g.run(0.3)
+    let list = g.takes()
+    assert list.len() == 3
+    for t in list {
+        let pitches: Vec<i64> = [n.pitch for n in t.clip.notes]
+        if t.track == 10 { assert pitches == [60] && t.clip.midi.len() == 5 && t.clip.notes[0].length > 0.5 }
+        if t.track == 11 { assert pitches == [36, 38] && t.clip.midi.len() == 0 }
+        if t.track == 12 { assert pitches.len() == 4 && t.clip.midi.len() == 5 }
+    }
+    assert g.asked == 0
+    g.close()
+} } }

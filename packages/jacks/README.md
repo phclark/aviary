@@ -17,7 +17,9 @@ One thread owns every `Link`. `wants`, `lead`, `follow` and `pull` ask for no me
 
 Every device has a clock of its own, and no two are the same. One output leads, and the sound is worked out at its pace. `follow` sends the same sound to the other output, and `pull` brings an input in. Both read through a resampler whose rate bends by up to 0.2 %, so that the time between what the two devices play or hear stays the same. During a recording, `steady` keeps an input at its distance.
 
-Tests run ten simulated minutes with clocks 200 millionths apart. Two outputs stay within 0.14 ms of each other, and a recording stays within 0.3 ms of its place. Nothing is dropped.
+Tests run ten simulated minutes with clocks 200 millionths apart, and two at 96 and 192 kHz. Two outputs stay within 0.14 ms of each other, and a recording stays within 0.3 ms of its place. Nothing is dropped.
+
+`worked()` is how long the processor has worked for this thread. Next to `now()` it tells slow code from a pause that the system made.
 
 ## On real devices
 

@@ -8,7 +8,7 @@ Package {
             "@indirect", "memmove", "CoInitializeEx", "CoCreateInstance", "CoTaskMemFree", "PropVariantClear", "wcslen"
             "CreateEventW", "WaitForSingleObject", "CloseHandle", "QueryPerformanceCounter", "QueryPerformanceFrequency"
             "AvSetMmThreadCharacteristicsW", "GetCurrentThreadId", "PeekMessageW", "MsgWaitForMultipleObjectsEx"
-            "timeBeginPeriod", "timeEndPeriod", "midiInGetNumDevs", "midiInGetDevCapsW", "midiInOpen", "midiInStart"
+            "QueryThreadCycleTime", "timeBeginPeriod", "timeEndPeriod", "midiInGetNumDevs", "midiInGetDevCapsW", "midiInOpen", "midiInStart"
             "midiInReset", "midiInClose", "midiOutGetNumDevs", "midiOutGetDevCapsW", "midiOutOpen", "midiOutShortMsg"
             "midiOutReset", "midiOutClose"
             "objc_autoreleasePoolPush", "objc_autoreleasePoolPop", "dlsym", "memset", "calloc", "free", "CFRelease"
