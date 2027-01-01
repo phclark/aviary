@@ -1,0 +1,71 @@
+/// Times the engine against pretended devices: how long a block takes, next to the time there is for it.
+namespace starling
+
+/// A song three times as full, with most effects on every track.
+fn heavier(song: Song, mut ids: Ids) -> Song {
+    let s = song.clone()
+    s.tracks.clear()
+    for i in 0..3u64 { for t in song.tracks {
+        let k = t.clone()
+        k.id = "${t.id}${i}"
+        k.gain = t.gain - 10.0
+        if t.detector != "" { k.detector = "${t.detector}${i}" }
+        if t.bus != "" { k.bus = "${t.bus}${i}" }
+        for name in ["Drive", "Tone", "Chorus", "Compressor", "Delay", "Reverb"] { k.effects.push(Effect { name: name.clone(), id: ids.next() }) }
+        s.tracks.push(move k)
+    } }
+    move s
+}
+
+/// Plays the song once for each size, with Main at 48 kHz, headphones at 44.1 kHz and a microphone that
+/// records. Every second the song is replaced, as by an edit.
+fn pace(song: Song, bank: Bank) needs { std.sys.Stdio, jacks.Win, jacks.Mac, std.Unsafe } fails { Trouble, std.sys.IoError } {
+    jacks.hurry()
+    let known = Bank {}
+    for i in 0..bank.sounds.len() { known.know(bank.names[i], bank.sounds[i].frames()) }
+    let lines: Vec<Listener> = []
+    for i in 0..song.tracks.len() { lines.push(Listener { id: song.tracks[i].id.clone(), key: 10 + i, live: i == 0, armed: i == 0, source: if i == 0 { 5 } else { NOWHERE }, port: NOWHERE, out: NOWHERE }) }
+    std.sys.Stdio.write_out("${song.title}, ${song.tracks.len()} tracks\nsamples  there is  half take  999 of 1000 take  the longest took  of the time\n")?
+    for size in [64u64, 128, 256, 480] {
+        let x = Exchange.new()
+        defer x.release()
+        let e = Engine.new()
+        let now: u64 = 1_000_000_000
+        let _ = x.orders.try_send(.Hearing { h: Hearing {} })
+        for s in bank.sounds { let _ = x.orders.try_send(.Sound { sound: Sound { pcm: s.pcm.clone() } }) }
+        let _ = x.orders.try_send(.Output { place: MAIN, link: jacks.Link.new(jacks.simulate(false, 48000, 2, size, jacks.Sim { from: now }), now) })
+        let _ = x.orders.try_send(.Output { place: PHONES, link: jacks.Link.new(jacks.simulate(false, 44100, 2, size, jacks.Sim { from: now, ppm: 50.0 }), now) })
+        let _ = x.orders.try_send(.Input { inlet: Inlet { key: 5, link: jacks.Link.new(jacks.simulate(true, 48000, 2, size, jacks.Sim { from: now, ppm: -50.0, hears: Vec.filled<f32>(9600, 0.01) }), now), pcm: Vec.filled<f32>(MOST * 2, 0.0) } })
+        let shape = Shape {}
+        let r = Rack.new(song, Cue {}, .None, lines, [], [], known, shape)?
+        shape = r.graph.shape(r.score)
+        let _ = x.orders.try_send(.Rack { rack: move r })
+        let _ = x.orders.try_send(.Go { round: 1, at: 0, count: 0, record: true })
+        // Frames asked for at once follow the headphones' blocks, so each time is set against its own.
+        let took: Vec<(f64, f64)> = []
+        let (done, next, made): (u64, u64, u64) = (0, RATE, 0)
+        let end = 60 * RATE
+        while done < end {
+            let a = std.perf.now_ns()
+            let n = e.turn(x, now)
+            let b = std.perf.now_ns()
+            if n > 0 { took.push(((b - a).to_f64() / 1.0e6, n.to_f64() / 48.0)); done += n } else { now += 200_000 }
+            loop { if x.old.try_recv() is .Ok(_) { () } else { break } }
+            loop { if x.news.try_recv() is .Ok(s) { let _ = x.slips.try_send(move s) } else { break } }
+            loop { if x.tape.try_recv() is .Ok(t) { if move t is .Sound { pcm, .. } { let _ = x.reels.try_send(move pcm) } } else { break } }
+            if x.reels.len() < 64 { let _ = x.reels.try_send(Vec.filled<f32>(REEL * 2, 0.0)) }
+            if done >= next {
+                next += RATE
+                let c = std.perf.now_ns()
+                let r = Rack.new(song, Cue {}, .None, lines, [], [], known, shape)?
+                made = std.num.max(made, std.perf.now_ns() - c)
+                shape = r.graph.shape(r.score)
+                let _ = x.orders.try_send(.Rack { rack: move r })
+            }
+        }
+        // By the share of the time each one had.
+        took.sort_by { (a: (f64, f64), b: (f64, f64)) -> Ordering => by_number(a.0 / a.1, b.0 / b.1) }
+        let (half, most, top) = (took[took.len() / 2], took[took.len() * 999 / 1000], took[took.len() - 1])
+        std.sys.Stdio.write_out("${size}       ${fixed(top.1, 2)} ms   ${fixed(half.0, 3)} ms  ${fixed(most.0, 3)} ms          ${fixed(top.0, 3)} ms          ${fixed(top.0 / top.1 * 100.0, 1)}%   (${took.len()} blocks, ${e.drops[0] + e.drops[1]} drops, a new song takes ${fixed(made.to_f64() / 1.0e6, 1)} ms to prepare)\n")?
+    }
+}

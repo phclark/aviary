@@ -2,8 +2,8 @@
 /// project file keeps. The player reads it and the window shows it.
 namespace starling
 
-/// A device the computer offers.
-@derive(Eq) struct Port { id: str, name: str, host: str = "", channels: i64 = 2, usual: bool = false, inputs: i64 = 0 }
+/// A device the computer offers. `twin` counts those that share a name and a system, and is 0 otherwise.
+@derive(Eq) struct Port { id: str, name: str, host: str = "", channels: i64 = 2, usual: bool = false, inputs: i64 = 0, twin: u64 = 0 }
 /// A device in use. `slot` is Main or Headphones for an output and the source's name for an input.
 @derive(Eq) struct Wire { slot: str, port: Port, drops: i64 = 0 }
 
@@ -72,10 +72,29 @@ fn Deck.source(d: Deck, name: str) -> Option<Wire> { for o in d.inputs { if o.sl
 fn Deck.has_input(d: Deck, name: str) -> bool { d.source(name) is .Some(_) }
 fn Deck.detach(mut d: Deck, slot: str) { d.outputs.retain { o => o.slot != slot }; d.inputs.retain { o => o.slot != slot }; d.touched = true }
 
-/// The names to choose from: one for each device, with its usual system first.
-fn simple_ports(all: Vec<Port>) -> Vec<Port> {
+/// Numbers devices that share a name and a system, always in the same order, so that a person can tell
+/// two equal interfaces apart.
+fn number_twins(mut all: Vec<Port>) {
+    for i in 0..all.len() {
+        let (before, same): (u64, u64) = (0, 0)
+        for o in all { if o.name == all[i].name && o.host == all[i].host { same += 1; if o.id < all[i].id { before += 1 } } }
+        all[i].twin = if same > 1 { before + 1 } else { 0 }
+    }
+}
+/// What a device is called in the full list, and as a track's source.
+fn Port.full(p: Port, between: str) -> str { "${p.name}${between}${p.host}${if p.twin > 0 { "  [${p.twin}]" } else { "" }}" }
+
+/// What it is called where it is in use.
+fn Port.brief(p: Port) -> str { if p.twin > 0 { "${p.name}  [${p.twin}]" } else { p.name.clone() } }
+
+/// The names to choose from: one for each device, with the usual ones first. `now` is the one in use.
+fn simple_ports(all: Vec<Port>, now: str = "") -> Vec<Port> {
     let out: Vec<Port> = []
-    for p in all { if !(out.any { o => o.name == p.name }) { out.push(p.clone()) } }
+    for p in all {
+        let known = false
+        for o in mut out { if o.name == p.name { known = true; if p.id == now || p.usual && o.id != now { o = p.clone() } } }
+        if !known { out.push(p.clone()) }
+    }
     out.sort_by { (a: Port, b: Port) -> Ordering => if a.usual == b.usual { a.name.cmp(b.name) } else if a.usual { .Less } else { .Greater } }
     move out
 }
@@ -83,6 +102,10 @@ fn simple_ports(all: Vec<Port>) -> Vec<Port> {
 test "a device that several systems offer is listed once, and the usual one comes first" {
     let list = simple_ports([Port { id: "1", name: "Phones" }, Port { id: "2", name: "Desk", usual: true }, Port { id: "3", name: "Phones", host: "Old" }])
     assert list.len() == 2 && list[0].name == "Desk" && list[1].id == "1"
+    let twins: Vec<Port> = [Port { id: "b", name: "USB", host: "W" }, Port { id: "a", name: "USB", host: "W" }, Port { id: "c", name: "USB", host: "Old" }]
+    number_twins(mut twins)
+    assert twins[0].full(" · ") == "USB · W  [2]" && twins[1].full(" · ") == "USB · W  [1]" && twins[2].full(" · ") == "USB · Old"
+    assert simple_ports(twins)[0].id == "b" && simple_ports(twins, "a")[0].id == "a"
 }
 
 /// Says that a microphone can howl through speakers. True once the person has agreed.
@@ -271,7 +294,7 @@ fn App.assign(mut s: App, slot: str, id: str) {
         let i = match s.at() { .Some(i) => i, .None => { return } }
         if s.kind() != "Audio" && s.kind() != "External" { return }
         for p in s.deck.microphones { if p.id == id {
-            let name = "${p.name}  ·  ${p.host}"
+            let name = p.full("  ·  ")
             if s.deck.source(name) is .Some(w) { if w.port.id == p.id {
                 // It is open already, for another track.
                 s.deck.live.retain { k => k != s.selected }

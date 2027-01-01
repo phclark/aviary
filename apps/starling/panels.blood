@@ -252,7 +252,7 @@ priv fn outputs(mut v: ui.View<Msg>, s: App, f: shell.Area) {
         let port = d.out(slot)
         icon(mut v, s, "out icon ${slot}", if phones { "headphones" } else { "volume-2" }, x + 11.0, y + 21.0, 16.0, TEXT)
         text(mut v, "out name ${slot}", x + 32.0, y + 21.0, if phones { "Headphones" } else { "Speakers" }, 15.0, TEXT, .Left)
-        button(mut v, s, "Assign ${slot}", x, y + 57.0, w, if port is .Some(k) { k.port.name.clone() } else { "Choose output" }, "", Look { menu: true, tip: "Choose the output for ${slot}" }, .Pop { pop: .Device { slot: slot.clone(), all: false }, x, y: y + 75.0 })
+        button(mut v, s, "Assign ${slot}", x, y + 57.0, w, if port is .Some(k) { k.port.brief() } else { "Choose output" }, "", Look { menu: true, tip: "Choose the output for ${slot}" }, .Pop { pop: .Device { slot: slot.clone(), all: false }, x, y: y + 75.0 })
         if phones && d.paused {
             text(mut v, "paused", x, y + 106.0, "Listening paused", 14.0, ALERT, .Left)
             text(mut v, "paused hint", x, y + 141.0, "Resume when the device is ready.", 12.0, DIM, .Left)
@@ -279,7 +279,7 @@ priv fn outputs(mut v: ui.View<Msg>, s: App, f: shell.Area) {
     text(mut v, "outputs hint", f.x, f.y + f.h - 16.0, "Listening changes stay out of exports", 12.0, DIM, .Left)
 }
 
-priv fn status(w: Option<Wire>, otherwise: str) -> str { if w is .Some(k) { if k.drops > 0 { "${k.drops} dropouts   ·   ${k.port.name}" } else { k.port.name.clone() } } else { otherwise.clone() } }
+priv fn status(w: Option<Wire>, otherwise: str) -> str { if w is .Some(k) { if k.drops > 0 { "${k.drops} dropouts   ·   ${k.port.brief()}" } else { k.port.brief() } } else { otherwise.clone() } }
 
 /// One line of Devices: what it is and the button that changes it.
 priv fn setup(mut v: ui.View<Msg>, s: App, f: shell.Area, y: f32, name: str, value: str, pop: Option<Pop>) {

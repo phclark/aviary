@@ -1,0 +1,119 @@
+/// The window and its helpers together, on threads of their own, as in the running app. The devices are
+/// pretended ones.
+namespace starling
+
+priv fn stage() -> App {
+    let (song, bank) = example(0, Ids.fixed(3))
+    let s = App { info: ui.WindowInfo { w: 1376.0, h: 862.0 }, ids: Ids.fixed(9) }
+    s.take(move song, move bank, "")
+    s.deck.pretend()
+    s.deck.count_bars = 0
+    move s
+}
+priv fn desks() -> Desks { Desks { chores: std.sync.Channel.unbounded<Chore>(), done: std.sync.Channel.unbounded<Done>(), progress: Progress.new(), crew: Crew.new() } }
+priv fn Desks.release(move k: Desks) { let Desks { chores, done, crew, .. } = move k; chores.release(); done.release(); crew.release() }
+
+/// One round of the main loop, without drawing.
+priv fn App.round_of(mut s: App, mut d: Desk, k: Desks) needs { std.sys.Fs, jacks.Win, jacks.Mac, desk.Win, desk.Mac, desk.WinLaunch, desk.MacLaunch, std.Unsafe } {
+    s.now = jacks.now()
+    let _ = s.attend(mut d.told, k.crew)
+    while s.jobs.len() > 0 { let job = std.mem.replace(mut s.jobs[0], Job.Look); let _ = s.jobs.try_remove(0); s.work(mut d, k, move job) }
+    s.feed(mut d, k)
+}
+/// Runs the loop until something is so, for ten seconds at most.
+priv fn App.until(mut s: App, mut d: Desk, k: Desks, so: fn(App) -> bool) -> bool needs { std.sys.Fs, std.sys.Clock, jacks.Win, jacks.Mac, desk.Win, desk.Mac, desk.WinLaunch, desk.MacLaunch, std.Unsafe } {
+    for _ in 0..2500u64 { s.round_of(mut d, k); if so(s) { return true }; std.sys.Clock.sleep(std.time.nanos(4_000_000)) }
+    false
+}
+
+test "a person chooses an output and an input, records, and has a take that can be undone" { provide { std.sys.Host, std.Unsafe, std.tasks.PoolTasks } { provide { jacks.Win, jacks.Mac, desk.Win, desk.Mac, desk.WinLaunch, desk.MacLaunch } {
+    let s = stage()
+    let d = Desk { folder: "", home: "", sim: true }
+    let k = desks()
+    scope {
+        let b = fork { prepare(k.crew.plays, k.crew.back, k.crew.x, true) }
+        let e = fork { perform(k.crew.x) }
+        let t = fork { keep(k.crew.x, k.crew.back, k.crew.names, "") }
+        let id = s.doc.song.tracks[7].id.clone()
+        // Nothing is open until something is to be heard.
+        s.round_of(mut d, k)
+        assert d.told.wired.len() == 0
+        s.act(.Pick { id: id.clone() })
+        // An input belongs to the track only once it is open.
+        s.act(.Assign { slot: "Input", id: "m1" })
+        assert s.doc.song.tracks[7].source == ""
+        assert s.until(mut d, k, |s| s.deck.inputs.len() == 1)
+        assert s.doc.song.tracks[7].source == "Two-input interface  ·  WASAPI"
+        s.act(.Arm { id: id.clone() })
+        s.act(.Record)
+        // It asks where to play first.
+        assert !s.deck.recording && s.pop is .Some(.Through { .. })
+        s.act(.PlayThrough { id: "s1" })
+        s.act(.Record)
+        assert s.deck.recording
+        assert s.until(mut d, k, |s| s.deck.elapsed > 24000 && s.deck.takes.len() == 1)
+        let (clips, takes) = (s.doc.song.tracks[7].clips.len(), s.doc.song.tracks[7].takes.len())
+        s.act(.Record)
+        assert !s.deck.recording && s.deck.settling && s.deck.playing
+        assert s.until(mut d, k, |s| !s.deck.settling)
+        let t8 = s.doc.song.tracks[7]
+        assert takes == 0 && t8.clips.len() == clips + 1 && t8.takes.len() == clips + 1 && s.say.starts_with("Take kept")
+        let c = t8.takes[clips].clone()
+        assert c.start == 0.0 && s.bank.find(c.audio) is .Some(_) && c.length > 1.0
+        // It goes on playing, and leaving now asks about the take.
+        s.act(.Undo)
+        assert s.doc.song.tracks[7].clips.len() == clips && s.doc.song.tracks[7].takes.len() == 0
+        s.act(.Redo)
+        // Closing the window in the middle of a take keeps the take, and then asks.
+        s.act(.Record)
+        assert s.until(mut d, k, |s| s.deck.elapsed > 4800)
+        s.act(.Quit)
+        assert s.ask is .None && s.deck.settling
+        assert s.until(mut d, k, |s| s.ask is .Some(.Save { .. }))
+        assert s.doc.song.tracks[7].takes.len() == clips + 2 && !d.leaving
+        k.crew.plays.close()
+        b.join_ok()
+        e.join_ok()
+        k.crew.x.tape.close()
+        t.join_ok()
+    }
+    k.release()
+} } }
+
+test "the sound goes on while the window is held up" { provide { std.sys.Host, std.Unsafe, std.tasks.PoolTasks } { provide { jacks.Win, jacks.Mac } {
+    // Another program may take the computer for a moment, so one clean run of three is enough.
+    let clean = false
+    for _ in 0..3u64 {
+        if clean { break }
+        let (song, bank) = example(0, Ids.fixed(3))
+        let x = Exchange.new()
+        scope {
+            let e = fork { perform(x) }
+            let _ = x.orders.try_send(.Hearing { h: Hearing {} })
+            let known = Bank {}
+            for i in 0..bank.sounds.len() { known.know(bank.names[i], bank.sounds[i].frames()); let _ = x.orders.try_send(.Sound { sound: Sound { pcm: bank.sounds[i].pcm.clone() } }) }
+            let lines: Vec<Listener> = []
+            for i in 0..song.tracks.len() { lines.push(Listener { id: song.tracks[i].id.clone(), key: 10 + i, live: false, armed: false, source: NOWHERE, port: NOWHERE, out: NOWHERE }) }
+            try { let r = Rack.new(song, Cue {}, .None, lines, [], [], known, Shape {})?; let _ = x.orders.try_send(.Rack { rack: move r }) } catch { Trouble { .. } => () }
+            let now = jacks.now()
+            let _ = x.orders.try_send(.Output { place: MAIN, link: jacks.Link.new(jacks.simulate(false, 48000, 2, 128, jacks.Sim { from: now, room: 48000 * 6 }), now) })
+            let _ = x.orders.try_send(.Go { round: 1, at: 0, count: 0, record: false })
+            // The window does nothing for two seconds, and much longer than it ever did.
+            let until = now + 2_000_000_000
+            let held: Vec<Vec<f32>> = []
+            while jacks.now() < until { held.push(Vec.filled<f32>(1024 * 1024, 0.5)); if held.len() > 20 { held.clear() } }
+            let _ = x.orders.try_send(.Unplug { place: MAIN })
+            let _ = x.orders.try_send(.Leave)
+            e.join_ok()
+            loop { match x.old.try_recv() { .Err(_) => break, .Ok(o) => if move o is .Link { link } {
+                let sim = link.jack.sim
+                let (loud, last): (f32, u64) = (0.0, 0)
+                for i in 0..sim.played.len() { let v = sim.played[i].abs(); loud = std.num.max(loud, v); if v > 0.001 { last = i / 2 } }
+                std.sys.Stdio.eprintln("held up for 2 s: ${link.drops} drops, ${sim.starved} times without sound, heard until ${last * 1000 / 48000} ms")
+                clean = link.drops == 0 && last > 48000 * 19 / 10 && loud > 0.01
+            } } }
+        }
+        x.release()
+    }
+    assert clean
+} } }

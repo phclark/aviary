@@ -4,6 +4,8 @@ namespace starling
 priv fn row(label: str, move msg: Msg, on: bool = true) -> shell.Item<Msg> { shell.entry(label, .None, on, move msg) }
 priv fn pick(label: str, tick: bool, move msg: Msg, on: bool = true) -> shell.Item<Msg> { shell.option(label, .None, on, tick, move msg) }
 priv fn next(label: str, pop: Pop) -> shell.Item<Msg> { shell.entry(label, .None, true, Msg.Pop { pop: pop.clone(), x: HERE, y: HERE }) }
+/// Two equal interfaces share a line in the short list, which says where both are.
+priv fn port_label(p: Port, all: bool) -> str { if all { p.full(" · ") } else { "${p.name}${if p.twin > 0 { " · More in Advanced" } else { "" }}${if p.usual { " · Default" } else { "" }}" } }
 priv fn panel(label: str, p: Panel) -> shell.Item<Msg> { shell.entry(label, .None, true, Msg.Panel { panel: p }) }
 
 fn App.pop_rows(s: App, pop: Pop) -> Vec<shell.Item<Msg>> {
@@ -162,10 +164,10 @@ fn App.pop_rows(s: App, pop: Pop) -> Vec<shell.Item<Msg>> {
         .Device { slot, all } => {
             let input = slot == "Input"
             let list = if input { s.deck.microphones.clone() } else { s.deck.speakers.clone() }
-            let simple = simple_ports(list)
             let now = if input { s.deck.source(t.source) } else { s.deck.out(slot) }
+            let simple = simple_ports(list, if now is .Some(w) { w.port.id.clone() } else { "" })
             for p in if all { list.clone() } else { simple.clone() } {
-                let label = if all { "${p.name} · ${p.host}" } else { "${p.name}${if p.usual { " · Default" } else { "" }}" }
+                let label = port_label(p, all)
                 out.push(pick(label, if now is .Some(w) { w.port.id == p.id } else { false }, Msg.Assign { slot: slot.clone(), id: p.id.clone() }))
             }
             if !all && simple.len() < list.len() { out.push(next("Advanced · All drivers…", .Device { slot: slot.clone(), all: true })) }
@@ -175,7 +177,7 @@ fn App.pop_rows(s: App, pop: Pop) -> Vec<shell.Item<Msg>> {
         }
         .Through { all } => {
             let simple = simple_ports(s.deck.speakers)
-            for p in if all { s.deck.speakers.clone() } else { simple.clone() } { out.push(row("Play through ${p.name}${if all { " · ${p.host}" } else if p.usual { " · Default" } else { "" }}", Msg.PlayThrough { id: p.id.clone() })) }
+            for p in if all { s.deck.speakers.clone() } else { simple.clone() } { out.push(row("Play through ${port_label(p, all)}", Msg.PlayThrough { id: p.id.clone() })) }
             if !all && simple.len() < s.deck.speakers.len() { out.push(next("Advanced · All drivers…", .Through { all: true })) }
             if s.deck.speakers.len() == 0 { out.push(row("No audio outputs found", Msg.None, false)) }
             out.push(shell.gap<Msg>())

@@ -19,6 +19,15 @@ fn refresh(from: str, to: str) needs { std.sys.Fs } fails { Oops } {
     } catch { std.sys.IoError { path, kind } => fail Oops { why: "cannot copy ${path}: ${kind.message()}" } }
 }
 
+/// The files of an earlier copy that are no longer wanted.
+fn gone(before: Vec<str>, wanted: Vec<str>) -> Vec<str> {
+    let keep: Set<str> = Set.new()
+    for f in wanted { let _ = keep.insert(f.clone()) }
+    [f.clone() for f in before if !keep.contains(f)]
+}
+
+test "a file that was removed leaves the copies too" { assert gone(["a", "b", "c"], ["a", "c", "d"]) == ["b"] }
+
 /// Brings the view of `name` up to date and returns its folder.
 fn Repo.view(r: Repo, name: str) -> str needs { std.sys.Fs, std.sys.Process } fails { Oops } {
     let at = r.view_dir(name)
@@ -32,9 +41,7 @@ fn Repo.view(r: Repo, name: str) -> str needs { std.sys.Fs, std.sys.Process } fa
     let list = "${at}/.files"
     let before: Vec<str> = if there(list) { read(list)?.lines() } else { [] }
     if before != wanted {
-        let keep: Set<str> = Set.new()
-        for f in wanted { let _ = keep.insert(f.clone()) }
-        for f in before { if !keep.contains(f) { erase("${at}/${f}")? } }
+        for f in gone(before, wanted) { erase("${at}/${f}")? }
         write(list, listed)?
     }
     for f in wanted { refresh(r.at(f), "${at}/${f}")? }

@@ -2,6 +2,7 @@
   "name": "Starling",
   "bundle": "studio.hobby.starling",
   "category": "public.app-category.music",
+  "asks": { "NSMicrophoneUsageDescription": "Starling uses the audio input you select to monitor and record sound." },
   "commands": {
     "verify": [
       ["{exe}", "--example", "1", "--save", "{proof}/night-relay.starling", "--midi", "{proof}/night-relay.mid", "--export", "{proof}/night-relay.wav"],
@@ -10,6 +11,8 @@
       ["{exe}", "{app}/proof/everything.starling", "--master", "--export", "{proof}/everything.wav"],
       ["{exe}", "--sim", "--home", "{proof}/home", "--shot", "{proof}/start.png"],
       ["{exe}", "--sim", "--home", "{proof}/home", "--do", "Example 1;Output Main s1;Seek 32;Play;Wait 800;Time;Shot {proof}/playing.png;Pause;Track 4;Open Notes;Shot {proof}/notes.png;Open None;Mix;Shot {proof}/mix.png;Patch;Time", "--shot", "{proof}/patch.png"],
+      ["{exe}", "--sim", "--home", "{proof}/home", "--do", "Example 1;Output Main s1;Track 8;Output Input m1;Wait 300;Arm 8;Record;Wait 4000;Shot {proof}/recording.png;Record;Wait 300;Stop;Open Takes;Shot {proof}/take.png;Arm 8;Panel Devices;Blocks", "--shot", "{proof}/devices.png"],
+      ["{exe}", "--example", "1", "--pace"],
       ["{exe}", "--sim", "--home", "{proof}/home", "--size", "780x500", "--do", "Example 2;Shot {proof}/small.png;Track 2;Open Instrument;Shot {proof}/small-sound.png;Export Song", "--shot", "{proof}/small-export.png"],
       ["{exe}", "{proof}/night-relay.mid", "--sim", "--home", "{proof}/home", "--size", "1024x700", "--do", "Track Details", "--shot", "{proof}/import.png"]
     ]

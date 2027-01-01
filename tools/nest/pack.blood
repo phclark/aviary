@@ -28,7 +28,11 @@ fn Repo.compose(r: Repo, a: App, t: Target, dir: str, release: bool) -> Built ne
     let build = "${r.root}/.work/view/${a.id}-build"
     // The icon and version go into a second copy, so checking never sees generated files.
     let made = Repo { root: r.root.clone(), src: at.clone(), files: [f.clone() for f in read("${at}/.files")?.lines()], targets: [] }
+    let list = "${build}/.files"
+    // A copy without a list may hold files that are gone, so it starts anew.
+    if there(list) { for f in gone(read(list)?.lines(), made.files) { erase("${build}/${f}")? } } else { erase(build)? }
     for f in made.files { refresh("${at}/${f}", "${build}/${f}")? }
+    write(list, std.text.join(made.files, "\n"))?
     for f in ["workspace.blood", "package.lock"] { refresh("${at}/${f}", "${build}/${f}")? }
     write("${build}/${t.dir}/package.blood", stamped(read("${at}/${t.dir}/package.blood")?, a)?)?
     write("${build}/${t.dir}/app.ico", ico(icon)?)?

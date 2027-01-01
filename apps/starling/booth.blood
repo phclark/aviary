@@ -99,6 +99,8 @@ priv fn look_around(back: std.sync.Channel<Back>, sim: bool) needs { jacks.Win, 
         if d.outputs > 0 { speakers.push(Port { id: d.id.clone(), name: d.name.clone(), host: d.host.clone(), channels: d.outputs.to_i64(), usual: d.usual, inputs: d.inputs.to_i64() }) }
         if d.inputs > 0 { microphones.push(Port { id: d.id.clone(), name: d.name.clone(), host: d.host.clone(), channels: std.num.min(8, d.inputs).to_i64(), usual: d.usual, inputs: d.inputs.to_i64() }) }
     }
+    number_twins(mut speakers)
+    number_twins(mut microphones)
     let _ = back.try_send(.Ports { speakers: move speakers, microphones: move microphones, keyboards: jacks.keyboards(), synths: jacks.synths() })
 }
 

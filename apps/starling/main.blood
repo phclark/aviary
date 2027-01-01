@@ -6,6 +6,8 @@ namespace starling
 /// time the window.
 struct Launch {
     file: str = "", more: Vec<str> = [], example: u64 = 0, export: str = "", raw: str = "", midi: str = "", save: str = "", looped: bool = false, phones: bool = false, master: bool = false
+    /// Times the engine, with the song as it is or much fuller.
+    pace: bool = false, heavy: bool = false
     w: f32 = 1376.0, h: f32 = 862.0
     /// Where presets and recovery copies are kept, so checks never touch the person's own.
     home: str = ""
@@ -13,7 +15,7 @@ struct Launch {
     sim: bool = false
     shot: str = "", steps: Vec<str> = []
 }
-fn Launch.offline(o: Launch) -> bool { o.export != "" || o.raw != "" || o.midi != "" || o.save != "" || o.master }
+fn Launch.offline(o: Launch) -> bool { o.export != "" || o.raw != "" || o.midi != "" || o.save != "" || o.master || o.pace }
 
 fn launch(args: [str]) -> Launch {
     let o = Launch {}
@@ -30,6 +32,8 @@ fn launch(args: [str]) -> Launch {
             "--loop" => { o.looped = true; used = 1 }
             "--phones" => { o.phones = true; used = 1 }
             "--master" => { o.master = true; used = 1 }
+            "--pace" => { o.pace = true; used = 1 }
+            "--heavy" => { o.heavy = true; used = 1 }
             "--size" => { let part = next.split("x"); if part.len() == 2 { o.w = (part[0].parse_i64() ?? 1376).to_f32(); o.h = (part[1].parse_i64() ?? 862).to_f32() } }
             "--home" => o.home = move next
             "--shot" => o.shot = move next
@@ -48,7 +52,7 @@ test "command-line options are read in any order" {
     assert !launch(["a.starling", "--sim"]).offline()
 }
 
-fn obey(o: Launch) needs { std.sys.Fs, std.sys.Stdio, std.sys.Random, std.Unsafe, reel.Win, reel.Mac } fails { Trouble, std.sys.IoError } {
+fn obey(o: Launch) needs { std.sys.Fs, std.sys.Stdio, std.sys.Random, std.Unsafe, reel.Win, reel.Mac, jacks.Win, jacks.Mac } fails { Trouble, std.sys.IoError } {
     let ids = Ids.open()
     let (song, bank) = if o.example > 0 && o.example <= EXAMPLES.len { example(o.example - 1, Ids.open()) }
         else if is_midi(o.file) { (Song { tracks: read_midi(read_file(o.file)?, mut ids)? }, Bank {}) }
@@ -60,6 +64,7 @@ fn obey(o: Launch) needs { std.sys.Fs, std.sys.Stdio, std.sys.Random, std.Unsafe
         let m = Study.new(song, bank)?
         std.sys.Stdio.write_out("peak ${m.peak}  rms ${m.before}  gain ${m.gain}  finish ${m.suggested}\n")?
     }
+    if o.pace { pace(if o.heavy { heavier(song, mut ids) } else { song.clone() }, bank)? }
     if o.export == "" && o.raw == "" { return }
     let from = std.perf.now_ns()
     let r = Render.new(song, bank, if o.looped { .Loop } else { .Whole }, Cue { custom: o.phones }, mut ids)?
@@ -286,7 +291,7 @@ fn App.work(mut s: App, mut d: Desk, k: Desks, move job: Job) needs { std.sys.Fs
 }
 
 /// Gives the helpers the recordings and everything else that changed.
-priv fn App.feed(mut s: App, mut d: Desk, k: Desks) needs { jacks.Win, jacks.Mac } {
+fn App.feed(mut s: App, mut d: Desk, k: Desks) needs { jacks.Win, jacks.Mac } {
     if s.deck.outputs.len() > 0 || s.deck.playing { s.supply(mut d, k) }
     s.tend(mut d.told, k.crew)
 }
@@ -485,6 +490,7 @@ fn App.named_step(s: App, name: str) -> Vec<Msg> {
         "Add" => if part.len() == 2 && own_icon(part[1]) is .Some(_) { return [Msg.Add { kind: part[1].clone() }] }
         "Lane" => if part.len() == 2 { return [Msg.Lane { name: part[1].clone() }] }
         "Output" => if part.len() == 3 { return [Msg.Assign { slot: part[1].clone(), id: part[2].clone() }] }
+        "Restore" => if i >= 1 && i <= s.left.len() { return [Msg.Restore { path: s.left[i - 1].path.clone() }] }
         "Yes" => return [Msg.Answer { reply: .Yes }]
         "No" => return [Msg.Answer { reply: .No }]
         "Escape" => return [Msg.Escape]
@@ -538,7 +544,7 @@ fn work_and_run(o: Launch) needs { jacks.Win, jacks.Mac, std.Unsafe, std.tasks.T
 pub fn main() -> u8 {
     let o = provide { std.sys.Host } { launch(std.os.args()) }
     if o.offline() && (o.file != "" || o.example > 0) {
-        return provide { std.sys.Host } { provide { std.Unsafe } { provide { reel.Win, reel.Mac } {
+        return provide { std.sys.Host } { provide { std.Unsafe } { provide { reel.Win, reel.Mac, jacks.Win, jacks.Mac } {
             try { obey(o)?; 0u8 } catch {
                 Trouble { why } => { std.sys.Stdio.eprintln(why); 1u8 }
                 std.sys.IoError { .. } => 1u8
