@@ -13,14 +13,15 @@ const QUEUE: u64 = 6
 
 enum See {
     /// One picture, for a playhead that is standing still.
-    Show { round: u64, clip: Clip, t: f64, size: Size, original: bool }
+    Show { round: u64, clip: Clip, t: f64, size: Size, original: bool, whole: bool = false }
     Play { round: u64, project: Project, from: f64, size: Size }
     /// Stops playing. `close` also lets go of the files.
     Rest { close: bool }
 }
 
-/// A finished picture. While playing, `at` is when to show it and `i` is its clip.
-struct Shot { round: u64, at: f64, i: u64, picture: shell.Pixels }
+/// A finished picture. While playing, `at` is when to show it, `i` is its clip and `simple` says that
+/// its detail was left out. Standing still it comes with a small one of the clip without adjustments.
+struct Shot { round: u64, at: f64, i: u64, picture: shell.Pixels, simple: bool = false, whole: bool = false, small: shell.Pixels = shell.Pixels { w: 0, h: 0, rgba: [] } }
 
 /// Movie time as heard. `base` is the wall clock's reading, in nanoseconds, when the movie was at 0.
 struct Clock {
@@ -66,12 +67,26 @@ fn watch(inbox: std.sync.Channel<See>, stills: std.sync.Channel<Shot>, shots: st
         }
         match ask {
             .Rest { close } => if close { shelf.clear() }
-            .Show { round, clip, t, size, original } => { let _ = stills.try_send(Shot { round, at: t, i: 0, picture: shelf.frame(if original { clip.original() } else { clip.clone() }, size, t, false) }) }
+            .Show { round, clip, t, size, original, whole } => {
+                let picture = shelf.frame(if original { clip.original() } else { clip.clone() }, size, t, false)
+                let _ = stills.try_send(Shot { round, at: t, i: 0, picture: move picture, whole, small: shelf.sample(clip, t) })
+            }
             .Play { round, project, from, size } => roll(mut shelf, round, project, from, size, inbox, shots, clock)
         }
     }
     shelf.clear()
 }
+
+/// The clip without noise reduction, clarity and sharpness, which take the longest.
+fn Clip.simple(c: Clip) -> Clip {
+    let out = c.clone()
+    let e = c.retouch.edit()
+    e.values = e.values.with(.Denoise, 0).with(.Clarity, 0).with(.Sharpness, 0)
+    out.retouch.take(e)
+    move out
+}
+/// Most of the time between two pictures. Slower than this, and playing would fall behind.
+const SLOW: f64 = 0.8 / FPS
 
 priv fn roll(mut shelf: Shelf, round: u64, p: Project, from: f64, z: Size, inbox: std.sync.Channel<See>, shots: std.sync.Channel<Shot>, clock: Clock) needs { reel.Win, reel.Mac, std.Unsafe, std.sys.Fs, desk.Wic, desk.ImageIO, std.tasks.Tasks } {
     let starts = p.starts()
@@ -80,6 +95,9 @@ priv fn roll(mut shelf: Shelf, round: u64, p: Project, from: f64, z: Size, inbox
     let made: u64 = 0
     // The last picture sent, when it was a photo that hasn't changed since.
     let same: (u64, f64) = (std.u64.MAX, 0.0)
+    // How long pictures with detail take on average, and whether that turned out to be too long.
+    let pace: f64 = 0.0
+    let simple = false
     while n.to_f64() / FPS < length - HAIR {
         if called(inbox) { return }
         let t = std.num.max(n.to_f64() / FPS, from)
@@ -90,9 +108,18 @@ priv fn roll(mut shelf: Shelf, round: u64, p: Project, from: f64, z: Size, inbox
         let level = c.level(local)
         if c.photo() && same.0 == i && same.1 == level { continue }
         same = (if c.photo() { i } else { std.u64.MAX }, level)
-        let picture = shelf.frame(c, z, local, false)
+        let bare = c.simple()
+        let costly = bare != c
+        let begun = std.perf.now_ns()
+        let picture = shelf.frame(if simple { bare } else { c.clone() }, z, local, false)
+        if costly && !simple {
+            let took = (std.perf.now_ns() - begun).to_f64() / 1.0e9
+            pace = if pace == 0.0 { took } else { pace * 0.8 + took * 0.2 }
+            // The first few also open the file and are not worth judging by.
+            if made > 8 && pace > SLOW { simple = true }
+        }
         while shots.len() >= QUEUE { if called(inbox) { return }; pause_ms(3) }
-        let _ = shots.try_send(Shot { round, at: t, i, picture: move picture })
+        let _ = shots.try_send(Shot { round, at: t, i, picture: move picture, simple: simple && costly })
         made += 1
         if made == 3 { clock.ready.store(round, .Release) }
     }

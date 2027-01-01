@@ -58,14 +58,19 @@ fn App.named(s: App, step: str) -> Vec<Msg> {
         for k in 0..menus[i].items.len() { if menus[i].items[k].label == step { if menus[i].items[k].msg is .Some(m) { return [m.clone()] } } }
     }
     for d in DIALS { if step.starts_with("Set ${d.0}=") { let n = step[(d.0.len() + 5)..step.len()].parse_i64() ?? 0; return [Msg.Turn { dial: d.1, slide: .Begin { n } }, Msg.Turn { dial: d.1, slide: .End }] } }
-    for n in LOOKS { if step == "Look ${n}" { return [Msg.Look { name: n.clone() }] } }
+    if step.starts_with("Adjust ") { for k in darkroom.KEYS { if step.starts_with("Adjust ${k.name()}=") { let n = step[(k.name().len() + 8)..step.len()].parse_i64() ?? 0; return [Msg.Turn { dial: .Tune { key: k }, slide: .Begin { n } }, Msg.Turn { dial: .Tune { key: k }, slide: .End }] } } }
+    if step.starts_with("Look Strength=") { return [Msg.Turn { dial: .Grade, slide: .Begin { n: step[14..step.len()].parse_i64() ?? 100 } }, Msg.Turn { dial: .Grade, slide: .End }] }
+    if step.starts_with("Straighten=") { return [Msg.Turn { dial: .Tilt, slide: .Begin { n: ((std.num.parse_f64(step[11..step.len()]) ?? 0.0) * 10.0).round().to_i64() } }, Msg.Turn { dial: .Tilt, slide: .End }] }
+    for l in darkroom.LOOKS { if step == "Look ${l.name()}" { return [Msg.Pick { look: l }] } }
+    for i in 0..darkroom.RATIOS.len { if step == "Ratio ${darkroom.RATIOS[i].0}" { return [Msg.Ratio { i }] } }
+    for i in 0..3u64 { if step == "Fold ${darkroom.GROUPS[i]}" { return [Msg.Section { i }] } }
     if step.starts_with("Seek ") { return [Msg.Seek { t: std.num.parse_f64(step[5..step.len()]) ?? 0.0 }] }
     if step.starts_with("Title ") { return [Msg.Title { text: step[6..step.len()].clone() }] }
     if step.starts_with("Color ") { return [Msg.Paint { color: step[6..step.len()].clone() }] }
     if step.starts_with("Tile ") { return [Msg.Tile { i: (step[5..step.len()].parse_i64() ?? 0).to_u64(), clicks: 1u32, extend: false }] }
     match step {
         "Fold Trim" => [Msg.Fold { group: .Trim }], "Fold Playback" => [Msg.Fold { group: .Playback }], "Fold Sound" => [Msg.Fold { group: .Sound }]
-        "Escape" => [Msg.Escape], "Enter" => [Msg.Enter], "Add Selected" => [Msg.AddPicked], "Save" => [Msg.Answer { reply: .Yes }], "Discard" => [Msg.Answer { reply: .No }]
+        "Apply" => [Msg.Apply], "Full Picture" => [Msg.Whole], "Escape" => [Msg.Escape], "Enter" => [Msg.Enter], "Add Selected" => [Msg.AddPicked], "Save" => [Msg.Answer { reply: .Yes }], "Discard" => [Msg.Answer { reply: .No }]
         _ => []
     }
 }
@@ -195,7 +200,7 @@ fn App.load(mut s: App, mut d: Desk, k: Desks, path: str, draft: bool) needs { s
 priv fn App.know(mut s: App, mut d: Desk, k: Desks, move a: Asset) {
     if s.known(a.item.path) is .Some(_) { return }
     if a.item.kind == "audio" { d.waves += 1; let _ = k.waves.try_send(.Wave { path: a.item.path.clone(), length: a.item.length }) }
-    s.media.push(Media { item: a.item.clone(), picture: shell.Pixels { w: a.picture.w, h: a.picture.h, rgba: a.picture.rgba.clone() } })
+    s.media.push(Media { item: a.item.clone(), picture: shell.Pixels { w: a.picture.w, h: a.picture.h, rgba: a.picture.rgba.clone() }, size: a.size })
     s.media_round += 1
 }
 
@@ -216,7 +221,7 @@ fn App.hear(mut s: App, mut d: Desk, k: Desks, move found: Found) -> bool {
                 .Add => {
                     if halted { return true }
                     let items: Vec<Clip> = []
-                    for a in assets { items.push(a.item.clone()); s.know(mut d, k, Asset { item: a.item.clone(), picture: shell.Pixels { w: a.picture.w, h: a.picture.h, rgba: a.picture.rgba.clone() } }) }
+                    for a in assets { items.push(a.item.clone()); s.know(mut d, k, Asset { item: a.item.clone(), picture: shell.Pixels { w: a.picture.w, h: a.picture.h, rgba: a.picture.rgba.clone() }, size: a.size }) }
                     s.append(items)
                     if failed.len() > 0 { s.asking = .Some(.Tell { title: if failed.len() == 1 { "This file can't be opened" } else { "${failed.len()} files can't be opened" }, text: move trouble }) }
                     else if items.len() == 0 { s.say("No media found") }
@@ -226,7 +231,7 @@ fn App.hear(mut s: App, mut d: Desk, k: Desks, move found: Found) -> bool {
                     s.media = []
                     s.take(Project {}, "")
                     let items: Vec<Clip> = []
-                    for a in assets { if items.len() < 5 { items.push(a.item.clone()) }; s.know(mut d, k, Asset { item: a.item.clone(), picture: shell.Pixels { w: a.picture.w, h: a.picture.h, rgba: a.picture.rgba.clone() } }) }
+                    for a in assets { if items.len() < 5 { items.push(a.item.clone()) }; s.know(mut d, k, Asset { item: a.item.clone(), picture: shell.Pixels { w: a.picture.w, h: a.picture.h, rgba: a.picture.rgba.clone() }, size: a.size }) }
                     s.append(items)
                     s.undo = []
                     s.kept = s.p.clone()
@@ -239,7 +244,7 @@ fn App.hear(mut s: App, mut d: Desk, k: Desks, move found: Found) -> bool {
                     if failed.len() > 0 { s.asking = .Some(.Tell { title: "This project can't be opened", text: "These files can't be used:\n${trouble}" }); return true }
                     s.media = []
                     s.take(p.clone(), if draft { "" } else { path })
-                    for a in assets { s.know(mut d, k, Asset { item: a.item.clone(), picture: shell.Pixels { w: a.picture.w, h: a.picture.h, rgba: a.picture.rgba.clone() } }) }
+                    for a in assets { s.know(mut d, k, Asset { item: a.item.clone(), picture: shell.Pixels { w: a.picture.w, h: a.picture.h, rgba: a.picture.rgba.clone() }, size: a.size }) }
                     if !draft { s.kept = s.p.clone() }
                     if s.info.w >= 1100.0 { s.side = .Clip }
                     s.stale = true
@@ -264,7 +269,10 @@ fn App.roll_on(mut s: App, mut d: Desk, k: Desks) -> bool {
             .None => ()
             .Some(n) => if n.round == s.round {
                 if time is .Some(_) { let gap = now - n.at; d.shown += 1; d.late += gap; d.worst = std.num.max(d.worst, gap) }
+                s.shown.size = Size { w: n.picture.w, h: n.picture.h }
                 s.shown.fresh = .Some(move n.picture)
+                s.shown.whole = false
+                s.skipping = n.simple
                 changed = true
             }
         }
@@ -351,6 +359,7 @@ fn App.work(mut s: App, mut d: Desk, k: Desks, move job: Job) needs { std.sys.Fs
             s.round += 1
             d.next = .None
             d.shown = 0
+            s.skipping = false
             d.late = 0.0
             d.worst = 0.0
             let _ = k.sees.try_send(.Play { round: s.round, project: s.p.clone(), from: s.t, size: s.fine() })
@@ -446,7 +455,7 @@ fn run(k: Desks, mut u: update.Updater) -> bool needs { std.Unsafe, std.tasks.Ta
         let dropped = desk.take_drops(d.handle)
         if dropped.len() > 0 && s.asking is .None && !s.sending.open { s.bring(mut d, k, dropped); changed = true }
         loop { if k.found.try_recv() is .Ok(found) { if s.hear(mut d, k, move found) { changed = true } } else { break } }
-        loop { if k.stills.try_recv() is .Ok(shot) { s.shown.got = shot.round; if !s.playing && s.ready() { s.shown.fresh = .Some(move shot.picture); changed = true } } else { break } }
+        loop { if k.stills.try_recv() is .Ok(shot) { s.shown.got = shot.round; if !s.playing && s.ready() { s.shown.size = Size { w: shot.picture.w, h: shot.picture.h }; s.shown.whole = shot.whole; s.shown.fresh = .Some(move shot.picture); s.shown.small = move shot.small; changed = true } } else { break } }
         loop {
             if k.made.try_recv() is .Ok(m) {
                 s.making = false
@@ -478,9 +487,9 @@ fn run(k: Desks, mut u: update.Updater) -> bool needs { std.Unsafe, std.tasks.Ta
             let late = if s.shown.asked is .Some(a) { a != want } else { true }
             if late && (settled || s.shown.asked is .None) {
                 s.shown.sent += 1
-                let _ = k.sees.try_send(.Show { round: s.shown.sent, clip: want.clip.clone(), t: want.t, size: want.size, original: want.original })
+                let _ = k.sees.try_send(.Show { round: s.shown.sent, clip: want.clip.clone(), t: want.t, size: want.size, original: want.original, whole: want.whole })
                 s.shown.asked = .Some(want.clone())
-            }
+            } else if s.auto && !late && s.shown.got == s.shown.sent { s.auto_now(); changed = true }
         }
         if s.stale && d.stale_at == 0 { d.stale_at = s.now }
         if d.stale_at != 0 && (s.now - d.stale_at > 500_000_000 || d.leaving) {
@@ -515,7 +524,7 @@ fn run(k: Desks, mut u: update.Updater) -> bool needs { std.Unsafe, std.tasks.Ta
         }
         // Checks wait until everything asked for has finished and been drawn.
         if hold > 0 { if s.now < hold { continue }; hold = 0 }
-        calm = if (changed && !s.playing) || (waiting && !s.playing) || !settled || s.stale { 0 } else { calm + 1 }
+        calm = if (changed && !s.playing) || (waiting && !s.playing) || !settled || s.stale || s.auto { 0 } else { calm + 1 }
         let checking = o.shot.len() > 0 || o.steps.len() > 0 || o.export.len() > 0 || o.time
         if !checking || calm < 6 || d.leaving { continue }
         calm = 0

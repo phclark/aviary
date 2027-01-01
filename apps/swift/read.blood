@@ -63,6 +63,8 @@ struct Shelf {
     face: Option<Typeface> = .None
     layer: Layer = Layer {}, words: str = "", lab: Lab = Lab {}
     count: u64 = 0
+    /// The upright size of the last picture read.
+    size: Size = Size { w: 0, h: 0 }
 }
 
 const OPEN_FILES: u64 = 4
@@ -116,11 +118,31 @@ fn Shelf.frame(mut s: Shelf, c: Clip, z: Size, t: f64, fine: bool) -> shell.Pixe
     if c.photo() {
         let i = s.photo(c.path)
         s.photos[i].used = s.count
+        s.size = s.photos[i].still.size()
         return compose(s.photos[i].still, c, z, t, fine, s.layer, mut s.lab)
     }
     let i = s.reader(c.path)
     s.readers[i].used = s.count
-    if s.readers[i].go(c.source(t)) { compose(s.readers[i].now, c, z, t, fine, s.layer, mut s.lab) } else { compose(Still {}, c, z, t, fine, s.layer, mut s.lab) }
+    s.size = Size { w: 0, h: 0 }
+    if s.readers[i].go(c.source(t)) { s.size = s.readers[i].now.size(); compose(s.readers[i].now, c, z, t, fine, s.layer, mut s.lab) } else { compose(Still {}, c, z, t, fine, s.layer, mut s.lab) }
+}
+
+const SAMPLE: f64 = 320.0
+
+/// The part of the last picture that the clip shows, small, without adjustments and without bars.
+fn Shelf.sample(mut s: Shelf, c: Clip, t: f64) -> shell.Pixels needs { reel.Win, reel.Mac, std.Unsafe, std.sys.Fs, desk.Wic, desk.ImageIO, std.tasks.Tasks } {
+    if s.size.w == 0 { return shell.Pixels { w: 0, h: 0, rgba: [] } }
+    let part = c.retouch.box(c.turned(s.size)).size()
+    let k = std.num.min(1.0, SAMPLE / std.num.max(part.w, part.h).to_f64())
+    let plain = c.original()
+    plain.zoom = 1.0
+    plain.fill = false
+    // The title stays ready for the next picture.
+    let (layer, words) = (std.mem.replace(mut s.layer, Layer {}), std.mem.replace(mut s.words, ""))
+    let out = s.frame(plain, Size { w: std.num.max(1, (part.w.to_f64() * k).round().to_u64()), h: std.num.max(1, (part.h.to_f64() * k).round().to_u64()) }, t, false)
+    s.layer = move layer
+    s.words = move words
+    move out
 }
 
 priv fn Shelf.photo(mut s: Shelf, path: str) -> u64 needs { std.Unsafe, std.sys.Fs, desk.Wic, desk.ImageIO, std.tasks.Tasks } {

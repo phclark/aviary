@@ -116,11 +116,13 @@ test "tools say when they do not apply" {
     let s = sample_app()
     s.choose(true, 0)
     assert !s.fits(.Text) && s.fits(.Volume) && s.fits(.Speed)
-    s.act(.Use { tool: .Frame })
-    assert s.side != .Frame
+    for tool in [Tool.Crop, .Adjust, .Looks, .Resize] { s.act(.Use { tool }); assert !s.fits(tool) && s.side == .Clip && !s.crop.on }
+    // A clip whose size isn't known can't be cropped.
     s.choose(false, 0)
-    s.act(.Use { tool: .Frame })
-    assert s.side == .Frame && s.rows().len() == 9
+    s.act(.Use { tool: .Crop })
+    assert !s.crop.on && s.note != ""
+    s.act(.Use { tool: .Resize })
+    assert s.side == .Resize && s.rows().len() == 8
     s.act(.Rotate { by: 1 })
     assert s.p.clips[0].rotation == 1
     s.act(.Compare { on: true })
@@ -140,6 +142,59 @@ test "the side panel fits every window, and scrolls when it can't" {
     assert s.narrow() && s.panel_most() == 0.0
     s.act(.Fold { group: .Sound })
     assert s.rows().len() == 5 && s.panel_most() == 0.0
+    s.side = .Looks
+    assert s.panel_most() == 0.0
     s.side = .Text
     assert s.panel_most() > 0.0
+}
+
+test "looks, copying and resets change what they say and nothing else" {
+    let s = sample_app()
+    let n = s.undo.len()
+    s.p.clips[0].look = "Warm"
+    s.act(.Turn { dial: .Tune { key: .Contrast }, slide: .Begin { n: 30 } })
+    s.act(.Turn { dial: .Tune { key: .Contrast }, slide: .End })
+    s.act(.Turn { dial: .Tune { key: .Warmth }, slide: .Step { by: -12 } })
+    assert s.p.clips[0].look == "Warm"
+    s.act(.Pick { look: .Honey })
+    s.act(.Turn { dial: .Grade, slide: .Begin { n: 40 } })
+    s.act(.Turn { dial: .Grade, slide: .End })
+    let want = darkroom.Edit { values: (darkroom.Adjust {}).with(.Contrast, 30).with(.Warmth, -12), look: .Honey, strength: 40 }
+    assert s.p.clips[0].retouch.edit() == want && s.p.clips[0].look == "Natural" && s.undo.len() == n + 4
+    s.act(.CopyEdit)
+    s.act(.Jump { by: 1 })
+    s.p.clips[1].zoom = 2.0
+    s.act(.PasteEdit)
+    assert s.p.clips[1].retouch.edit() == want && s.p.clips[1].zoom == 2.0
+    s.act(.ResetSection { i: 1 })
+    assert s.p.clips[1].retouch.edit().values == (darkroom.Adjust {}).with(.Contrast, 30)
+    s.act(.ResetEdit)
+    assert s.p.clips[1].retouch.edit() == (darkroom.Edit { look: .Honey, strength: 40 }) && s.p.clips[0].retouch.edit() == want
+    s.act(.MatchAll)
+    assert s.p.clips[0].retouch.edit() == s.p.clips[1].retouch.edit()
+    s.act(.Undo)
+    assert s.p.clips[0].retouch.edit() == want
+    s.act(.Jump { by: -1 })
+    s.act(.ResetPicture)
+    assert !s.p.clips[0].newer() && s.p.clips[1].retouch.edit().look == .Honey
+}
+
+test "Auto waits for the picture, replaces the sliders and keeps the look" {
+    let s = sample_app()
+    s.act(.Pick { look: .Pine })
+    s.act(.Turn { dial: .Tune { key: .Tint }, slide: .Step { by: 20 } })
+    s.finish()
+    let n = s.undo.len()
+    s.act(.Auto)
+    assert s.auto
+    s.shown.small = shell.Pixels { w: 20, h: 20, rgba: Vec.filled<u8>(1600, 40u8) }
+    s.auto_now()
+    let e = s.p.clips[0].retouch.edit()
+    assert !s.auto && e.look == .Pine && e.values == darkroom.automatic(s.shown.small) && e.values.get(.Brightness) > 0 && s.undo.len() == n + 1
+}
+
+test "comparing keeps the crop and the place, and leaves the rest out" {
+    let c = Clip { zoom: 1.5, title: "Hi", fade: 1.0, look: "Warm", retouch: Retouch { look: "Honey", tilt: 2.0, w: 0.5 } }
+    let o = c.original()
+    assert o.zoom == 1.5 && o.retouch == (Retouch { tilt: 2.0, w: 0.5 }) && o.title == "" && o.fade == 0.0 && o.look == "Natural"
 }

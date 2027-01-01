@@ -15,7 +15,7 @@ fn draw(_id: ui.app.Main, s: App, mut v: ui.View<Msg>) {
             if s.still() && !s.comparing { rail(mut v, s, p); ruler(mut v, s, p); side(mut v, s) }
             header(mut v, s, p, menus)
         }
-        if s.ready() && !s.board && !s.quiet { strip(mut v, s, p) }
+        if s.crop.on { if !s.comparing { crop_tools(mut v, s) } } else if s.ready() && !s.board && !s.quiet { strip(mut v, s, p) }
         if s.sending.open { export_sheet(mut v, s, p) }
         notes(mut v, s, p)
         if s.asking is .Some(a) { question(mut v, p, a) }
@@ -40,7 +40,7 @@ priv fn keys(mut v: ui.View<Msg>, s: App, menus: Vec<shell.Menu<Msg>>) {
         if s.menu.row is .Some(k) { if menus[i].items[k].msg is .Some(m) { v.key(.Enter, none, m.clone()) } }
         return
     }
-    if s.asking is .Some(_) || s.sending.open || s.board { v.key(.Enter, none, .Enter) }
+    if s.asking is .Some(_) || s.sending.open || s.board || s.crop.on { v.key(.Enter, none, .Enter) }
     if s.asking is .Some(_) || s.sending.open { return }
     shell.shortcuts(mut v, menus)
     v.key(.Char { ch: 122u32 }, ui.Mods { cmd: true, shift: true }, .Redo)
@@ -73,8 +73,13 @@ priv fn welcome(mut v: ui.View<Msg>, s: App, p: Plan) {
     if s.can_resume { shell.press(mut v, "resume", "Resume draft", shell.Area { x: x - 90.0, y: row + 46.0, w: 180.0, h: 36.0 }, 14.0, quiet, shell.TEXT, .Resume) }
 }
 
-/// Where the movie's picture sits.
+/// Where the picture on show sits: the movie's frame, or the whole picture of the crop view.
 fn App.screen(s: App) -> shell.Area {
+    if s.shown.whole { return shell.fit(s.shown.size.w, s.shown.size.h, s.crop_room()) }
+    s.stage()
+}
+/// Where the movie's frame sits.
+fn App.stage(s: App) -> shell.Area {
     let p = s.plan()
     let z = frame_size(1080, s.p.shape)
     let a = shell.fit(z.w, z.h, shell.Area { x: 0.0, y: 0.0, w: p.w, h: p.stage })
@@ -86,6 +91,7 @@ priv fn movie(mut v: ui.View<Msg>, s: App, p: Plan) {
     if s.p.clips.len() == 0 { shell.words(mut v, "empty", shell.Area { x: 0.0, y: 0.0, w: p.w, h: p.stage }, "Add video or photos", 17.0, .Medium, shell.ink(shell.MUTED), .Center) }
     else if s.shown.picture.is_none() { shell.words(mut v, "wait", shell.Area { x: 0.0, y: 0.0, w: p.w, h: p.stage }, "Loading…", 17.0, .Medium, shell.ink(shell.MUTED), .Center) }
     else { shell.picture(mut v, "picture", s.screen(), s.shown.picture) }
+    if s.crop.on { if !s.comparing { crop_overlay(mut v, s) }; return }
     let clear = v.style(ui.Style { bg: .Some(ui.Color.clear()) })
     v.stack("stage touch", ui.Box { w: .Fill, h: .Fill }) { mut v =>
         v.col("area", ui.Box { w: shell.pt(p.w), h: shell.pt(p.stage), style: clear }) { mut _v => }
@@ -117,13 +123,15 @@ fn header_spots(s: App, p: Plan, menus: Vec<shell.Menu<Msg>>) -> (f32, f32) {
     (if p.compact { 14.0 } else { 25.0 }, t[t.len() - 1].x + t[t.len() - 1].w + (if s.info.w < 930.0 { 6.0 } else { 14.0 }))
 }
 
+fn room_to_jump(p: Plan, nav: f32) -> bool { nav + 144.0 < p.w - 262.0 }
+
 test "the header keeps the name, menus and buttons apart" {
     let s = App { p: Project { clips: [Clip { path: "a" }, Clip { path: "b" }] } }
     for w in [780.0f32, 810.0, 930.0, 1376.0] {
         let p = plan(w, 600.0, false)
         let (bird, nav) = header_spots(s, p, s.menus())
         if std.os.target() is .MacOs { assert nav > 80.0 && nav + 140.0 < bird } else { assert bird + 35.0 + 46.0 < menu_left(p) + 4.0 }
-        assert nav + 144.0 < p.w - 278.0
+        assert nav + 72.0 < p.w - 262.0 && (w < 850.0 || room_to_jump(p, nav))
     }
 }
 
@@ -139,15 +147,16 @@ priv fn header(mut v: ui.View<Msg>, s: App, p: Plan, menus: Vec<shell.Menu<Msg>>
     if !s.ready() { return }
     tool(mut v, s, "all media", if s.board { "Back to the movie" } else { "All media" }, nav + 17.0, y, 34.0, "layout-grid", s.board, true, .Board, "All Media")
     if s.board { return }
-    tool(mut v, s, "settings", "Clip settings", nav + 53.0, y, 34.0, "sliders-horizontal", s.side == .Clip, s.selected() is .Some(_), .Settings)
-    if s.p.clips.len() > 1 {
-        tool(mut v, s, "previous clip", "Previous clip", nav + 92.0, y, 30.0, "chevron-left", false, true, .Jump { by: -1 })
-        tool(mut v, s, "next clip", "Next clip", nav + 124.0, y, 30.0, "chevron-right", false, true, .Jump { by: 1 })
+    tool(mut v, s, "settings", "Clip settings", nav + 53.0, y, 34.0, "film", s.side == .Clip, s.selected() is .Some(_), .Settings)
+    // Narrow windows on Windows have no room for these two beside the menus. The View menu has them too.
+    if s.p.clips.len() > 1 && room_to_jump(p, nav) {
+        tool(mut v, s, "previous clip", "Previous clip", nav + 92.0, y, 30.0, "chevron-left", false, !s.crop.on, .Jump { by: -1 })
+        tool(mut v, s, "next clip", "Next clip", nav + 124.0, y, 30.0, "chevron-right", false, !s.crop.on, .Jump { by: 1 })
     }
     tool(mut v, s, "redo", "Redo", p.w - 162.0, y, 36.0, "redo-2", false, s.redo.len() > 0, .Redo)
     tool(mut v, s, "undo", "Undo", p.w - 202.0, y, 36.0, "undo-2", false, s.undo.len() > 0 || s.draft is .Some(_), .Undo)
     if s.p.clips.len() > 0 {
-        tool(mut v, s, "compare", "Hold to compare", p.w - 242.0, y, 36.0, "columns-2", s.comparing, true, .Compare { on: !s.comparing })
+        tool(mut v, s, "compare", "Hold to compare", p.w - 242.0, y, 36.0, "columns-2", s.comparing, true, .Compare { on: !s.comparing }, "Compare with Original")
         // The drag belongs to a clear layer over the button, so holding shows the original.
         let clear = v.style(ui.Style { bg: .Some(ui.Color.clear()) })
         v.stack("compare hold", shell.at(shell.Area { x: p.w - 260.0, y: y - 18.0, w: 36.0, h: 36.0 })) { mut v =>
@@ -163,7 +172,7 @@ priv fn rail(mut v: ui.View<Msg>, s: App, p: Plan) {
     glass(mut v, "rail glass", s, 0, p.rail, 19.0)
     for i in 0..TOOLS.len {
         let (t, name, art) = TOOLS[i]
-        let on = s.fits(t) && match t { .Text => s.side == .Text, .Frame => s.side == .Frame, .Look => s.side == .Look, .Split => false, _ => s.tool == t && (s.side == .None || s.side == .Clip) }
+        let on = s.fits(t) && if s.crop.on { t == .Crop } else { match t { .Crop => false, .Text => s.side == .Text, .Adjust => s.side == .Adjust, .Looks => s.side == .Looks, .Resize => s.side == .Resize, _ => s.tool == t && (s.side == .None || s.side == .Clip) } }
         let label = if t == .Speed { if s.selected() is .Some(c) { if c.photo() { "Duration" } else { name } } else { name } } else { name }
         let size = std.num.min(p.cell - 2.0, p.rail.w - 10.0)
         let (x, y) = (p.rail.x + p.rail.w / 2.0, p.rail.y + 6.0 + p.cell * (i.to_f32() + 0.5))
@@ -222,19 +231,19 @@ priv fn side(mut v: ui.View<Msg>, s: App) {
     let w = a.w - 32.0
     shell.picture(mut v, "side icon", shell.Area { x, y: a.y + 14.0, w: 18.0, h: 18.0 }, s.shown.art.get("${art} lit"))
     shell.words(mut v, "side title", shell.Area { x: x + 26.0, y: a.y + 8.0, w: w - 80.0, h: 30.0 }, title, 16.0, .Semi, shell.ink(shell.TEXT), .Left)
-    if s.side == .Clip { tool(mut v, s, "side reset", "Reset clip", a.x + a.w - 57.0, a.y + 23.0, 30.0, "rotate-ccw", false, true, .ResetClip) }
+    if s.panel_reset() is .Some(r) { tool(mut v, s, "side reset", r.0, a.x + a.w - 57.0, a.y + 23.0, 30.0, "rotate-ccw", false, true, r.1.clone()) }
+    if s.side == .Adjust { tool(mut v, s, "side auto", "Auto", a.x + a.w - 90.0, a.y + 23.0, 30.0, "wand-sparkles", false, true, .Auto) }
     tool(mut v, s, "side close", "Close", a.x + a.w - 24.0, a.y + 23.0, 30.0, "x", false, true, .HideSide)
     shell.rule(mut v, "side line", a.x + 1.0, a.y + HEAD - 1.0, a.w - 2.0)
     let room = shell.Area { x: a.x, y: a.y + HEAD, w: a.w, h: a.h - HEAD - 2.0 }
     let clip = v.style(ui.Style { clip_children: true, bg: .Some(ui.Color.clear()) })
-    let tight = s.narrow()
     let most = s.panel_most()
     v.stack("side room", shell.at(room)) { mut v =>
         v.stack("rows", ui.Box { w: shell.pt(room.w), h: shell.pt(room.h), style: clip }) { mut v =>
             let y = 0.0 - std.num.min(s.scroll, most)
             let rows = s.rows()
             for i in 0..rows.len() {
-                let h = rows[i].tall(tight)
+                let h = rows[i].tall(s)
                 if y + h > 0.0 && y < room.h { shell.spill(mut v, "row ${i}", shell.Area { x: 16.0, y, w, h }) { mut v => row(mut v, s, rows[i], w, h, i == 0) } }
                 y += h
             }
@@ -286,14 +295,40 @@ priv fn row(mut v: ui.View<Msg>, s: App, r: Row, w: f32, h: f32, top: bool) {
             }
         }
         .Press { name, msg, lit } => shell.press(mut v, "press", name, shell.Area { x: 0.0, y: 5.0, w, h: 30.0 }, 13.0, if lit { shell.veil(ACCENT, 0.18) } else { shell.veil(0xffffff, 0.07) }, if lit { ACCENT } else { shell.TEXT }, msg.clone())
-        .Two { left, go_left, right, go_right } => {
-            let half = (w - 8.0) / 2.0
-            shell.press(mut v, "left", left, shell.Area { x: 0.0, y: 5.0, w: half, h: 30.0 }, 13.0, shell.veil(0xffffff, 0.07), shell.TEXT, go_left.clone())
-            shell.press(mut v, "right", right, shell.Area { x: half + 8.0, y: 5.0, w: half, h: 30.0 }, 13.0, shell.veil(0xffffff, 0.07), shell.TEXT, go_right.clone())
+        .Chips { all } => {
+            let each = (w - 6.0 * (all.len() - 1).to_f32()) / all.len().to_f32()
+            for i in 0..all.len() { shell.chip(mut v, "chip ${i}", all[i].0, shell.Area { x: (each + 6.0) * i.to_f32(), y: 3.0, w: each, h: 30.0 }, all[i].1, ACCENT, all[i].2.clone()) }
         }
-        .Chips { names, on } => {
-            let each = (w - 6.0 * (names.len() - 1).to_f32()) / names.len().to_f32()
-            for i in 0..names.len() { shell.chip(mut v, "chip ${i}", names[i], shell.Area { x: (each + 6.0) * i.to_f32(), y: 3.0, w: each, h: 30.0 }, names[i] == on, ACCENT, .Shape { name: names[i].clone() }) }
+        .Section { i, open, changed } => {
+            if !top { shell.rule(mut v, "line", 0.0, 0.0, w) }
+            let name = darkroom.GROUPS[i]
+            shell.picture(mut v, "icon", shell.Area { x: 0.0, y: 12.0, w: 17.0, h: 17.0 }, s.shown.art.get("${darkroom.GROUP_ICONS[i]} small"))
+            shell.words(mut v, "name", shell.Area { x: 27.0, y: 0.0, w: w - 50.0, h }, name, 14.0, .Semi, shell.ink(shell.TEXT), .Left)
+            shell.picture(mut v, "arrow", shell.Area { x: w - 14.0, y: 14.0, w: 14.0, h: 14.0 }, s.shown.art.get(if open { "chevron-down small" } else { "chevron-right small" }))
+            let clear = v.style(ui.Style { bg: .Some(ui.Color.clear()), radius: 8.0 })
+            v.button_box("press", "", shell.pt(w), shell.pt(h), clear, .Section { i })
+            v.describe_label("${name}, ${if open { "open" } else { "closed" }}")
+            if changed { tool(mut v, s, "reset", "Reset ${std.text.lower(name)}", w - 34.0, 21.0, 26.0, "rotate-ccw", false, true, .ResetSection { i }) }
+        }
+        .Samples => {
+            let (across, each, high) = s.sample_cell(w)
+            let on = if s.live() is .Some(c) { if c.look == "Natural" { c.retouch.look.clone() } else { "" } } else { "" }
+            for i in 0..darkroom.LOOKS.len {
+                let look = darkroom.LOOKS[i]
+                let a = shell.Area { x: (i % across).to_f32() * (each + 10.0), y: 10.0 + (i / across).to_f32() * (high + 29.0), w: each, h: high }
+                if i < s.shown.looks.len() { shell.picture(mut v, "look ${i}", a, s.shown.looks[i]) }
+                let hit = shell.Area { x: a.x - 2.0, y: a.y - 2.0, w: a.w + 4.0, h: a.h + 4.0 }
+                let lit = look.name() == on
+                let edge = v.style(ui.Style {
+                    radius: 5.0, border_w: if lit { 2.0 } else { 1.0 }, bg: .Some(ui.Color.clear())
+                    border: .Some(if lit { shell.ink(ACCENT) } else { ui.Color.clear() }), hover_border: .Some(if lit { shell.ink(ACCENT) } else { shell.ink(shell.TEXT) })
+                })
+                v.stack("pick ${i}", shell.at(hit)) { mut v =>
+                    v.button_box("press", "", shell.pt(hit.w), shell.pt(hit.h), edge, .Pick { look })
+                    v.describe_label("${look.name()} look${if lit { ", on" } else { "" }}")
+                }
+                shell.words(mut v, "look name ${i}", shell.Area { x: a.x, y: a.y + a.h + 3.0, w: a.w, h: 19.0 }, look.name(), 12.0, .Semi, shell.ink(if lit { ACCENT } else { shell.TEXT }), .Center)
+            }
         }
         .Words => shell.input(mut v, "title", "Title", "Type a title", if s.live() is .Some(c) { c.title } else { "" }, shell.Area { x: 0.0, y: 10.0, w, h: 32.0 }, |move text| Msg.Title { text: move text })
         .Name { text } => shell.words(mut v, "name", shell.Area { x: 0.0, y: 2.0, w, h: 22.0 }, text, 13.0, .Semi, shell.ink(shell.TEXT), .Left)
@@ -345,8 +380,9 @@ priv fn strip(mut v: ui.View<Msg>, s: App, p: Plan) {
     let x = f.pad + (if p.w > 710.0 { 178.0 } else { 85.0 })
     let some = s.selected() is .Some(_)
     tool(mut v, s, "add audio", "Add audio", x, y, 32.0, "music-2", false, true, .AddAudio)
-    tool(mut v, s, "duplicate", "Duplicate", x + 34.0, y, 32.0, "copy", false, some, .Duplicate)
-    tool(mut v, s, "delete", "Delete", x + 68.0, y, 32.0, "trash-2", false, some, .Delete)
+    tool(mut v, s, "split", "Split", x + 34.0, y, 32.0, "scissors", false, some, .Split)
+    tool(mut v, s, "duplicate", "Duplicate", x + 68.0, y, 32.0, "copy-plus", false, some, .Duplicate)
+    tool(mut v, s, "delete", "Delete", x + 102.0, y, 32.0, "trash-2", false, some, .Delete)
     let mid = (p.w / 2.0).round()
     let film = s.p.clips.len() > 0
     tool(mut v, s, "frame back", "Previous frame", mid - 44.0, y, 32.0, "skip-back", false, film, .Step { by: -1 })

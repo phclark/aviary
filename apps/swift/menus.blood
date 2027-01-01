@@ -6,9 +6,12 @@ priv fn key(c: str) -> u32 { c.byte(0).to_u32() }
 fn App.menus(s: App) -> Vec<shell.Menu<Msg>> {
     let mac = std.os.target() is .MacOs
     let any = s.ready()
-    let some = s.selected() is .Some(_) && !s.board
+    let some = s.selected() is .Some(_) && !s.board && !s.crop.on
     let film = some && !s.track
+    // What still works while cropping.
+    let pic = s.selected() is .Some(_) && !s.board && !s.track
     let clips = s.p.clips.len() > 0 && !s.board
+    let steps = clips && !s.crop.on
     let c = s.selected() ?? Clip {}
     let file: Vec<shell.Item<Msg>> = [
         shell.entry("Open Media…", shell.Keys.Main { ch: key("o") }, true, Msg.Open)
@@ -34,6 +37,12 @@ fn App.menus(s: App) -> Vec<shell.Menu<Msg>> {
         shell.entry("Duplicate", shell.Keys.Main { ch: key("d") }, some, Msg.Duplicate)
         shell.entry("Delete", shell.Keys.Named { key: .Delete }, some, Msg.Delete)
         shell.gap<Msg>()
+        shell.entry("Copy Adjustments", shell.Keys.MainShift { ch: key("c") }, pic, Msg.CopyEdit)
+        shell.entry("Paste Adjustments", shell.Keys.MainShift { ch: key("v") }, pic && s.copied is .Some(_), Msg.PasteEdit)
+        shell.entry("Match All Clips", shell.Keys.MainShift { ch: key("a") }, pic && s.p.clips.len() > 1, Msg.MatchAll)
+        shell.entry("Reset Adjustments", shell.Keys.MainShift { ch: key("r") }, pic, Msg.ResetEdit)
+        shell.entry("Reset Picture", .None, pic, Msg.ResetPicture)
+        shell.gap<Msg>()
         shell.entry("Move Earlier", .None, film && s.index > 0, Msg.Earlier)
         shell.entry("Move Later", .None, film && s.index + 1 < s.p.clips.len(), Msg.Later)
     ]
@@ -43,27 +52,34 @@ fn App.menus(s: App) -> Vec<shell.Menu<Msg>> {
         shell.option("Volume", .None, some && c.audio, s.ruled() == .Some(Dial.Volume), Msg.Use { tool: .Volume })
         shell.option("Fade", .None, some, s.ruled() == .Some(Dial.Fade), Msg.Use { tool: .Fade })
         shell.gap<Msg>()
-        shell.option("Text", .None, film, s.side == .Text, Msg.Use { tool: .Text })
-        shell.option("Frame", .None, film, s.side == .Frame, Msg.Use { tool: .Frame })
-        shell.option("Look", .None, film, s.side == .Look, Msg.Use { tool: .Look })
-        shell.gap<Msg>()
-        shell.entry("Rotate Right", .None, film, Msg.Rotate { by: 1 })
-        shell.entry("Rotate Left", .None, film, Msg.Rotate { by: 3 })
-        shell.option("Flip", .None, film, film && c.mirror, Msg.Flip)
-        shell.option("Fill Frame", .None, film, film && c.fill, Msg.Fill)
+        shell.option("Text", shell.Keys.Plain { ch: key("t") }, film, s.side == .Text, Msg.Use { tool: .Text })
         shell.gap<Msg>()
         shell.entry("Reset Clip", .None, some, Msg.ResetClip)
     ]
+    let picture: Vec<shell.Item<Msg>> = [
+        shell.option("Crop", shell.Keys.Plain { ch: key("c") }, pic, s.crop.on, Msg.Use { tool: .Crop })
+        shell.option("Resize", shell.Keys.Plain { ch: key("z") }, pic, s.side == .Resize, Msg.Use { tool: .Resize })
+        shell.option("Fill Frame", shell.Keys.Plain { ch: key("g") }, pic, pic && c.fill, Msg.Cover { on: !c.fill })
+        shell.gap<Msg>()
+        shell.entry("Rotate Right", shell.Keys.Plain { ch: key("r") }, pic, Msg.Rotate { by: 1 })
+        shell.entry("Rotate Left", shell.Keys.Plain { ch: key("e") }, pic, Msg.Rotate { by: 3 })
+        shell.entry("Flip Across", shell.Keys.Plain { ch: key("f") }, pic, Msg.Flip { down: false })
+        shell.entry("Flip Upside Down", shell.Keys.Plain { ch: key("v") }, pic, Msg.Flip { down: true })
+        shell.gap<Msg>()
+        shell.entry("Auto", shell.Keys.Plain { ch: key("u") }, pic, Msg.Auto)
+        shell.option("Adjust", shell.Keys.Plain { ch: key("a") }, pic, s.side == .Adjust, Msg.Use { tool: .Adjust })
+        shell.option("Looks", shell.Keys.Plain { ch: key("l") }, pic, s.side == .Looks, Msg.Use { tool: .Looks })
+    ]
     let look: Vec<shell.Item<Msg>> = [
         shell.entry(if s.playing { "Pause" } else { "Play" }, shell.Keys.Named { key: .Space }, clips, Msg.Play)
-        shell.entry("Previous Frame", shell.Keys.Named { key: .Left }, clips, Msg.Step { by: -1 })
-        shell.entry("Next Frame", shell.Keys.Named { key: .Right }, clips, Msg.Step { by: 1 })
-        shell.entry("Previous Clip", .None, clips && s.p.clips.len() > 1, Msg.Jump { by: -1 })
-        shell.entry("Next Clip", .None, clips && s.p.clips.len() > 1, Msg.Jump { by: 1 })
+        shell.entry("Previous Frame", shell.Keys.Named { key: .Left }, steps, Msg.Step { by: -1 })
+        shell.entry("Next Frame", shell.Keys.Named { key: .Right }, steps, Msg.Step { by: 1 })
+        shell.entry("Previous Clip", .None, steps && s.p.clips.len() > 1, Msg.Jump { by: -1 })
+        shell.entry("Next Clip", .None, steps && s.p.clips.len() > 1, Msg.Jump { by: 1 })
         shell.option("Mute Preview", shell.Keys.Plain { ch: key("m") }, true, s.muted, Msg.Mute)
         shell.gap<Msg>()
         shell.option("All Media", .None, s.media.len() > 0, s.board, Msg.Board)
-        shell.option("Compare with Original", .None, clips, s.comparing, Msg.Compare { on: !s.comparing })
+        shell.option("Compare with Original", shell.Keys.Plain { ch: key("o") }, clips, s.comparing, Msg.Compare { on: !s.comparing })
         shell.option("Hide Controls", shell.Keys.Plain { ch: key("h") }, any && !s.board, s.quiet, Msg.Hide)
         shell.option("Full Screen", shell.Keys.Named { key: .F { n: 11u8 } }, true, s.full, Msg.Full)
         shell.gap<Msg>()
@@ -79,6 +95,7 @@ fn App.menus(s: App) -> Vec<shell.Menu<Msg>> {
         shell.Menu<Msg> { title: "File", items: move file }
         shell.Menu<Msg> { title: "Edit", items: move edit }
         shell.Menu<Msg> { title: "Clip", items: move clip }
+        shell.Menu<Msg> { title: "Picture", items: move picture }
         shell.Menu<Msg> { title: "View", items: move look }
     ]
 }
@@ -95,10 +112,10 @@ test "every action has a menu row, and no name or shortcut is used twice" {
     let s = App { p: Project { clips: [Clip { path: "a.mp4" }, Clip { path: "b.mp4" }] } }
     s.settle()
     let menus = s.menus()
-    assert menus.len() == 4 && menus[0].title == "File"
+    assert menus.len() == 5 && menus[0].title == "File"
     let used: Vec<str> = []
     let labels: Vec<str> = []
-    for i in 0..4u64 { for k in 0..menus[i].items.len() {
+    for i in 0..5u64 { for k in 0..menus[i].items.len() {
         let it = menus[i].items[k]
         if it.msg is .None { continue }
         assert !labels.contains(it.label)
@@ -107,5 +124,5 @@ test "every action has a menu row, and no name or shortcut is used twice" {
         assert !used.contains(it.keys.label())
         used.push(it.keys.label())
     } }
-    for need in ["Open Media…", "Open Folder…", "Add Audio…", "Open Project…", "Try Sample", "Resume Draft", "Save Project As…", "Export Video…", "Split", "Clip Settings", "Text", "Look", "All Media", "Full Screen", "Portrait Movie"] { assert labels.contains(need) }
+    for need in ["Open Media…", "Open Folder…", "Add Audio…", "Open Project…", "Try Sample", "Resume Draft", "Save Project As…", "Export Video…", "Split", "Clip Settings", "Text", "Crop", "Resize", "Auto", "Adjust", "Looks", "Flip Upside Down", "Match All Clips", "Reset Picture", "All Media", "Full Screen", "Portrait Movie"] { assert labels.contains(need) }
 }
