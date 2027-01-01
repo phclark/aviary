@@ -1,4 +1,5 @@
 {
+  "accent": "bb90ff",
   "name": "Starling",
   "bundle": "studio.hobby.starling",
   "max_lines": 1600,

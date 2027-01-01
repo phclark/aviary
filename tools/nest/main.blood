@@ -16,7 +16,7 @@ const HELP: str = "nest: one command for this repository
   build APP [--release]     out/APP, ready to start
   run APP [-- words]        build, then start it
   verify APP                build, then drive it as its nest.json says
-  package APP               dist/NAME-VERSION-SYSTEM.zip
+  package APP               dist/NAME-VERSION-SYSTEM.zip and the installer made from it
   version APP [X.Y.Z]       show or set the version
   lock                      refresh package.lock after a dependency change
   affected [--apps] [--since REF]   names a change reaches, as JSON"
