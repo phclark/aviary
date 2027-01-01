@@ -22,6 +22,13 @@ pub struct Goods {
     note: str = ""
 }
 
+/// True for a file of a type that the app opens.
+fn Goods.opens(g: Goods, file: str) -> bool {
+    let f = file.lower()
+    for k in g.kinds { for e in k.endings { if f.ends_with(".${e}") { return true } } }
+    false
+}
+
 /// `bare` is where the program itself ends.
 pub struct Box { goods: Goods, face: Vec<u8>, zip: Vec<u8>, bare: u64 }
 

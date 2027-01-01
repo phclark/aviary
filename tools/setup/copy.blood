@@ -225,6 +225,20 @@ fn Record.refresh(mut r: Record, version: str, parts: [str]) needs { Shell32, st
     r.saw(version)
 }
 
+/// An updater that does not know about setup, such as the one in Starling 0.1, leaves the record behind. Before
+/// an uninstall everything in the folders it replaced counts as the app's own, but a file of a type that the
+/// app opens may have been saved there since then, so that one stays.
+fn Record.catch_up(mut r: Record, g: Goods) needs { Shell32, std.sys.Fs } {
+    let v = update.copy_in(r.folder, g.key, g.program) ?? { return }
+    if v == r.version { return }
+    let had: Set<str> = Set.new()
+    for f in r.files { let _ = had.insert(f.clone()) }
+    r.refresh(v, [])
+    let files: Vec<str> = []
+    for f in r.files { if had.contains(f) || !g.opens(f) { files.push(f.clone()) } }
+    r.files = move files
+}
+
 /// How many kilobytes the app takes.
 fn Record.size(r: Record) -> u64 needs { std.sys.Fs } {
     let n: u64 = 0

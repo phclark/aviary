@@ -116,6 +116,7 @@ fn remove_app(g: Goods, p: Places, own: bool) needs { Os, std.sys.Fs, std.sys.Pr
     let r = record(p.notes) ?? { fail Halt { stop: .Failed, why: "${g.title} is not installed here, or its list of files is missing" } }
     if runs_from(r.folder) { fail Halt { stop: .Running, why: "${g.title} is open. Save your work and close it" } }
     if there("${r.folder}/.update") && update.copy_in(r.folder, g.key, g.program) is .Some(_) && !update.mend(r.folder) { fail Halt { stop: .Running, why: "${g.title} is updating itself. Try again in a minute" } }
+    r.catch_up(g)
     let left = r.take_away(g.program)
     if left.len() > 0 { fail Halt { stop: .Failed, why: "Windows is still using ${if left.len() == 1 { left[0].clone() } else { "${left.len()} files" }} of ${g.title}. Close what uses it and try again" } }
     unlink(r.start, r, g)
