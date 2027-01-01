@@ -305,6 +305,7 @@ fn native_rows(menus: Vec<shell.Menu<Msg>>) -> (Vec<desk.MenuRow>, Vec<Option<Ms
 }
 
 test "the Mac's menus leave full screen to AppKit and keep their rows aligned with their actions" {
+    if std.os.target() is .MacOs { assert App {}.caption() == "Starling" }
     let (rows, msgs) = native_rows(App {}.menus())
     assert rows.len() == msgs.len() && rows.len() > 60
     for i in 0..rows.len() { assert rows[i].label != "Full Screen"; if rows[i].label == "Fit Song" { assert msgs[i] is .Some(Msg.Fit) } }
@@ -317,11 +318,16 @@ fn same_rows(a: Vec<desk.MenuRow>, b: Vec<desk.MenuRow>) -> bool {
 }
 
 fn say(s: str) needs { std.sys.Stdio } { std.sys.Stdio.write_out("${s}\n") ?? () }
-fn App.caption(s: App) -> str { "${s.doc.song.title}${if s.ready() && s.dirty() { " *" } else { "" }}  ·  Starling" }
+fn App.caption(s: App) -> str {
+    // AppKit uses the first window title for the application menu.
+    if std.os.target() is .MacOs && !s.ready() { return "Starling" }
+    "${s.doc.song.title}${if s.ready() && s.dirty() { " *" } else { "" }}  ·  Starling"
+}
 
 fn run(k: Desks, o: Launch, home: str) needs { std.Unsafe, std.tasks.Tasks, desk.Win, desk.Mac, desk.WinLaunch, desk.MacLaunch, ui.WindowHost, std.sys.Env, std.sys.Fs, std.sys.Stdio, std.sys.Process, std.sys.Clock, std.sys.Random } {
     let d = Desk { folder: desk.home(), home: home.clone(), sim: o.sim }
     let s = App { info: ui.WindowInfo { w: o.w, h: o.h }, ids: Ids.open() }
+    let first_title = s.caption()
     let documents = desk.watch_documents()
     let r = ui.app.Runner<ui.app.Main, Msg>.open()
     defer r.close()
@@ -349,7 +355,7 @@ fn run(k: Desks, o: Launch, home: str) needs { std.Unsafe, std.tasks.Tasks, desk
         if r.window(id) is .Some(info) { if info != s.info { s.act(.Window { info }); changed = true } } else { continue }
         if d.handle == 0 && tries < 200 {
             tries += 1
-            d.handle = desk.window_named("Untitled  ·  Starling")
+            d.handle = desk.window_named(first_title)
             if d.handle != 0 { let _ = desk.watch_drops(d.folder, d.handle) }
         }
         if !begun && d.handle != 0 || !begun && tries > 20 {

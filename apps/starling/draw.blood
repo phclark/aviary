@@ -111,8 +111,8 @@ priv fn top_bar(mut v: ui.View<Msg>, s: App, p: Plan) {
     let h = s.header()
     let y = HEADER / 2.0
     hline(mut v, "header line", 0.0, HEADER, p.w, LINE)
-    icon(mut v, s, "mark", "bird", 25.0, y, 26.0, 0)
-    if h.wordmark { text(mut v, "wordmark", 44.0, y, "Starling", 17.0, TEXT, .Left) }
+    icon(mut v, s, "mark", "bird", h.mark, y, 26.0, 0)
+    if h.wordmark { text(mut v, "wordmark", h.mark + 19.0, y, "Starling", 17.0, TEXT, .Left) }
     if !(std.os.target() is .MacOs) { let menus = s.menus(); shell.menu_bar(mut v, [m.clone() for m in menus if m.title != ""], shell.titles(menus, h.menus, y), s.menu, |step| Msg.Menu { step }) }
     let any = s.ready()
     let l = h.library
