@@ -2,7 +2,7 @@
 namespace swift
 
 /// A file the editor can use. `item` is the clip it would become.
-struct Asset { item: Clip, picture: shell.Pixels = shell.Pixels.new(0, 0) }
+struct Asset { item: Clip, picture: shell.Pixels = shell.Pixels.new(0, 0), size: Size = Size { w: 0, h: 0 } }
 
 enum Fetch {
     /// With `make`, the paths are the sample's files, and any that are missing get painted first.
@@ -36,7 +36,7 @@ fn expand(paths: Vec<str>) -> Vec<str> needs { std.sys.Fs } {
 /// Nothing when no part of the file can be used.
 fn look_inside(path: str) -> Option<Asset> needs { reel.Win, reel.Mac, std.Unsafe, std.sys.Fs, desk.Wic, desk.ImageIO, std.tasks.Tasks } {
     if one_of(path, PHOTOS) {
-        if open_photo(path) is .Some(s) { return .Some(Asset { item: Clip { path: path.clone(), kind: "photo", audio: false }, picture: thumbnail(s, THUMB.w, THUMB.h) }) }
+        if open_photo(path) is .Some(s) { return .Some(Asset { item: Clip { path: path.clone(), kind: "photo", audio: false }, picture: thumbnail(s, THUMB.w, THUMB.h), size: s.size() }) }
         return .None
     }
     let i = reel.probe(path)
@@ -47,8 +47,9 @@ fn look_inside(path: str) -> Option<Asset> needs { reel.Win, reel.Mac, std.Unsaf
         if reel.Film.open(path) is .Some(f) { r.film = f; r.live = true }
         let seen = r.go(0.0)
         let picture = if seen { thumbnail(r.now, THUMB.w, THUMB.h) } else { shell.Pixels.new(0, 0) }
+        let size = r.now.size()
         r.close()
-        if seen { return .Some(Asset { item: move c, picture: move picture }) }
+        if seen { return .Some(Asset { item: move c, picture: move picture, size }) }
         if !i.sound { return .None }
     }
     c.kind = "audio"

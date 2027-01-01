@@ -1,5 +1,5 @@
 /// Turning, flipping, cropping and resizing, in the coordinates the person sees.
-namespace kestrel
+namespace darkroom
 
 @derive(Copy, Eq)
 pub struct Size { w: u64 = 0, h: u64 = 0 }
@@ -27,8 +27,8 @@ pub enum Step {
     Percent { n: u64 }
 }
 
-const SIZE_ERROR: str = "Choose up to 65,500 pixels per side and 110 megapixels in total"
-const CROP_ERROR: str = "Drag out a larger area inside the photo"
+pub const SIZE_ERROR: str = "Choose up to 65,500 pixels per side and 110 megapixels in total"
+pub const CROP_ERROR: str = "Drag out a larger area inside the photo"
 
 priv fn even(n: f64) -> u64 { std.num.max(1, n.round_ties_even().to_u64()) }
 
@@ -41,7 +41,7 @@ pub fn Size.within(s: Size, limit: u64) -> Size {
     if limit == 0 || side <= limit { s } else { s.scaled(limit.to_f64() / side.to_f64()) }
 }
 
-fn Size.sane(s: Size) -> bool { s.w >= 1 && s.h >= 1 && s.w <= 65500 && s.h <= 65500 && s.w * s.h <= 110_000_000 }
+pub fn Size.sane(s: Size) -> bool { s.w >= 1 && s.h >= 1 && s.w <= 65500 && s.h <= 65500 && s.w * s.h <= 110_000_000 }
 
 pub fn Rect.size(r: Rect) -> Size { Size { w: r.right - r.x, h: r.bottom - r.y } }
 fn Rect.inside(r: Rect, s: Size) -> bool { r.x < r.right && r.right <= s.w && r.y < r.bottom && r.bottom <= s.h }
@@ -158,7 +158,7 @@ test "four turns and two flips come back to the start" {
 }
 
 /// The part of the photo as shot that ends up at `r`, an area of the turned photo.
-fn Shape.source(s: Shape, r: Rect) -> Rect {
+pub fn Shape.source(s: Shape, r: Rect) -> Rect {
     let f = s.frame()
     let (x, right) = if s.mirror { (f.w - r.right, f.w - r.x) } else { (r.x, r.right) }
     match s.angle {
@@ -170,7 +170,7 @@ fn Shape.source(s: Shape, r: Rect) -> Rect {
 }
 
 /// The camera rotation tag that means the same turn and mirror.
-fn Shape.tag(s: Shape) -> u64 {
+pub fn Shape.tag(s: Shape) -> u64 {
     let plain: [u64; 4] = [1, 6, 3, 8]
     let mirrored: [u64; 4] = [2, 5, 4, 7]
     if s.mirror { mirrored[s.angle] } else { plain[s.angle] }
@@ -184,7 +184,7 @@ priv fn cut(p: shell.Pixels, r: Rect) -> shell.Pixels {
 }
 
 /// Best-quality scaling in both directions. Falls back to averaging only beyond the scaler's limits.
-fn scaled(p: shell.Pixels, w: u64, h: u64) -> shell.Pixels {
+pub fn scaled(p: shell.Pixels, w: u64, h: u64) -> shell.Pixels {
     if w == p.w && h == p.h { return shell.Pixels { w, h, rgba: p.rgba.clone() } }
     let source = image.Image { w: p.w.to_u32(), h: p.h.to_u32(), pixels: p.rgba.clone() }
     let out = try { image.resize_with_cap(source, w.to_u32(), h.to_u32(), 120_000_000)? } catch { _ => { return shell.cover(p, w, h, 0.0) } }
@@ -192,7 +192,7 @@ fn scaled(p: shell.Pixels, w: u64, h: u64) -> shell.Pixels {
 }
 
 /// Part of the shaped photo at `w` by `h`. `part` is an area of the turned photo, inside the crop.
-fn shaped(full: shell.Pixels, s: Shape, part: Rect, w: u64, h: u64) -> shell.Pixels needs { std.tasks.Tasks } {
+pub fn shaped(full: shell.Pixels, s: Shape, part: Rect, w: u64, h: u64) -> shell.Pixels needs { std.tasks.Tasks } {
     let from = s.source(part)
     let turned = (Size { w, h }).turned(s.angle)
     let whole = from.x == 0 && from.y == 0 && from.right == full.w && from.bottom == full.h

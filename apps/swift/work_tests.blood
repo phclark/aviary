@@ -184,3 +184,15 @@ test "playing follows the clock and skips pictures it can no longer show in time
         shots.release()
     } }
 }
+
+test "a draft with edits that version 2.0 does not know is kept where that version won't write" {
+    provide { std.sys.Host, std.Unsafe } {
+        let home = space("drafts")
+        let p = Project { clips: [Clip { path: "a.mp4", length: 5.0, end: 5.0 }] }
+        assert write_draft(home, p) && draft_path(home) == .Some("${home}draft.json")
+        p.clips[0].retouch.tilt = 2.0
+        assert write_draft(home, p) && draft_path(home) == .Some("${home}draft-3.json") && (read_file("${home}draft.json") ?? []).len() == 0
+        // Without clips nothing is offered, and the edits from before don't come back.
+        assert write_draft(home, Project {}) && draft_path(home) is .None
+    }
+}

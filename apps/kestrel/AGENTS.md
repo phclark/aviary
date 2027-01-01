@@ -18,7 +18,7 @@ To prove a change in the window, use the [verify-kestrel](../../.agents/skills/v
 | `menus.blood` | The one list of menus. It feeds the Windows bar, the Mac's menu bar and every shortcut |
 | `plan.blood` | Where everything goes, for every window size |
 | `draw.blood`, `sheets.blood` | Drawing only. Sheets are the photo board, the Export window and questions |
-| `render.blood`, `detail.blood` | The picture math |
+| `render.blood` | Turns the edits into the pictures on screen. The math is in `packages/darkroom` |
 | `files.blood`, `save.blood` | Reading and writing photos |
 | `work.blood` | The helpers that do slow work off the window's thread |
 | `main.blood` | Command-line options and the main loop |
@@ -30,5 +30,6 @@ To prove a change in the window, use the [verify-kestrel](../../.agents/skills/v
 - Text drawn over a button hides pointer moves from it. Draw the text first.
 - Never block the main loop. Slow work goes through `hand_out` to a helper, and its result comes back through `hear`.
 - Add an action to `menus.blood` first. A control without a menu row can't be found, and `--do` can't reach it.
+- A change in `packages/darkroom` changes Swift too. Exports must stay byte for byte the same unless the change is meant to be seen.
 - New drawing goes in `packages/shell` as soon as a second app needs it.
 - Report Windows and Mac results separately. Never claim one from the other.

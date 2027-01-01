@@ -1,7 +1,7 @@
 /// Where everything goes, in points, for any window size.
 namespace swift
 
-const RAIL: u64 = 7
+const RAIL: u64 = 8
 
 struct Plan {
     w: f32, h: f32, compact: bool, header: f32
@@ -35,7 +35,7 @@ fn plan(w: f32, h: f32, quiet: bool) -> Plan {
 test "the tools, side panel and timeline stay apart at every size" {
     for size in [(780.0f32, 500.0f32), (810.0, 565.0), (930.0, 680.0), (1376.0, 862.0), (1920.0, 1080.0)] {
         let p = plan(size.0, size.1, false)
-        assert p.rail.y >= p.header && p.rail.y + p.rail.h <= p.stage && p.cell >= 38.0
+        assert p.rail.y >= p.header && p.rail.y + p.rail.h <= p.stage && p.cell >= 34.0
         assert p.side.y > p.header && p.side.y + p.side.h < p.stage && p.side.h > 230.0
         assert p.ruler.y + p.ruler.h < p.stage && p.export.x + p.export.w < p.w
     }

@@ -1,0 +1,190 @@
+/// The averaging passes that sharpening, clarity and noise reduction stand on. They work on eight
+/// pixels at a time, and every pixel comes out the same as from a plain loop.
+namespace darkroom
+
+/// One channel of eight packed pixels.
+@inline(always)
+priv fn channel(px: simd<u32, 8>, shift: u32) -> simd<f32, 8> { std.simd.u32x8.to_f32((px >> std.simd.u32x8.splat(shift)) & std.simd.u32x8.splat(255u32)) }
+
+/// A channel's new values, back in their place.
+@inline(always)
+priv fn blend(sum: simd<f32, 8>, ends: simd<f32, 8>, part: simd<f32, 8>, norm: simd<f32, 8>, shift: u32) -> simd<u32, 8> {
+    std.simd.f32x8.to_u32((sum + ends * part) * norm + std.simd.f32x8.splat(0.5)) << std.simd.u32x8.splat(shift)
+}
+
+/// One running-average pass along each row of the picture at `at`, eight rows side by side, in place.
+/// `r` may be fractional. Opacity stays. Each row takes `wide` pixels in memory, a multiple of eight.
+priv fn sweep_rows(mut px: [u8], at: u64, w: u64, wide: u64, h: u64, r: f32) {
+    let whole = r.to_u64()
+    let part = std.simd.f32x8.splat(r - whole.to_f32())
+    let norm = std.simd.f32x8.splat(1.0 / (r * 2.0 + 1.0))
+    let pad = whole + 1
+    // Eight rows, column by column, with the end pixels repeated as far out as the average reaches.
+    let line = Vec.filled<u32>((w + pad * 2) * 8, 0u32)
+    for band in 0..((h + 7) / 8) {
+        let top = band * 8
+        let count = std.num.min(8, h - top)
+        for k in 0..count {
+            let row = px[(at + (top + k) * wide * 4)..(at + (top + k) * wide * 4 + w * 4)]
+            for i in 0..w { line[(pad + i) * 8 + k] = std.bytes.load_u32_le(row, i * 4) }
+            let (first, last) = (line[pad * 8 + k], line[(pad + w - 1) * 8 + k])
+            for i in 0..pad { line[i * 8 + k] = first; line[(pad + w + i) * 8 + k] = last }
+        }
+        let eight = line.view_of()
+        let (a, b, c) = (std.simd.f32x8.splat(0.0), std.simd.f32x8.splat(0.0), std.simd.f32x8.splat(0.0))
+        for i in 1..(whole * 2 + 2) {
+            let p = std.simd.u32x8.load_slice(eight, i * 8)
+            a = a + channel(p, 0u32)
+            b = b + channel(p, 8u32)
+            c = c + channel(p, 16u32)
+        }
+        for i in 0..w {
+            let left = std.simd.u32x8.load_slice(eight, i * 8)
+            let gone = std.simd.u32x8.load_slice(eight, i * 8 + 8)
+            let right = std.simd.u32x8.load_slice(eight, (i + whole * 2 + 2) * 8)
+            let (ra, rb, rc) = (channel(right, 0u32), channel(right, 8u32), channel(right, 16u32))
+            let made = std.simd.u32x8.to_array(blend(a, channel(left, 0u32) + ra, part, norm, 0u32) | blend(b, channel(left, 8u32) + rb, part, norm, 8u32) | blend(c, channel(left, 16u32) + rc, part, norm, 16u32) | (std.simd.u32x8.load_slice(eight, (i + pad) * 8) & std.simd.u32x8.splat(0xff000000u32)))
+            a = a + ra - channel(gone, 0u32)
+            b = b + rb - channel(gone, 8u32)
+            c = c + rc - channel(gone, 16u32)
+            for k in 0..count {
+                std.bytes.store_u32_le_slice(mut px, at + ((top + k) * wide + i) * 4, made[k])
+            }
+        }
+    }
+}
+
+/// The same pass down each column, from the picture at `at` to the one at `to`. It works across whole
+/// rows so memory is read in order. Opacity is averaged too when `clear`, and copied otherwise.
+priv fn sweep_columns(mut px: [u8], at: u64, to: u64, wide: u64, h: u64, r: f32, clear: bool) {
+    let whole = r.to_u64()
+    let part = std.simd.f32x8.splat(r - whole.to_f32())
+    let norm = std.simd.f32x8.splat(1.0 / (r * 2.0 + 1.0))
+    let last = h - 1
+    let line = wide * 4
+    let blocks = wide / 8
+    let parts: u64 = if clear { 4 } else { 3 }
+    let sums = Vec.filled<f32>(blocks * 32, 0.0)
+    for k in 0..(whole * 2 + 1) {
+        let row = at + std.num.min(last, if k > whole { k - whole } else { 0u64 }) * line
+        for b in 0..blocks {
+            let p = std.simd.u32x8.load(px, row + b * 32)
+            for c in 0..parts {
+                let more = std.simd.f32x8.to_array(std.simd.f32x8.load_slice(sums.view_of(), b * 32 + c * 8) + channel(p, (c * 8).to_u32()))
+                for i in 0..8u64 { sums[b * 32 + c * 8 + i] = more[i] }
+            }
+        }
+    }
+    for y in 0..h {
+        let before = if y > whole { y - whole } else { 0u64 }
+        let up = at + (if before > 0 { before - 1 } else { 0u64 }) * line
+        let down = at + std.num.min(last, y + whole + 1) * line
+        let gone = at + before * line
+        for b in 0..blocks {
+            let (pa, pb, pg) = (std.simd.u32x8.load(px, up + b * 32), std.simd.u32x8.load(px, down + b * 32), std.simd.u32x8.load(px, gone + b * 32))
+            let made = if clear { std.simd.u32x8.splat(0u32) } else { std.simd.u32x8.load(px, at + y * line + b * 32) & std.simd.u32x8.splat(0xff000000u32) }
+            for c in 0..parts {
+                let shift = (c * 8).to_u32()
+                let s = std.simd.f32x8.load_slice(sums.view_of(), b * 32 + c * 8)
+                let right = channel(pb, shift)
+                made = made | blend(s, channel(pa, shift) + right, part, norm, shift)
+                let next = std.simd.f32x8.to_array(s + right - channel(pg, shift))
+                for i in 0..8u64 { sums[b * 32 + c * 8 + i] = next[i] }
+            }
+            std.simd.u32x8.store(made, mut px, to + y * line + b * 32)
+        }
+    }
+}
+
+/// Room for the blurred rows of every worker. Kept between pictures, because asking the system for
+/// fresh memory takes longer than the blur itself.
+pub struct Scratch { cells: Vec<u8> = [] }
+
+/// A blurred picture, still in the workers' own pieces.
+@derive(Copy)
+priv struct Soft { rows: u64, each: u64, reach: u64, line: u64 }
+
+/// The reach of one averaging pass. Three of them have exactly the variance of a Gaussian of `sigma` pixels.
+priv fn spread(sigma: f32) -> f32 {
+    let s = sigma * sigma / 3.0
+    let l = (((12.0 * s + 1.0).sqrt() - 1.0) / 2.0).floor()
+    l + (l * 2.0 + 1.0) * (l * (l + 1.0) - 3.0 * s) / (6.0 * (s - (l + 1.0) * (l + 1.0)))
+}
+
+/// Three averaging passes each way, close to a true Gaussian. Each worker blurs a band of rows with a
+/// margin around it, so nothing waits for anything between the passes.
+priv fn blur(src: [u8], w: u64, h: u64, sigma: f32, mut room: Scratch) -> Soft needs { std.tasks.Tasks } {
+    let r = spread(sigma)
+    // Each pass down the columns reaches this far, and what lies further out can't matter.
+    let reach = (r.to_u64() + 1) * 3
+    // Bands smaller than their margins would do most of the work twice.
+    let rows = std.num.min(h, std.num.max(h / 32 + 1, std.num.max(16, reach * 2)))
+    let wide = (w + 7) / 8 * 8
+    let line = wide * 4
+    let half = (rows + reach * 2) * line
+    let n = (h + rows - 1) / rows * half * 2
+    if room.cells.len() < n { room.cells = Vec.filled<u8>(n, 0u8) }
+    std.tasks.par_for_chunks_mut(mut room.cells.items.slice_mut(0, n), half * 2) { chunk, mut to =>
+        let from = chunk * rows
+        let top = if from > reach { from - reach } else { 0u64 }
+        let end = std.num.min(h, from + rows + reach)
+        for y in top..end {
+            let _ = std.slice.copy_bytes(mut to[((y - top) * line)..((y - top) * line + w * 4)], src[(y * w * 4)..((y + 1) * w * 4)])
+        }
+        for (at, next, first) in [(0u64, half, true), (half, 0u64, false), (0u64, half, false)] {
+            sweep_rows(mut to, at, w, wide, end - top, r)
+            sweep_columns(mut to, at, next, wide, end - top, r, first)
+        }
+    }
+    Soft { rows, each: half * 2, reach, line }
+}
+
+/// The first `n` bytes of a blurred row, counted from the top of its band.
+@inline
+priv fn Soft.row(s: Soft, room: [u8], band: u64, y: u64, n: u64) -> [u8] from { room } {
+    let from = band * s.each + s.each / 2 + (std.num.min(band * s.rows, s.reach) + y) * s.line
+    room[from..(from + n)]
+}
+
+/// Blurs the picture itself.
+pub fn soften(mut p: shell.Pixels, sigma: f32, mut room: Scratch) needs { std.tasks.Tasks } {
+    if sigma <= 0.0 { return }
+    let s = blur(p.rgba.view_of(), p.w, p.h, sigma, mut room)
+    let (line, n) = (p.w * 4, p.rgba.len())
+    std.tasks.par_for_chunks_mut(mut p.rgba.items.slice_mut(0, n), s.rows * line) { chunk, mut to =>
+        for y in 0..(to.len / line) { let _ = std.slice.copy_bytes(mut to[(y * line)..((y + 1) * line)], s.row(room.cells.view_of(), chunk, y, line)) }
+    }
+}
+
+/// Pushes every pixel away from its blurred neighborhood. Steps too small to see are noise and stay.
+fn crisp(mut p: shell.Pixels, sigma: f32, percent: i64, mut room: Scratch) needs { std.tasks.Tasks } {
+    let s = blur(p.rgba.view_of(), p.w, p.h, sigma, mut room)
+    let (line, n) = (p.w * 4, p.rgba.len())
+    let more = percent.to_i32()
+    let (times, hundred, least) = (std.simd.f32x8.splat(percent.to_f32()), std.simd.f32x8.splat(100.0), std.simd.f32x8.splat(2.0))
+    std.tasks.par_for_chunks_mut(mut p.rgba.items.slice_mut(0, n), s.rows * line) { chunk, mut to =>
+        for y in 0..(to.len / line) {
+            let soft = s.row(room.cells.view_of(), chunk, y, line)
+            let from = y * line
+            for b in 0..(line / 32) {
+                let (px, near) = (std.simd.u32x8.load(to, from + b * 32), std.simd.u32x8.load(soft, b * 32))
+                let made = px & std.simd.u32x8.splat(0xff000000u32)
+                for c in 0..3u64 {
+                    let shift = (c * 8).to_u32()
+                    let v = channel(px, shift)
+                    let d = v - channel(near, shift)
+                    let add = std.simd.i32x8.to_f32(std.simd.f32x8.to_i32(d * times / hundred))
+                    let next = std.simd.f32x8.select(std.simd.f32x8.abs(d) > least, std.simd.f32x8.clamp(v + add, 0.0, 255.0), v)
+                    made = made | (std.simd.f32x8.to_u32(next) << std.simd.u32x8.splat(shift))
+                }
+                std.simd.u32x8.store(made, mut to, from + b * 32)
+            }
+            for i in (line / 32 * 32)..line {
+                if i % 4 == 3 { continue }
+                let v = to[from + i].to_i32()
+                let d = v - soft[i].to_i32()
+                if d.abs() > 2i32 { to[from + i] = std.num.clamp(v + d * more / 100i32, 0i32, 255i32).to_u8() }
+            }
+        }
+    }
+}

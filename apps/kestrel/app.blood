@@ -1,14 +1,9 @@
 /// What Kestrel remembers and how each action changes it.
 namespace kestrel
 
-@derive(Copy, Eq)
-pub struct Edit { values: Adjust = Adjust {}, look: Look = .Original, strength: i64 = 100 }
-
-fn Edit.result(e: Edit) -> Adjust { e.values.graded(e.look, e.strength) }
-
 /// Everything done to one photo. The file itself never changes.
 @derive(Copy, Eq)
-pub struct Recipe { edit: Edit = Edit {}, shape: Shape = Shape {} }
+pub struct Recipe { edit: darkroom.Edit = darkroom.Edit {}, shape: darkroom.Shape = darkroom.Shape {} }
 
 pub struct Photo {
     id: u64, path: str, name: str
@@ -16,12 +11,12 @@ pub struct Photo {
     /// The recipe at the last export. Anything newer would be lost by closing.
     saved: Recipe = Recipe {}
     /// Unknown, all zero, until the file has been read.
-    size: Size = Size {}
+    size: darkroom.Size = darkroom.Size {}
     picked: bool = false
     bad: bool = false
 }
 
-fn Photo.settled(p: Photo, r: Recipe) -> Recipe { if r.shape.known() || p.size.w == 0 { r } else { Recipe { edit: r.edit, shape: Shape.of(p.size) } } }
+fn Photo.settled(p: Photo, r: Recipe) -> Recipe { if r.shape.known() || p.size.w == 0 { r } else { Recipe { edit: r.edit, shape: darkroom.Shape.of(p.size) } } }
 fn Photo.dirty(p: Photo) -> bool {
     let now = p.settled(p.recipe)
     now != p.settled(p.saved) && now != p.settled(Recipe {})
@@ -40,9 +35,7 @@ const TOOLS: [(Tool, str, str); 7] = [
 
 /// The glass strip along the bottom.
 @derive(Copy, Eq)
-pub enum Tray { None, Looks, Ruler { key: Key }, Crop, Size }
-
-const RATIOS: [(str, u64, u64); 9] = [("Free", 0, 0), ("Square", 1, 1), ("4:3", 4, 3), ("3:2", 3, 2), ("16:9", 16, 9), ("4:5", 4, 5), ("3:4", 3, 4), ("2:3", 2, 3), ("9:16", 9, 16)]
+pub enum Tray { None, Looks, Ruler { key: darkroom.Key }, Crop, Size }
 
 /// How Resize reads its numbers when several photos are selected.
 @derive(Copy, Eq)
@@ -57,7 +50,7 @@ pub enum Touch { Down { clicks: u32 }, Menu, Move, Up, Wheel { by: f32 } }
 
 /// What a drag on the photo is doing.
 @derive(Copy, Eq)
-enum Grab { None, Pan { x: f32, y: f32, from_x: f32, from_y: f32 }, Corner { i: u64 }, Whole { x: i64, y: i64 }, New { x: u64, y: u64 } }
+enum Grab { None, Pan { x: f32, y: f32, from_x: f32, from_y: f32 }, Frame { grip: darkroom.Grip } }
 
 @derive(Copy, Eq)
 pub enum Ask { Remove, CloseAll, Quit }
@@ -70,10 +63,10 @@ pub enum Msg {
     /// The empty part of the header on a Mac.
     Grip { step: shell.GripStep }
     Use { tool: Tool }
-    Rule { key: Key }
-    Turn { key: Key, slide: shell.Slide }
+    Rule { key: darkroom.Key }
+    Turn { key: darkroom.Key, slide: shell.Slide }
     Strength { slide: shell.Slide }
-    Pick { look: Look }
+    Pick { look: darkroom.Look }
     Group { i: u64 }
     Undo, Redo, Reset, ResetPhoto
     Compare { on: bool }
@@ -81,7 +74,7 @@ pub enum Msg {
     /// A newer Kestrel is unpacked and waiting: restart into it now, or let it wait for the next start.
     Restart, Later
     CloseAdjust, Hide, Escape, Enter
-    Shape { step: Step }
+    Shape { step: darkroom.Step }
     Ratio { i: u64 }
     Text { field: Field, text: str }
     Link, Enlarge
@@ -118,11 +111,11 @@ enum Job { Open, OpenFolder, Send, Measure, Auto, Quit }
 struct Tile { id: ui.ImageId = ui.ImageId.none(), area: shell.Area = shell.Area { x: 0.0, y: 0.0, w: 0.0, h: 0.0 }, scale: f32 = 0.0, round: u64 = 0 }
 
 @derive(Copy, Eq)
-struct Sampled { w: u64 = 0, h: u64 = 0, photo: u64 = 0, shape: Shape = Shape {} }
+struct Sampled { w: u64 = 0, h: u64 = 0, photo: u64 = 0, shape: darkroom.Shape = darkroom.Shape {} }
 
 /// The part of the photo drawn at full sharpness while zoomed in, in shares of the picture.
 @derive(Copy, Eq)
-struct Close { photo: u64 = 0, shape: Shape = Shape {}, part: Rect = Rect {}, w: u64 = 0, h: u64 = 0 }
+struct Close { photo: u64 = 0, shape: darkroom.Shape = darkroom.Shape {}, part: darkroom.Rect = darkroom.Rect {}, w: u64 = 0, h: u64 = 0 }
 
 /// A small copy of a photo for the All photos board.
 struct Small { id: u64, plain: shell.Pixels, art: ui.ImageId = ui.ImageId.none(), made: Option<Recipe> = .None, used: u64 = 0 }
@@ -138,12 +131,12 @@ struct Sending {
     round: u64 = 1, asked: u64 = 0, shown: u64 = 0, changed_at: u64 = 0
     /// The round this window opened with. Previews from before it belong to another photo.
     first: u64 = 1
-    bytes: u64 = 0, size: Size = Size {}, used: i64 = 0
+    bytes: u64 = 0, size: darkroom.Size = darkroom.Size {}, used: i64 = 0
     trouble: str = ""
     made: shell.Pixels = shell.Pixels.new(0, 0), before: shell.Pixels = shell.Pixels.new(0, 0)
     art: ui.ImageId = ui.ImageId.none(), before_art: ui.ImageId = ui.ImageId.none()
     x: f32 = 0.5, y: f32 = 0.5, grab: Option<(f32, f32, f32, f32)> = .None
-    cut: Option<(Rect, u64, bool)> = .None
+    cut: Option<(darkroom.Rect, u64, bool)> = .None
 }
 
 pub struct App {
@@ -154,18 +147,18 @@ pub struct App {
     /// The photo being opened, and the one whose pixels are in `full`.
     want: u64 = 0, asked: u64 = 0, asked_at: u64 = 0, photo: u64 = 0
     full: shell.Pixels = shell.Pixels.new(0, 0)
-    base: shell.Pixels = shell.Pixels.new(0, 0), base_shape: Shape = Shape {}
-    shown: Option<Edit> = .None
+    base: shell.Pixels = shell.Pixels.new(0, 0), base_shape: darkroom.Shape = darkroom.Shape {}
+    shown: Option<darkroom.Edit> = .None
     before: Vec<Change> = [], dragging: bool = false
     menu: shell.MenuAt = shell.MenuAt {}
     adjust: bool = false, tray: Tray = .Looks, group: u64 = 0
     quiet: bool = false, comparing: bool = false, tap: u64 = 0
-    trial: Shape = Shape {}, ratio: u64 = 0, grab: Grab = .None
+    trial: darkroom.Shape = darkroom.Shape {}, ratio: u64 = 0, grab: Grab = .None
     wide: str = "", high: str = "", linked: bool = true, enlarge: bool = false, fit: Fit = .Longest
     zoom: f32 = 1.0, pan_x: f32 = 0.0, pan_y: f32 = 0.0, moved_at: u64 = 0
     board: bool = false, tile: i64 = 211, scroll: f32 = 0.0, cursor: u64 = 0, anchor: u64 = 0
     small: Vec<Small> = [], reading: Vec<u64> = []
-    held: Option<Step> = .None
+    held: Option<darkroom.Step> = .None
     asking: Option<Ask> = .None
     sending: Sending = Sending {}, extra: Vec<Kind> = [], saving: u64 = 0, saved: u64 = 0, failed: u64 = 0, last_saved: str = "", last_failed: str = "", stop: bool = false, stopped: u64 = 0
     /// Exports waiting their turn, and how many other jobs the helpers have.
@@ -180,7 +173,7 @@ pub struct App {
     backdrop: Option<shell.Backdrop> = .None
     art: shell.Art = shell.Art {}, art_scale: f32 = 0.0
     picture: ui.ImageId = ui.ImageId.none(), original: ui.ImageId = ui.ImageId.none(), wash: ui.ImageId = ui.ImageId.none()
-    close: Close = Close {}, close_raw: shell.Pixels = shell.Pixels.new(0, 0), close_art: ui.ImageId = ui.ImageId.none(), close_plain: ui.ImageId = ui.ImageId.none(), close_edit: Option<Edit> = .None
+    close: Close = Close {}, close_raw: shell.Pixels = shell.Pixels.new(0, 0), close_art: ui.ImageId = ui.ImageId.none(), close_plain: ui.ImageId = ui.ImageId.none(), close_edit: Option<darkroom.Edit> = .None
     chart: ui.ImageId = ui.ImageId.none(), chart_round: u64 = 0
     samples: Vec<ui.ImageId> = [], samples_at: Sampled = Sampled {}
     glass: [Tile; 5] = [Tile {}, Tile {}, Tile {}, Tile {}, Tile {}]
@@ -207,10 +200,10 @@ fn App.recipe(s: App) -> Recipe {
     for i in 0..s.photos.len() { if s.photos[i].picked { return s.photos[i].recipe } }
     Recipe {}
 }
-fn App.edit(s: App) -> Edit { s.recipe().edit }
+fn App.edit(s: App) -> darkroom.Edit { s.recipe().edit }
 
 /// Whether the selected photos disagree about a slider.
-fn App.mixed(s: App, k: Key) -> bool {
+fn App.mixed(s: App, k: darkroom.Key) -> bool {
     if !s.board { return false }
     let first: Option<i64> = .None
     for i in 0..s.photos.len() {
@@ -222,9 +215,9 @@ fn App.mixed(s: App, k: Key) -> bool {
 }
 
 /// The shape on screen. Cropping shows the whole photo with the frame drawn over it.
-fn App.shape(s: App) -> Shape {
-    let r = if s.at < s.photos.len() { s.photos[s.at].recipe.shape } else { Shape {} }
-    if s.tray == .Crop && !s.board && s.trial.known() { Shape { original: s.trial.original, angle: s.trial.angle, mirror: s.trial.mirror, crop: s.trial.whole(), size: s.trial.frame() } } else { r }
+fn App.shape(s: App) -> darkroom.Shape {
+    let r = if s.at < s.photos.len() { s.photos[s.at].recipe.shape } else { darkroom.Shape {} }
+    if s.tray == .Crop && !s.board && s.trial.known() { darkroom.Shape { original: s.trial.original, angle: s.trial.angle, mirror: s.trial.mirror, crop: s.trial.whole(), size: s.trial.frame() } } else { r }
 }
 
 fn App.record(mut s: App, move group: Vec<Change>) {
@@ -259,7 +252,7 @@ fn App.travel(mut s: App, back: bool) {
 }
 
 /// Every kind of slider change goes through here, so a drag is always one undo step.
-fn App.slide(mut s: App, move slide: shell.Slide, r: shell.Range, set: |Edit, i64| -> Edit, rest: i64) {
+fn App.slide(mut s: App, move slide: shell.Slide, r: shell.Range, set: |darkroom.Edit, i64| -> darkroom.Edit, rest: i64) {
     match slide {
         .Begin { n } => {
             s.before = []
@@ -276,7 +269,7 @@ fn App.slide(mut s: App, move slide: shell.Slide, r: shell.Range, set: |Edit, i6
     }
 }
 
-priv fn App.nudge(mut s: App, set: |Edit, i64| -> Edit, n: i64) {
+priv fn App.nudge(mut s: App, set: |darkroom.Edit, i64| -> darkroom.Edit, n: i64) {
     for i in s.targets() { s.photos[i].recipe.edit = set(s.photos[i].recipe.edit, n) }
 }
 
@@ -296,7 +289,7 @@ fn App.settle(mut s: App) {
 }
 
 /// Turns, flips, crops or resizes every target. All of them must accept the step, or nothing changes.
-fn App.reshape(mut s: App, step: Step) {
+fn App.reshape(mut s: App, step: darkroom.Step) {
     let to = s.targets()
     for i in to {
         if s.photos[i].bad { continue }
@@ -309,7 +302,7 @@ fn App.reshape(mut s: App, step: Step) {
 }
 
 /// Learns a photo's real size. Recipes made earlier start using it.
-fn App.sized(mut s: App, id: u64, size: Size) {
+fn App.sized(mut s: App, id: u64, size: darkroom.Size) {
     if s.index(id) is .Some(i) {
         s.photos[i].size = size
         s.photos[i].recipe = s.photos[i].settled(s.photos[i].recipe)
@@ -342,7 +335,7 @@ fn App.actual(s: App) -> f32 {
     if base <= 0.0 { 1.0 } else { std.num.max(1.0, s.shape().size.w.to_f32() / (base * s.info.scale)) }
 }
 
-fn App.leave_tray(mut s: App) { if s.tray == .Crop || s.tray == .Size { s.tray = .Looks; s.trial = Shape {}; s.grab = .None } }
+fn App.leave_tray(mut s: App) { if s.tray == .Crop || s.tray == .Size { s.tray = .Looks; s.trial = darkroom.Shape {}; s.grab = .None } }
 
 fn App.enter_size(mut s: App) {
     if s.board { if s.wide.len() == 0 { s.wide = "1200"; s.high = "800" }; return }
@@ -362,8 +355,8 @@ fn App.typed(mut s: App, field: Field, text: str) {
     let z = s.recipe().shape.size
     let n = number(clean)
     match field {
-        .Wide => { s.wide = move clean; if s.linked && !s.board && n > 0 && z.w > 0 { s.high = "${(Size { w: z.w, h: z.h }).scaled(n.to_f64() / z.w.to_f64()).h}" } }
-        .High => { s.high = move clean; if s.linked && !s.board && n > 0 && z.h > 0 { s.wide = "${(Size { w: z.w, h: z.h }).scaled(n.to_f64() / z.h.to_f64()).w}" } }
+        .Wide => { s.wide = move clean; if s.linked && !s.board && n > 0 && z.w > 0 { s.high = "${(darkroom.Size { w: z.w, h: z.h }).scaled(n.to_f64() / z.w.to_f64()).h}" } }
+        .High => { s.high = move clean; if s.linked && !s.board && n > 0 && z.h > 0 { s.wide = "${(darkroom.Size { w: z.w, h: z.h }).scaled(n.to_f64() / z.h.to_f64()).w}" } }
         _ => if s.sending.open {
             match field { .Prefix => s.sending.prefix = text.clone(), .Limit => s.sending.limit = move clean, _ => s.sending.target = move clean }
             if field != .Prefix { s.sending.round += 1; s.sending.changed_at = s.now }
@@ -515,7 +508,16 @@ fn App.touch(mut s: App, touch: Touch, x: f32, y: f32) {
     }
     let p = s.plan()
     let m = p.media
-    if s.tray == .Crop && !s.comparing { match touch { .Wheel { .. } => (), .Menu => (), _ => s.frame_touch(touch, x, y, m) }; return }
+    if s.tray == .Crop && !s.comparing {
+        match touch {
+            .Wheel { .. } => ()
+            .Menu => ()
+            .Down { .. } => s.grab = .Frame { grip: s.trial.grip(x, y, m) }
+            .Move => if s.grab is .Frame { grip } { let g = grip; s.trial.pull(mut g, x, y, m, s.ratio); s.grab = .Frame { grip: g } }
+            .Up => s.grab = .None
+        }
+        return
+    }
     match touch {
         .Down { clicks } => {
             if clicks >= 2u32 {
@@ -536,71 +538,12 @@ fn App.touch(mut s: App, touch: Touch, x: f32, y: f32) {
     }
 }
 
-/// Dragging on the photo while cropping: a corner resizes, inside moves, outside draws a new frame.
-fn App.frame_touch(mut s: App, touch: Touch, x: f32, y: f32, m: shell.Area) {
-    let f = s.trial.frame()
-    let px = std.num.clamp((x - m.x) / m.w, 0.0, 1.0) * f.w.to_f32()
-    let py = std.num.clamp((y - m.y) / m.h, 0.0, 1.0) * f.h.to_f32()
-    let c = s.trial.crop
-    match touch {
-        .Down { .. } => {
-            let near = 20.0 * f.w.to_f32() / m.w
-            let corners: [(u64, u64); 4] = [(c.x, c.y), (c.right, c.y), (c.right, c.bottom), (c.x, c.bottom)]
-            s.grab = .New { x: px.round().to_u64(), y: py.round().to_u64() }
-            if px > c.x.to_f32() && px < c.right.to_f32() && py > c.y.to_f32() && py < c.bottom.to_f32() { s.grab = .Whole { x: px.to_i64() - c.x.to_i64(), y: py.to_i64() - c.y.to_i64() } }
-            for i in 0..4u64 { if (px - corners[i].0.to_f32()).abs() < near && (py - corners[i].1.to_f32()).abs() < near { s.grab = .Corner { i } } }
-        }
-        .Move => match s.grab {
-            .Whole { x: ox, y: oy } => {
-                let z = c.size()
-                let nx = std.num.clamp(px.to_i64() - ox, 0, (f.w - z.w).to_i64()).to_u64()
-                let ny = std.num.clamp(py.to_i64() - oy, 0, (f.h - z.h).to_i64()).to_u64()
-                s.trial.crop = Rect { x: nx, y: ny, right: nx + z.w, bottom: ny + z.h }
-            }
-            .Corner { i } => {
-                let ax = if i == 0 || i == 3 { c.right } else { c.x }
-                let ay = if i == 0 || i == 1 { c.bottom } else { c.y }
-                s.trial.crop = drawn(ax, ay, px, py, f, RATIOS[s.ratio])
-                let left = px < ax.to_f32()
-                let up = py < ay.to_f32()
-                s.grab = .Corner { i: if up { if left { 0 } else { 1 } } else { if left { 3 } else { 2 } } }
-            }
-            .New { x: ax, y: ay } => if (px - ax.to_f32()).abs() * m.w / f.w.to_f32() > 8.0 && (py - ay.to_f32()).abs() * m.w / f.w.to_f32() > 8.0 {
-                s.trial.crop = drawn(ax, ay, px, py, f, RATIOS[s.ratio])
-            }
-            _ => ()
-        }
-        _ => s.grab = .None
-    }
-}
-
-/// The frame from a fixed corner to the pointer, in the chosen proportions and inside the photo.
-fn drawn(ax: u64, ay: u64, px: f32, py: f32, f: Size, ratio: (str, u64, u64)) -> Rect {
-    let left = px < ax.to_f32()
-    let up = py < ay.to_f32()
-    let room_w = if left { ax.to_f32() } else { (f.w - ax).to_f32() }
-    let room_h = if up { ay.to_f32() } else { (f.h - ay).to_f32() }
-    let w = std.num.min((px - ax.to_f32()).abs(), room_w)
-    let h = std.num.min((py - ay.to_f32()).abs(), room_h)
-    if ratio.1 > 0 {
-        let r = ratio.1.to_f32() / ratio.2.to_f32()
-        w = std.num.min(std.num.max(w, h * r), std.num.min(room_w, room_h * r))
-        h = w / r
-    }
-    let least = std.num.min(8, std.num.min(f.w, f.h))
-    let wide = std.num.clamp(w.round().to_u64(), least, std.num.max(least, room_w.to_u64()))
-    let high = std.num.clamp(h.round().to_u64(), least, std.num.max(least, room_h.to_u64()))
-    let x = std.num.min(if left { ax - std.num.min(ax, wide) } else { ax }, f.w - wide)
-    let y = std.num.min(if up { ay - std.num.min(ay, high) } else { ay }, f.h - high)
-    Rect { x, y, right: x + wide, bottom: y + high }
-}
-
 fn App.apply(mut s: App) {
     if s.tray == .Crop && !s.board {
         let was = s.recipe().shape
         let t = s.trial
         // Turns and flips made while cropping come first, then the frame, at the scale of any earlier resize.
-        let next = Shape { original: was.original, angle: t.angle, mirror: t.mirror, crop: t.whole(), size: resized_whole(was, t.angle) }
+        let next = darkroom.Shape { original: was.original, angle: t.angle, mirror: t.mirror, crop: t.whole(), size: resized_whole(was, t.angle) }
         let wrong = next.apply(.Crop { box: t.crop })
         s.leave_tray()
         if wrong.len() > 0 { s.say(wrong) } else { s.change(|p| Recipe { edit: p.edit, shape: next }); s.fit_view() }
@@ -608,12 +551,12 @@ fn App.apply(mut s: App) {
         let w = number(s.wide)
         let h = number(s.high)
         if !s.board {
-            if !(Size { w, h }).sane() { s.say(SIZE_ERROR); return }
+            if !(darkroom.Size { w, h }).sane() { s.say(darkroom.SIZE_ERROR); return }
             s.reshape(.Exact { w, h })
             s.leave_tray()
         } else {
             s.reshape(match s.fit {
-                .Longest => Step.Longest { n: w, enlarge: s.enlarge }, .Wide => .Wide { n: w, enlarge: s.enlarge }, .High => .High { n: w, enlarge: s.enlarge }
+                .Longest => darkroom.Step.Longest { n: w, enlarge: s.enlarge }, .Wide => .Wide { n: w, enlarge: s.enlarge }, .High => .High { n: w, enlarge: s.enlarge }
                 .Percent => .Percent { n: w }, .Fill => .Fill { w, h }, .Native => .Native
             })
         }
@@ -621,10 +564,10 @@ fn App.apply(mut s: App) {
 }
 
 /// The size the whole turned photo would have at the scale of an earlier resize.
-priv fn resized_whole(was: Shape, angle: u64) -> Size {
+priv fn resized_whole(was: darkroom.Shape, angle: u64) -> darkroom.Size {
     let c = was.crop.size()
     let f = was.frame()
-    let z = Size { w: std.num.max(1, (f.w.to_f64() * was.size.w.to_f64() / c.w.to_f64()).round().to_u64()), h: std.num.max(1, (f.h.to_f64() * was.size.h.to_f64() / c.h.to_f64()).round().to_u64()) }
+    let z = darkroom.Size { w: std.num.max(1, (f.w.to_f64() * was.size.w.to_f64() / c.w.to_f64()).round().to_u64()), h: std.num.max(1, (f.h.to_f64() * was.size.h.to_f64() / c.h.to_f64()).round().to_u64()) }
     z.turned(angle + was.angle)
 }
 
@@ -676,12 +619,12 @@ fn App.act(mut s: App, move msg: Msg) {
                 .Light => s.act(.Rule { key: .Brightness })
                 .Color => s.act(.Rule { key: .Saturation })
                 .Auto => {
-                    if s.board { s.jobs.push(.Auto) } else { let a = automatic(s.base); s.change(|p| Recipe { edit: Edit { values: a, look: p.edit.look, strength: p.edit.strength }, shape: p.shape }) }
+                    if s.board { s.jobs.push(.Auto) } else { let a = darkroom.automatic(s.base); s.change(|p| Recipe { edit: darkroom.Edit { values: a, look: p.edit.look, strength: p.edit.strength }, shape: p.shape }) }
                 }
                 .Crop => if s.tray == .Crop { s.leave_tray(); s.fit_view() } else {
                     s.fit_view()
                     s.comparing = false
-                    s.trial = if s.board { Shape {} } else { s.recipe().shape }
+                    s.trial = if s.board { darkroom.Shape {} } else { s.recipe().shape }
                     s.ratio = 0
                     s.tray = .Crop
                 }
@@ -689,14 +632,14 @@ fn App.act(mut s: App, move msg: Msg) {
             }
         }
         .Rule { key } => { s.quiet = false; s.leave_tray(); s.tray = if s.tray == (Tray.Ruler { key }) { .Looks } else { .Ruler { key } }; if s.info.h < 625.0 { s.adjust = false } }
-        .Turn { key, slide } => s.slide(slide, shell.Range { low: key.low(), high: key.high(), value: s.edit().values.get(key) }, |e, n| Edit { values: e.values.with(key, n), look: e.look, strength: e.strength }, 0)
-        .Strength { slide } => s.slide(slide, shell.Range { low: 0, high: 100, value: s.edit().strength }, |e, n| Edit { values: e.values, look: e.look, strength: n }, 100)
-        .Pick { look } => s.change(|p| if p.edit.look == look { p } else { Recipe { edit: Edit { values: p.edit.values, look, strength: 100 }, shape: p.shape } })
+        .Turn { key, slide } => s.slide(slide, shell.Range { low: key.low(), high: key.high(), value: s.edit().values.get(key) }, |e, n| darkroom.Edit { values: e.values.with(key, n), look: e.look, strength: e.strength }, 0)
+        .Strength { slide } => s.slide(slide, shell.Range { low: 0, high: 100, value: s.edit().strength }, |e, n| darkroom.Edit { values: e.values, look: e.look, strength: n }, 100)
+        .Pick { look } => s.change(|p| if p.edit.look == look { p } else { Recipe { edit: darkroom.Edit { values: p.edit.values, look, strength: 100 }, shape: p.shape } })
         .Group { i } => s.group = if s.group == i { 3 } else { i }
         .Undo => { s.settle(); s.leave_tray(); s.travel(true) }
         .Redo => { s.settle(); s.leave_tray(); s.travel(false) }
-        .Reset => s.change(|p| Recipe { edit: Edit { values: Adjust {}, look: p.edit.look, strength: p.edit.strength }, shape: p.shape })
-        .ResetPhoto => { s.leave_tray(); s.fit_view(); s.change(|p| Recipe { edit: Edit {}, shape: if p.shape.known() { Shape.of(p.shape.original) } else { Shape {} } }) }
+        .Reset => s.change(|p| Recipe { edit: darkroom.Edit { values: darkroom.Adjust {}, look: p.edit.look, strength: p.edit.strength }, shape: p.shape })
+        .ResetPhoto => { s.leave_tray(); s.fit_view(); s.change(|p| Recipe { edit: darkroom.Edit {}, shape: if p.shape.known() { darkroom.Shape.of(p.shape.original) } else { darkroom.Shape {} } }) }
         .Compare { on } => s.comparing = on
         .CompareFlip => s.comparing = !s.comparing
         .CloseAdjust => s.adjust = false
@@ -721,7 +664,7 @@ fn App.act(mut s: App, move msg: Msg) {
             let _ = s.trial.apply(step)
             if step == .Full { s.ratio = 0 }
         } else { let sizing = s.tray == .Size; s.reshape(step); if !s.board { s.fit_view(); if sizing { s.enter_size() } } }
-        .Ratio { i } => { s.ratio = i; let (_, a, b) = RATIOS[i]; if s.board { if i > 0 { s.reshape(.Ratio { a, b }) } } else { let _ = s.trial.apply(.Ratio { a, b }) } }
+        .Ratio { i } => { s.ratio = i; let (_, a, b) = darkroom.RATIOS[i]; if s.board { if i > 0 { s.reshape(.Ratio { a, b }) } } else { let _ = s.trial.apply(.Ratio { a, b }) } }
         .Text { field, text } => s.typed(field, text)
         .Link => { s.linked = !s.linked; if s.linked { let w = s.wide.clone(); s.typed(.Wide, w) } }
         .Enlarge => s.enlarge = !s.enlarge

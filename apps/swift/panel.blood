@@ -9,8 +9,12 @@ enum Row {
     Film
     Slide { dial: Dial, name: str, ends: Option<(str, str)> }
     Press { name: str, msg: Msg, lit: bool }
-    Two { left: str, go_left: Msg, right: str, go_right: Msg }
-    Chips { names: Vec<str>, on: str }
+    /// Names, whether each is chosen and what it does.
+    Chips { all: Vec<(str, bool, Msg)> }
+    /// A heading for one group of adjustments.
+    Section { i: u64, open: bool, changed: bool }
+    /// The six looks as pictures.
+    Samples
     Words
     Colors
     Name { text: str }
@@ -19,7 +23,19 @@ enum Row {
 const HEAD: f32 = 47.0
 
 fn App.panel_title(s: App) -> (str, str) {
-    match s.side { .Clip => ("Clip settings", "film"), .Text => ("Text", "type"), .Frame => ("Frame", "crop"), .Look => ("Look", "palette"), .None => ("", "") }
+    match s.side { .Clip => ("Clip settings", "film"), .Text => ("Text", "type"), .Adjust => ("Adjust", "sliders-horizontal"), .Looks => ("Looks", "copy"), .Resize => ("Resize", "scaling"), .None => ("", "") }
+}
+
+/// What the panel's reset does, if it has one.
+fn App.panel_reset(s: App) -> Option<(str, Msg)> {
+    match s.side { .Clip => .Some(("Reset clip", Msg.ResetClip)), .Adjust => .Some(("Reset adjustments", Msg.ResetEdit)), .Resize => .Some(("Reset size and place", Msg.ResetPlace)), _ => .None }
+}
+
+/// Looks side by side. Short windows have room for three.
+fn App.sample_cell(s: App, w: f32) -> (u64, f32, f32) {
+    let across: u64 = if s.narrow() { 3 } else { 2 }
+    let each = ((w - 10.0 * (across - 1).to_f32()) / across.to_f32()).floor()
+    (across, each, (each * 0.62).round())
 }
 
 /// Whether a group of clip settings shows its contents.
@@ -64,34 +80,49 @@ fn App.rows(s: App) -> Vec<Row> {
             out.push(.Slide { dial: .Light, name: "Brightness", ends: .None })
             out.push(.Press { name: "Remove text", msg: .ClearText, lit: false })
         }
-        .Frame => {
-            out.push(.Name { text: "Movie shape" })
-            let names: Vec<str> = []
-            for n in SHAPES { names.push(n.clone()) }
-            out.push(.Chips { names: move names, on: s.p.shape.clone() })
-            out.push(.Press { name: if c.fill { "Fit entire clip" } else { "Fill frame" }, msg: .Fill, lit: false })
-            out.push(.Two { left: "Rotate left", go_left: .Rotate { by: 3 }, right: "Rotate right", go_right: .Rotate { by: 1 } })
-            out.push(.Press { name: "Flip", msg: .Flip, lit: c.mirror })
+        .Resize => {
+            out.push(.Name { text: "Picture in the frame" })
+            out.push(.Chips { all: [("Fit", !c.fill, Msg.Cover { on: false }), ("Fill", c.fill, Msg.Cover { on: true })] })
             out.push(.Slide { dial: .Scale, name: "Scale", ends: .None })
             out.push(.Slide { dial: .Across, name: "Horizontal", ends: .None })
             out.push(.Slide { dial: .Down, name: "Vertical", ends: .None })
-            out.push(.Press { name: "Reset frame", msg: .ResetFrame, lit: false })
+            out.push(.Name { text: "Movie shape" })
+            let all: Vec<(str, bool, Msg)> = []
+            for n in SHAPES { all.push((n.clone(), s.p.shape == n, Msg.Shape { name: n.clone() })) }
+            out.push(.Chips { all: move all })
+            out.push(.Press { name: "Movie size and quality…", msg: .Export, lit: false })
         }
-        .Look => for n in LOOKS { out.push(.Press { name: n.clone(), msg: .Look { name: n.clone() }, lit: c.look == n }) }
+        .Adjust => for i in 0..3u64 {
+            let (from, to) = darkroom.GROUP_KEYS[i]
+            let values = c.retouch.edit().values
+            let changed = false
+            for k in from..to { if values.get(darkroom.KEYS[k]) != 0 { changed = true } }
+            out.push(.Section { i, open: s.section == i, changed })
+            if s.section == i { for k in from..to { out.push(.Slide { dial: .Tune { key: darkroom.KEYS[k] }, name: darkroom.KEYS[k].name(), ends: .None }) } }
+        }
+        .Looks => {
+            if c.look != "Natural" { out.push(.Name { text: "From an older Swift: ${c.look}" }) }
+            out.push(.Samples)
+            if c.retouch.look != "Original" { out.push(.Slide { dial: .Grade, name: "Look strength", ends: .None }) }
+        }
     }
     move out
 }
 
-fn Row.tall(r: Row, tight: bool) -> f32 {
-    match r { .Head { .. } => 41.0, .Film => if tight { 63.0 } else { 81.0 }, .Slide { ends, .. } => if ends is .Some(_) { 70.0 } else { 44.0 }, .Press { .. } | .Two { .. } | .Chips { .. } => 38.0, .Words => 46.0, .Colors => 34.0, .Name { .. } => 26.0 }
+fn Row.tall(r: Row, s: App) -> f32 {
+    let tight = s.narrow()
+    match r {
+        .Samples => { let (across, _, h) = s.sample_cell(s.plan().side.w - 32.0); (h + 29.0) * (6 / across).to_f32() + 6.0 }
+        .Head { .. } | .Section { .. } => 41.0, .Film => if tight { 63.0 } else { 81.0 }, .Slide { ends, .. } => if ends is .Some(_) { 70.0 } else { 44.0 }, .Press { .. } | .Chips { .. } => 38.0, .Words => 46.0, .Colors => 34.0, .Name { .. } => 26.0
+    }
 }
 
 /// Everything below the panel's title.
-fn App.panel_tall(s: App) -> f32 { let n: f32 = 12.0; let tight = s.narrow(); for r in s.rows() { n += r.tall(tight) }; n }
+fn App.panel_tall(s: App) -> f32 { let n: f32 = 12.0; for r in s.rows() { n += r.tall(s) }; n }
 
 /// The open panel, only as tall as it needs to be.
 fn App.panel(s: App) -> Option<shell.Area> {
-    if s.side == .None || !s.still() || s.quiet || s.comparing { return .None }
+    if s.side == .None || !s.still() || s.quiet || s.comparing || s.crop.on { return .None }
     let room = s.plan().side
     .Some(shell.Area { x: room.x, y: room.y, w: room.w, h: std.num.min(room.h, s.panel_tall() + HEAD) })
 }

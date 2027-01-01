@@ -1,4 +1,4 @@
-namespace kestrel
+namespace darkroom
 
 test "no adjustments leave every byte alone" {
     let lut = table(Adjust {})
@@ -32,4 +32,19 @@ test "Silver removes all color" {
     let px: Vec<u8> = [200u8, 90u8, 30u8, 255u8]
     recolor(mut px.items.slice_mut(0, 4), lut.view_of())
     assert px[0] == px[1] && px[1] == px[2]
+}
+
+test "a film's pixels get the same colors as a photo's, and keep what lies above white" {
+    let a = Adjust {}.with(.Contrast, 30).with(.Exposure, -40).with(.Vibrance, 60).graded(.Honey, 80)
+    let (lut, tint) = (table(a), Tint.of(a))
+    let n: u64 = 4096
+    let px = Vec.filled<u8>(n * 4, 255u8)
+    let rgb = Vec.filled<f32>(n * 3, 0.0)
+    for i in 0..n { for c in 0..3u64 { let v = (i * (37 + c * 54) + c * 91) % 256; px[i * 4 + c] = v.to_u8(); rgb[i * 3 + c] = v.to_f32() } }
+    recolor(mut px.items.slice_mut(0, n * 4), lut.view_of())
+    tint.apply(mut rgb.items.slice_mut(0, n * 3))
+    for i in 0..n { for c in 0..3u64 { assert (std.num.clamp(rgb[i * 3 + c], 0.0, 255.0) + 0.5).to_u8() == px[i * 4 + c] } }
+    let bright: Vec<f32> = [255.0, 255.0, 255.0, 275.0, 275.0, 275.0, -12.0, -12.0, -12.0]
+    Tint.of(Adjust {}.with(.Exposure, -60)).apply(mut bright.items.slice_mut(0, 9))
+    assert bright[0] < 215.0 && bright[3] > bright[0] + 12.0 && bright[3] < 235.0 && bright[6] < 0.0
 }

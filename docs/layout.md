@@ -4,6 +4,7 @@
 | --- | --- |
 | `apps/<name>` | One app. Only its own tools, documents and drawing |
 | `packages/shell` | The shared look: glass, text, buttons, sliders, menus, icons |
+| `packages/darkroom` | Picture editing that Kestrel and Swift share: light, color, detail, looks, crop and size |
 | `packages/desk` | What the apps ask of Windows and macOS. `desk.blood` is the front, one file per system does the work |
 | `packages/drop` | Windows helper library for files dropped on a window |
 | `packages/reel` | Reads, writes and plays movies and sound through Windows and macOS |

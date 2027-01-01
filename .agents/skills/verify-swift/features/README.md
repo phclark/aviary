@@ -6,7 +6,8 @@ What people can do in Swift, and how to prove that it works.
 | --- | --- |
 | [Media](media.md) | Opening files, the sample, the All media board |
 | [Timeline](timeline.md) | Reorder, trim, split, zoom, several sounds |
-| [Clip tools](clip-tools.md) | Speed, volume, fade, title, frame, look |
+| [Clip tools](clip-tools.md) | Speed, volume, fade, title, size and place in the frame |
+| [Picture](picture.md) | Crop, straighten, turn, flip, adjust, looks, Auto, copy and reset |
 | [Playback](playback.md) | Play, step, mute, compare, hide, full screen |
 | [Projects and drafts](projects.md) | Save, open, missing files, Resume draft |
 | [Export](export.md) | The finished movie |

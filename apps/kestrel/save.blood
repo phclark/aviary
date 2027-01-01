@@ -100,8 +100,8 @@ priv fn little(mut out: Vec<u8>, n: u64, bytes: u64) { let v = n; for _ in 0..by
 /// The photo centered on a clear square of up to 256 pixels.
 priv fn icon_square(p: shell.Pixels) -> shell.Pixels {
     let side = std.num.min(256, std.num.max(p.w, p.h))
-    let z = (Size { w: p.w, h: p.h }).within(side)
-    let small = scaled(p, z.w, z.h)
+    let z = (darkroom.Size { w: p.w, h: p.h }).within(side)
+    let small = darkroom.scaled(p, z.w, z.h)
     let out = shell.Pixels.new(side, side)
     let x = (side - z.w) / 2
     let y = (side - z.h) / 2
@@ -137,7 +137,7 @@ priv fn pdf_file(jpg: [u8], w: u32, h: u32) -> Vec<u8> {
         for _ in n.len()..10 { out.push(48u8) }
         write_text(mut out, "${n} 00000 n \n")
     }
-    write_text(mut out, "trailer\n<< /Size 6 /Root 1 0 R >>\nstartxref\n${table}\n%%EOF\n")
+    write_text(mut out, "trailer\n<< /darkroom.Size 6 /Root 1 0 R >>\nstartxref\n${table}\n%%EOF\n")
     move out
 }
 

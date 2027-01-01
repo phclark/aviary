@@ -1,0 +1,114 @@
+/// Cropping by hand: what a press or drag on the picture does to the frame, and how the frame looks.
+namespace darkroom
+
+pub const RATIOS: [(str, u64, u64); 9] = [("Free", 0, 0), ("Square", 1, 1), ("4:3", 4, 3), ("3:2", 3, 2), ("16:9", 16, 9), ("4:5", 4, 5), ("3:4", 3, 4), ("2:3", 2, 3), ("9:16", 9, 16)]
+
+/// What a drag on the picture is doing to the frame.
+@derive(Copy, Eq)
+pub enum Grip { None, Corner { i: u64 }, Whole { x: i64, y: i64 }, New { x: u64, y: u64 } }
+
+/// A point of the window in pixels of the turned picture, which covers `m`.
+priv fn Shape.spot(s: Shape, x: f32, y: f32, m: shell.Area) -> (f32, f32) {
+    let f = s.frame()
+    (std.num.clamp((x - m.x) / m.w, 0.0, 1.0) * f.w.to_f32(), std.num.clamp((y - m.y) / m.h, 0.0, 1.0) * f.h.to_f32())
+}
+
+/// What a press takes hold of: a corner resizes, inside moves, outside draws a new frame.
+pub fn Shape.grip(s: Shape, x: f32, y: f32, m: shell.Area) -> Grip {
+    let (px, py) = s.spot(x, y, m)
+    let c = s.crop
+    let near = 20.0 * s.frame().w.to_f32() / m.w
+    let corners: [(u64, u64); 4] = [(c.x, c.y), (c.right, c.y), (c.right, c.bottom), (c.x, c.bottom)]
+    let grip = Grip.New { x: px.round().to_u64(), y: py.round().to_u64() }
+    if px > c.x.to_f32() && px < c.right.to_f32() && py > c.y.to_f32() && py < c.bottom.to_f32() { grip = .Whole { x: px.to_i64() - c.x.to_i64(), y: py.to_i64() - c.y.to_i64() } }
+    for i in 0..4u64 { if (px - corners[i].0.to_f32()).abs() < near && (py - corners[i].1.to_f32()).abs() < near { grip = .Corner { i } } }
+    grip
+}
+
+/// Moves what the press took hold of. `ratio` is a place in `RATIOS`.
+pub fn Shape.pull(mut s: Shape, mut grip: Grip, x: f32, y: f32, m: shell.Area, ratio: u64) {
+    let f = s.frame()
+    let (px, py) = s.spot(x, y, m)
+    let c = s.crop
+    match grip {
+        .Whole { x: ox, y: oy } => {
+            let z = c.size()
+            let nx = std.num.clamp(px.to_i64() - ox, 0, (f.w - z.w).to_i64()).to_u64()
+            let ny = std.num.clamp(py.to_i64() - oy, 0, (f.h - z.h).to_i64()).to_u64()
+            s.crop = Rect { x: nx, y: ny, right: nx + z.w, bottom: ny + z.h }
+        }
+        .Corner { i } => {
+            let ax = if i == 0 || i == 3 { c.right } else { c.x }
+            let ay = if i == 0 || i == 1 { c.bottom } else { c.y }
+            s.crop = drawn(ax, ay, px, py, f, RATIOS[ratio])
+            let left = px < ax.to_f32()
+            let up = py < ay.to_f32()
+            grip = .Corner { i: if up { if left { 0 } else { 1 } } else { if left { 3 } else { 2 } } }
+        }
+        .New { x: ax, y: ay } => if (px - ax.to_f32()).abs() * m.w / f.w.to_f32() > 8.0 && (py - ay.to_f32()).abs() * m.w / f.w.to_f32() > 8.0 {
+            s.crop = drawn(ax, ay, px, py, f, RATIOS[ratio])
+        }
+        .None => ()
+    }
+}
+
+/// The frame from a fixed corner to the pointer, in the chosen proportions and inside the photo.
+fn drawn(ax: u64, ay: u64, px: f32, py: f32, f: Size, ratio: (str, u64, u64)) -> Rect {
+    let left = px < ax.to_f32()
+    let up = py < ay.to_f32()
+    let room_w = if left { ax.to_f32() } else { (f.w - ax).to_f32() }
+    let room_h = if up { ay.to_f32() } else { (f.h - ay).to_f32() }
+    let w = std.num.min((px - ax.to_f32()).abs(), room_w)
+    let h = std.num.min((py - ay.to_f32()).abs(), room_h)
+    if ratio.1 > 0 {
+        let r = ratio.1.to_f32() / ratio.2.to_f32()
+        w = std.num.min(std.num.max(w, h * r), std.num.min(room_w, room_h * r))
+        h = w / r
+    }
+    let least = std.num.min(8, std.num.min(f.w, f.h))
+    let wide = std.num.clamp(w.round().to_u64(), least, std.num.max(least, room_w.to_u64()))
+    let high = std.num.clamp(h.round().to_u64(), least, std.num.max(least, room_h.to_u64()))
+    let x = std.num.min(if left { ax - std.num.min(ax, wide) } else { ax }, f.w - wide)
+    let y = std.num.min(if up { ay - std.num.min(ay, high) } else { ay }, f.h - high)
+    Rect { x, y, right: x + wide, bottom: y + high }
+}
+
+test "a crop frame drawn from any corner stays inside the picture and in proportion" {
+    let f = Size { w: 400, h: 300 }
+    for r in RATIOS { for x in [0.0f32, 37.0, 200.0, 400.0] { for y in [0.0f32, 90.0, 300.0] {
+        let c = drawn(200, 150, x, y, f, r)
+        assert c.inside(f)
+        if r.1 > 0 && c.size().w > 40 { let z = c.size(); assert ((z.w * r.2).to_f32() / (z.h * r.1).to_f32() - 1.0).abs() < 0.05 }
+    } } }
+}
+
+/// The crop frame over a picture that covers `m`: everything outside is dark, with thirds and corners inside.
+pub fn crop_frame<Msg>(mut v: ui.View<Msg>, s: Shape, m: shell.Area) {
+    let f = s.frame()
+    let c = s.crop
+    let kx = m.w / f.w.to_f32()
+    let ky = m.h / f.h.to_f32()
+    let x = m.x + c.x.to_f32() * kx
+    let y = m.y + c.y.to_f32() * ky
+    let right = m.x + c.right.to_f32() * kx
+    let bottom = m.y + c.bottom.to_f32() * ky
+    let shade = ui.Style { bg: .Some(ui.Color.from_rgb(0x000000, 0.62)) }
+    shell.fill(mut v, "shade top", shell.Area { x: m.x, y: m.y, w: m.w, h: y - m.y }, shade)
+    shell.fill(mut v, "shade low", shell.Area { x: m.x, y: bottom, w: m.w, h: m.y + m.h - bottom }, shade)
+    shell.fill(mut v, "shade left", shell.Area { x: m.x, y, w: x - m.x, h: bottom - y }, shade)
+    shell.fill(mut v, "shade right", shell.Area { x: right, y, w: m.x + m.w - right, h: bottom - y }, shade)
+    let thin = ui.Style { bg: .Some(shell.veil(0xffffff, 0.45)) }
+    for i in 1..3u64 {
+        shell.fill(mut v, "third across ${i}", shell.Area { x: (x + (right - x) * i.to_f32() / 3.0).round(), y, w: 1.0, h: bottom - y }, thin)
+        shell.fill(mut v, "third down ${i}", shell.Area { x, y: (y + (bottom - y) * i.to_f32() / 3.0).round(), w: right - x, h: 1.0 }, thin)
+    }
+    shell.fill(mut v, "edge", shell.Area { x: x - 1.0, y: y - 1.0, w: right - x + 2.0, h: bottom - y + 2.0 }, ui.Style { border_w: 1.0, border: .Some(shell.ink(0xffffff)), bg: .Some(ui.Color.clear()) })
+    let white = ui.Style { bg: .Some(shell.ink(0xffffff)), radius: 1.0 }
+    let long = std.num.min(20.0, std.num.min(right - x, bottom - y) / 2.0)
+    for i in 0..4u64 {
+        let left = i == 0 || i == 3
+        let up = i < 2
+        shell.fill(mut v, "corner flat ${i}", shell.Area { x: if left { x - 3.0 } else { right + 3.0 - long }, y: if up { y - 3.0 } else { bottom }, w: long, h: 3.0 }, white)
+        shell.fill(mut v, "corner tall ${i}", shell.Area { x: if left { x - 3.0 } else { right }, y: if up { y - 3.0 } else { bottom + 3.0 - long }, w: 3.0, h: long }, white)
+    }
+}

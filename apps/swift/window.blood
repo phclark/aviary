@@ -12,8 +12,8 @@ fn App.stock(mut s: App, mut sh: ui.Window, folder: str) needs { ui.WindowHost, 
     s.shown.art = shell.Art {}
     s.shown.art_scale = s.info.scale
     for name in [
-        "layout-grid", "sliders-horizontal", "chevron-left", "chevron-right", "columns-2", "undo-2", "redo-2", "music-2", "copy", "trash-2", "skip-back", "play", "pause", "skip-forward"
-        "volume-2", "volume-x", "square-dashed", "zoom-out", "zoom-in", "maximize", "minimize", "plus", "rotate-ccw", "x"
+        "layout-grid", "film", "chevron-left", "chevron-right", "columns-2", "undo-2", "redo-2", "music-2", "scissors", "copy-plus", "trash-2", "skip-back", "play", "pause", "skip-forward"
+        "volume-2", "volume-x", "square-dashed", "zoom-out", "zoom-in", "maximize", "minimize", "plus", "rotate-ccw", "rotate-cw", "flip-vertical-2", "flip-horizontal-2", "wand-sparkles", "x"
     ] {
         s.icon(mut sh, folder, name, name, 18.0, shell.TEXT)
         s.icon(mut sh, folder, "${name} lit", name, 18.0, ACCENT)
@@ -24,8 +24,8 @@ fn App.stock(mut s: App, mut sh: ui.Window, folder: str) needs { ui.WindowHost, 
         s.icon(mut sh, folder, "${name} big lit", name, 21.0, ACCENT)
         s.icon(mut sh, folder, "${name} big dim", name, 21.0, 0x7c8085)
     }
-    for name in ["film", "type", "crop", "palette"] { s.icon(mut sh, folder, "${name} lit", name, 18.0, ACCENT) }
-    for name in ["scissors", "timer", "volume-2"] { s.icon(mut sh, folder, "${name} small", name, 16.0, ACCENT) }
+    for name in ["type", "sliders-horizontal", "copy", "scaling"] { s.icon(mut sh, folder, "${name} lit", name, 18.0, ACCENT) }
+    for name in ["scissors", "timer", "volume-2", "sun", "palette", "scan"] { s.icon(mut sh, folder, "${name} small", name, 16.0, ACCENT) }
     for name in ["chevron-down", "chevron-right"] { s.icon(mut sh, folder, "${name} small", name, 14.0, shell.TEXT) }
     s.icon(mut sh, folder, "music-2 large", "music-2", 32.0, ACCENT)
     s.icon(mut sh, folder, "check dark", "check", 12.0, DEEP)
@@ -42,7 +42,7 @@ priv fn App.icon(mut s: App, mut sh: ui.Window, folder: str, name: str, file: st
 
 /// The movie's picture size in the window, never larger than the movie itself.
 fn App.fine(s: App) -> Size {
-    let a = s.screen()
+    let a = s.stage()
     let z = frame_size(1080, s.p.shape)
     let k = std.num.min(1.0, (a.w * s.info.scale).to_f64() / z.w.to_f64())
     Size { w: std.num.max(2, (z.w.to_f64() * k).round().to_u64()), h: std.num.max(2, (z.h.to_f64() * k).round().to_u64()) }
@@ -51,6 +51,7 @@ fn App.fine(s: App) -> Size {
 /// What the preview should show while the movie stands still.
 fn App.sight(s: App) -> Option<Sight> {
     if s.playing || s.p.clips.len() == 0 { return .None }
+    if s.crop.on { if s.selected() is .Some(c) { return .Some(s.crop_sight(c)) } }
     let i = s.active()
     let c = s.p.clips[i].clone()
     if !s.track && s.index == i { if s.draft is .Some(d) { c = d.clone() } }
@@ -91,7 +92,7 @@ fn App.sync(mut s: App, mut sh: ui.Window, settled: bool) -> bool needs { ui.Win
     if !s.ready() || s.board || !settled { return changed }
     let p = s.plan()
     let f = foot(p, s.p.tracks.len())
-    if !s.quiet {
+    if !s.quiet && !s.crop.on {
         let r = reach(s.view, f, s.length)
         let key = s.film_key(f, r)
         if s.shown.film_key != .Some(key.clone()) { put(mut sh, mut s.shown.film, s.film(f, r)); s.shown.film_key = .Some(move key); changed = true }
@@ -103,8 +104,35 @@ fn App.sync(mut s: App, mut sh: ui.Window, settled: bool) -> bool needs { ui.Win
         let key = TrimKey { clip: part.clone(), w, h, scale: s.info.scale, media: s.media_round }
         if s.shown.trim_key != .Some(key.clone()) { put(mut sh, mut s.shown.trim, s.trimmer(part, w, h)); s.shown.trim_key = .Some(move key); changed = true }
     } } } }
+    if s.side == .Looks && !s.crop.on { if s.sync_looks(mut sh) { changed = true } }
     if s.sync_glass(mut sh, p, f) { changed = true }
     changed
+}
+
+/// Paints the six looks from the picture under the playhead. Each shows the look at full strength on the
+/// clip as it came, as in Kestrel, so that they can be told apart.
+priv fn App.sync_looks(mut s: App, mut sh: ui.Window) -> bool needs { ui.WindowHost, std.tasks.Tasks } {
+    let a = match s.panel() { .Some(a) => a, .None => { return false } }
+    let now = match s.shown.asked { .Some(n) => n.clone(), .None => { return false } }
+    if s.shown.got != s.shown.sent || s.shown.small.w == 0 || now.whole { return false }
+    let (_, w, h) = s.sample_cell(a.w - 32.0)
+    let plain = now.clip.original()
+    // Its place in the frame doesn't show in these.
+    plain.zoom = 1.0
+    plain.fill = false
+    plain.x = 0.5
+    plain.y = 0.5
+    let key = LooksKey { clip: move plain, t: now.t, w: (w * s.info.scale).round().to_u64(), h: (h * s.info.scale).round().to_u64() }
+    if s.shown.looks_key == .Some(key.clone()) { return false }
+    for i in 0..darkroom.LOOKS.len {
+        let q = shell.cover(s.shown.small, key.w, key.h, 4.0 * s.info.scale)
+        darkroom.develop(mut q, (darkroom.Edit { look: darkroom.LOOKS[i] }).result())
+        let id = if i < s.shown.looks.len() { s.shown.looks[i] } else { ui.ImageId.none() }
+        put(mut sh, mut id, q)
+        if i < s.shown.looks.len() { s.shown.looks[i] = id } else { s.shown.looks.push(id) }
+    }
+    s.shown.looks_key = .Some(move key)
+    true
 }
 
 priv fn App.sync_glass(mut s: App, mut sh: ui.Window, p: Plan, f: Foot) -> bool needs { ui.WindowHost, std.tasks.Tasks } {
@@ -114,7 +142,7 @@ priv fn App.sync_glass(mut s: App, mut sh: ui.Window, p: Plan, f: Foot) -> bool 
     let open: Option<shell.Area> = if s.menu.open is .Some(i) { .Some(s.sheet_area(s.menus(), i)) } else { .None }
     let places: [Option<shell.Area>; 6] = [
         if still { .Some(p.rail) } else { .None }, if s.ruled() is .Some(_) { .Some(p.ruler) } else { .None }, s.panel()
-        if still { .Some(p.export) } else { .None }, .Some(f.box), move open
+        if still { .Some(p.export) } else { .None }, .Some(if s.crop.on { s.crop_tray() } else { f.box }), move open
     ]
     let curves: [f32; 6] = [19.0, 17.0, 18.0, 10.0, if f.tight { 16.0 } else { 20.0 }, 12.0]
     let m = s.screen()

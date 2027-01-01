@@ -32,7 +32,7 @@ The first run in a home paints the sample's films, which takes about ten seconds
 `--do` runs actions one after another, separated by semicolons. Each is the exact label of a menu row and takes the same path as a click on it. A step that isn't there ends the app with code 1 and no picture.
 
 ```sh
-$X --home $P/home --do "Try Sample;Seek 7;Split;Set Speed=150;Look Warm" --shot $P/edit.png
+$X --home $P/home --do "Try Sample;Seek 7;Split;Set Speed=150;Look Honey;Adjust Contrast=18" --shot $P/edit.png
 ```
 
 | Word | Does |
@@ -41,17 +41,21 @@ $X --home $P/home --do "Try Sample;Seek 7;Split;Set Speed=150;Look Warm" --shot 
 | `Menu Clip` | Opens that menu, so the picture shows it |
 | `Seek 3.2` | Moves the playhead to that second and selects the clip there |
 | `Set Speed=150` | Moves a slider. In, Out, Start, Duration and Fade are in hundredths of a second. The others, in the numbers shown: Speed, Volume, Text size, Position, Scale, Horizontal, Vertical, Hue, Strength, Brightness |
-| `Look Warm`, `Title Some words`, `Color #73EEF7` | Look and title of the selected clip |
+| `Adjust Contrast=18` | Moves a slider in Adjust, by its name there. Exposure is in hundredths of a stop |
+| `Look Honey`, `Look Strength=50` | Chooses a look for the selected clip, and its strength |
+| `Straighten=3.5`, `Ratio Square`, `Full Picture`, `Apply` | In the crop view, which `Crop` opens. Only `Apply` or `Enter` keeps the crop |
+| `Title Some words`, `Color #73EEF7` | Title of the selected clip |
 | `Fold Trim`, `Fold Playback`, `Fold Sound` | Opens or closes that group in Clip settings |
+| `Fold Light`, `Fold Color`, `Fold Detail` | The same in Adjust |
 | `Tile 2`, `Add Selected` | On the All media board, counted from 0 |
 | `Enter`, `Escape`, `Save`, `Discard` | The key, or the answer to a question |
 | `Check Now` | Presses the button of that name in About. Set `AVIARY_UPDATE_URL=http://127.0.0.1:9/list` to see it without an answer |
 | `Tip Undo` | Shows the note beside the button with that name, as the pointer would, and keeps it open. Put it last |
 | `Wait 1000` | Lets that many milliseconds pass |
 | `Shot name.png` | A picture in the middle of the steps |
-| `State`, `Report` | Prints the project as JSON, or how late pictures came while playing |
+| `State`, `Report` | Prints the project as JSON, or how late pictures came while playing and how many came without detail |
 
-An unknown step prints `No step called …` and ends the run. Other options: files to open, `--size 780x500` for the window, `--export movie.mp4` to write the movie, with `--short 720` for the smaller size, and `--time` to print how long the window takes to draw.
+An unknown step prints `No step called …` and ends the run. Other options: files to open, `--size 780x500` for the window, `--export movie.mp4` to write the movie, with `--short 720` for the smaller size, and `--time` to print how long each picture of a paused clip took to make.
 
 `--do` skips the pointer. Presses, drags and the wheel are proven by `./nest test swift`, whose `pointer_tests.blood` sends them through the drawn window. Add a case there when you change what a press does.
 

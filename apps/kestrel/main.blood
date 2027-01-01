@@ -75,8 +75,8 @@ fn App.named(s: App, step: str) -> Option<Msg> {
         if step == "Menu ${menus[i].title}" { return .Some(.Menu { step: .Toggle { i } }) }
         for k in 0..menus[i].items.len() { if menus[i].items[k].label == step { return menus[i].items[k].msg.clone() } }
     }
-    for i in 0..LOOKS.len { if step == "Look ${LOOKS[i].name()}" { return .Some(.Pick { look: LOOKS[i] }) } }
-    for i in 0..RATIOS.len { if step == "Ratio ${RATIOS[i].0}" { return .Some(.Ratio { i }) } }
+    for i in 0..darkroom.LOOKS.len { if step == "Look ${darkroom.LOOKS[i].name()}" { return .Some(.Pick { look: darkroom.LOOKS[i] }) } }
+    for i in 0..darkroom.RATIOS.len { if step == "Ratio ${darkroom.RATIOS[i].0}" { return .Some(.Ratio { i }) } }
     for k in KINDS { if step == "Kind ${k.name()}" { return .Some(.Kind { kind: k }) } }
     for t in FITS { if step == "Fit ${t.1}" { return .Some(.Fit { fit: t.0 }) } }
     if step.starts_with("Tile ") { return .Some(.Tile { i: number(step[5..step.len()]), clicks: 1u32, extend: false }) }
@@ -176,7 +176,7 @@ fn App.hear(mut s: App, move done: Done) -> bool {
             s.sending.shown = round
             s.sending.bytes = bytes
             s.sending.used = quality.to_i64()
-            s.sending.size = Size { w: made.w, h: made.h }
+            s.sending.size = darkroom.Size { w: made.w, h: made.h }
             s.sending.made = move made
             s.sending.before = move before
             s.sending.trouble = ""
@@ -200,7 +200,7 @@ fn App.hear(mut s: App, move done: Done) -> bool {
                 s.sized(id, size)
                 if s.index(id) is .Some(i) {
                     let before = s.photos[i].recipe
-                    let after = Recipe { edit: Edit { values, look: before.edit.look, strength: before.edit.strength }, shape: before.shape }
+                    let after = Recipe { edit: darkroom.Edit { values, look: before.edit.look, strength: before.edit.strength }, shape: before.shape }
                     if after != before { group.push(Change { id, before, after }); s.photos[i].recipe = after }
                 }
             }
@@ -443,8 +443,8 @@ fn run(d: Desks, mut u: update.Updater, mut bad: bool) -> (bool, Vec<str>) needs
         if !checking || calm < 6 { continue }
         calm = 0
         if step == 0 && s.ready() {
-            for (name, n) in o.sets { for k in KEYS { if k.name() == name { s.change(|p| Recipe { edit: Edit { values: p.edit.values.with(k, n), look: p.edit.look, strength: p.edit.strength }, shape: p.shape }) } } }
-            for look in LOOKS { if look.name() == o.look { s.change(|p| Recipe { edit: Edit { values: p.edit.values, look, strength: 75 }, shape: p.shape }) } }
+            for (name, n) in o.sets { for k in darkroom.KEYS { if k.name() == name { s.change(|p| Recipe { edit: darkroom.Edit { values: p.edit.values.with(k, n), look: p.edit.look, strength: p.edit.strength }, shape: p.shape }) } } }
+            for look in darkroom.LOOKS { if look.name() == o.look { s.change(|p| Recipe { edit: darkroom.Edit { values: p.edit.values, look, strength: 75 }, shape: p.shape }) } }
         }
         step += 1
         if step <= o.steps.len() {

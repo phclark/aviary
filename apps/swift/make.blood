@@ -53,7 +53,7 @@ fn export(o: Order, progress: Progress, font: str) -> Made needs { reel.Win, ree
         let (i, t) = moment(starts, n.to_f64() / FPS)
         let c = o.project.clips[i]
         let level = c.level(t)
-        if !(c.photo() && kept.0 == i && kept.1 == level) { raw = nv12(shelf.frame(c, z, t, false, true)); kept = (if c.photo() { i } else { std.u64.MAX }, level) }
+        if !(c.photo() && kept.0 == i && kept.1 == level) { raw = nv12(shelf.frame(c, z, t, true)); kept = (if c.photo() { i } else { std.u64.MAX }, level) }
         let pcm: Vec<f32> = []
         mix.pull(1600, mut pcm)
         ok = m.picture(raw.view_of()) && m.sound(pcm.view_of(), n * 1600)

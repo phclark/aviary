@@ -237,7 +237,7 @@ test "every icon button has a note with the shortcut of its menu row" {
     let h = Hand.new(s)
     let all = shell.hints(h.scene)
     let menus = s.menus()
-    for want in [("Undo", shell.Keys.Main { ch: key("z") }), ("Split", shell.Keys.Plain { ch: key("s") }), ("Clip settings", shell.Keys.Plain { ch: key("i") }), ("Duplicate", shell.Keys.Main { ch: key("d") }), ("Fit timeline", shell.Keys.Plain { ch: key("0") }), ("Play", shell.Keys.Named { key: .Space }), ("Add media", shell.Keys.Main { ch: key("o") }), ("Text", shell.Keys.None), ("Hold to compare", shell.Keys.None)] {
+    for want in [("Undo", shell.Keys.Main { ch: key("z") }), ("Split", shell.Keys.Plain { ch: key("s") }), ("Clip settings", shell.Keys.Plain { ch: key("i") }), ("Duplicate", shell.Keys.Main { ch: key("d") }), ("Fit timeline", shell.Keys.Plain { ch: key("0") }), ("Play", shell.Keys.Named { key: .Space }), ("Add media", shell.Keys.Main { ch: key("o") }), ("Text", shell.Keys.Plain { ch: key("t") }), ("Crop", shell.Keys.Plain { ch: key("c") }), ("Adjust", shell.Keys.Plain { ch: key("a") }), ("Looks", shell.Keys.Plain { ch: key("l") }), ("Resize", shell.Keys.Plain { ch: key("z") }), ("Hold to compare", shell.Keys.Plain { ch: key("o") })] {
         let found = false
         for n in all { if n.0 == want.0 { found = true; assert (shell.keys_of(menus, n.1) ?? "") == want.1.label() } }
         assert found
@@ -249,6 +249,131 @@ test "every icon button has a note with the shortcut of its menu row" {
         let (note, drawn) = first.watch(h.scene, 2_000_000_000, || s.menus())
         assert drawn && note.text == n.0 && note.at == n.2
     } }
+}
+
+/// The sample with pictures of a known size, as after opening files.
+priv fn picture_app() -> App {
+    let s = sample_app()
+    for c in s.p.clips { s.media.push(Media { item: c.clone(), picture: shell.Pixels.new(0, 0), size: Size { w: 1600, h: 900 } }) }
+    s.side = .None
+    move s
+}
+/// The crop view as it stands once its picture has come.
+priv fn Hand.crop_view(mut h: Hand, mut s: App) -> shell.Area {
+    h.key(mut s, letter('c'))
+    s.shown.whole = true
+    s.shown.size = Size { w: 1600, h: 900 }
+    h.frame(s)
+    s.crop_screen()
+}
+priv fn near(a: f64, b: f64) -> bool { (a - b).abs() < 0.004 }
+
+test "a corner of the crop frame follows the pointer, and Enter makes one edit of everything" {
+    let s = picture_app()
+    let h = Hand.new(s)
+    let n = s.undo.len()
+    let m = h.crop_view(mut s)
+    assert s.crop.on && s.panel() is .None
+    h.drag(mut s, m.x + 1.0, m.y + 1.0, m.x + m.w * 0.25, m.y + m.h * 0.5)
+    h.drag(mut s, m.x + m.w * 0.6, m.y + m.h * 0.8, m.x + m.w * 0.5, m.y + m.h * 0.7)
+    let c = s.crop.shape.crop
+    assert (c.x.to_i64() - 240).abs() < 3 && (c.y.to_i64() - 360).abs() < 3 && (c.right.to_i64() - 1440).abs() < 3 && s.undo.len() == n && !s.p.newer()
+    // The straighten slider, then the button that turns right.
+    let t = s.crop_tray()
+    h.drag(mut s, t.x + 104.0 + (t.w - 182.0) / 2.0, t.y + 66.0, t.x + 104.0 + (t.w - 182.0) * 0.6, t.y + 66.0)
+    assert (s.crop.tilt - 9.0).abs() < 0.3
+    h.click(mut s, t.x + 12.0 + 50.0, t.y + 110.0)
+    assert s.crop.shape.angle == 1
+    h.key(mut s, .Enter)
+    let k = s.p.clips[0].clone()
+    assert !s.crop.on && s.undo.len() == n + 1 && k.rotation == 1 && near(k.retouch.y, 0.15) && near(k.retouch.w, 0.5) && near(k.retouch.h, 0.75) && k.retouch.tilt > 8.0
+    s.act(.Undo)
+    assert !s.p.newer() && s.p.clips[0].rotation == 0
+}
+
+test "a ratio holds while a new frame is drawn, and Escape leaves the clip alone" {
+    let s = picture_app()
+    let h = Hand.new(s)
+    let m = h.crop_view(mut s)
+    s.act(.Ratio { i: 1 })
+    assert s.crop.shape.crop.size() == (darkroom.Size { w: 900, h: 900 })
+    h.frame(s)
+    // Outside the frame, a press starts a new one.
+    h.drag(mut s, m.x + 10.0, m.y + 60.0, m.x + 110.0, m.y + 100.0)
+    let z = s.crop.shape.crop.size()
+    assert z.w == z.h && z.w < 300
+    h.key(mut s, .Escape)
+    assert !s.crop.on && !s.p.newer() && s.undo.len() == 2
+}
+
+test "keys for other things don't throw away a crop, and undo takes back the edit before it" {
+    let s = picture_app()
+    let h = Hand.new(s)
+    s.act(.Pick { look: .Coast })
+    let _ = h.crop_view(mut s)
+    for key in [ui.KeyIn.Left, .Right, .Delete, .Backspace, letter('s')] { h.key(mut s, key) }
+    assert s.crop.on && s.p.clips.len() == 2 && s.t == 1.0
+    h.key(mut s, letter('f'))
+    assert s.crop.shape.mirror && !s.p.clips[0].mirror
+    s.act(.Undo)
+    assert !s.crop.on && s.p.clips[0].retouch.look == "Original" && !s.p.clips[0].mirror
+    // Another tool leaves the crop too.
+    let _ = h.crop_view(mut s)
+    h.key(mut s, letter('a'))
+    assert !s.crop.on && s.side == .Adjust
+}
+
+test "a slider in Adjust is one edit for each drag, and Undo or another clip in the middle ends it" {
+    let s = picture_app()
+    s.act(.Use { tool: .Adjust })
+    let h = Hand.new(s)
+    let Option.Some(a) = s.panel() else { assert false; return }
+    // Exposure is the first slider below the first heading.
+    let (x, w, y) = (a.x + 16.0, a.w - 32.0, a.y + HEAD + 41.0 + 30.0)
+    let n = s.undo.len()
+    h.drag(mut s, x + w / 2.0, y, x + w * 0.75, y)
+    assert (s.p.clips[0].retouch.edit().values.get(.Exposure) - 150).abs() < 4 && s.undo.len() == n + 1
+    // Another clip is chosen while the pointer is still down.
+    h.time += 1_000_000_000
+    h.move_to(mut s, x + w * 0.75, y)
+    h.send(mut s, .Down { x: x + w * 0.75, y }, .Left, false)
+    h.move_to(mut s, x + w * 0.9, y)
+    s.act(.Jump { by: 1 })
+    h.frame(s)
+    h.move_to(mut s, x + w * 0.2, y)
+    h.send(mut s, .Up { x: x + w * 0.2, y }, .Left, false)
+    assert s.index == 1 && !s.p.clips[1].newer() && s.p.clips[0].retouch.edit().values.get(.Exposure) > 200 && s.undo.len() == n + 2 && s.draft is .None
+    // Undo in the middle of a drag takes that drag back, and what follows of it does nothing.
+    h.time += 1_000_000_000
+    h.move_to(mut s, x + w * 0.5, y)
+    h.send(mut s, .Down { x: x + w * 0.5, y }, .Left, false)
+    h.move_to(mut s, x + w * 0.6, y)
+    s.act(.Undo)
+    h.frame(s)
+    h.move_to(mut s, x + w * 0.9, y)
+    h.send(mut s, .Up { x: x + w * 0.9, y }, .Left, false)
+    assert !s.p.clips[1].newer() && s.draft is .None && s.undo.len() == n + 2
+    // The button in the heading resets the group.
+    s.act(.Jump { by: -1 })
+    h.frame(s)
+    h.click(mut s, x + w - 34.0, a.y + HEAD + 21.0)
+    assert !s.p.clips[0].newer() && s.section == 0
+    h.click(mut s, x + 40.0, a.y + HEAD + 21.0)
+    assert s.section == 3
+}
+
+test "a press on a look chooses it, and its strength has a slider" {
+    let s = picture_app()
+    s.act(.Use { tool: .Looks })
+    let h = Hand.new(s)
+    let Option.Some(a) = s.panel() else { assert false; return }
+    let (_, each, high) = s.sample_cell(a.w - 32.0)
+    h.click(mut s, a.x + 16.0 + each + 10.0 + each / 2.0, a.y + HEAD + 10.0 + high / 2.0)
+    assert s.p.clips[0].retouch.look == "Honey"
+    let Option.Some(b) = s.panel() else { assert false; return }
+    let y = b.y + HEAD + (high + 29.0) * 3.0 + 36.0
+    h.drag(mut s, b.x + b.w - 18.0, y, b.x + b.w / 2.0, y)
+    assert (s.p.clips[0].retouch.strength - 50).abs() < 4 && s.undo.len() == 4
 }
 
 test "About opens from File over everything, and closes before anything else does" {
@@ -326,4 +451,21 @@ test "a double click on the empty header zooms the window on a Mac, a drag moves
     h.click(mut s, s.info.w * 0.55, 20.0)
     h.press(mut s, s.info.w * 0.55, 20.0, .Left, false)
     assert s.grip.take() is .None
+}
+
+priv fn says(s: App, words: str) -> bool {
+    let h = Hand.new(s)
+    let b = h.scene.slab.v.decl.bytes.len()
+    (std.text.from_utf8(h.scene.slab.v.decl.bytes.items.slice(0, b).to_vec()) ?? "").contains(words)
+}
+
+test "when playing leaves out detail, the window says so" {
+    let s = sample_app()
+    s.playing = true
+    let words = "Detail shows when you pause"
+    assert !says(s, words)
+    s.skipping = true
+    assert says(s, words)
+    s.playing = false
+    assert !says(s, words)
 }

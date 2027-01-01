@@ -1,0 +1,62 @@
+/// Light, color and looks of the selected clip: what Auto, the looks, copying and the resets do.
+namespace swift
+
+/// The part of a clip's edits that can be taken over to others.
+@derive(Eq)
+struct Finish { edit: darkroom.Edit, look: str }
+
+fn Clip.finish(c: Clip) -> Finish { Finish { edit: c.retouch.edit(), look: c.look.clone() } }
+fn Clip.wear(mut c: Clip, f: Finish) { c.retouch.take(f.edit); c.look = f.look.clone() }
+
+/// Changes only the sliders and keeps the look, as in Kestrel.
+priv fn App.revalue(mut s: App, change: |darkroom.Adjust| -> darkroom.Adjust) {
+    s.modify(|mut c| { let e = c.retouch.edit(); e.values = change(e.values); c.retouch.take(e) })
+}
+
+fn App.retouch(mut s: App, move msg: Msg) {
+    match msg {
+        .Pick { look } => s.modify(|mut c| { let e = c.retouch.edit(); if look != e.look { e.strength = 100 }; e.look = look; c.retouch.take(e); c.look = "Natural" })
+        .Auto => {
+            s.finish()
+            if s.selected() is .None { return }
+            if s.active() != s.index { s.t = s.start(); s.follow = true }
+            s.auto = true
+        }
+        .ResetEdit => s.revalue(|_| darkroom.Adjust {})
+        .ResetSection { i } => if i < 3 {
+            let (from, to) = darkroom.GROUP_KEYS[i]
+            s.revalue(|a| { let out = a; for k in from..to { out = out.with(darkroom.KEYS[k], 0) }; out })
+        }
+        .ResetPicture => s.modify(|mut c| {
+            c.wear((Clip {}).finish())
+            c.retouch = Retouch {}
+            c.rotation = 0
+            c.mirror = false
+            c.fill = false
+            c.zoom = 1.0
+            c.x = 0.5
+            c.y = 0.5
+        })
+        .CopyEdit => { s.finish(); if s.selected() is .Some(c) { s.copied = .Some(c.finish()); s.say("Adjustments copied") } }
+        .PasteEdit => if s.copied is .Some(f) { let f = Finish { edit: f.edit, look: f.look.clone() }; s.modify(|mut c| { c.wear(f) }) }
+        .MatchAll => {
+            s.pause()
+            s.finish()
+            let f = match s.selected() { .Some(c) => c.finish(), .None => { return } }
+            let before = s.p.clone()
+            for c in mut s.p.clips { c.wear(f) }
+            if s.p == before { return }
+            s.record(move before)
+            s.say("All ${s.p.clips.len()} clips have these adjustments now")
+        }
+        _ => ()
+    }
+}
+
+/// Does what Auto was asked to do, once the picture it looks at is there.
+fn App.auto_now(mut s: App) {
+    if !s.auto { return }
+    s.auto = false
+    let found = darkroom.automatic(s.shown.small)
+    s.revalue(|_| found)
+}

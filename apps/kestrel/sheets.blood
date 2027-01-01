@@ -48,7 +48,7 @@ priv fn tile(mut v: ui.View<Msg>, s: App, g: Grid, i: u64) {
         })
     }
     if s.kept(p.id) is .Some(k) {
-        let z = if p.recipe.shape.known() { p.recipe.shape.size } else { Size { w: s.small[k].plain.w, h: s.small[k].plain.h } }
+        let z = if p.recipe.shape.known() { p.recipe.shape.size } else { darkroom.Size { w: s.small[k].plain.w, h: s.small[k].plain.h } }
         shell.picture(mut v, "art", shell.fit(z.w, z.h, area.inset(8.0)), s.small[k].art)
     } else { shell.words(mut v, "wait", area, if p.bad { "Can't be read" } else { "Loading…" }, 13.0, .Medium, shell.ink(shell.MUTED), .Center) }
     let ring = if p.picked { shell.ink(ACCENT) } else { shell.veil(0xffffff, 0.55) }

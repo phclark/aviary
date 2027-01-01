@@ -1,5 +1,5 @@
 /// Kestrel's color recipe. One table drives the preview, the looks and the export.
-namespace kestrel
+namespace darkroom
 
 @derive(Copy, Eq)
 pub enum Key {
@@ -149,4 +149,70 @@ pub fn recolor(mut rgba: [u8], lut: [f32]) {
             rgba[o + c] = ((lo + (hi - lo) * fb) * 255.0 + 0.5).to_u8()
         }
     }
+}
+
+/// The table laid out for pixels that are not whole numbers, such as those of a film. What lies above
+/// white or below black is carried on past the table's edge, so lowering the exposure brings it back.
+pub struct Tint { cells: Vec<f32> = [] }
+
+pub fn Tint.of(a: Adjust) -> Tint {
+    let lut = table(a)
+    let cells = Vec.with_capacity<f32>(SIDE * SIDE * SIDE * 4)
+    for i in 0..(SIDE * SIDE * SIDE) { for c in 0..3u64 { cells.push(lut[i * 3 + c]) }; cells.push(0.0) }
+    Tint { cells: move cells }
+}
+
+/// Colors red, green and blue side by side, 0 to 255. Whole numbers come out as `recolor` makes them,
+/// before it rounds.
+pub fn Tint.apply(t: Tint, mut rgb: [f32]) {
+    let lut = t.cells.view_of()
+    let n = rgb.len / 3
+    for i in 0..n {
+        let o = i * 3
+        let pr = rgb[o] * 24.0 / 255.0
+        let pg = rgb[o + 1] * 24.0 / 255.0
+        let pb = rgb[o + 2] * 24.0 / 255.0
+        let (r, g, b) = (std.num.min(pr.to_u64(), 23), std.num.min(pg.to_u64(), 23), std.num.min(pb.to_u64(), 23))
+        let fr = std.simd.f32x4.splat(pr - r.to_f32())
+        let fg = std.simd.f32x4.splat(pg - g.to_f32())
+        let fb = std.simd.f32x4.splat(pb - b.to_f32())
+        let at = (r + (g + b * SIDE) * SIDE) * 4
+        let (p0, p1, p2, p3) = (std.simd.f32x4.load_slice(lut, at), std.simd.f32x4.load_slice(lut, at + SIDE * 4), std.simd.f32x4.load_slice(lut, at + SIDE * SIDE * 4), std.simd.f32x4.load_slice(lut, at + SIDE * (SIDE + 1) * 4))
+        let a0 = p0 + (std.simd.f32x4.load_slice(lut, at + 4) - p0) * fr
+        let a1 = p1 + (std.simd.f32x4.load_slice(lut, at + SIDE * 4 + 4) - p1) * fr
+        let b0 = p2 + (std.simd.f32x4.load_slice(lut, at + SIDE * SIDE * 4 + 4) - p2) * fr
+        let b1 = p3 + (std.simd.f32x4.load_slice(lut, at + SIDE * (SIDE + 1) * 4 + 4) - p3) * fr
+        let lo = a0 + (a1 - a0) * fg
+        let hi = b0 + (b1 - b0) * fg
+        let out = std.simd.f32x4.to_array((lo + (hi - lo) * fb) * std.simd.f32x4.splat(255.0))
+        rgb[o] = out[0]
+        rgb[o + 1] = out[1]
+        rgb[o + 2] = out[2]
+    }
+}
+
+/// Everything done to one picture's light and color.
+@derive(Copy, Eq)
+pub struct Edit { values: Adjust = Adjust {}, look: Look = .Original, strength: i64 = 100 }
+
+pub fn Edit.result(e: Edit) -> Adjust { e.values.graded(e.look, e.strength) }
+
+/// The three groups of sliders, their icons and the part of `KEYS` each holds.
+pub const GROUPS: [str; 3] = ["Light", "Color", "Detail"]
+pub const GROUP_ICONS: [str; 3] = ["sun", "palette", "scan"]
+pub const GROUP_KEYS: [(u64, u64); 3] = [(0, 7), (7, 11), (11, 15)]
+
+/// A slider's value as the person reads it. Exposure counts in stops.
+pub fn Key.shown(k: Key, n: i64) -> str {
+    if k == .Exposure {
+        let c = (n.abs() * 100 + 110) / 220
+        let cents = c % 100
+        return "${if n < 0 { "-" } else { "+" }}${c / 100}.${if cents < 10 { "0" } else { "" }}${cents}"
+    }
+    if n > 0 { "+${n}" } else { "${n}" }
+}
+
+test "values read the way photographers write them" {
+    assert Key.Exposure.shown(0) == "+0.00" && Key.Exposure.shown(220) == "+1.00" && Key.Exposure.shown(-11) == "-0.05"
+    assert Key.Contrast.shown(18) == "+18" && Key.Contrast.shown(-35) == "-35" && Key.Contrast.shown(0) == "0"
 }

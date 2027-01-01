@@ -1,0 +1,155 @@
+/// The crop view. It shows the whole picture with a frame on it, and nothing changes until Apply.
+namespace swift
+
+struct Cropping {
+    on: bool = false
+    /// The turned picture and the frame on it, in its own pixels.
+    shape: darkroom.Shape = darkroom.Shape {}
+    tilt: f64 = 0.0
+    /// A place in `darkroom.RATIOS`.
+    ratio: u64 = 0
+    grip: darkroom.Grip = .None
+}
+
+/// Turns and flips what is on screen, so a slant changes sides when it is flipped.
+fn Cropping.step(mut c: Cropping, step: darkroom.Step) {
+    let next = c.shape
+    if next.apply(step) != "" { return }
+    c.shape = next
+    c.shape.size = next.crop.size()
+    if step is .Across | .Down { c.tilt = 0.0 - c.tilt }
+}
+
+fn App.open_crop(mut s: App) {
+    let c = match s.selected() { .Some(c) => c.clone(), .None => { return } }
+    let size = if s.known(c.path) is .Some(i) { s.media[i].size } else { Size { w: 0, h: 0 } }
+    if size.w == 0 { s.say("This clip has no picture to crop"); return }
+    if s.active() != s.index { s.t = s.start(); s.follow = true }
+    let shape = darkroom.Shape.of(darkroom.Size { w: size.w, h: size.h })
+    shape.angle = c.rotation
+    shape.mirror = c.mirror
+    shape.crop = c.retouch.box(c.turned(size))
+    shape.size = shape.crop.size()
+    s.crop = Cropping { on: true, shape, tilt: c.retouch.tilt }
+}
+
+/// The selected clip with the crop as it stands.
+priv fn App.cropped(s: App, c: Clip) -> Clip {
+    let out = c.clone()
+    let (n, f) = (s.crop.shape.crop, s.crop.shape.frame())
+    out.rotation = s.crop.shape.angle
+    out.mirror = s.crop.shape.mirror
+    out.retouch.tilt = s.crop.tilt
+    out.retouch.x = n.x.to_f64() / f.w.to_f64()
+    out.retouch.y = n.y.to_f64() / f.h.to_f64()
+    out.retouch.w = (n.right - n.x).to_f64() / f.w.to_f64()
+    out.retouch.h = (n.bottom - n.y).to_f64() / f.h.to_f64()
+    move out
+}
+
+fn App.apply_crop(mut s: App) {
+    s.crop.on = false
+    let next = match s.selected() { .Some(c) => s.cropped(c), .None => { return } }
+    s.modify(|mut c| { c = next.clone() })
+}
+
+fn App.pull_crop(mut s: App, g: Grab, x: f32, y: f32) {
+    let m = s.crop_screen()
+    match g {
+        .Down { .. } => s.crop.grip = s.crop.shape.grip(x, y, m)
+        .Move => if s.crop.grip != .None { let k = s.crop.grip; s.crop.shape.pull(mut k, x, y, m, s.crop.ratio); s.crop.grip = k }
+        .Up => s.crop.grip = .None
+        _ => ()
+    }
+}
+
+/// The room for the picture while cropping, clear of the tools, the header and the tray.
+fn App.crop_room(s: App) -> shell.Area {
+    let p = s.plan()
+    let x = p.rail.x + p.rail.w + 26.0
+    shell.Area { x, y: p.header + 12.0, w: p.w - x - 30.0, h: s.crop_tray().y - p.header - 26.0 }
+}
+/// Where the whole picture lies while cropping.
+fn App.crop_screen(s: App) -> shell.Area { let f = s.crop.shape.frame(); shell.fit(f.w, f.h, s.crop_room()) }
+
+/// It takes the place of the timeline.
+fn App.crop_tray(s: App) -> shell.Area {
+    let p = s.plan()
+    let box = foot(p, 0).box
+    let w = std.num.min(box.w, 648.0)
+    let h = std.num.min(box.h, 146.0)
+    shell.Area { x: ((p.w - w) / 2.0).round(), y: (box.y + box.h - h).round(), w, h }
+}
+
+/// What the window asks for while cropping: the whole picture with its light and color, and no title.
+fn App.crop_sight(s: App, c: Clip) -> Sight {
+    let whole = s.cropped(c)
+    whole.retouch.x = 0.0
+    whole.retouch.y = 0.0
+    whole.retouch.w = 1.0
+    whole.retouch.h = 1.0
+    whole.fill = false
+    whole.zoom = 1.0
+    whole.title = ""
+    whole.fade = 0.0
+    let f = s.crop.shape.frame()
+    let k = std.num.min(1.0, (s.crop_screen().w * s.info.scale).to_f64() / f.w.to_f64())
+    let size = Size { w: std.num.max(2, (f.w.to_f64() * k).round().to_u64()), h: std.num.max(2, (f.h.to_f64() * k).round().to_u64()) }
+    Sight { clip: whole, t: s.t - s.starts[s.index], size, original: s.comparing, whole: true }
+}
+
+priv fn small_tool(mut v: ui.View<Msg>, s: App, key: str, label: str, x: f32, y: f32, art: str, move msg: Msg) {
+    shell.tool(mut v, key, label, shell.Area { x, y, w: 32.0, h: 32.0 }, s.shown.art.get(art), 18.0, false, ACCENT, move msg)
+}
+
+fn crop_tools(mut v: ui.View<Msg>, s: App) {
+    let t = s.crop_tray()
+    shell.block(mut v, "crop block", t)
+    shell.pane(mut v, "crop glass", t, if s.shown.back is .None { ui.ImageId.none() } else { s.shown.glass[4].id }, 18.0)
+    let total: f32 = 0.0
+    for r in darkroom.RATIOS { total += shell.chip_width(r.0) }
+    let gap = (t.w - 28.0 - total) / (darkroom.RATIOS.len - 1).to_f32()
+    let x = t.x + 14.0
+    for i in 0..darkroom.RATIOS.len {
+        let w = shell.chip_width(darkroom.RATIOS[i].0)
+        shell.chip(mut v, "ratio ${i}", darkroom.RATIOS[i].0, shell.Area { x, y: t.y + 12.0, w, h: 30.0 }, s.crop.ratio == i, ACCENT, .Ratio { i })
+        x += w + gap
+    }
+    let y = t.y + 50.0
+    let n = match s.setting(.Tilt, false) { .Some(n) => move n, .None => { return } }
+    shell.words(mut v, "straighten name", shell.Area { x: t.x + 18.0, y, w: 90.0, h: 32.0 }, "Straighten", 13.0, .Semi, shell.ink(shell.TEXT), .Left)
+    shell.slider(mut v, "straighten", "Straighten", shell.Area { x: t.x + 104.0, y, w: t.w - 182.0, h: 32.0 }, 16.0, shell.Range { low: n.low, high: n.high, value: n.value }, ACCENT, |slide| Msg.Turn { dial: .Tilt, slide })
+    shell.words(mut v, "straighten value", shell.Area { x: t.x + t.w - 74.0, y, w: 56.0, h: 32.0 }, n.text, 13.0, .Semi, shell.ink(ACCENT), .Right)
+    let low = t.y + 94.0
+    x = t.x + 12.0
+    small_tool(mut v, s, "turn left", "Rotate left", x, low, "rotate-ccw", .Rotate { by: 3 })
+    small_tool(mut v, s, "turn right", "Rotate right", x + 34.0, low, "rotate-cw", .Rotate { by: 1 })
+    small_tool(mut v, s, "flip across", "Flip across", x + 68.0, low, "flip-vertical-2", .Flip { down: false })
+    small_tool(mut v, s, "flip down", "Flip upside down", x + 102.0, low, "flip-horizontal-2", .Flip { down: true })
+    shell.press(mut v, "whole", "Full picture", shell.Area { x: x + 144.0, y: low + 1.0, w: 96.0, h: 30.0 }, 13.0, shell.veil(0xffffff, 0.07), shell.TEXT, .Whole)
+    let z = s.crop.shape.crop.size()
+    shell.words(mut v, "crop size", shell.Area { x: x + 252.0, y: low + 1.0, w: 150.0, h: 30.0 }, "${z.w} × ${z.h}", 13.0, .Medium, shell.ink(shell.MUTED), .Left)
+    let right = t.x + t.w - 14.0
+    shell.press(mut v, "crop no", "Cancel", shell.Area { x: right - 156.0, y: low + 1.0, w: 74.0, h: 30.0 }, 13.0, shell.veil(0xffffff, 0.1), shell.TEXT, .Escape)
+    shell.press(mut v, "crop yes", "Apply", shell.Area { x: right - 74.0, y: low + 1.0, w: 74.0, h: 30.0 }, 13.0, shell.ink(ACCENT), DEEP, .Apply)
+}
+
+/// The frame with its corners, and the area that takes drags on it.
+fn crop_overlay(mut v: ui.View<Msg>, s: App) {
+    if s.shown.whole { darkroom.crop_frame(mut v, s.crop.shape, s.crop_screen()) }
+    let p = s.plan()
+    let clear = v.style(ui.Style { bg: .Some(ui.Color.clear()) })
+    v.stack("crop touch", ui.Box { w: .Fill, h: .Fill }) { mut v =>
+        v.col("area", ui.Box { w: shell.pt(p.w), h: shell.pt(p.h), style: clear }) { mut _v => }
+        v.on_input_masked(ui.InputMask.pointer().without(.Leave), |move ev| {
+            let grab: Option<Grab> = match ev.kind {
+                .Down { button, clicks } => if button == .Left { .Some(Grab.Down { clicks }) } else { .None }
+                .Move => if s.crop.grip == .None { .None } else { .Some(Grab.Move) }
+                .Up { button } => if button == .Left { .Some(Grab.Up) } else { .None }
+                .Cancel => .Some(Grab.Up)
+                _ => .None
+            }
+            if grab is .Some(g) { ui.Reply<Msg>.Send(Msg.Frame { grab: g, x: ev.x, y: ev.y }) } else { ui.Reply<Msg>.Pass }
+        })
+    }
+}
