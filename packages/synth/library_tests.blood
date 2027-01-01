@@ -1,0 +1,97 @@
+/// Every sound in the library is written correctly and named; a few are played. `synth-proof` in `tools`
+/// measures all of them.
+namespace synth
+
+test "every sound is written in words the synthesizer knows, has a name of its own and four macros" {
+    let (table, aims) = (controls(), aims())
+    let (list, names) = ("", " | ")
+    let all = sounds()
+    assert all.len() >= 150
+    for s in all {
+        let (values, wrong) = read(s.text, table.view_of(), aims.view_of())
+        for w in wrong { list.push("${s.name}: $w\n") }
+        if names.contains(" | ${s.name} | ") { list.push("${s.name} twice\n") }
+        names.push("${s.name} | ")
+        if s.macros.len() != 4 { list.push("${s.name}: macros\n") }
+        for i in 0..s.macros.len() {
+            if s.macros[i].trim().is_empty() { list.push("${s.name}: a macro without a name\n") }
+            for k in 0..i { if s.macros[k] == s.macros[i] { list.push("${s.name}: ${s.macros[i]} twice\n") } }
+            let used = false
+            for (id, v) in values { if (id.ends_with("_from") || id.ends_with("_via")) && v == 14.0 + i.to_f64() { used = true } }
+            if !used { list.push("${s.name}: macro ${i + 1} does nothing\n") }
+        }
+        let measured = false
+        for t in TRIMS { if t.0 == s.name { measured = true } }
+        if !measured { list.push("${s.name}: no level\n") }
+        for w in s.chain.split(" ") { let parts = w.split(":"); if parts.len() != 2 || (std.num.parse_f64(parts[1]) ?? -1.0) <= 0.0 { list.push("${s.name}: chain $w\n") } }
+    }
+    assert list == ""
+    for g in GROUPS { let n: u64 = 0; for s in all { if s.group == g { n += 1 } }; assert n >= 8 }
+    assert chain("Deep Hull")[0].effect == "compressor" && macros("Deep Hull")[0] == "Brightness" && macros("Mine")[3] == "Macro 4"
+}
+
+priv fn Player.load(mut p: Player, preset: tone.Preset) {
+    for i in 0..COUNT { p.set(i, p.table[i].usual) }
+    for (id, v) in preset.values { if find(p.table.view_of(), id) is .Some(i) { p.set(i, v) } }
+}
+priv fn Player.chord(mut p: Player) -> Vec<f32> { p.play([Stroke { at: 0, long: 12000, pitch: 48 }, Stroke { at: 3000, long: 9000, pitch: 55 }, Stroke { at: 3000, long: 12000, pitch: 64 }], 120.0, 24000) }
+
+test "sounds are heard on both sides, stay below full scale and end" {
+    let all = presets()
+    let p = Player.new(1)
+    let i: u64 = 0
+    while i < all.len() {
+        p.hush()
+        p.load(all[i])
+        let pcm = p.chord()
+        let (l, r) = (rms(pcm.view_of(), 0, 24000, 0), rms(pcm.view_of(), 0, 24000, 1))
+        assert l > 0.0005 && r > 0.0005 && peak(pcm.view_of()) < 1.0
+        assert db(l / r).abs() < 6.0
+        let out = Vec.filled<f32>(4096, 0.0)
+        let n: u64 = 0
+        while !p.still() && n < 1200 { p.run(mut out.slice_mut(0, 4096)); n += 1 }
+        assert p.still()
+        i += 17
+    }
+}
+
+test "a player made on another thread plays the same, and hush makes an old one as new" {
+    let all = presets()
+    let done = std.sync.Channel.unbounded<Player>()
+    // Two at a time, so that anything they shared would show.
+    provide { std.tasks.PoolTasks } {
+        scope {
+            let a = fork { let _ = done.try_send(Player.new(7)) }
+            let b = fork { let _ = done.try_send(Player.new(7)) }
+            a.join_ok()
+            b.join_ok()
+        }
+    }
+    let used = Player.new(7)
+    for name in ["Night Train", "Aurora Field", "String Theory"] {
+        for s in all { if s.name == name {
+            // Something else first, with everything in motion.
+            used.load(all[all.len() - 4])
+            used.wheel(0.7)
+            used.bend(1.3)
+            let _ = used.chord()
+            used.on(50, 1.0, 1.0, 0)
+            let _ = used.chord()
+            used.hush()
+            used.load(s)
+            let fresh = Player.new(7)
+            fresh.load(s)
+            let (x, y) = (fresh.chord(), used.chord())
+            for i in 0..x.len() { assert x[i] == y[i] }
+            if name == "Night Train" {
+                for _ in 0..2u64 {
+                    let Ok(far) = done.try_recv() else { assert false; return }
+                    far.load(s)
+                    let z = far.chord()
+                    for i in 0..x.len() { assert x[i] == z[i] }
+                }
+            }
+        } }
+    }
+    done.release()
+}
