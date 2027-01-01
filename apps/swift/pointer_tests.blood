@@ -397,3 +397,20 @@ test "About opens from File over everything, and closes before anything else doe
         assert !s.about.open
     }
 }
+
+priv fn says(s: App, words: str) -> bool {
+    let h = Hand.new(s)
+    let b = h.scene.slab.v.decl.bytes.len()
+    (std.text.from_utf8(h.scene.slab.v.decl.bytes.items.slice(0, b).to_vec()) ?? "").contains(words)
+}
+
+test "when playing leaves out detail, the window says so" {
+    let s = sample_app()
+    s.playing = true
+    let words = "Detail shows when you pause"
+    assert !says(s, words)
+    s.skipping = true
+    assert says(s, words)
+    s.playing = false
+    assert !says(s, words)
+}

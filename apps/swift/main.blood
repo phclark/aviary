@@ -118,11 +118,14 @@ fn draft_home(given: str) -> str needs { std.sys.Env } {
     "${std.sys.Env.var_non_empty("HOME") ?? "."}/Library/Application Support/Swift/"
 }
 
-/// The draft to offer: the newer of Swift's own and the one from before version 2.
+/// A draft with edits that version 2.0 does not know has its own name, so that version can't write over it.
+const DRAFTS: [str; 2] = ["draft.json", "draft-3.json"]
+
+/// The draft to offer: the newest of Swift's own and the one from before version 2.
 fn draft_path(home: str) -> Option<str> needs { std.sys.Fs } {
     let best: Option<str> = .None
     let at: i64 = 0
-    for p in ["${home}draft.json", "${home}../Vela Native/recovery.json"] {
+    for p in ["${home}${DRAFTS[0]}", "${home}${DRAFTS[1]}", "${home}../Vela Native/recovery.json"] {
         let when = try { std.sys.Fs.stat(p)?.modified.ns } catch { _ => { continue } }
         if best is .Some(_) && when <= at { continue }
         if read_project(p) is .Some(d) { if d.clips.len() + d.tracks.len() > 0 { best = .Some(p.clone()); at = when } }
@@ -139,6 +142,13 @@ fn read_project(path: str) -> Option<Project> needs { std.sys.Fs } {
 
 fn write_project(path: str, p: Project) -> bool needs { std.sys.Fs } {
     try { std.sys.Fs.write_atomic(path, std.bytes.of_str(p.written()).view_of())?; true } catch { _ => false }
+}
+
+fn write_draft(home: str, p: Project) -> bool needs { std.sys.Fs } {
+    let n: u64 = if p.newer() { 1 } else { 0 }
+    if !write_project("${home}${DRAFTS[n]}", p) { return false }
+    let _ = std.sys.Fs.remove("${home}${DRAFTS[1 - n]}") ?? ()
+    true
 }
 
 fn is_absolute(p: str) -> bool { p.starts_with("/") || p.starts_with("\\\\") || (p.len() > 2 && p.byte(1) == 58u8) }
@@ -523,7 +533,7 @@ fn run(k: Desks, mut u: update.Updater, mut bad: bool) -> bool needs { std.Unsaf
         if d.stale_at != 0 && (s.now - d.stale_at > 500_000_000 || d.leaving) {
             d.stale_at = 0
             s.stale = false
-            if s.ready() { if write_project("${d.home}draft.json", s.p) { s.can_resume = true } else { s.say("The draft couldn't be saved") } }
+            if s.ready() { if write_draft(d.home, s.p) { s.can_resume = true } else { s.say("The draft couldn't be saved") } }
         }
         if std.os.target() is .MacOs && d.handle != 0 {
             let (rows, msgs) = native_rows(s.menus())

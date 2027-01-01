@@ -5,7 +5,9 @@ A video editor for Windows 10 and later and Apple Silicon Macs. It is written in
 - Drop videos, photos or a folder on the window, or use **File**. **Try sample** makes six short films and a piece of music to play with.
 - Drag a clip to reorder it. Drag an edge to trim it. Press S to split it at the playhead.
 - Change speed, volume and fades. Photos have a duration instead of a speed. Speech and music keep their pitch at any speed.
-- Add a title, turn or flip a clip, choose a look, and make a wide, portrait or square movie.
+- Crop, straighten, turn or flip any video or photo. **Resize** sets its size and place in the frame, and makes the movie wide, portrait or square.
+- Adjust light, color and detail, start from a look, or press U for automatic light and color. They are the tools of [Kestrel](../kestrel), and the same values give the same picture. Copy the adjustments of one clip to another, or to all of them.
+- Add a title to a clip.
 - Lay several sounds under the picture. Each has its own row, position, trim, volume and fade.
 - Export an MP4 at 720p or 1080p. The Export window shows the length and an estimated size first.
 
@@ -15,13 +17,17 @@ Space plays, H hides the controls and I opens the details of the selected clip. 
 
 **File → Save Project** writes a small `.swiftproj` file. It refers to your videos, photos and sounds and does not hold copies, so keep those. If one has moved, Swift asks where it is. Projects from Vela (`.vela`) open too.
 
-Swift also keeps one draft of unsaved work on this computer. **Resume draft** on the first screen brings it back. A new movie takes its place.
+Swift 2.0.0 opens projects from this version only when no clip is cropped, straightened, adjusted, given one of the new looks or made smaller than the frame. Otherwise it says that it can't open the file, and leaves it as it is. Older projects keep the looks they had.
+
+Swift also keeps one draft of unsaved work on this computer. **Resume draft** on the first screen brings it back. A new movie takes its place. Swift 2.0.0 does not offer a draft with the new edits, and does not write over it.
 
 ## What it can't do
 
 - There is one row of pictures. No picture in picture, no overlapping transitions and no captions made for you.
 - Export makes H.264 and AAC in an MP4 at 30 frames per second, and nothing else.
 - Which files open depends on your system. Windows reads MP4, MOV, MKV, WebM and AVI. A Mac does not read MKV, WebM, AVI or OGG.
+- On a slow computer, a clip with denoise, clarity or sharpness may play without them. The window says so. They show when you pause, and the exported movie always has them.
+- Photos wider or taller than 4096 pixels are made smaller before they are cropped.
 - HDR video is not converted, so its colors can look flat. Use standard video.
 - On Windows, the system's sound encoder makes the first hundredth of a second of every movie silent.
 
