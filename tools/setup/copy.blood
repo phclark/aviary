@@ -89,6 +89,8 @@ fn plan(g: Goods, p: Places, asked: str) -> Plan needs { std.sys.Fs } fails { Ha
 
 /// One installation from start to end.
 pub struct Job {
+    /// The folder was not there before.
+    made: bool = false
     goods: Goods, folder: str, had: str = "", zip: zip.Archive, at: u64 = 0, total: u64 = 0, done: u64 = 0, files: Vec<str> = []
     claimed: u64 = 0, swapped: bool = false
 }
@@ -116,14 +118,15 @@ fn begin(b: Box, folder: str, had: str) -> Job needs { Os, std.sys.Fs, std.sys.P
     let z = try { zip.Archive.from_bytes_with(b.zip.view_of(), LIMITS)? } catch { _ => fail Halt { stop: .Failed, why: "This file is damaged. Download it again" } }
     let files = unpacked_names(z, g.program) ?? { fail Halt { stop: .Failed, why: "This file is damaged. Download it again" } }
     if !update.mend(folder) { fail Halt { stop: .Running, why: "${g.title} is updating itself. Try again in a minute" } }
+    let made = !there(folder)
     try { std.sys.Fs.make_dir_all("${folder}/.update/new")? } catch { std.sys.IoError { kind, .. } => fail no_room(g, folder, kind.message()) }
     let total: u64 = 0
     for e in z.entries() { total += e.uncompressed_size }
-    Job { goods: move g, folder: folder.clone(), had: had.clone(), zip: move z, total, files: move files }
+    Job { goods: move g, folder: folder.clone(), made, had: had.clone(), zip: move z, total, files: move files }
 }
 
 /// Unpacks files for a few milliseconds. True once all are there.
-fn Job.unpack(mut j: Job) -> bool needs { std.sys.Fs, std.sys.Process, std.sys.Clock } fails { Halt } {
+fn Job.unpack(mut j: Job) -> bool needs { Shell32, std.sys.Fs, std.sys.Process, std.sys.Clock } fails { Halt } {
     let now = std.sys.Clock.now()
     if now > j.claimed { j.claimed = now + 20_000_000_000; let _ = update.claim(j.folder) }
     while j.at < j.zip.entries().len {
@@ -149,10 +152,12 @@ fn Job.unpack(mut j: Job) -> bool needs { std.sys.Fs, std.sys.Process, std.sys.C
 fn Job.percent(j: Job) -> u64 { if j.total == 0 { 0 } else { std.num.min(j.done * 95 / j.total, 95) } }
 
 /// Gives up before the swap. What was there before stays as it is.
-fn Job.drop_it(j: Job) needs { std.sys.Fs } {
+fn Job.drop_it(j: Job) needs { Shell32, std.sys.Fs } {
     // A swap that could not be undone is left for the next start, which has all the parts it needs.
     if j.swapped || there("${j.folder}/.update/swap") { return }
     let _ = try std.sys.Fs.remove_tree("${j.folder}/.update")
+    // A folder made for this goes too, unless something else is in it by now.
+    if j.made { let _ = drop_folder(j.folder) }
 }
 
 /// Swaps the new version in and writes down what belongs to it. The record comes first, so whatever happens

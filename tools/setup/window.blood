@@ -64,6 +64,7 @@ fn window(all: [u8], b: Box, w: Wish, p: Places, own: bool) -> u8 needs { All, d
     let job: Option<Job> = .None
     let looked: u64 = 0
     let calm: u64 = 0
+    let (shown, focus) = (s.page, true)
     let r = ui.app.Runner<ui.app.Main, Msg>.open()
     r.set_quit_policy(.Ask)
     r.font(16u8, "${dir}/Manrope-500.ttf", 0u8)
@@ -126,6 +127,8 @@ fn window(all: [u8], b: Box, w: Wish, p: Places, own: bool) -> u8 needs { All, d
             }
         }
         if (s.page, s.percent) != before { r.invalidate(id) }
+        if s.page != shown { shown = s.page; focus = true }
+        if focus && !posing && r.send(mut s, id, .Focus, update_app) { focus = false }
         r.set_idle_wait_ms(if s.page == .Working { 1 } else { 60 })
     }
     if job is .Some(j) { j.drop_it() }
