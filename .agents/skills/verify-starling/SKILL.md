@@ -9,7 +9,7 @@ There are two versions. Use the first part for a change to the `.blood` files in
 
 ## The Blood version
 
-Run `./nest verify starling` from the top folder. It exports an example, its loop, its MIDI file and a project made by the Python version, and photographs the window in three sizes, all into `.work/proof/starling`. Each export line must show a peak between 0 and 1. Look at every picture.
+Run `./nest verify starling` from the top folder. It exports an example, its loop, its MIDI file and a project made by the Python version, times the engine, records a take from a simulated input, and photographs the window in three sizes, all into `.work/proof/starling`. Each export line must show a peak between 0 and 1. Look at every picture.
 
 To show one change, build once with `./nest build starling` and drive the program it names:
 
@@ -21,7 +21,10 @@ out/starling/Starling/Starling.exe --sim --home .work/home --size 1024x700 --do 
 - `--home` keeps presets and recovery copies out of the person's own folder. Always give it.
 - `--size` is the window's size in points. 780x500 is the smallest.
 - `--do` is a list of steps with `;` between them: any row of the menu bar by its words, `Track 2`, `Open Notes` (also `Steps`, `Audio`, `Takes`, `Instrument`, `Chain`, `None`), `Panel Devices`, `Bar 1` (opens the second menu), `Add Synth`, `Seek 32`, `Output Main s1`, `Click 400 300`, `Menu 400 300` (the other button), `Wait 500`, `Shot file.png`. Each step waits until the one before has been drawn. An unknown step says so and ends the program.
+- `Record`, `Arm 8`, `Live 8` and `Output Input m1` record from a soft tone that is not there. `Blocks` says how long the engine took. `Restore 1` opens the first recovery copy.
 - `Time` draws 400 times and prints how long that took. `Drag 450 342` does the same while it drags what is there. Most frames must stay under 16 ms.
+
+After an idle moment the graphics card itself can take 0.1 to 0.45 s to wake. On Windows, tell that apart with `BLOOD_UI_FORCE_WARP=1`, which draws without the card.
 
 `pointer_tests.blood` presses and drags through the same path as a real mouse, so add a case there when a control changes. Sound on real devices, and everything on a Mac, needs a person.
 

@@ -357,7 +357,7 @@ fn run(k: Desks, o: Launch, home: str) needs { jacks.Win, jacks.Mac, std.Unsafe,
     let tries: u64 = 0
     let begun = false
     let sized: (f32, f32, f32) = (0.0, 0.0, 0.0)
-    let sized_at: u64 = 0
+    let (sized_at, awake): (u64, u64) = (0, 0)
     let (calm, step, hold): (u64, u64, u64) = (0, 0, 0)
     let bar: Vec<desk.MenuRow> = []
     let bar_msgs: Vec<Option<Msg>> = []
@@ -434,8 +434,12 @@ fn run(k: Desks, o: Launch, home: str) needs { jacks.Win, jacks.Mac, std.Unsafe,
             if d.timing.left == 0 { if d.timing.drag is .Some(p) { s.act(.Touch { t: .Up, x: p.0, y: p.1, alt: true, shift: false }) }; say(d.timing.told(o.steps[step - 1])); d.timing = Timing {} }
         }
         let _ = r.with_window(id) { mut sh => if s.sync(mut sh, d.folder, settled) { changed = true } }
-        if changed { r.invalidate(id) }
-        r.set_idle_wait_ms(if d.timing.left > 0 { 0 } else if s.deck.playing || s.deck.settling { 4 } else if s.deck.live.len() > 0 || s.held.len() > 0 || s.taps.len() > 0 { 12 } else if s.busy is .Some(_) || !settled { 8 } else { 40 })
+        // Some graphics drivers hold up the first picture after a pause in the first second, by 0.4 s.
+        // Drawing without a pause until then avoids it.
+        if awake == 0 { awake = s.now + 1_000_000_000 }
+        let waking = s.now < awake
+        if changed || waking { r.invalidate(id) }
+        r.set_idle_wait_ms(if d.timing.left > 0 { 0 } else if s.deck.playing || s.deck.settling || waking { 4 } else if s.deck.live.len() > 0 || s.held.len() > 0 || s.taps.len() > 0 { 12 } else if s.busy is .Some(_) || !settled { 8 } else { 40 })
         if d.leaving && s.busy is .None { r.request_quit() }
         // Checks wait until everything asked for has finished and been drawn.
         if hold > 0 { if s.now < hold { continue }; hold = 0 }

@@ -125,7 +125,7 @@ fn App.attend(mut s: App, mut t: Told, c: Crew) -> bool {
     changed
 }
 
-priv fn App.answer_back(mut s: App, mut t: Told, move b: Back) {
+fn App.answer_back(mut s: App, mut t: Told, move b: Back) {
     match move b {
         .Opened { place } => if s.deck.asking is .Some(a) {
             if s.deck.key(a.name) != place { return }
@@ -163,7 +163,7 @@ priv fn App.answer_back(mut s: App, mut t: Told, move b: Back) {
     }
 }
 
-priv fn App.word(mut s: App, mut t: Told, w: Word) {
+fn App.word(mut s: App, mut t: Told, w: Word) {
     match w {
         .Lost { place } => {
             let name = s.deck.named(place)

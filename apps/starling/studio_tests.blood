@@ -80,6 +80,83 @@ test "a person chooses an output and an input, records, and has a take that can 
     k.release()
 } } }
 
+test "a lost device is taken off everything, and only outputs come back on their own" {
+    let s = stage()
+    let t = Told {}
+    let id = s.doc.song.tracks[7].id.clone()
+    s.act(.Assign { slot: "Main", id: "s1" })
+    s.act(.Assign { slot: "Headphones", id: "s2" })
+    s.act(.Assign { slot: "Headphones", id: "s1" })
+    assert s.ask is .Some(.Tell { .. }) && s.deck.out("Headphones") is .Some(h) && h.port.id == "s2"
+    s.ask = .None
+    s.act(.Pick { id: id.clone() })
+    s.act(.Assign { slot: "Input", id: "m1" })
+    let place = s.deck.key("Two-input interface  ·  WASAPI")
+    s.answer_back(mut t, .Opened { place })
+    s.act(.PhonesOnly)
+    s.act(.Live { id: id.clone() })
+    s.act(.Arm { id: id.clone() })
+    assert s.deck.live == [id.clone()] && s.deck.armed == [id.clone()] && s.ask is .None
+    // The microphone goes. Nothing listens to it any more, and its source stays in the song.
+    s.word(mut t, .Lost { place })
+    assert s.deck.live.len() == 0 && s.deck.armed.len() == 0 && s.deck.inputs.len() == 0 && s.doc.song.tracks[7].source != ""
+    assert s.say == "Two-input interface disconnected. Check Devices."
+    // Private sound never moves to the speakers by itself.
+    s.word(mut t, .Lost { place: PHONES })
+    assert s.deck.paused && s.deck.phones_only && !s.heard()
+    s.act(.Play)
+    assert !s.deck.playing && s.panel == .Some(.Outputs)
+    s.act(.Dismiss)
+    s.act(.Assign { slot: "Headphones", id: "s2" })
+    assert !s.deck.paused && s.heard()
+    // A gap is counted, and said once in a while.
+    s.now = 10_000_000_000
+    s.word(mut t, .Gap { place: MAIN })
+    s.word(mut t, .Gap { place: MAIN })
+    assert s.deck.out("Main") is .Some(m) && m.drops == 2 && s.say == "Output dropout · Main · Check Devices"
+    // The next time: outputs come back when something is to be heard, and no input or Live does.
+    let next = stage()
+    next.deck.recall(std.bytes.of_str(s.deck.listening()))
+    assert next.deck.outputs.len() == 0 && next.deck.phones_only
+    next.act(.Play)
+    assert !next.deck.playing && next.jobs.any({ j => j is .Ports })
+    next.answer_back(mut t, .Ports { speakers: s.deck.speakers.clone(), microphones: s.deck.microphones.clone(), keyboards: [], synths: [] })
+    assert next.deck.playing && next.deck.outputs.len() == 2 && next.deck.inputs.len() == 0 && next.deck.live.len() == 0
+}
+
+test "a refused microphone leaves the track as it was" {
+    let s = stage()
+    let t = Told {}
+    s.act(.Pick { id: s.doc.song.tracks[7].id.clone() })
+    s.act(.Assign { slot: "Input", id: "m1" })
+    let place = s.deck.key("Two-input interface  ·  WASAPI")
+    s.answer_back(mut t, .Refused { place, why: NO_LEAVE })
+    assert s.deck.asking is .None && s.deck.inputs.len() == 0 && s.doc.song.tracks[7].source == "" && !s.can_step(true)
+    assert s.ask is .Some(.Tell { text, .. }) && text == NO_LEAVE
+}
+
+test "a turned knob is one step, and a learned one is kept in the song" {
+    let s = stage()
+    let t = Told {}
+    let id = s.doc.song.tracks[3].id.clone()
+    s.act(.Pick { id: id.clone() })
+    s.act(.Learn { name: "Brightness" })
+    assert s.hearing().learn
+    let from = s.deck.key(midi_key("Small keyboard"))
+    s.word(mut t, .Learned { from, channel: 2u8, kind: 0xB0u8, number: 74u8 })
+    assert s.ask is .Some(.Sure { .. }) && !s.hearing().learn
+    s.act(.Answer { reply: .Yes })
+    let m = s.doc.song.mappings[0].clone()
+    assert m.port == "Small keyboard" && m.control == "Brightness" && m.target == id && m.number == 74 && m.kind == "control_change"
+    let steps = s.doc.past.len()
+    s.now = 1_000_000_000
+    let track = s.deck.key(id)
+    for i in 1..6u64 { s.word(mut t, .Turned { track, control: LEVEL, v: -(i.to_f64()) }) }
+    assert s.doc.song.tracks[3].gain == -5.0
+    s.act(.Undo)
+    assert s.doc.song.tracks[3].gain != -5.0 && s.doc.past.len() == steps
+}
+
 test "the sound goes on while the window is held up" { provide { std.sys.Host, std.Unsafe, std.tasks.PoolTasks } { provide { jacks.Win, jacks.Mac } {
     // Another program may take the computer for a moment, so one clean run of three is enough.
     let clean = false

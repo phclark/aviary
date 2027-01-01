@@ -7,11 +7,12 @@ priv fn bars(a: f64, b: f64) -> str { "${(a / 4.0).to_i64() + 1}-${(b / 4.0).to_
 
 /// Opens the prompt for a number or a name.
 fn App.ask_for(mut s: App, aim: Aim) {
+    if aim is .Tempo && s.deck.recording { s.tell("Stop recording before changing tempo."); return }
     let i = s.at() ?? 0
     let song = s.doc.song
         let spot = s.spot()
     let ask: Option<Ask> = match aim {
-        .Tempo => if s.deck.recording { .None } else { .Some(number("Beats per minute", short_number(song.bpm), 30.0, 300.0, aim)) }
+        .Tempo => .Some(number("Beats per minute", short_number(song.bpm), 30.0, 300.0, aim))
         .Bar => .Some(number("Bar", "${(s.deck.beat / 4.0).to_i64() + 1}", 1.0, 10000.0, aim))
         .Copies => if spot is .Some(_) { .Some(number("Additional copies", "3", 1.0, 128.0, aim)) } else { .None }
         .Length => if spot is .Some(p) {

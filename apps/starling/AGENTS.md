@@ -4,7 +4,7 @@ This folder holds two versions. The Blood one is being built and will replace th
 
 ## The Blood version
 
-Run everything from the top folder through `./nest`. It has the engine, the window and a command line. Playback, recording and MIDI go to simulated devices so far: nothing is heard, and no recording is kept.
+Run everything from the top folder through `./nest`. It has the engine, the window, devices and a command line. The agent connection, updates and plug-ins are still to come. Use `--sim` for every run by an agent: without it the app plays out loud and can open a microphone.
 
 | To | Run |
 | --- | --- |
@@ -12,6 +12,7 @@ Run everything from the top folder through `./nest`. It has the engine, the wind
 | Test | `./nest test starling` |
 | Export the examples and a Python project, and photograph the window | `./nest verify starling` |
 | Open the window with simulated devices | `./nest run starling --sim --home .work/home` |
+| Time the engine at four block sizes | `Starling.exe --example 1 --pace`, and `--heavy` for a song three times as full |
 
 | File | Holds |
 | --- | --- |
@@ -30,11 +31,20 @@ Run everything from the top folder through `./nest`. It has the engine, the wind
 | `draw.blood`, `mixer.blood`, `editor.blood`, `panels.blood` | The window's controls |
 | `look.blood`, `paint.blood`, `window.blood` | Colors and icons, the painted song and recordings, and when they are made |
 | `clerk.blood` | Files, imports, exports, recovery and mastering, on a thread of their own |
-| `player.blood` | Plays the song at the right speed without a device, for the window to follow |
+| `engine.blood`, `process.blood` | What makes the sound live: the song, outputs, inputs, keys and takes, on one thread |
+| `booth.blood` | Works songs out for the engine and opens devices, on a thread of its own |
+| `tape.blood` | Turns what the engine recorded into takes and writes the recovery copy, on a thread of its own |
+| `wires.blood` | MIDI ports, on a thread of their own |
+| `studio.blood` | What the window tells those helpers, and what it does with their answers |
+| `listening.blood` | The outputs and levels that this computer keeps |
+| `pace.blood` | Times the engine |
 | `main.blood` | The program: command line, main loop, dialogs and the steps of checks |
 | `proof` | [Numbers from the Python version](proof/README.md) that the tests compare with |
 
-- `Graph.render` runs in the audio callback. It must not ask for memory, wait or touch a file. A test counts its allocations.
+- `Engine.turn` and everything it calls must not ask for memory, wait or touch a file. Tests count its allocations. It hands everything it no longer needs to `booth.blood`, which clears it away.
+- Channels to and from the engine hold 4096 messages at most. Larger ones ask for memory while in use.
+- Each start and stop has a round number. The engine ignores older rounds, so a stop overtakes a start that is still being prepared.
+- Two devices never have the same clock. [`packages/jacks`](../../packages/jacks/README.md) bends every device except the leading one to stay in step.
 - The window never waits. Anything that reads, writes or renders goes to `clerk.blood`.
 - One gesture is one step of undo: `begin` before it and `end` after it. Nothing between them changes the song without them.
 - The song is painted in bands, one for each row. A band is made again only when its key changes, so the key must hold everything that the band shows.
@@ -53,6 +63,13 @@ Run everything from the top folder through `./nest`. It has the engine, the wind
 - The transport stays bright and usable while a panel is open.
 - Track names in MIDI files are UTF-8.
 - Recordings at other sample rates go through our own conversion. Python moved them 0.34 samples early; ours stay in place.
+
+- Windows devices go through WASAPI only, so **Advanced** has fewer entries. Outputs that Python saved for another Windows system are found by their name.
+- Two interfaces with the same name get a number that stays theirs, and both can be used.
+- **Refresh devices** works while devices are in use.
+- A new output or an edited song takes over without a gap, and echoes ring on after an edit or Stop.
+- Notes are recorded when a key was struck, also those from the computer's keyboard.
+- A song's MIDI outputs open when something is first to be heard.
 
 ### Recordings it can import
 
