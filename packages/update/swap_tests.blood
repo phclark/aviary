@@ -28,6 +28,10 @@ test "a swap brings in every part and keeps the person's files" {
         let p = installed(at)?
         assert swap(p) && whole(at, "two")
         assert got("${at}/.update/old/Wren.exe") == "one"
+        // The old version stays until the new one has opened its window.
+        settle(p)
+        assert got("${at}/.update/old/Wren.exe") == "one"
+        prove(p)
         settle(p)
         assert !there(p.side) && whole(at, "two")
     }
@@ -140,6 +144,7 @@ test "an app that keeps its files in one folder is swapped and put back whole" {
             assert p.base == at && p.start == "${at}/Wren.exe"
             let done = swap(p, if stop == 5 { std.u64.MAX } else { stop })
             assert done == (stop == 5)
+            prove(p)
             settle(p)
             assert tucked_whole(at, if done { "two" } else { "one" }) && !there(p.side)
         }
@@ -161,6 +166,7 @@ test "a library in use and a helper that still runs don't stop this update or th
         let steps = ""
         try {
             if swap(p) && tucked_whole(at, "two") { steps.push("in ") }
+            prove(p)
             settle(p)
             if there("${p.side}/old/WrenMCP.exe") { steps.push("still-there ") }
             make_room(p, "old")?
@@ -169,6 +175,7 @@ test "a library in use and a helper that still runs don't stop this update or th
             if swap(p) && got("${at}/WrenMCP.exe") == "three" && got("${at}/_internal/LICENSE") == "three" { steps.push("again") }
         } catch { std.sys.IoError { .. } => steps.push("failed") }
         std.sys.IoChild.abort(move k)
+        prove(p)
         for _ in 0..40u64 { settle(p); if !there(p.side) { break }; std.sys.Clock.sleep(std.time.millis(50)) }
         assert steps == "in still-there aside again" && !there(p.side)
     }

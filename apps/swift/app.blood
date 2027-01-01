@@ -48,7 +48,7 @@ pub enum Msg {
     Window { info: ui.WindowInfo }
     Menu { step: shell.MenuStep }
     Open, OpenFolder, AddAudio, OpenProject, New, Sample, Resume
-    /// A newer Swift is unpacked and waiting: restart into it now, or let it wait for the next quit.
+    /// A newer Swift is unpacked and waiting: restart into it now, or let it wait for the next start.
     Restart, NotNow
     Save { choose: bool }
     Quit

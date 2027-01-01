@@ -19,7 +19,8 @@ fn App.hear_news(mut s: App, state: update.State) {
         }
         .Loading { percent, .. } => { s.news.loading = true; s.news.say = if percent == 0 { "Downloading…" } else { "Downloading…  ${percent}%" } }
         .Ready(_) => { s.news.loading = false; s.news.ready = true; s.news.say = "Ready to install." }
-        .Failed(why) => { s.news.loading = false; s.news.say = why.clone() }
+        .Failed(why) => { s.news.loading = false; s.news.say = why.clone(); if s.news.version == "" { s.show(.Update) } }
+        .Back(v) => { s.news.say = "Starling ${v} did not open on this computer, so this version is back."; s.show(.Update) }
         .Quiet => ()
     }
 }

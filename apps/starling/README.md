@@ -72,7 +72,7 @@ On macOS, use Command (⌘) for Ctrl and Option for Alt. Press H to hide the con
 
 ## Updates
 
-A downloaded Starling asks GitHub for a newer release at most once a day. Nothing about you or your songs is sent. When there is one, Starling offers it in the window, and the **View** menu keeps it at hand. It downloads nothing until you choose **Download update**, because you may be recording. Then choose **Restart to update** once your song is saved, nothing records and no other Starling window is open. Your song opens again afterwards. If you don't restart, the new version is installed when you quit.
+A downloaded Starling asks GitHub for a newer release at most once a day. Nothing about you or your songs is sent. When there is one, Starling offers it in the window, and the **View** menu keeps it at hand. It downloads nothing until you choose **Download update**, because you may be recording. Then choose **Restart to update** once your song is saved, nothing records and no other Starling window is open. Your song opens again afterwards. If you don't restart, the new version is installed the next time you open Starling. If it doesn't open on your computer, the version you had comes back with your song and says so.
 
 Starling checks the download against the published SHA-256 before it unpacks anything. If the power fails in the middle of the change, the next start puts the earlier version back. Other files in Starling's folder stay.
 

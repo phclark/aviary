@@ -123,6 +123,8 @@ struct App {
     resume: Option<Msg> = .None
     /// Leaving the song, which waits for the end of a take.
     after: Option<Next> = .None
+    /// The person closed the window while it was at work on something. It closes once that is done.
+    closes: bool = false
     /// A note to let go of at a time, for taps on pads and keys.
     taps: Vec<(u64, str, i64)> = []
     jobs: Vec<Job> = [], busy: Option<(str, f64)> = .None, slow: bool = false, stop_work: bool = false, stale: bool = false, snap: bool = false
@@ -163,7 +165,7 @@ fn App.blocked(s: App, m: Msg) -> bool {
 }
 
 fn App.act(mut s: App, move m: Msg) {
-    if s.blocked(m) { return }
+    if s.blocked(m) { if m is .Quit && s.ask is .None { s.closes = true }; return }
     if !(m is .Window { .. } | .Menu { .. } | .Snap | .Pop { .. } | .KeyUp { .. } | .KeysOff | .Touch { .. }) { s.menu = shell.MenuAt {}; s.pop = .None }
     match m {
         .None => ()

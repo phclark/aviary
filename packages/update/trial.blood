@@ -1,0 +1,254 @@
+/// The first start of a new version, and the way back when it never opens its window.
+///
+/// The version that is replaced does all of this: it tries the new program, swaps it in, starts it and
+/// watches it from `old` in the side folder. These files in the side folder say how far things are, so
+/// that any later start can go on from there:
+///
+/// | File | Means |
+/// | --- | --- |
+/// | `ready` | The version in `new` was checked and waits for the next start |
+/// | `swap` | Parts are being moved. Without a running updater: put them back |
+/// | `trial` | The new version is in place and has not opened its window yet. It deletes this file when it has |
+/// | `tried` | The process that is trying to, and `alone` if nobody watches it |
+/// | `back` | The version that went back, for the old version to tell the person |
+namespace update
+
+/// The first word on the command line of a start that is only an errand for the updater.
+priv const ORDER: str = "--take-over"
+
+/// How long a program may run without a window. Virus scanners can take minutes over a new one.
+priv const PATIENCE: u64 = 600_000_000_000
+
+@target(os: "windows")
+pub extern service WinStart { fn share_front(pid: u32) -> i32 = "AllowSetForegroundWindow" }
+
+@target(os: "macos")
+pub extern service MacStart { fn become(path: std.ffi.CStr, @ptr args: [u64]) -> i32 = "execv" }
+
+/// Call this first in `main`, before anything else, and leave at once when it is true. It carries out the
+/// updater's errands, and puts in a version that waits for this start. With `hold` that version waits on.
+pub fn takes_over(home: str, hold: bool = false) -> bool needs { WinStart, MacStart, std.sys.Env, std.sys.Fs, std.sys.Process, std.sys.Clock } {
+    let args = std.os.args()
+    if args.len() > 0 && args[0] == ORDER {
+        if args.len() > 3 { errand(args[1], args[2], args[3].parse_u64() ?? 0, args[4..args.len()]) }
+        return true
+    }
+    go_on(home, hold, args.view_of())
+}
+
+/// Goes on from wherever the last start left things. True when another program takes this one's place.
+fn go_on(home: str, hold: bool, args: [str]) -> bool needs { WinStart, MacStart, std.sys.Fs, std.sys.Process, std.sys.Clock } {
+    let p = if spot(home) is .Some(p) { p } else { return false }
+    if !there(p.side) { return false }
+    // Another start is moving the parts right now. That takes a moment.
+    for _ in 0..200u64 { if !there("${p.side}/swap") || !busy(p) { break }; std.sys.Clock.sleep(std.time.millis(50)) }
+    if busy(p) { note_try(p, ""); return false }
+    if there("${p.side}/swap") {
+        // This program may be the new one among old files, so it starts over once they are back.
+        if !put_back(p) { return false }
+        return start(spot(home) ?? p, args)
+    }
+    if there("${p.side}/trial") {
+        let last = (std.sys.Fs.read_text("${p.side}/tried") ?? "").split(" ")
+        if last.len() > 1 && !alive(last[0].parse_u64() ?? 0) && send(p, "back", home, args) { return true }
+        note_try(p, " alone")
+        return false
+    }
+    // Options are for checks, which want this very program.
+    if !there("${p.side}/ready") || hold || (args.any { a => a.starts_with("--") }) { return false }
+    let me = if release(home) is .Some(r) { r } else { return false }
+    if !prepare(p, me, std.sys.Fs.read_text("${p.side}/ready") ?? "") { return false }
+    if std.os.target() is .MacOs {
+        // The same process goes on as the new program, so it also gets the file that Finder opened it with.
+        if send(p, "follow", home, args) { turn_into("${p.start}${p.inner}", args); return true }
+    } else if send(p, "watch", home, args) { return true }
+    let _ = retreat(p, "")
+    false
+}
+
+/// True when a version waits for the next start.
+pub fn waits(home: str) -> bool needs { std.sys.Fs } { if spot(home) is .Some(p) { there("${p.side}/ready") } else { false } }
+
+/// Where the app at `home` lives, even when a swap took its release note away.
+fn spot(home: str) -> Option<Place> needs { std.sys.Fs } {
+    if release(home) is .Some(r) { return place(home, r) }
+    if std.os.target() is .Windows { return .Some(windows_place(home, "")) }
+    .None
+}
+
+fn alive(pid: u64) -> bool needs { std.sys.Process } { pid != 0 && (try std.sys.Process.kill(pid, 0i32)) is .Ok(_) }
+
+/// Notes which process tries to open the window, unless an earlier one still does.
+priv fn note_try(p: Place, how: str) needs { std.sys.Fs, std.sys.Process } {
+    let file = "${p.side}/tried"
+    if !there("${p.side}/trial") || alive((std.sys.Fs.read_text(file) ?? "").split(" ")[0].parse_u64() ?? 0) { return }
+    let _ = try std.sys.Fs.write_atomic(file, "${std.sys.Process.pid()}${how}")
+}
+
+/// The new version has opened its window.
+fn prove(p: Place) needs { std.sys.Fs } { if p.side != "" { let _ = try std.sys.Fs.remove("${p.side}/trial") } }
+
+priv fn launched(program: str, args: [str], folder: str) -> Option<std.sys.IoChild> needs { std.sys.Process } {
+    let c = std.sys.command(program)
+    if folder != "" { std.sys.in_dir(mut c, folder) }
+    for a in args { std.sys.arg(mut c, a) }
+    try { .Some(std.sys.spawn_io(c, std.sys.SpawnOptions { stdin: .Null, stdout: .Null, stderr: .Null, own_group: false, reset_sigpipe: true, detached: true })?) } catch { std.sys.IoError { .. } => .None }
+}
+
+/// Lets go of a program that was started. True when there was one.
+priv fn let_go(move k: Option<std.sys.IoChild>) -> bool needs { std.sys.Process } {
+    if move k is .Some(c) {
+        match move std.sys.IoChild.detach(move c) { .Ok(_) => (), .Err(e) => { let std.sys.IoDetachError { child, .. } = move e; std.sys.IoChild.abort(move child); return false } }
+        return true
+    }
+    false
+}
+
+/// Starts the app that is in place, the way the person would. On a Mac the child is a program that ends
+/// together with the app, or at once when macOS refuses to open it.
+priv fn begun(p: Place, words: [str]) -> Option<std.sys.IoChild> needs { std.sys.Process } {
+    if std.os.target() is .Windows { return launched(p.start, words, p.base) }
+    let all: Vec<str> = ["-n", "-W", p.start.clone()]
+    if words.len > 0 { all.push("--args") }
+    for w in words { all.push(w.clone()) }
+    launched("/usr/bin/open", all.view_of(), "")
+}
+
+fn start(p: Place, words: [str]) -> bool needs { std.sys.Process } { let_go(begun(p, words)) }
+
+/// Starts the replaced program on an errand. It waits for this process to end.
+fn send(p: Place, order: str, home: str, words: [str]) -> bool needs { WinStart, std.sys.Process } {
+    // The person started this program, so its window may come to the front. That right has to go along.
+    if std.os.target() is .Windows { let _ = WinStart.share_front(std.u32.MAX) }
+    let all: Vec<str> = [ORDER, order.clone(), home.clone(), "${std.sys.Process.pid()}"]
+    for w in words { all.push(w.clone()) }
+    let_go(launched("${p.side}/old/${p.main}${p.inner}", all.view_of(), p.base))
+}
+
+/// Goes on as another program in the same process. Comes back only if that fails.
+priv fn turn_into(program: str, words: [str]) needs { MacStart } {
+    if std.os.target() is .MacOs {
+        provide { std.mem.Arena } {
+            let path = std.ffi.CStr.from_str(program) ?? c""
+            let at: Vec<u64> = [path.as_ptr()]
+            for w in words { at.push((std.ffi.CStr.from_str(w) ?? c"").as_ptr()) }
+            at.push(0)
+            let _ = MacStart.become(path, at.view_of())
+        }
+    }
+}
+
+/// True when a program runs and ends by itself without a fault.
+priv fn ends_well(p: Place, program: str, args: [str]) -> bool needs { std.sys.Fs, std.sys.Process, std.sys.Clock } {
+    if move launched(program, args, p.base) is .Some(k) {
+        let until = std.sys.Clock.now() + PATIENCE
+        let good = false
+        while std.sys.Clock.now() < until {
+            if !marked_lately(p) { let _ = mark_busy(p) }
+            let end = try { std.sys.IoChild.try_wait(mut k)? } catch { std.sys.IoError { .. } => .Some(std.sys.Exit.Unknown) }
+            if end is .Some(e) { good = e == std.sys.Exit.Code { code: 0u8 }; break }
+            std.sys.Clock.sleep(std.time.millis(20))
+        }
+        std.sys.IoChild.abort(move k)
+        return good
+    }
+    false
+}
+
+/// True when the unpacked version is the app and version it should be.
+fn sound(p: Place, me: Release, version: str) -> bool needs { std.sys.Fs } {
+    let new = "${p.side}/new"
+    let home = if me.system.starts_with("windows") { if p.within == "" { "${new}/" } else { "${new}/${p.within}/" } } else { "${new}/${p.main}/Contents/Resources/" }
+    let r = release(home) ?? Release { app: "", name: "", version: "", system: "" }
+    r.app == me.app && r.version == version && r.system == me.system && there("${new}/${p.main}${p.inner}")
+}
+
+/// Leaves the old version a word about one that did not work out.
+priv fn leave_word(p: Place, word: str) needs { std.sys.Fs } { if word != "" { let _ = try std.sys.Fs.write("${p.side}/back", std.bytes.of_str(word)) } }
+
+/// Puts the version in `new` in place. First the program only has to start and end, so one that can't run
+/// on this computer never replaces anything. False leaves the old version as it was.
+fn prepare(p: Place, me: Release, version: str) -> bool needs { std.sys.Fs, std.sys.Process, std.sys.Clock } {
+    if !mark_busy(p) { return false }
+    // Whatever happens from here on, it is not tried a second time.
+    for f in ["ready", "tried", "back"] { let _ = try std.sys.Fs.remove("${p.side}/${f}") }
+    let ok = false
+    if newer(version, me.version) && sound(p, me, version) {
+        let whole = !me.system.starts_with("macos") || ends_well(p, "/usr/bin/codesign", ["--verify", "--deep", "--strict", "${p.side}/new/${p.main}"])
+        let runs = whole && ends_well(p, "${p.side}/new/${p.main}${p.inner}", [ORDER, "try"])
+        ok = runs && swap(p)
+        if !ok { leave_word(p, if runs { "!${version}" } else { version }) }
+    }
+    if !ok { let _ = try std.sys.Fs.remove("${p.side}/busy") }
+    ok
+}
+
+/// Puts the parts back that `swap` names. False when some can't be moved.
+priv fn put_back(p: Place) -> bool needs { std.sys.Fs } {
+    let list = "${p.side}/swap"
+    if (try undo(p, (std.sys.Fs.read_text(list) ?? "").lines())) is .Err(_) { return false }
+    (try std.sys.Fs.remove(list)) is .Ok(_)
+}
+
+/// Takes the new version out again. `word` is for the person. False when the old one can't be put back.
+fn retreat(p: Place, word: str) -> bool needs { std.sys.Fs, std.sys.Clock } {
+    if (try std.sys.Fs.rename("${p.side}/trial", "${p.side}/swap")) is .Err(_) { return false }
+    // Windows or a virus scanner may hold a file for a moment longer.
+    for _ in 0..40u64 { if put_back(p) { break }; std.sys.Clock.sleep(std.time.millis(250)) }
+    leave_word(p, word)
+    let _ = try std.sys.Fs.remove("${p.side}/busy")
+    !there("${p.side}/swap")
+}
+
+/// What the replaced program does for the new one. `other` is the process that sent it, or, to follow, the
+/// new program itself.
+fn errand(order: str, home: str, other: u64, words: [str]) needs { std.sys.Fs, std.sys.Process, std.sys.Clock } {
+    let p = if spot(home) is .Some(p) { p } else { return }
+    if !mark_busy(p) { return }
+    let from = std.sys.Clock.now()
+    if order != "follow" { while alive(other) && std.sys.Clock.now() - from < 60_000_000_000 { std.sys.Clock.sleep(std.time.millis(10)) } }
+    if order == "back" || !(if order == "follow" { follow(p, other) } else { watch(p, words) }) {
+        let version = if release(home) is .Some(r) { r.version } else { "" }
+        let _ = retreat(p, version)
+        let _ = start(spot(home) ?? p, words)
+        return
+    }
+    let _ = try std.sys.Fs.remove("${p.side}/busy")
+}
+
+/// True once the new version has opened its window. False when it ended before that, however it came to
+/// that, or runs on and on without one.
+priv fn watch(p: Place, words: [str]) -> bool needs { std.sys.Fs, std.sys.Process, std.sys.Clock } {
+    if move begun(p, words) is .Some(k) {
+        let until = std.sys.Clock.now() + PATIENCE
+        loop {
+            let ended = try { std.sys.IoChild.try_wait(mut k)? is .Some(_) } catch { std.sys.IoError { .. } => true }
+            if judged(p, ended, until) is .Some(good) {
+                if good { let _ = let_go(.Some(move k)) } else { std.sys.IoChild.abort(move k) }
+                return good
+            }
+        }
+    }
+    false
+}
+
+/// The same for a new version that already runs as the process `pid`.
+priv fn follow(p: Place, pid: u64) -> bool needs { std.sys.Fs, std.sys.Process, std.sys.Clock } {
+    let until = std.sys.Clock.now() + PATIENCE
+    loop { if judged(p, !alive(pid), until) is .Some(good) { return good } }
+}
+
+/// One look at the new version, which `ended` or still runs. None while it can go either way.
+priv fn judged(p: Place, ended: bool, until: u64) -> Option<bool> needs { std.sys.Fs, std.sys.Process, std.sys.Clock } {
+    if !there("${p.side}/trial") { return .Some(true) }
+    if ended { return .Some(false) }
+    if std.sys.Clock.now() > until {
+        // Still without a window, so nothing of the person's is in it.
+        let pid = (std.sys.Fs.read_text("${p.side}/tried") ?? "").split(" ")[0].parse_u64() ?? 0
+        if alive(pid) { let _ = try std.sys.Process.kill(pid, 9i32) }
+        return .Some(false)
+    }
+    if !marked_lately(p) { let _ = mark_busy(p) }
+    std.sys.Clock.sleep(std.time.millis(50))
+    .None
+}

@@ -1,0 +1,156 @@
+/// New versions that work, and every way in which one can fail. Small programs of Windows take their part.
+namespace update
+
+/// Version 1 installed and version 2 unpacked. Each `Wren.exe` is a copy of a program of Windows.
+fn staged(at: str, old: str, new: str) -> Place needs { std.sys.Fs, std.sys.Env } fails { std.sys.IoError } {
+    let system = "${std.sys.Env.var("SystemRoot") ?? "C:/Windows"}/System32"
+    let p = installed(at)?
+    put("${at}/assets/release.json", note("wren", "1.0.0"))?
+    put("${p.side}/new/assets/release.json", note("wren", "2.0.0"))?
+    std.sys.Fs.write("${at}/Wren.exe", std.sys.Fs.read("${system}/${old}.exe")?)?
+    std.sys.Fs.write("${p.side}/new/Wren.exe", if new == "" { std.bytes.of_str("no program") } else { std.sys.Fs.read("${system}/${new}.exe")? })?
+    move p
+}
+
+fn version_at(at: str) -> str needs { std.sys.Fs } { if release("${at}/") is .Some(r) { "${r.version} ${got("${at}/assets/a.txt")}" } else { "-" } }
+
+@target(os: "windows")
+test "a version that can't run never replaces anything" {
+    provide { std.sys.Host } {
+        // One is no program at all. The other starts and reports a fault.
+        for bad in ["", "whoami"] {
+            let t = std.r#test.TempDir.with_prefix("aviary-dud")?
+            defer { let _ = try std.r#test.TempDir.close(move t) }
+            let at = t.path().replace("\\", "/")
+            let p = staged(at, "whoami", bad)?
+            put("${p.side}/ready", "2.0.0")?
+            assert !prepare(p, release("${at}/") ?? Release { app: "", name: "", version: "", system: "" }, "2.0.0")
+            assert version_at(at) == "1.0.0 one" && !there("${p.side}/old") && !there("${p.side}/ready") && !there("${p.side}/busy")
+            assert got("${p.side}/back") == "2.0.0"
+        }
+    }
+}
+
+@target(os: "windows")
+test "a program that runs and ends without a fault passes the first look" {
+    provide { std.sys.Host } {
+        let t = std.r#test.TempDir.with_prefix("aviary-look")?
+        defer { let _ = try std.r#test.TempDir.close(move t) }
+        let at = t.path().replace("\\", "/")
+        let p = staged(at, "whoami", "ping")?
+        assert ends_well(p, "${p.side}/new/Wren.exe", ["-n", "1", "127.0.0.1"])
+        assert !ends_well(p, "${p.side}/new/Wren.exe", ["-n"])
+    }
+}
+
+@target(os: "windows")
+test "a version that ends without a window makes way for the one before it" {
+    provide { std.sys.Host } {
+        let t = std.r#test.TempDir.with_prefix("aviary-fell")?
+        defer { let _ = try std.r#test.TempDir.close(move t) }
+        let at = t.path().replace("\\", "/")
+        let p = staged(at, "whoami", "whoami")?
+        assert swap(p) && version_at(at) == "2.0.0 two"
+        errand("watch", "${at}/", 0, [])
+        assert version_at(at) == "1.0.0 one" && !there("${p.side}/trial") && !there("${p.side}/swap") && !there("${p.side}/busy")
+        assert got("${p.side}/back") == "2.0.0"
+    }
+}
+
+@target(os: "windows")
+test "a slow version has the time it needs, and stays once its window is open" {
+    provide { std.sys.Host } { provide { std.tasks.PoolTasks } {
+        let t = std.r#test.TempDir.with_prefix("aviary-slow")?
+        defer { let _ = try std.r#test.TempDir.close(move t) }
+        let at = t.path().replace("\\", "/")
+        let p = staged(at, "whoami", "ping")?
+        assert swap(p)
+        let side = p.side.clone()
+        scope {
+            let window = fork { std.sys.Clock.sleep(std.time.millis(1500)); let _ = try std.sys.Fs.remove("${side}/trial") }
+            errand("watch", "${at}/", 0, ["-n", "4", "127.0.0.1"])
+            window.join_ok()
+        }
+        assert version_at(at) == "2.0.0 two" && !there("${p.side}/back") && !there("${p.side}/busy")
+    } }
+}
+
+@target(os: "windows")
+test "after a power cut a new version gets one start of its own, and then the old one comes back" {
+    provide { std.sys.Host } { provide { std.Unsafe } { provide { WinStart, MacStart } {
+        let t = std.r#test.TempDir.with_prefix("aviary-dark")?
+        defer { let _ = try std.r#test.TempDir.close(move t) }
+        let at = t.path().replace("\\", "/")
+        let p = staged(at, "whoami", "whoami")?
+        assert swap(p)
+        // A watched start that the cut ended doesn't count against it.
+        put("${p.side}/tried", "4294967292")?
+        assert !go_on("${at}/", false, []) && got("${p.side}/tried").ends_with(" alone")
+        // This one is still on its way, so a second click changes nothing.
+        assert !go_on("${at}/", false, [])
+        put("${p.side}/tried", "4294967292 alone")?
+        assert go_on("${at}/", false, [])
+        errand("back", "${at}/", 0, [])
+        assert version_at(at) == "1.0.0 one" && got("${p.side}/back") == "2.0.0"
+    } } }
+}
+
+@target(os: "windows")
+test "going back can be cut short at any point too" {
+    provide { std.sys.Host } { provide { std.Unsafe } { provide { WinStart, MacStart } {
+        for moved in 0..3u64 {
+            let t = std.r#test.TempDir.with_prefix("aviary-again")?
+            defer { let _ = try std.r#test.TempDir.close(move t) }
+            let at = t.path().replace("\\", "/")
+            let p = staged(at, "whoami", "whoami")?
+            assert swap(p)
+            std.sys.Fs.rename("${p.side}/trial", "${p.side}/swap")?
+            if moved > 0 { std.sys.Fs.rename("${p.side}/old/Wren.exe", "${at}/Wren.exe")? }
+            if moved > 1 { std.sys.Fs.rename("${at}/assets", "${p.side}/new/assets")? }
+            assert go_on("${at}/", false, []) && version_at(at) == "1.0.0 one" && !there("${p.side}/swap")
+        }
+    } } }
+}
+
+@target(os: "windows")
+test "a version that waits goes in at the next start, unless that start is a check or asked to hold" {
+    provide { std.sys.Host } { provide { std.Unsafe } { provide { WinStart, MacStart } {
+        let t = std.r#test.TempDir.with_prefix("aviary-wait")?
+        defer { let _ = try std.r#test.TempDir.close(move t) }
+        let at = t.path().replace("\\", "/")
+        let p = staged(at, "whoami", "")?
+        put("${p.side}/ready", "2.0.0")?
+        settle(p)
+        assert waits("${at}/") && !go_on("${at}/", true, []) && !go_on("${at}/", false, ["--shot", "a.png"]) && waits("${at}/")
+        // It is no program, so this start stays with the old version and the next one doesn't try again.
+        assert !go_on("${at}/", false, ["a.png"]) && !waits("${at}/") && got("${p.side}/back") == "2.0.0"
+    } } }
+}
+
+@target(os: "windows")
+test "a version that went back is told once and never offered again, but a later one is" {
+    provide { std.sys.Host } { let temp = std.sys.Env.var("TEMP") ?? "/tmp"; provide { std.Unsafe } { provide { WinStart } { provide { std.sys.Env.Test } {
+        std.sys.Env.Test.set("TEMP", temp)
+        let t = std.r#test.TempDir.with_prefix("aviary-told")?
+        defer { let _ = try std.r#test.TempDir.close(move t) }
+        let at = "${t.path().replace("\\", "/")}/Wren"
+        let on = std.sys.Net.listen(.V4 { ip: std.sys.Ipv4Addr { addr: 0x7f00_0001u32 }, port: 0u16 }, std.sys.ListenOptions {})?
+        defer { let _ = try std.sys.Net.close(move on) }
+        std.sys.Net.set_nonblocking(on, true)?
+        let s = Shelf { port: std.sys.Net.local_port(on)? }
+        s.stock(good()?, "")
+        put("${at}/Wren.exe", "one")?
+        put("${at}/assets/release.json", note("wren", "1.0.0"))?
+        std.sys.Env.Test.set("SystemRoot", "C:/Windows")
+        std.sys.Env.Test.set("AVIARY_UPDATE_URL", "http://127.0.0.1:${s.port}/list")
+        for (word, offered) in [("2.0.0", false), ("1.5.0", true)] {
+            put("${at}/.update/back", word)?
+            let u = Updater.open("${at}/", "${at}-notes")
+            assert u.state == State.Back { version: word.clone() } && u.words() == "Wren ${word} did not open on this computer, so 1.0.0 is back"
+            assert u.step() && !there("${at}/.update/back")
+            for _ in 0..400u64 { s.answer(on)?; let _ = u.step(); if u.stage is .Idle { break }; std.sys.Clock.sleep(std.time.millis(5)) }
+            assert u.stage is .Idle && (u.state is .Offered(_)) == offered
+            let _ = u.close(false)
+        }
+    } } } }
+}

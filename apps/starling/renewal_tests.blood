@@ -97,3 +97,12 @@ test "a long message is parted after a sentence" {
     let (e, f) = halves("The download stopped. Try again later")
     assert e == "The download stopped. Try again later" && f == ""
 }
+
+test "closing the window while a song opens is kept for when it has opened" {
+    let s = App { busy: .Some(("Opening", 0.0)) }
+    s.act(.Quit)
+    assert s.closes && s.jobs.len() == 0
+    s.busy = .None
+    s.act(.Quit)
+    assert s.jobs.len() > 0
+}

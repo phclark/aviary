@@ -396,7 +396,8 @@ priv fn App.order(mut s: App, k: Desks, path: str, short: u64) {
 
 fn say(s: str) needs { std.sys.Stdio } { std.sys.Stdio.write_out("${s}\n") ?? () }
 
-fn run(k: Desks, mut u: update.Updater) -> bool needs { std.Unsafe, std.tasks.Tasks, desk.Win, desk.Mac, desk.WinLaunch, desk.MacLaunch, ui.WindowHost, std.sys.Env, std.sys.Fs, std.sys.Stdio, std.sys.Process, std.sys.Clock } {
+/// Runs the window. True when the person asked to come back in the new version, with the project that was open.
+fn run(k: Desks, mut u: update.Updater) -> (bool, str) needs { std.Unsafe, std.tasks.Tasks, desk.Win, desk.Mac, desk.WinLaunch, desk.MacLaunch, ui.WindowHost, std.sys.Env, std.sys.Fs, std.sys.Stdio, std.sys.Process, std.sys.Clock } {
     let args = std.os.args()
     let o = launch(args.view_of())
     let d = Desk { folder: desk.home(), home: draft_home(o.home) }
@@ -433,8 +434,9 @@ fn run(k: Desks, mut u: update.Updater) -> bool needs { std.Unsafe, std.tasks.Ta
         s.now = r.now_ns()
         let changed = false
         // New versions arrive quietly. A failed one says nothing and is tried again another day.
-        if u.step() { match u.state { .Offered(_) => u.accept(), .Ready(v) => { s.newer = v.clone(); changed = true }, _ => () } }
+        if u.step() { match u.state { .Offered(_) => u.accept(), .Ready(v) => { s.newer = v.clone(); changed = true }, .Back(_) => { s.say(u.words()); s.note_until = s.now + 12_000_000_000; changed = true }, _ => () } }
         if r.window(id) is .Some(info) { if info != s.info { s.info = info; changed = true } } else { continue }
+        u.opened()
         if d.handle == 0 && tries < 200 {
             tries += 1
             d.handle = desk.window_named("Swift")
@@ -546,10 +548,11 @@ fn run(k: Desks, mut u: update.Updater) -> bool needs { std.Unsafe, std.tasks.Ta
         if o.export.len() > 0 && !s.making { s.order(k, o.export, o.short); continue }
         r.request_quit()
     }
-    s.restart && d.leaving
+    (s.restart && d.leaving, s.path.clone())
 }
 
-fn work_and_run() needs { std.Unsafe, std.tasks.Tasks, reel.Win, reel.Mac, desk.Win, desk.Mac, desk.WinLaunch, desk.MacLaunch, desk.Wic, desk.ImageIO, ui.WindowHost, std.sys.Env, std.sys.Fs, std.sys.Stdio, std.sys.Process, std.sys.Clock } {
+fn work_and_run() needs { update.WinStart, update.MacStart, std.Unsafe, std.tasks.Tasks, reel.Win, reel.Mac, desk.Win, desk.Mac, desk.WinLaunch, desk.MacLaunch, desk.Wic, desk.ImageIO, ui.WindowHost, std.sys.Env, std.sys.Fs, std.sys.Stdio, std.sys.Process, std.sys.Clock } {
+    if update.takes_over(desk.home()) { return }
     let k = Desks {
         sees: std.sync.Channel.unbounded<See>(), stills: std.sync.Channel.unbounded<Shot>(), shots: std.sync.Channel.new<Shot>(QUEUE + 2)
         hears: std.sync.Channel.unbounded<Hear>(), clock: Clock.new()
@@ -559,14 +562,16 @@ fn work_and_run() needs { std.Unsafe, std.tasks.Tasks, reel.Win, reel.Mac, desk.
     }
     let font = "${desk.home()}assets/fonts/Manrope-700.ttf"
     let u = update.Updater.open(desk.home())
-    let restart = false
+    let (restart, project) = (false, "")
     scope {
         let a = fork { watch(k.sees, k.stills, k.shots, k.clock, font) }
         let b = fork { listen(k.hears, k.clock) }
         let c = fork { fetch(k.fetches, k.found, k.halt) }
         let e = fork { fetch(k.waves, k.found, k.halt) }
         let f = fork { write_movies(k.orders, k.made, k.progress, font) }
-        restart = run(k, mut u)
+        let (again, path) = run(k, mut u)
+        restart = again
+        project = move path
         k.halt.store(std.u64.MAX, .Relaxed)
         k.sees.close()
         k.hears.close()
@@ -588,9 +593,10 @@ fn work_and_run() needs { std.Unsafe, std.tasks.Tasks, reel.Win, reel.Mac, desk.
     k.found.release()
     k.orders.release()
     k.made.release()
-    let _ = u.close(restart)
+    let words: Vec<str> = if project == "" { [] } else { [project] }
+    let _ = u.close(restart, words)
 }
 
 pub fn main() needs { std.sys.Env, std.sys.Fs, std.sys.Stdio, std.sys.Process, std.sys.Clock } {
-    provide { std.tasks.PoolTasks } { provide { std.Unsafe } { provide { reel.Win, reel.Mac, desk.Win, desk.Mac, desk.WinLaunch, desk.MacLaunch, desk.Wic, desk.ImageIO, ui.WindowHost } { work_and_run() } } }
+    provide { std.tasks.PoolTasks } { provide { std.Unsafe } { provide { update.WinStart, update.MacStart, reel.Win, reel.Mac, desk.Win, desk.Mac, desk.WinLaunch, desk.MacLaunch, desk.Wic, desk.ImageIO, ui.WindowHost } { work_and_run() } } }
 }

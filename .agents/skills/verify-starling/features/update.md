@@ -7,6 +7,8 @@ The packaged app offers a newer release, downloads it when asked and restarts in
 - `update-offer` shows the new version, and never downloads by itself.
 - `update-install` downloads, checks, swaps and restarts.
 - `update-refused` keeps this version when a download is damaged or cut short.
+- `update-next-start` installs after quitting, when Starling is opened again without options and no other window is open.
+- `update-back` brings this version back with the same song when the new one fails, says so in the panel once, and never offers that one again.
 - `update-waits` needs a saved song, no recording and no other window.
 - `update-first` is the step from version 0.1.0, which has an updater of its own.
 
@@ -24,6 +26,8 @@ The packaged app offers a newer release, downloads it when asked and restarts in
 6. The window closes and opens again with the same song, and `assets/release.json` holds the higher number. After the next start no `.update` folder is left.
 
 Repeat it with `--wrong-sum` and with `--cut` in step 3. The panel says why, and this version stays.
+
+To prove the way back, replace `Starling.exe` in the 9.9.9 ZIP by a program that ends at once, such as `whoami.exe`, before step 3. After **Restart to update** this version opens again with the same song, and the panel says that 9.9.9 did not open on this computer.
 
 For the step from 0.1.0, take its ZIP from the releases page instead of step 1. It must also clear away `Starling (previous)` and `.starling-update-…` within a minute.
 

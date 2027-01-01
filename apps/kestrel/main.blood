@@ -305,8 +305,8 @@ fn same_rows(a: Vec<desk.MenuRow>, b: Vec<desk.MenuRow>) -> bool {
     true
 }
 
-/// Runs the window. True when the person asked to come back in the new version.
-fn run(d: Desks, mut u: update.Updater) -> bool needs { std.Unsafe, std.tasks.Tasks, desk.Win, desk.Mac, ui.WindowHost, std.sys.Env, std.sys.Fs, std.sys.Stdio, std.sys.Process, std.sys.Clock } {
+/// Runs the window. True when the person asked to come back in the new version, with the photos that were open.
+fn run(d: Desks, mut u: update.Updater) -> (bool, Vec<str>) needs { std.Unsafe, std.tasks.Tasks, desk.Win, desk.Mac, ui.WindowHost, std.sys.Env, std.sys.Fs, std.sys.Stdio, std.sys.Process, std.sys.Clock } {
     let args = std.os.args()
     let o = launch(args.view_of())
     let folder = desk.home()
@@ -346,9 +346,10 @@ fn run(d: Desks, mut u: update.Updater) -> bool needs { std.Unsafe, std.tasks.Ta
         let changed = false
         // New versions arrive quietly. A failed one says nothing and is tried again another day.
         if u.step() {
-            match u.state { .Offered(_) => u.accept(), .Ready(v) => { s.newer = v.clone(); changed = true }, _ => () }
+            match u.state { .Offered(_) => u.accept(), .Ready(v) => { s.newer = v.clone(); changed = true }, .Back(_) => { s.say(u.words()); s.note_until = s.now + 12_000_000_000; changed = true }, _ => () }
         }
         if r.window(id) is .Some(info) { if info != s.info { s.info = info; changed = true } } else { continue }
+        u.opened()
         if handle == 0 && tries < 200 {
             tries += 1
             handle = desk.window_named("Kestrel")
@@ -452,22 +453,28 @@ fn run(d: Desks, mut u: update.Updater) -> bool needs { std.Unsafe, std.tasks.Ta
         }
         if o.shot.len() > 0 || o.time || o.export.len() > 0 { r.request_quit() }
     }
-    s.restart && leaving
+    // A command line takes no more than about 30,000 characters.
+    let (open, room): (Vec<str>, u64) = ([], 20_000)
+    for p in s.photos { if p.path.len() + 3 > room { break }; room -= p.path.len() + 3; open.push(p.path.clone()) }
+    (s.restart && leaving, open)
 }
 
-fn work_and_run() needs { std.Unsafe, std.tasks.Tasks, desk.Win, desk.Mac, desk.Wic, desk.ImageIO, ui.WindowHost, std.sys.Env, std.sys.Fs, std.sys.Stdio, std.sys.Process, std.sys.Clock } {
+fn work_and_run() needs { update.WinStart, update.MacStart, std.Unsafe, std.tasks.Tasks, desk.Win, desk.Mac, desk.Wic, desk.ImageIO, ui.WindowHost, std.sys.Env, std.sys.Fs, std.sys.Stdio, std.sys.Process, std.sys.Clock } {
+    if update.takes_over(desk.home()) { return }
     let d = Desks {
         front: std.sync.Channel.unbounded<Work>(), bulk: std.sync.Channel.unbounded<Work>()
         small: std.sync.Channel.unbounded<Work>(), out: std.sync.Channel.unbounded<Done>()
     }
     let u = update.Updater.open(desk.home())
-    let restart = false
+    let (restart, open): (bool, Vec<str>) = (false, [])
     scope {
         let front = fork { serve(d.front, d.out) }
         let bulk = fork { serve(d.bulk, d.out) }
         let small = fork { serve(d.small, d.out) }
         let more = fork { serve(d.small, d.out) }
-        restart = run(d, mut u)
+        let (again, photos) = run(d, mut u)
+        restart = again
+        open = move photos
         d.front.close()
         d.bulk.close()
         d.small.close()
@@ -480,9 +487,9 @@ fn work_and_run() needs { std.Unsafe, std.tasks.Tasks, desk.Win, desk.Mac, desk.
     d.bulk.release()
     d.small.release()
     d.out.release()
-    let _ = u.close(restart)
+    let _ = u.close(restart, open)
 }
 
 pub fn main() needs { std.sys.Env, std.sys.Fs, std.sys.Stdio, std.sys.Process, std.sys.Clock } {
-    provide { std.tasks.PoolTasks } { provide { std.Unsafe } { provide { desk.Win, desk.Mac, desk.Wic, desk.ImageIO, ui.WindowHost } { work_and_run() } } }
+    provide { std.tasks.PoolTasks } { provide { std.Unsafe } { provide { update.WinStart, update.MacStart, desk.Win, desk.Mac, desk.Wic, desk.ImageIO, ui.WindowHost } { work_and_run() } } }
 }

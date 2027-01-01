@@ -16,6 +16,8 @@ pub struct Place {
     /// A folder in `base` that holds everything but the programs, or nothing. Its entries are replaced
     /// one by one, because Windows won't move a folder while a library in it is in use.
     within: str = ""
+    /// Where the program is inside `main`, when that is a folder.
+    inner: str = ""
 }
 
 /// What the packaged app says about itself, from `assets/release.json`.
@@ -55,7 +57,7 @@ fn place(home: str, r: Release) -> Option<Place> {
     let at = std.text.rfind(app, "/") ?? 0
     let base = app[0..at].clone()
     let main = app[at + 1..app.len()].clone()
-    .Some(Place { side: "${base}/.${r.name}-update", base, main, start: app })
+    .Some(Place { side: "${base}/.${r.name}-update", base, main, start: app, inner: "/Contents/MacOS/${r.name}" })
 }
 
 priv fn there(path: str) -> bool needs { std.sys.Fs } { std.sys.Fs.exists(path) ?? false }
@@ -112,7 +114,7 @@ fn undo(p: Place, names: [str]) needs { std.sys.Fs } fails { std.sys.IoError } {
     }
 }
 
-/// Swaps the unpacked version in. `stop` ends early after that many parts, as a crash would, and is
+/// Swaps the unpacked version in. It is on trial from then on, until `prove`. `stop` ends early after that many parts, as a crash would, and is
 /// only for tests. A failure puts the old version back.
 fn swap(p: Place, stop: u64 = std.u64.MAX) -> bool needs { std.sys.Fs } {
     let marked: Vec<str> = []
@@ -126,7 +128,7 @@ fn swap(p: Place, stop: u64 = std.u64.MAX) -> bool needs { std.sys.Fs } {
             if i == stop { return false }
             move_in(p, names[i])?
         }
-        std.sys.Fs.remove("${p.side}/swap")?
+        std.sys.Fs.rename("${p.side}/swap", "${p.side}/trial")?
         true
     } catch {
         std.sys.IoError { .. } => {
@@ -137,16 +139,11 @@ fn swap(p: Place, stop: u64 = std.u64.MAX) -> bool needs { std.sys.Fs } {
 }
 
 /// Run at every start: finishes undoing a swap that was cut short, then clears what is left over.
-/// Files another window is downloading stay.
+/// It stays away from what another process is doing, and from a version that waits or is on trial.
 fn settle(p: Place) needs { std.sys.Fs, std.sys.Process, std.sys.Clock } {
-    if !there(p.side) { return }
-    let list = "${p.side}/swap"
-    if there(list) {
-        let names = (std.sys.Fs.read_text(list) ?? "").lines()
-        if (try undo(p, names)) is .Err(_) { return }
-        let _ = try std.sys.Fs.remove(list)
-    }
-    if busy(p) { return }
+    if !there(p.side) || busy(p) { return }
+    if there("${p.side}/swap") && !put_back(p) { return }
+    if there("${p.side}/trial") || there("${p.side}/ready") { return }
     // The old program may still be closing. Then the next start clears it.
     let _ = try std.sys.Fs.remove_tree(p.side)
 }
@@ -169,9 +166,14 @@ fn mark_busy(p: Place) -> bool needs { std.sys.Fs, std.sys.Process } { (try std.
 
 /// True while another running copy of the app is updating.
 fn busy(p: Place) -> bool needs { std.sys.Fs, std.sys.Process, std.sys.Clock } {
-    let file = "${p.side}/busy"
-    let pid = (std.sys.Fs.read_text(file) ?? "").trim().parse_u64() ?? 0
-    if pid == 0 || pid == std.sys.Process.pid().to_u64() { return false }
-    let marked = try { std.sys.Fs.stat(file)?.modified.ns } catch { std.sys.IoError { .. } => { return false } }
-    std.sys.Clock.wall().ns - marked < 90_000_000_000 && (try std.sys.Process.kill(pid, 0i32)) is .Ok(_)
+    let pid = (std.sys.Fs.read_text("${p.side}/busy") ?? "").trim().parse_u64() ?? 0
+    pid != std.sys.Process.pid().to_u64() && mark_age(p) < 90_000_000_000 && alive(pid)
 }
+
+/// How long ago the last mark was made, in nanoseconds.
+priv fn mark_age(p: Place) -> i64 needs { std.sys.Fs, std.sys.Clock } {
+    try { std.sys.Clock.wall().ns - std.sys.Fs.stat("${p.side}/busy")?.modified.ns } catch { std.sys.IoError { .. } => std.i64.MAX }
+}
+
+/// False when it is time to mark again.
+fn marked_lately(p: Place) -> bool needs { std.sys.Fs, std.sys.Clock } { mark_age(p) < 30_000_000_000 }

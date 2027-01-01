@@ -27,7 +27,7 @@ Swift also keeps one draft of unsaved work on this computer. **Resume draft** on
 
 ## Updates
 
-A downloaded Swift asks GitHub for a newer release at most once a day. It checks the download against the published SHA-256, unpacks it beside the app and swaps it in when you quit. Nothing else is sent. A copy built from source never checks.
+A downloaded Swift asks GitHub for a newer release at most once a day. It checks the download against the published SHA-256, unpacks it beside the app and puts it in when you choose **Restart now** or next open Swift. If the new version doesn't open on your computer, the one you had comes back and says so. Nothing else is sent. A copy built from source never checks.
 
 The apps are not signed by a registered developer, so Windows SmartScreen and macOS Gatekeeper warn the first time. On a Mac, open **System Settings → Privacy & Security** and choose **Open Anyway**.
 

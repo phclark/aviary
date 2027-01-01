@@ -57,7 +57,7 @@ fn settle_down(mut u: Updater, mut s: Shelf, on: std.os.Fd, turns: u64) needs { 
 }
 
 /// Runs one update against `s` and returns what the person saw and what is installed afterwards.
-fn journey(move zip_: Vec<u8>, sum: str, cut: str) -> (str, str) needs { std.sys.Fs, std.sys.Process, std.sys.Env, std.sys.Env.TestControl, std.sys.Clock, std.sys.Net } fails { std.sys.IoError } {
+fn journey(move zip_: Vec<u8>, sum: str, cut: str) -> (str, str) needs { WinStart, std.sys.Fs, std.sys.Process, std.sys.Env, std.sys.Env.TestControl, std.sys.Clock, std.sys.Net } fails { std.sys.IoError } {
     let t = std.r#test.TempDir.with_prefix("aviary-trip")?
     defer { let _ = try std.r#test.TempDir.close(move t) }
     let at = "${t.path().replace("\\", "/")}/Wren"
@@ -79,6 +79,9 @@ fn journey(move zip_: Vec<u8>, sum: str, cut: str) -> (str, str) needs { std.sys
     saw.push(" | ")
     saw.push(u.words())
     let done = u.close(false)
+    assert waits("${at}/") == done && got("${at}/Wren.exe") == "one"
+    // What the next start does, apart from running the program, which is only a few letters here.
+    if done { let _ = try std.sys.Fs.remove("${u.place.side}/ready"); assert swap(u.place); prove(u.place) }
     settle(u.place)
     assert got("${at}/holiday.jpg") == "mine" && !there("${at}/.update")
     assert done == (u.state is .Ready(_))
@@ -91,17 +94,17 @@ fn good() -> Vec<u8> fails { zip.Error } { packed([("Wren/Wren.exe", "two"), ("W
 
 @target(os: "windows")
 test "a good release is offered, fetched, checked and installed" {
-    provide { std.sys.Host } { let temp = std.sys.Env.var("TEMP") ?? "/tmp"; provide { std.sys.Env.Test } {
+    provide { std.sys.Host } { let temp = std.sys.Env.var("TEMP") ?? "/tmp"; provide { std.Unsafe } { provide { WinStart } { provide { std.sys.Env.Test } {
         std.sys.Env.Test.set("TEMP", temp)
         let (saw, now) = journey(good()?, "", "")?
-        assert saw == "Wren 2.0.0 is available | Wren 2.0.0 is ready. It installs when you quit"
+        assert saw == "Wren 2.0.0 is available | Wren 2.0.0 is ready. It starts the next time you open Wren"
         assert now == "two new"
-    } }
+    } } } }
 }
 
 @target(os: "windows")
 test "a release that is damaged or not this app is refused" {
-    provide { std.sys.Host } { let temp = std.sys.Env.var("TEMP") ?? "/tmp"; provide { std.sys.Env.Test } {
+    provide { std.sys.Host } { let temp = std.sys.Env.var("TEMP") ?? "/tmp"; provide { std.Unsafe } { provide { WinStart } { provide { std.sys.Env.Test } {
         std.sys.Env.Test.set("TEMP", temp)
         let zero = "0000000000000000000000000000000000000000000000000000000000000000"
         let odd = packed([("Wren/Wren.exe", "two"), ("Wren/assets/release.json", note("lark", "2.0.0"))])?
@@ -111,12 +114,12 @@ test "a release that is damaged or not this app is refused" {
             assert saw == "Wren 2.0.0 is available | ${why}"
             assert now == "one -"
         }
-    } }
+    } } } }
 }
 
 @target(os: "windows")
 test "an app can keep the day's note in its own folder and give up a version that is ready" {
-    provide { std.sys.Host } { provide { std.sys.Env.Test } {
+    provide { std.sys.Host } { provide { std.Unsafe } { provide { WinStart } { provide { std.sys.Env.Test } {
         let t = std.r#test.TempDir.with_prefix("aviary-own")?
         defer { let _ = try std.r#test.TempDir.close(move t) }
         let at = t.path().replace("\\", "/")
@@ -130,11 +133,11 @@ test "an app can keep the day's note in its own folder and give up a version tha
         put("${u.place.side}/new/Wren.exe", "two")?
         u.forget()
         assert !u.close(true) && got("${at}/Wren/Wren.exe") == "one" && !there(u.place.side)
-    } }
+    } } } }
 }
 
 test "a program built for development never checks" {
-    provide { std.sys.Host } { let temp = std.sys.Env.var("TEMP") ?? "/tmp"; provide { std.sys.Env.Test } {
+    provide { std.sys.Host } { let temp = std.sys.Env.var("TEMP") ?? "/tmp"; provide { std.Unsafe } { provide { WinStart } { provide { std.sys.Env.Test } {
         std.sys.Env.Test.set("TEMP", temp)
         let t = std.r#test.TempDir.with_prefix("aviary-dev")?
         defer { let _ = try std.r#test.TempDir.close(move t) }
@@ -143,12 +146,12 @@ test "a program built for development never checks" {
         assert u.stage is .Idle && !u.step() && u.words() == ""
         u.accept()
         assert !u.close(true)
-    } }
+    } } } }
 }
 
 @target(os: "windows")
 test "with no connection nothing is shown, and the next start on the same day does not ask" {
-    provide { std.sys.Host } { let temp = std.sys.Env.var("TEMP") ?? "/tmp"; provide { std.sys.Env.Test } {
+    provide { std.sys.Host } { let temp = std.sys.Env.var("TEMP") ?? "/tmp"; provide { std.Unsafe } { provide { WinStart } { provide { std.sys.Env.Test } {
         std.sys.Env.Test.set("TEMP", temp)
         let t = std.r#test.TempDir.with_prefix("aviary-off")?
         defer { let _ = try std.r#test.TempDir.close(move t) }
@@ -166,12 +169,12 @@ test "with no connection nothing is shown, and the next start on the same day do
         std.sys.Env.Test.unset("AVIARY_UPDATE_URL")
         let again = Updater.open("${at}/Wren/")
         assert again.stage is .Idle
-    } }
+    } } } }
 }
 
 @target(os: "windows")
 test "a start after a crash puts back even the note that names the app" {
-    provide { std.sys.Host } { provide { std.sys.Env.Test } {
+    provide { std.sys.Host } { provide { std.Unsafe } { provide { WinStart } { provide { std.sys.Env.Test } {
         let t = std.r#test.TempDir.with_prefix("aviary-lost")?
         defer { let _ = try std.r#test.TempDir.close(move t) }
         let at = t.path().replace("\\", "/")
@@ -182,5 +185,5 @@ test "a start after a crash puts back even the note that names the app" {
         std.sys.Fs.rename("${at}/assets", "${p.side}/old/assets")?
         let u = Updater.open("${at}/")
         assert u.me.app == "wren" && whole(at, "one") && !there(p.side)
-    } }
+    } } } }
 }

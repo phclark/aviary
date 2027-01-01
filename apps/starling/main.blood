@@ -418,6 +418,7 @@ fn run(k: Desks, o: Launch, home: str, folder: str, rooms: str, mut u: update.Up
         s.now = r.now_ns()
         let changed = false
         if r.window(id) is .Some(info) { if info != s.info { s.act(.Window { info }); changed = true } } else { continue }
+        u.opened()
         if d.handle == 0 && tries < 200 {
             tries += 1
             d.handle = desk.window_named(first_title)
@@ -447,6 +448,7 @@ fn run(k: Desks, o: Launch, home: str, folder: str, rooms: str, mut u: update.Up
             if !s.slow && s.now - d.busy_at > 300_000_000 { s.slow = true; changed = true }
         }
         if s.attend(mut d.told, k.crew) { changed = true }
+        if s.closes && s.busy is .None && s.jobs.len() == 0 { s.closes = false; s.act(.Quit); changed = true }
         while s.jobs.len() > 0 {
             let job = std.mem.replace(mut s.jobs[0], Job.Look)
             let _ = s.jobs.try_remove(0)
@@ -587,11 +589,13 @@ fn App.named_step(s: App, name: str) -> Vec<Msg> {
     []
 }
 
-fn work_and_run(o: Launch) needs { agent.Win, agent.Mac, jacks.Win, jacks.Mac, std.Unsafe, std.tasks.Tasks, reel.Win, reel.Mac, desk.Win, desk.Mac, desk.WinLaunch, desk.MacLaunch, ui.WindowHost, std.sys.Env, std.sys.Fs, std.sys.Stdio, std.sys.Process, std.sys.Clock, std.sys.Random } {
-    let k = Desks.new()
+fn work_and_run(o: Launch) needs { update.WinStart, update.MacStart, agent.Win, agent.Mac, jacks.Win, jacks.Mac, std.Unsafe, std.tasks.Tasks, reel.Win, reel.Mac, desk.Win, desk.Mac, desk.WinLaunch, desk.MacLaunch, ui.WindowHost, std.sys.Env, std.sys.Fs, std.sys.Stdio, std.sys.Process, std.sys.Clock, std.sys.Random } {
     let given = if o.home != "" { o.home.clone() } else { std.sys.Env.var_non_empty("STARLING_TEST_PROFILE") ?? "" }
     let home = data_home(given)
     let folder = app_home()
+    let rooms = if given != "" { "${home}Agent" } else { agent.meeting_place("Starling") }
+    if update.takes_over(folder, update.waits(folder) && others_open(rooms, "")) { return }
+    let k = Desks.new()
     // Checks look for a newer version only when they bring a list of their own.
     let u = update.Updater.open(folder, home, given != "" && std.sys.Env.var_non_empty("AVIARY_UPDATE_URL") is .None)
     let (restart, song) = (false, "")
@@ -602,7 +606,6 @@ fn work_and_run(o: Launch) needs { agent.Win, agent.Mac, jacks.Win, jacks.Mac, s
         let e = fork { perform(k.crew.x) }
         let m = fork { carry(k.crew.x, k.crew.plugs, k.crew.back, o.sim) }
         let t = fork { keep(k.crew.x, k.crew.back, k.crew.names, session) }
-        let rooms = if given != "" { "${home}Agent" } else { agent.meeting_place("Starling") }
         let w = fork { clear_old(folder, k.closing) }
         let p = fork { porter(rooms, k.knocks, k.said, k.done, k.at_home, k.closing) }
         let (again, path) = run(k, o, home, folder, rooms, mut u)
@@ -639,6 +642,6 @@ pub fn main() -> u8 {
             }
         } } }
     }
-    provide { std.sys.Host } { provide { std.tasks.PoolTasks } { provide { std.Unsafe } { provide { reel.Win, reel.Mac, jacks.Win, jacks.Mac, desk.Win, desk.Mac, desk.WinLaunch, desk.MacLaunch, agent.Win, agent.Mac, ui.WindowHost } { work_and_run(o) } } } }
+    provide { std.sys.Host } { provide { std.tasks.PoolTasks } { provide { std.Unsafe } { provide { reel.Win, reel.Mac, jacks.Win, jacks.Mac, desk.Win, desk.Mac, desk.WinLaunch, desk.MacLaunch, agent.Win, agent.Mac, update.WinStart, update.MacStart, ui.WindowHost } { work_and_run(o) } } } }
     0u8
 }

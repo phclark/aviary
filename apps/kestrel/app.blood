@@ -75,7 +75,7 @@ pub enum Msg {
     Undo, Redo, Reset, ResetPhoto
     Compare { on: bool }
     CompareFlip
-    /// A newer Kestrel is unpacked and waiting: restart into it now, or let it wait for the next quit.
+    /// A newer Kestrel is unpacked and waiting: restart into it now, or let it wait for the next start.
     Restart, Later
     CloseAdjust, Hide, Escape, Enter
     Shape { step: Step }
@@ -170,7 +170,7 @@ pub struct App {
     jobs: Vec<Job> = []
     snap: bool = false
     note: str = "", note_until: u64 = 0
-    /// The version that installs on quit, shown until answered.
+    /// The version that is ready to install, shown until answered.
     newer: str = "", restart: bool = false
     /// Goes up whenever the picture changes, so glass knows to refresh.
     round: u64 = 0
