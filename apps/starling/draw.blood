@@ -113,6 +113,9 @@ priv fn keys(mut v: ui.View<Msg>, s: App) {
 priv fn top_bar(mut v: ui.View<Msg>, s: App, p: Plan) {
     let h = s.header()
     let y = h.y
+    // The transport and the buttons on the right are no empty header, even where they are switched off.
+    let right = h.last - h.step * (if h.compare { 2.0 } else { 1.0 })
+    shell.grip(mut v, s.grip, p.w, p.head, [h.transport, area(right, y - 18.0, h.export.x + h.export.w - right, 36.0)], |step| Msg.Grip { step })
     shell.picture(mut v, "mark", area(h.mark, y - 14.5, 29.0, 29.0), s.shown.art.get(icon_name("bird", 29.0, 0)))
     if h.wordmark { text(mut v, "wordmark", h.mark + 35.0, y, "Starling", 19.0, TEXT, .Left) }
     if !(std.os.target() is .MacOs) { let menus = s.menus(); shell.menu_bar(mut v, [m.clone() for m in menus if m.title != ""], shell.titles(menus, h.menus, y), s.menu, |step| Msg.Menu { step }) }

@@ -49,8 +49,8 @@ pub fn grip<Msg>(mut v: ui.View<Msg>, g: Grip, w: f32, h: f32, taken: [Area], se
         v.col("area", ui.Box { w: pt(w), h: pt(h), style: clear }) { mut _v => }
         v.on_input_masked(ui.InputMask.of(.Down).with(.Move).with(.Up).with(.Cancel), |move ev| match ev.kind {
             .Down { button, clicks } => {
-                if button != .Left { return ui.Reply<Msg>.Take }
-                for a in taken { if a.contains(ev.x, ev.y) { return ui.Reply<Msg>.Take } }
+                if button != .Left { return ui.Reply<Msg>.Pass }
+                for a in taken { if a.contains(ev.x, ev.y) { return ui.Reply<Msg>.Pass } }
                 ui.Reply<Msg>.Send(send(.Down { clicks, x: ev.x, y: ev.y }))
             }
             .Move => if held { ui.Reply<Msg>.Send(send(.Move { x: ev.x, y: ev.y })) } else { ui.Reply<Msg>.Pass }

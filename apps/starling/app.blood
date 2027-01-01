@@ -57,7 +57,7 @@ enum Msg {
     Keys, KeyDown { ch: u32, again: bool }, KeyUp { ch: u32 }, KeysOff
     Assign { slot: str, id: str }, Unassign { slot: str }, Refresh { slot: str }, Midi { name: str }, Phones { id: str, on: bool }, PhonesOnly, MuteSlot { slot: str }, ClickSlot { slot: str }, Custom { on: bool }, Resume, PlayThrough { id: str }, Learn { name: str }, ClearLearned, Map { to: Mapping }
     ExportLoop { on: bool }, CheckPeak, WriteFile { midi: bool }, WriteLoud, ShowFolder, Analyze, Compare { on: bool }, KeepMaster
-    GetUpdate, RestartUpdate, Visit { url: str }, About { step: shell.AboutStep }
+    GetUpdate, RestartUpdate, Visit { url: str }, About { step: shell.AboutStep }, Grip { step: shell.GripStep }
     New, Example { i: u64 }, Browse, Save { choose: bool }, Export, Restore { path: str }, Discard { path: str }, DiscardNow { path: str }, StopWork, Quit
     Ask { aim: Aim }, Answer { reply: Reply }, Typed { text: str }, Row { i: u64, clicks: u32 }, Walk { by: i64 }
 }
@@ -91,7 +91,7 @@ struct Tile { key: str, area: shell.Area, id: ui.ImageId, scale: f32, round: u64
 struct Sheet { id: ui.ImageId = ui.ImageId.none(), key: str = "", area: shell.Area = shell.Area { x: 0.0, y: 0.0, w: 0.0, h: 0.0 } }
 
 struct App {
-    info: ui.WindowInfo = ui.WindowInfo {}, now: u64 = 0, tips: shell.Tips = shell.Tips {}, about: shell.About = shell.About {}
+    info: ui.WindowInfo = ui.WindowInfo {}, now: u64 = 0, tips: shell.Tips = shell.Tips {}, about: shell.About = shell.About {}, grip: shell.Grip = shell.Grip {}
     /// `bank_round` goes up with every other song, whose recordings are all new.
     doc: History = History {}, bank: Bank = Bank {}, bank_round: u64 = 0, ids: Ids = Ids { a: 7, b: 9 }
     /// The loudest moments of each recording, a value for every 256 samples.
@@ -159,6 +159,7 @@ fn App.bars(s: App) -> f64 {
 
 /// What still works while a question or a panel is open.
 fn App.blocked(s: App, m: Msg) -> bool {
+    if m is .Grip { .. } { return false }
     if s.about.open { return !(m is .About { .. } | .Escape | .Quit | .Window { .. } | .Snap | .KeyUp { .. } | .KeysOff) }
     if s.ask is .Some(_) { return !(m is .Answer { .. } | .Typed { .. } | .Row { .. } | .Walk { .. } | .Window { .. } | .Escape | .Enter | .Snap | .KeyUp { .. } | .KeysOff | .Menu { .. }) }
     if s.busy is .Some(_) { return !(m is .StopWork | .Window { .. } | .Snap | .KeyUp { .. } | .KeysOff | .Escape) }
@@ -293,6 +294,7 @@ fn App.act(mut s: App, move m: Msg) {
         .GetUpdate => if !s.news.loading { s.news.loading = true; s.news.say = "Downloading…"; s.jobs.push(.GetUpdate) }
         .RestartUpdate => s.jobs.push(.RestartUpdate)
         .Visit { url } => s.jobs.push(.Visit { url })
+        .Grip { step } => s.grip.go(step)
         .About { step } => { s.let_go(); s.about.go(step) }
         .New => s.leave(.New)
         .Example { i } => if s.deck.recording { s.tell("Stop recording first") } else { s.leave(.Example { i }) }

@@ -401,3 +401,66 @@ test "About opens from File over everything, and closes before anything else doe
         assert !s.about.open && s.panel == .Some(.Update)
     }
 }
+
+test "a double click on the empty header zooms the window on a Mac, a drag moves it, and everything else keeps its presses" {
+    for (empty, w, high) in [(true, 1376.0f32, 862.0f32), (false, 1376.0, 862.0), (true, 780.0, 500.0), (false, 780.0, 500.0)] {
+        let s = if empty { App { info: ui.WindowInfo { w, h: high } } } else { night(w, high) }
+        s.grip.mac = true
+        let h = Hand.new(s)
+        let (p, b) = (s.plan(), s.header())
+        // Between the transport and the buttons, or beside the last one. Near the top edge and near the bottom one.
+        let x = if w > 1000.0 { b.transport.x + b.transport.w + 40.0 } else { w - 5.0 }
+        for edit in [Edit.None, .Instrument] {
+            if edit != .None && !empty { h.do(mut s, .Open { edit }) }
+            for y in [4.0f32, p.head - 4.0] {
+                h.click(mut s, x, y)
+                assert s.grip.take() is .None
+                h.press(mut s, x, y)
+                assert s.grip.take() == .Some(shell.GripAsk.Zoom)
+                h.drag(mut s, x, y, x - 30.0, y + 9.0)
+                assert s.grip.take() == .Some(shell.GripAsk.Drag) && s.grip.down is .None
+            }
+            h.press(mut s, x, b.y, .Right)
+            // The song's name and the editor lie under the header, and the transport's glass is part of it.
+            let spots: Vec<(f32, f32)> = [(x, p.head + 6.0), (p.x + 20.0, p.top + 17.0), (b.transport.x + 2.0, b.y)]
+            if s.drawer() is .Some(d) { spots.push((d.x + 60.0, d.y + 8.0)) }
+            if !(std.os.target() is .MacOs) { for t in shell.titles(s.menus(), b.menus, b.y) { spots.push((t.x + 8.0, b.y)) } }
+            for at in spots {
+                h.click(mut s, at.0, at.1)
+                h.press(mut s, at.0, at.1)
+                assert s.grip.take() is .None && s.grip.down is .None
+                s.close_menu()
+                h.frame(s)
+            }
+            // Nothing that names itself is empty header, whether it is switched on or off.
+            for n in shell.hints(h.scene) {
+                let (nx, ny) = (n.2.x + n.2.w / 2.0, n.2.y + n.2.h / 2.0)
+                if ny > p.head { continue }
+                h.time += 1_000_000_000
+                h.move_to(mut s, nx, ny)
+                h.send(mut s, .Down { x: nx, y: ny })
+                assert s.grip.down is .None
+                h.send(mut s, .Cancel)
+            }
+        }
+    }
+    // A card, a question, a panel or a right-click menu over everything keeps the press.
+    for over in 0..5u64 {
+        let s = night(1376.0, 862.0)
+        s.grip.mac = true
+        let h = Hand.new(s)
+        let b = s.header()
+        h.do(mut s, match over { 0 => Msg.About { step: .Show }, 1 => .Ask { aim: .Tempo }, 2 => .Panel { panel: .Devices }, 3 => .Export, _ => .Pop { pop: .Tempo, x: 600.0, y: 300.0 } })
+        assert s.about.open || s.ask is .Some(_) || s.panel is .Some(_) || s.menu.place is .Some(_)
+        h.click(mut s, b.transport.x + b.transport.w + 40.0, 4.0)
+        h.press(mut s, b.transport.x + b.transport.w + 40.0, 4.0)
+        assert s.grip.take() is .None && s.grip.down is .None
+    }
+    // Other systems have a title bar of their own.
+    let s = night(1376.0, 862.0)
+    s.grip.mac = false
+    let h = Hand.new(s)
+    h.click(mut s, 1000.0, 4.0)
+    h.press(mut s, 1000.0, 4.0)
+    assert s.grip.take() is .None
+}

@@ -475,6 +475,7 @@ fn run(k: Desks, o: Launch, home: str, folder: str, rooms: str, mut u: update.Up
             changed = true
             s.work(mut d, k, move job)
         }
+        if s.grip.take() is .Some(ask) { match ask { .Zoom => desk.zoom_window(d.handle), .Drag => desk.drag_window(d.handle) } }
         if begun && s.busy is .None && s.jobs.len() == 0 { k.at_home.store(true, .Relaxed) }
         loop { if k.knocks.try_recv() is .Ok(x) { s.open_to(mut d, k, move x); changed = true } else { break } }
         let i: u64 = 0
