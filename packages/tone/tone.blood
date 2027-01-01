@@ -22,6 +22,8 @@ pub struct Control {
     /// Written after the number: "%", "Hz", "ms", "dB", "st". Empty for plain numbers.
     unit: str = ""
     curve: Curve = .Even
+    /// How far apart its values are, such as 1 for octaves and voices. 0 for any value.
+    step: f64 = 0.0
     /// For a choice between named things. The value is then the place in this list.
     choices: Vec<str> = []
     /// One short sentence for its note: what a person hears when they turn it up.
@@ -34,7 +36,8 @@ pub struct Control {
 pub fn Control.keep(c: Control, v: f64) -> f64 {
     if !(v >= c.low) { return c.low }
     let n = std.num.min(v, c.high)
-    if c.choices.len() > 0 { n.round() } else { n }
+    if c.choices.len() > 0 { return n.round() }
+    if c.step > 0.0 { std.num.min(c.high, c.low + ((n - c.low) / c.step).round() * c.step) } else { n }
 }
 
 /// Where a value sits on its slider, from 0 to 1, and back.
@@ -80,4 +83,6 @@ test "a slider goes to a value and back, and choices are whole" {
     assert c.keep(5.0) == 20.0 && c.keep(0.0 / 0.0) == 20.0 && c.at(2.0) == 20000.0
     let w = Control { id: "wave", name: "Wave", group: "Oscillator", high: 2.0, choices: ["Sine", "Saw", "Square"] }
     assert w.keep(1.4) == 1.0 && w.keep(9.0) == 2.0
+    let o = Control { id: "octave", name: "Octave", group: "Oscillator", low: -3.0, high: 3.0, step: 1.0 }
+    assert o.keep(0.6) == 1.0 && o.keep(-2.4) == -2.0 && o.at(0.55) == 0.0 && o.at(0.6) == 1.0 && o.share(1.2) == o.share(1.0)
 }

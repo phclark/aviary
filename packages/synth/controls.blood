@@ -163,13 +163,13 @@ pub fn controls() -> Vec<tone.Control> {
     for i in 1..5u64 { c.push(part("macro_$i", "Macro $i", "Macros", 0.0, "Changes several things at once. Each sound decides which.", true)) }
 
     let g = "Voices"
-    c.push(tone.Control { id: "voices", name: "Voices", group: g.clone(), low: 1.0, high: 16.0, usual: 8.0, hint: "How many notes can sound at once." })
+    c.push(tone.Control { id: "voices", name: "Voices", step: 1.0, group: g.clone(), low: 1.0, high: 16.0, usual: 8.0, hint: "How many notes can sound at once." })
     c.push(pick("play", "Play", g, ["Chords", "One note", "Smooth line"], 0, "Chords, one note at a time, or one note that slides on without a new start.", true))
     c.push(time("glide", "Glide", g, 3000.0, 0.0, "How long the pitch takes from one note to the next.", true))
     c.push(pick("glide_when", "Glide when", g, ["Always", "Keys overlap"], 0, "Glides between all notes, or only when the keys overlap.", false))
     c.push(part("drift", "Drift", g, 10.0, "Lets pitch and filter wander a little, like old circuits.", false))
     c.push(tone.Control { id: "tune", name: "Tune", group: g.clone(), low: -100.0, usual: 0.0, unit: "cents", hint: "Moves every oscillator up or down by less than a key." })
-    c.push(tone.Control { id: "octave", name: "Octave", group: g.clone(), low: -3.0, high: 3.0, unit: "oct", hint: "Moves every oscillator by whole octaves." })
+    c.push(tone.Control { id: "octave", name: "Octave", step: 1.0, group: g.clone(), low: -3.0, high: 3.0, unit: "oct", hint: "Moves every oscillator by whole octaves." })
 
     let feeds: [str; 5] = ["Oscillator B", "Oscillator C", "Sub", "Noise", "Itself"]
     for (n, p, usual, from, ring) in [("A", "a", 70.0f64, 0u64, "oscillator B"), ("B", "b", 0.0, 1u64, "oscillator C"), ("C", "c", 0.0, 2u64, "the sub")] {
@@ -178,11 +178,11 @@ pub fn controls() -> Vec<tone.Control> {
         c.push(pick("${p}_wave", "Wave", g, WAVES, SAW, "The wave that this oscillator repeats.", true))
         c.push(part("${p}_level", "Level", g, usual, "How loud this oscillator is.", true))
         c.push(part("${p}_shape", "Shape", g, 0.0, "Changes the wave: how narrow a pulse is, or where you are in a moving wave.", true))
-        c.push(tone.Control { id: "${p}_octave", name: "Octave", group: g.clone(), low: -4.0, high: 4.0, unit: "oct", hint: "Moves this oscillator by whole octaves." })
-        c.push(tone.Control { id: "${p}_semi", name: "Semitones", group: g.clone(), low: -12.0, high: 12.0, unit: "st", hint: "Moves this oscillator by keys." })
+        c.push(tone.Control { id: "${p}_octave", name: "Octave", step: 1.0, group: g.clone(), low: -4.0, high: 4.0, unit: "oct", hint: "Moves this oscillator by whole octaves." })
+        c.push(tone.Control { id: "${p}_semi", name: "Semitones", step: 1.0, group: g.clone(), low: -12.0, high: 12.0, unit: "st", hint: "Moves this oscillator by keys." })
         c.push(tone.Control { id: "${p}_fine", name: "Fine", group: g.clone(), low: -100.0, unit: "cents", hint: "Moves this oscillator by less than a key, so it beats against the others." })
         c.push(both("${p}_pan", "Pan", g, 0.0, "Moves this oscillator to the left or right.", false))
-        c.push(tone.Control { id: "${p}_unison", name: "Unison", group: g.clone(), low: 1.0, high: 16.0, usual: 1.0, hint: "How many copies of the wave play together. More sound fuller.", front: first })
+        c.push(tone.Control { id: "${p}_unison", name: "Unison", step: 1.0, group: g.clone(), low: 1.0, high: 16.0, usual: 1.0, hint: "How many copies of the wave play together. More sound fuller.", front: first })
         c.push(tone.Control { id: "${p}_detune", name: "Detune", group: g.clone(), usual: 15.0, unit: "cents", curve: .Bent, hint: "How far apart the copies are in pitch.", front: first })
         c.push(part("${p}_blend", "Blend", g, 75.0, "How loud the outer copies are next to the middle one.", false))
         c.push(part("${p}_width", "Width", g, 80.0, "Spreads the copies between left and right.", false))
@@ -199,7 +199,7 @@ pub fn controls() -> Vec<tone.Control> {
 
     let g = "Sub and noise"
     c.push(pick("sub_wave", "Sub wave", g, ["Sine", "Triangle", "Square", "Saw"], 0, "The wave of the sub oscillator.", false))
-    c.push(tone.Control { id: "sub_octave", name: "Sub octave", group: g.clone(), low: -3.0, high: 0.0, usual: -1.0, unit: "oct", hint: "How far below the note the sub plays." })
+    c.push(tone.Control { id: "sub_octave", name: "Sub octave", step: 1.0, group: g.clone(), low: -3.0, high: 0.0, usual: -1.0, unit: "oct", hint: "How far below the note the sub plays." })
     c.push(part("sub_level", "Sub", g, 0.0, "Adds weight below the note.", true))
     c.push(pick("sub_route", "Sub goes to", g, ["Filter 1", "Filter 2", "Both", "Past the filters"], 3, "Which filter the sub goes through.", false))
     c.push(pick("noise_kind", "Noise kind", g, ["Hiss", "Crackle", "Digital"], 0, "Steady hiss, single crackles, or noise that follows the key.", false))
@@ -251,7 +251,7 @@ pub fn controls() -> Vec<tone.Control> {
 
     let g = "Steps"
     c.push(pick("steps_rate", "Step length", g, BEATS, 12, "How long each step lasts.", false))
-    c.push(tone.Control { id: "steps_count", name: "Steps", group: g.clone(), low: 1.0, high: 16.0, usual: 16.0, hint: "How many steps there are before it repeats." })
+    c.push(tone.Control { id: "steps_count", name: "Steps", step: 1.0, group: g.clone(), low: 1.0, high: 16.0, usual: 16.0, hint: "How many steps there are before it repeats." })
     c.push(part("steps_smooth", "Smooth", g, 0.0, "Glides from step to step.", false))
     c.push(pick("steps_mode", "Runs", g, ["For each note", "With the song"], 0, "Starts with each note, or follows the song.", false))
     for i in 1..17u64 { c.push(both("step_$i", "Step $i", g, 0.0, "The height of this step.", false)) }
@@ -260,7 +260,7 @@ pub fn controls() -> Vec<tone.Control> {
     c.push(pick("arp", "Arpeggiator", g, ["Off", "On"], 0, "Plays the keys you hold one after the other.", true))
     c.push(pick("arp_direction", "Direction", g, ["Up", "Down", "Up and down", "Down and up", "As played", "By chance", "All at once", "Outside in"], 0, "The order of the notes.", false))
     c.push(pick("arp_rate", "Note length", g, BEATS, 12, "How long each note lasts.", false))
-    c.push(tone.Control { id: "arp_octaves", name: "Octaves", group: g.clone(), low: 1.0, high: 4.0, usual: 1.0, hint: "Repeats the notes this many octaves up." })
+    c.push(tone.Control { id: "arp_octaves", name: "Octaves", step: 1.0, group: g.clone(), low: 1.0, high: 4.0, usual: 1.0, hint: "Repeats the notes this many octaves up." })
     c.push(tone.Control { id: "arp_gate", name: "Gate", group: g.clone(), low: 5.0, high: 120.0, usual: 70.0, unit: "%", hint: "How much of its time each note sounds. Above 100 the notes overlap." })
     c.push(part("arp_swing", "Swing", g, 0.0, "Plays every second note later.", false))
 

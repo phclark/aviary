@@ -3,10 +3,10 @@ namespace effects
 
 fn pitch_controls() -> Vec<tone.Control> {
     [
-        dial("semitones", "Semitones", "Pitch", -24.0, 24.0, 0.0, "st", true, "Up or down in half steps.")
+        tone.Control { step: 1.0, ..dial("semitones", "Semitones", "Pitch", -24.0, 24.0, 0.0, "st", true, "Up or down in half steps.") }
         dial("cents", "Cents", "Pitch", -100.0, 100.0, 0.0, "cents", true, "Fine tuning, in hundredths of a half step.")
         dial("second", "Second voice", "Second voice", 0.0, 100.0, 0.0, "%", true, "How loud another voice at its own pitch is.")
-        dial("second_semitones", "Its semitones", "Second voice", -24.0, 24.0, 7.0, "st", true, "The pitch of the second voice, in half steps.")
+        tone.Control { step: 1.0, ..dial("second_semitones", "Its semitones", "Second voice", -24.0, 24.0, 7.0, "st", true, "The pitch of the second voice, in half steps.") }
         dial("second_cents", "Its cents", "Second voice", -100.0, 100.0, 0.0, "cents", false, "The fine tuning of the second voice.")
         dial("spread", "Spread", "Output", 0.0, 100.0, 0.0, "%", false, "Moves the two voices to the left and right.")
         bent("high_cut", "High cut", "Output", 1000.0, 20000.0, 20000.0, "Hz", false, "Darker, which hides the traces of a large shift.")

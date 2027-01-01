@@ -44,7 +44,7 @@ fn Gearing.new(e: Effect, t: Track) -> Gearing {
 }
 
 /// The effect itself with the values it has now.
-struct Geared { gear: Gear, priv set: Vec<f64>, priv dry: Lag, priv quiet: u64 = 0, level: f32 = 0.0, taken: f32 = 0.0 }
+struct Geared { gear: Gear, priv set: Vec<f64>, priv dry: Lag, priv quiet: u64 = 0, priv resting: bool = true, level: f32 = 0.0, taken: f32 = 0.0 }
 fn Geared.new(g: Gearing) -> Geared { Geared { gear: Gear.new(g.id), set: Vec.filled<f64>(g.values.len(), std.f64.NAN), dry: Lag.new(g.late * 2) } }
 
 /// Works on `pcm`, which the song reaches at `start`. `key` is what it listens to, or nothing.
@@ -58,13 +58,24 @@ fn Geared.run(mut u: Geared, g: Gearing, wet: f32, start: i64, spb: f64, running
         for b in g.bends { if b.0 == i { v = curve(b.1, beat) } }
         if u.set[i] != v { u.set[i] = v; u.gear.set(i, v) }
     }
+    let top = std.num.max(loudest(pcm), loudest(key))
+    // After a silence longer than its echoes it rests, and begins anew with the next sound. So its slow
+    // waves are at the same place whenever the song is played, and in an export.
+    if top > 0.0000001 && u.resting {
+        u.resting = false
+        let missed = (start % CHUNK.to_i64()).to_u64() * 2
+        if missed > 0 {
+            for i in 0..missed { room[i] = 0.0 }
+            u.gear.place(tone.Place { beat, bpm: HZ * 60.0 / spb, running })
+            u.gear.run(mut room[0..missed], key[0..0])
+        }
+    }
     u.gear.place(tone.Place { beat: here.to_f64() / spb, bpm: HZ * 60.0 / spb, running })
-    let top = loudest(pcm)
     for i in 0..n { room[i] = pcm[i] }
     u.dry.run(mut pcm)
-    // After a silence longer than its echoes there is nothing to work out.
     u.quiet = if top > 0.0000001 { 0 } else { u.quiet + n / 2 }
-    if u.quiet <= u.gear.tail() + g.late + CHUNK { u.gear.run(mut room[0..n], key) } else { for i in 0..n { room[i] = 0.0 } }
+    if !u.resting && u.quiet > u.gear.tail() + g.late + CHUNK { u.resting = true; u.gear.hush() }
+    if u.resting { for i in 0..n { room[i] = 0.0 } } else { u.gear.run(mut room[0..n], key) }
     u.taken = std.num.max(u.taken, u.gear.taken().to_f32())
     if g.mix.len() > 0 {
         trace(g.mix, here, 0, spb, n / 2, mut curve_)

@@ -84,7 +84,7 @@ fn chorus_controls() -> Vec<tone.Control> {
         bent("rate", "Rate", "Chorus", 0.05, 10.0, 0.6, "Hz", true, "How fast the voices drift.")
         dial("depth", "Depth", "Chorus", 0.0, 100.0, 40.0, "%", true, "How far they go out of tune.")
         dial("amount", "Amount", "Chorus", 0.0, 100.0, 60.0, "%", true, "How loud the added voices are.")
-        dial("voices", "Voices", "Chorus", 1.0, 6.0, 3.0, "", false, "More voices sound like more players.")
+        tone.Control { step: 1.0, ..dial("voices", "Voices", "Chorus", 1.0, 6.0, 3.0, "", false, "More voices sound like more players.") }
         bent("delay", "Delay", "Chorus", 2.0, 40.0, 9.0, "ms", false, "Longer sets the voices further apart.")
         dial("width", "Width", "Output", 0.0, 100.0, 100.0, "%", false, "How far the voices spread to both sides.")
         bent("low_cut", "Low cut", "Output", 20.0, 1000.0, 120.0, "Hz", false, "Keeps the lows steady and in the middle.")

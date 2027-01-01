@@ -49,6 +49,7 @@ pub fn Unit.hush(mut u: Unit)
 The blend of dry and wet belongs to Starling.
 
 - `key` is the sound to react to: left and right in turn, as long as `pcm`, or empty.
+- A control with a `step` only stops at whole steps: on a knob, in automation and for assistants.
 - `late` is fixed for each effect, whatever its controls say. Starling delays the dry sound and the other tracks to match.
 
 ## The drummer

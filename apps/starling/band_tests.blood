@@ -10,7 +10,7 @@ priv fn tiny_song() -> Song {
     ] }] }] }
 }
 /// `seconds` of a song as an export writes it.
-priv fn exported(song: Song, from: i64, seconds: f64) -> Vec<f32> needs { guests.Mem, guests.WinRoom, guests.MacRoom } {
+priv fn written_out(song: Song, from: i64, seconds: f64) -> Vec<f32> needs { guests.Mem, guests.WinRoom, guests.MacRoom } {
     let n = (seconds * HZ).to_u64() / CHUNK * CHUNK
     let (main, cue) = (Vec.filled<f32>(n * 2, 0.0), Vec.filled<f32>(n * 2, 0.0))
     try { let s = Score.new(song, Bank {}, Cue {})?; let g = Graph.new(s); g.render(s, Bank {}, from, true, .None, mut main, mut cue) } catch { _ => assert false }
@@ -37,7 +37,7 @@ test "an instrument that remembers plays what an export writes, from any place" 
     let song = tiny_song()
     song.tracks[0].automation = [Lane { name: "sink", points: [Point { at: 0.0, v: 5.0 }, Point { at: 16.0, v: 60.0 }] }]
     song.tracks[0].clips[0].controls = [Lane { name: "loud", points: [Point { at: 0.0, v: 20.0 }, Point { at: 12.0, v: 90.0 }] }]
-    let whole = exported(song, 0, 7.0)
+    let whole = written_out(song, 0, 7.0)
     assert loudest(whole) > 0.05
     // From the start, in the middle of a long note, and where a note ends inside the run-up.
     for (at, block) in [(0i64, 480u64), (60000 - 60000 % CHUNK.to_i64(), 333u64), (102400, 1024u64), (123456, 64u64)] {
@@ -138,7 +138,7 @@ test "a band that is late leaves a soft gap, says so once, and finds its place a
     let g = Rig.new()
     let song = tiny_song()
     song.tracks[0].clips[0].notes = [long_note(0.0, 12.0, 45)]
-    let whole = exported(song, 0, 5.0)
+    let whole = written_out(song, 0, 5.0)
     g.speaker(MAIN, 480, 48000, 2, jacks.Sim { room: 48000 * 8 })
     g.song(song, [], [], [])
     g.run(0.3)
@@ -233,3 +233,32 @@ test "both wheels of a recorded take are played, and the next clip begins with t
     let places: [i64; 6] = [0, 1499, 1500, 2000, 2999, 3000]
     for i in 0..6u64 { assert s.nudged(places[i]) == want[i] }
 }
+
+test "the synth, the violin, a guitar and real effects play live what an export writes" { provide { std.sys.Host, std.Unsafe } { provide { guests.Mem, guests.WinRoom, guests.MacRoom, jacks.Win, jacks.Mac } {
+    let ids = Ids.fixed(4)
+    let song = Song { bpm: 120.0, tracks: [] }
+    for (id, notes) in [("synth", [48i64, 55, 60]), ("strings/violin", [67i64, 72, 76]), ("strings/electric", [52i64, 59, 64])] {
+        let t = Track { name: id.clone(), kind: "Instrument", instrument: id.clone(), id: ids.next(), gain: -6.0, clips: [Clip { length: 8.0, id: ids.next(), notes: [long_note(i.to_f64() * 1.5, 2.0, notes[i]) for i in 0..3u64] }] }
+        let presets = instrument_presets(id)
+        t.params = knobs_of(instrument_controls(id), presets[3])
+        for s in suited(id, presets[3].name) { t.effects.push(geared(s, ids.next())) }
+        song.tracks.push(move t)
+    }
+    song.tracks[0].effects.push(geared(tone.Step { effect: "limiter" }, ids.next()))
+    let begun = std.perf.now_ns()
+    let whole = written_out(song, 0, 4.0)
+    std.sys.Stdio.eprintln("${song.tracks[1].effects.len() + song.tracks[2].effects.len()} suggested effects, 4 s written in ${(std.perf.now_ns() - begun) / 1000000} ms, loudest ${loudest(whole)}")
+    let g = Rig.new()
+    g.jitter = 1500
+    g.speaker(MAIN, 333, 48000, 2, jacks.Sim { room: 48000 * 8 })
+    g.song(song, [], [], [])
+    g.run(0.3)
+    g.go(0, 0, false)
+    g.run(3.3)
+    let out = heard_from(g, whole, 12000)
+    assert out.len() > 48000 * 2 * 2
+    let worst = gap_of(out, whole, 480, 48000 * 3 - 4800)
+    std.sys.Stdio.eprintln("largest difference ${worst}, asked for memory ${g.asked} times, late ${behind(g)} times")
+    assert loudest(whole) > 0.05 && loudest(whole) <= 1.5 && worst < 0.00001 && g.asked == 0 && behind(g) == 0
+    g.close()
+} } }
