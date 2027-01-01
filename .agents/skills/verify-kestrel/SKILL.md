@@ -27,7 +27,7 @@ It must end within ten seconds with code 0 and write a picture of the open scene
 
 ## Drive
 
-`--do` runs actions one after another, separated by semicolons. Each is the exact label of a menu row and takes the same path as a click on it.
+`--do` runs actions one after another, separated by semicolons. Each is the exact label of a menu row and takes the same path as a click on it. A step that isn't there ends the app with code 1 and no picture.
 
 ```sh
 $K apps/kestrel/proof/scene.png --do "Crop;Ratio Square;Apply" --shot .work/proof/kestrel/crop.png

@@ -32,7 +32,7 @@ It must end within ten seconds with code 0 and write a picture of Night Relay wi
 
 ## Drive
 
-`--do` runs steps one after another, separated by semicolons. Each waits until the one before has been drawn.
+`--do` runs steps one after another, separated by semicolons. Each waits until the one before has been drawn. A step that isn't there ends the app with code 1 and no picture.
 
 ```sh
 $S --sim --home .work/home --size 1024x700 --do "Example 1;Track 4;Open Notes;Octave up" --shot .work/proof/starling/notes.png

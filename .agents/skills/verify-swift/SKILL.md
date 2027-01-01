@@ -29,7 +29,7 @@ The first run in a home paints the sample's films, which takes about ten seconds
 
 ## Drive
 
-`--do` runs actions one after another, separated by semicolons. Each is the exact label of a menu row and takes the same path as a click on it.
+`--do` runs actions one after another, separated by semicolons. Each is the exact label of a menu row and takes the same path as a click on it. A step that isn't there ends the app with code 1 and no picture.
 
 ```sh
 $X --home $P/home --do "Try Sample;Seek 7;Split;Set Speed=150;Look Warm" --shot $P/edit.png

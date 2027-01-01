@@ -401,7 +401,8 @@ fn App.caption(s: App) -> str {
 }
 
 /// True when the song is saved and a new version is to be opened.
-fn run(k: Desks, o: Launch, home: str, folder: str, rooms: str, mut u: update.Updater) -> (bool, str) needs { agent.Win, agent.Mac, jacks.Win, jacks.Mac, std.Unsafe, std.tasks.Tasks, desk.Win, desk.Mac, desk.WinLaunch, desk.MacLaunch, ui.WindowHost, std.sys.Env, std.sys.Fs, std.sys.Stdio, std.sys.Process, std.sys.Clock, std.sys.Random } {
+/// `bad` becomes true when a check asked for something that isn't there or didn't work.
+fn run(k: Desks, o: Launch, home: str, folder: str, rooms: str, mut u: update.Updater, mut bad: bool) -> (bool, str) needs { agent.Win, agent.Mac, jacks.Win, jacks.Mac, std.Unsafe, std.tasks.Tasks, desk.Win, desk.Mac, desk.WinLaunch, desk.MacLaunch, ui.WindowHost, std.sys.Env, std.sys.Fs, std.sys.Stdio, std.sys.Process, std.sys.Clock, std.sys.Random } {
     let d = Desk { folder: folder.clone(), home: home.clone(), sim: o.sim }
     let s = App { info: ui.WindowInfo { w: o.w, h: o.h }, ids: Ids.open() }
     try { s.deck.recall(read_file("${home}Listening.json")?) } catch { Trouble { .. } => () }
@@ -547,12 +548,12 @@ fn run(k: Desks, o: Launch, home: str, folder: str, rooms: str, mut u: update.Up
             if name.starts_with("Tip ") {
                 let found = false
                 if r.find_slot(id) is .Some(at) { let leased = r.take_slot(at); if move leased is .Some(w) { let menus = s.menus(); found = s.tips.pin(w.session.scene, name[4..name.len()].clone(), menus); r.restore_slot(at, move w) } }
-                if !found { say("No button called ${name[4..name.len()]}"); d.leaving = true }
+                if !found { say("No button called ${name[4..name.len()]}"); bad = true; d.leaving = true }
                 r.invalidate(id)
                 continue
             }
             let msgs = s.named_step(name)
-            if msgs.len() == 0 { say("No step called ${name}"); d.leaving = true }
+            if msgs.len() == 0 { say("No step called ${name}"); bad = true; d.leaving = true }
             for m in msgs { s.act(m.clone()) }
             continue
         }
@@ -607,14 +608,14 @@ fn App.named_step(s: App, name: str) -> Vec<Msg> {
     []
 }
 
-fn work_and_run(o: Launch) needs { agent.Win, agent.Mac, jacks.Win, jacks.Mac, std.Unsafe, std.tasks.Tasks, reel.Win, reel.Mac, desk.Win, desk.Mac, desk.WinLaunch, desk.MacLaunch, ui.WindowHost, std.sys.Env, std.sys.Fs, std.sys.Stdio, std.sys.Process, std.sys.Clock, std.sys.Random } {
+fn work_and_run(o: Launch) -> u8 needs { agent.Win, agent.Mac, jacks.Win, jacks.Mac, std.Unsafe, std.tasks.Tasks, reel.Win, reel.Mac, desk.Win, desk.Mac, desk.WinLaunch, desk.MacLaunch, ui.WindowHost, std.sys.Env, std.sys.Fs, std.sys.Stdio, std.sys.Process, std.sys.Clock, std.sys.Random } {
     let k = Desks.new()
     let given = if o.home != "" { o.home.clone() } else { std.sys.Env.var_non_empty("STARLING_TEST_PROFILE") ?? "" }
     let home = data_home(given)
     let folder = app_home()
     // Checks look for a newer version only when they bring a list of their own.
     let u = update.Updater.open(folder, home, given != "" && std.sys.Env.var_non_empty("AVIARY_UPDATE_URL") is .None)
-    let (restart, song) = (false, "")
+    let (restart, song, bad) = (false, "", false)
     scope {
         let session = session_folder(home)
         let a = fork { clerk(k.chores, k.done, k.progress, home, session) }
@@ -625,7 +626,7 @@ fn work_and_run(o: Launch) needs { agent.Win, agent.Mac, jacks.Win, jacks.Mac, s
         let rooms = if given != "" { "${home}Agent" } else { agent.meeting_place("Starling") }
         let w = fork { clear_old(folder, k.closing) }
         let p = fork { porter(rooms, k.knocks, k.said, k.done, k.at_home, k.closing) }
-        let (again, path) = run(k, o, home, folder, rooms, mut u)
+        let (again, path) = run(k, o, home, folder, rooms, mut u, mut bad)
         restart = again
         song = move path
         k.closing.store(true, .Relaxed)
@@ -647,6 +648,7 @@ fn work_and_run(o: Launch) needs { agent.Win, agent.Mac, jacks.Win, jacks.Mac, s
     // Nothing of this program is in use any more.
     let words: Vec<str> = if song == "" { [] } else { [song] }
     let _ = u.close(restart, words)
+    if bad { 1u8 } else { 0u8 }
 }
 
 pub fn main() -> u8 {
@@ -660,5 +662,4 @@ pub fn main() -> u8 {
         } } }
     }
     provide { std.sys.Host } { provide { std.tasks.PoolTasks } { provide { std.Unsafe } { provide { reel.Win, reel.Mac, jacks.Win, jacks.Mac, desk.Win, desk.Mac, desk.WinLaunch, desk.MacLaunch, agent.Win, agent.Mac, ui.WindowHost } { work_and_run(o) } } } }
-    0u8
 }

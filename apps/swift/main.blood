@@ -420,7 +420,8 @@ priv fn App.order(mut s: App, k: Desks, path: str, short: u64) {
 
 fn say(s: str) needs { std.sys.Stdio } { std.sys.Stdio.write_out("${s}\n") ?? () }
 
-fn run(k: Desks, mut u: update.Updater) -> bool needs { std.Unsafe, std.tasks.Tasks, desk.Win, desk.Mac, desk.WinLaunch, desk.MacLaunch, ui.WindowHost, std.sys.Env, std.sys.Fs, std.sys.Stdio, std.sys.Process, std.sys.Clock } {
+/// `bad` becomes true when a check asked for something that isn't there or didn't work.
+fn run(k: Desks, mut u: update.Updater, mut bad: bool) -> bool needs { std.Unsafe, std.tasks.Tasks, desk.Win, desk.Mac, desk.WinLaunch, desk.MacLaunch, ui.WindowHost, std.sys.Env, std.sys.Fs, std.sys.Stdio, std.sys.Process, std.sys.Clock } {
     let args = std.os.args()
     let o = launch(args.view_of())
     let d = Desk { folder: desk.home(), home: draft_home(o.home) }
@@ -482,7 +483,7 @@ fn run(k: Desks, mut u: update.Updater) -> bool needs { std.Unsafe, std.tasks.Ta
                 changed = true
                 match m {
                     .Done { path } => if o.export.len() > 0 { say("exported ${path}"); d.leaving = true } else { s.asking = .Some(.Made { path }) }
-                    .Failed { why } => { if o.export.len() > 0 { say("export failed: ${why}"); d.leaving = true }; s.asking = .Some(.Tell { title: "The movie wasn't exported", text: why }) }
+                    .Failed { why } => { if o.export.len() > 0 { say("export failed: ${why}"); bad = true; d.leaving = true }; s.asking = .Some(.Tell { title: "The movie wasn't exported", text: why }) }
                     .Stopped => s.say("Export stopped")
                 }
             } else { break }
@@ -558,12 +559,12 @@ fn run(k: Desks, mut u: update.Updater) -> bool needs { std.Unsafe, std.tasks.Ta
             if name.starts_with("Tip ") {
                 let found = false
                 if r.find_slot(id) is .Some(at) { let leased = r.take_slot(at); if move leased is .Some(w) { let menus = s.menus(); found = s.tips.pin(w.session.scene, name[4..name.len()].clone(), menus); r.restore_slot(at, move w) } }
-                if !found { say("No button called ${name[4..name.len()]}"); d.leaving = true }
+                if !found { say("No button called ${name[4..name.len()]}"); bad = true; d.leaving = true }
                 r.invalidate(id)
                 continue
             }
             let msgs = s.named(name)
-            if msgs.len() == 0 { say("No step called ${name}"); d.leaving = true }
+            if msgs.len() == 0 { say("No step called ${name}"); bad = true; d.leaving = true }
             for m in msgs { s.act(m.clone()) }
             continue
         }
@@ -575,7 +576,7 @@ fn run(k: Desks, mut u: update.Updater) -> bool needs { std.Unsafe, std.tasks.Ta
     s.restart && d.leaving
 }
 
-fn work_and_run() needs { std.Unsafe, std.tasks.Tasks, reel.Win, reel.Mac, desk.Win, desk.Mac, desk.WinLaunch, desk.MacLaunch, desk.Wic, desk.ImageIO, ui.WindowHost, std.sys.Env, std.sys.Fs, std.sys.Stdio, std.sys.Process, std.sys.Clock } {
+fn work_and_run() -> u8 needs { std.Unsafe, std.tasks.Tasks, reel.Win, reel.Mac, desk.Win, desk.Mac, desk.WinLaunch, desk.MacLaunch, desk.Wic, desk.ImageIO, ui.WindowHost, std.sys.Env, std.sys.Fs, std.sys.Stdio, std.sys.Process, std.sys.Clock } {
     let k = Desks {
         sees: std.sync.Channel.unbounded<See>(), stills: std.sync.Channel.unbounded<Shot>(), shots: std.sync.Channel.new<Shot>(QUEUE + 2)
         hears: std.sync.Channel.unbounded<Hear>(), clock: Clock.new()
@@ -585,14 +586,14 @@ fn work_and_run() needs { std.Unsafe, std.tasks.Tasks, reel.Win, reel.Mac, desk.
     }
     let font = "${desk.home()}assets/fonts/Manrope-700.ttf"
     let u = update.Updater.open(desk.home())
-    let restart = false
+    let (restart, bad) = (false, false)
     scope {
         let a = fork { watch(k.sees, k.stills, k.shots, k.clock, font) }
         let b = fork { listen(k.hears, k.clock) }
         let c = fork { fetch(k.fetches, k.found, k.halt) }
         let e = fork { fetch(k.waves, k.found, k.halt) }
         let f = fork { write_movies(k.orders, k.made, k.progress, font) }
-        restart = run(k, mut u)
+        restart = run(k, mut u, mut bad)
         k.halt.store(std.u64.MAX, .Relaxed)
         k.sees.close()
         k.hears.close()
@@ -615,8 +616,9 @@ fn work_and_run() needs { std.Unsafe, std.tasks.Tasks, reel.Win, reel.Mac, desk.
     k.orders.release()
     k.made.release()
     let _ = u.close(restart)
+    if bad { 1u8 } else { 0u8 }
 }
 
-pub fn main() needs { std.sys.Env, std.sys.Fs, std.sys.Stdio, std.sys.Process, std.sys.Clock } {
+pub fn main() -> u8 needs { std.sys.Env, std.sys.Fs, std.sys.Stdio, std.sys.Process, std.sys.Clock } {
     provide { std.tasks.PoolTasks } { provide { std.Unsafe } { provide { reel.Win, reel.Mac, desk.Win, desk.Mac, desk.WinLaunch, desk.MacLaunch, desk.Wic, desk.ImageIO, ui.WindowHost } { work_and_run() } } }
 }

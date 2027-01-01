@@ -330,7 +330,8 @@ fn same_rows(a: Vec<desk.MenuRow>, b: Vec<desk.MenuRow>) -> bool {
 }
 
 /// Runs the window. True when the person asked to come back in the new version.
-fn run(d: Desks, mut u: update.Updater) -> bool needs { std.Unsafe, std.tasks.Tasks, desk.Win, desk.Mac, desk.WinLaunch, desk.MacLaunch, ui.WindowHost, std.sys.Env, std.sys.Fs, std.sys.Stdio, std.sys.Process, std.sys.Clock } {
+/// `bad` becomes true when a check asked for something that isn't there or didn't work.
+fn run(d: Desks, mut u: update.Updater, mut bad: bool) -> bool needs { std.Unsafe, std.tasks.Tasks, desk.Win, desk.Mac, desk.WinLaunch, desk.MacLaunch, ui.WindowHost, std.sys.Env, std.sys.Fs, std.sys.Stdio, std.sys.Process, std.sys.Clock } {
     let args = std.os.args()
     let o = launch(args.view_of())
     let folder = desk.home()
@@ -449,11 +450,11 @@ fn run(d: Desks, mut u: update.Updater) -> bool needs { std.Unsafe, std.tasks.Ta
             if name.starts_with("Tip ") {
                 let found = false
                 if r.find_slot(id) is .Some(at) { let leased = r.take_slot(at); if move leased is .Some(w) { let menus = s.menus(); found = s.tips.pin(w.session.scene, name[4..name.len()].clone(), menus); r.restore_slot(at, move w) } }
-                if !found { std.sys.Stdio.write_out("No button called ${name[4..name.len()]}\n") ?? (); r.request_quit() }
+                if !found { std.sys.Stdio.write_out("No button called ${name[4..name.len()]}\n") ?? (); bad = true; r.request_quit() }
                 r.invalidate(id)
                 continue
             }
-            if s.named(name) is .Some(m) { s.act(move m) } else { std.sys.Stdio.write_out("No step called ${name}\n") ?? (); r.request_quit() }
+            if s.named(name) is .Some(m) { s.act(move m) } else { std.sys.Stdio.write_out("No step called ${name}\n") ?? (); bad = true; r.request_quit() }
             r.invalidate(id)
             continue
         }
@@ -476,24 +477,25 @@ fn run(d: Desks, mut u: update.Updater) -> bool needs { std.Unsafe, std.tasks.Ta
             s.queue = [Work.Save { item: s.item(s.at), options: Options { kind, quality: 95 }, folder: "", stem: "", exact: o.export.clone() }]
             continue
         }
+        if o.export.len() > 0 && s.failed > 0 { bad = true }
         if o.shot.len() > 0 || o.time || o.export.len() > 0 { r.request_quit() }
     }
     s.restart && leaving
 }
 
-fn work_and_run() needs { std.Unsafe, std.tasks.Tasks, desk.Win, desk.Mac, desk.WinLaunch, desk.MacLaunch, desk.Wic, desk.ImageIO, ui.WindowHost, std.sys.Env, std.sys.Fs, std.sys.Stdio, std.sys.Process, std.sys.Clock } {
+fn work_and_run() -> u8 needs { std.Unsafe, std.tasks.Tasks, desk.Win, desk.Mac, desk.WinLaunch, desk.MacLaunch, desk.Wic, desk.ImageIO, ui.WindowHost, std.sys.Env, std.sys.Fs, std.sys.Stdio, std.sys.Process, std.sys.Clock } {
     let d = Desks {
         front: std.sync.Channel.unbounded<Work>(), bulk: std.sync.Channel.unbounded<Work>()
         small: std.sync.Channel.unbounded<Work>(), out: std.sync.Channel.unbounded<Done>()
     }
     let u = update.Updater.open(desk.home())
-    let restart = false
+    let (restart, bad) = (false, false)
     scope {
         let front = fork { serve(d.front, d.out) }
         let bulk = fork { serve(d.bulk, d.out) }
         let small = fork { serve(d.small, d.out) }
         let more = fork { serve(d.small, d.out) }
-        restart = run(d, mut u)
+        restart = run(d, mut u, mut bad)
         d.front.close()
         d.bulk.close()
         d.small.close()
@@ -507,8 +509,9 @@ fn work_and_run() needs { std.Unsafe, std.tasks.Tasks, desk.Win, desk.Mac, desk.
     d.small.release()
     d.out.release()
     let _ = u.close(restart)
+    if bad { 1u8 } else { 0u8 }
 }
 
-pub fn main() needs { std.sys.Env, std.sys.Fs, std.sys.Stdio, std.sys.Process, std.sys.Clock } {
+pub fn main() -> u8 needs { std.sys.Env, std.sys.Fs, std.sys.Stdio, std.sys.Process, std.sys.Clock } {
     provide { std.tasks.PoolTasks } { provide { std.Unsafe } { provide { desk.Win, desk.Mac, desk.WinLaunch, desk.MacLaunch, desk.Wic, desk.ImageIO, ui.WindowHost } { work_and_run() } } }
 }

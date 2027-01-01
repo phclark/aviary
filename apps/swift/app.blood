@@ -533,6 +533,7 @@ priv fn App.blocked(s: App, m: Msg) -> bool {
 
 /// Closes the project once the person has decided what happens to unsaved work.
 fn App.leave(mut s: App, move next: Next) {
+    s.about.go(.Close)
     s.pause()
     s.finish()
     if s.unsaved() { s.asking = .Some(.Save { next }) } else { s.go_on(move next) }
@@ -565,7 +566,7 @@ fn App.act(mut s: App, move msg: Msg) {
         .Sample => s.leave(.Sample)
         .Resume => s.leave(.Resume)
         .Save { choose } => { s.finish(); if s.ready() { s.jobs.push(.Save { choose, next: .None }) } }
-        .Quit => { s.about.go(.Close); s.leave(.Quit) }
+        .Quit => s.leave(.Quit)
         .Restart => { s.newer = ""; s.restart = true; s.leave(.Quit) }
         .NotNow => s.newer = ""
         .Undo => s.history(true)
