@@ -1,0 +1,50 @@
+/// The arpeggiator: which notes come next, and when.
+namespace synth
+
+@derive(Copy) struct Key { id: u64 = 0, pitch: i64 = 0, velocity: f64 = 0.0, level: f64 = 0.0 }
+
+const KEYS_MOST: u64 = 64
+
+/// Keys in the order in which they went down, with room set aside once.
+struct Ring { keys: Vec<Key> }
+fn Ring.new() -> Ring { Ring { keys: Vec.with_capacity<Key>(KEYS_MOST) } }
+fn Ring.add(mut r: Ring, k: Key) -> bool { if r.keys.len() >= KEYS_MOST { return false }; r.keys.push(k); true }
+fn Ring.drop(mut r: Ring, at: u64) -> Key {
+    let k = r.keys[at]
+    for i in at..(r.keys.len() - 1) { let next = r.keys[i + 1]; r.keys[i] = next }
+    r.keys.truncate(r.keys.len() - 1)
+    k
+}
+fn Ring.find(r: Ring, pitch: i64) -> Option<u64> { for i in 0..r.keys.len() { if r.keys[i].pitch == pitch { return .Some(i) } }; .None }
+fn Ring.with(r: Ring, id: u64) -> Option<u64> { for i in 0..r.keys.len() { if r.keys[i].id == id { return .Some(i) } }; .None }
+
+/// The place in the held keys, and the octaves above it, of note `turn`. `order` holds the keys from low
+/// to high.
+fn chosen(direction: u64, turn: u64, count: u64, octaves: u64, seed: u64) -> (u64, u64) {
+    let all = count * octaves
+    let i = match direction {
+        1 => all - 1 - turn % all
+        2 | 3 => {
+            let lap = if all > 1 { all * 2 - 2 } else { 1u64 }
+            let x = turn % lap
+            let up = if x < all { x } else { lap - x }
+            if direction == 2 { up } else { all - 1 - up }
+        }
+        5 => mix(seed + turn) % all
+        7 => { let x = turn % all; if x % 2 == 0 { x / 2 } else { all - 1 - x / 2 } }
+        _ => turn % all
+    }
+    (i % count, i / count)
+}
+
+/// The beat on which step `k` begins. Swing moves every second one towards the next.
+fn step_beat(k: i64, long: f64, swing: f64) -> f64 { (k.to_f64() + (if k % 2 != 0 { swing * 0.66 } else { 0.0 })) * long }
+
+test "the arpeggiator goes every way it should" {
+    let run = [(0u64, [0u64, 1, 2, 10, 11, 12]), (1u64, [12u64, 11, 10, 2, 1, 0]), (2u64, [0u64, 1, 2, 10, 11, 12]), (3u64, [12u64, 11, 10, 2, 1, 0]), (4u64, [0u64, 1, 2, 10, 11, 12]), (7u64, [0u64, 12, 1, 11, 2, 10])]
+    for (way, want) in run { for i in 0..6u64 { let (k, o) = chosen(way, i, 3, 2, 1); assert k + o * 10 == want[i] } }
+    let (k, o) = chosen(2, 6, 3, 2, 1)
+    assert k + o * 10 == 11
+    for i in 0..50u64 { let (k, o) = chosen(5, i, 3, 2, 1); assert k < 3 && o < 2 }
+    assert step_beat(3, 0.25, 0.0) == 0.75 && step_beat(3, 0.25, 1.0) > 0.9 && step_beat(4, 0.25, 1.0) == 1.0
+}

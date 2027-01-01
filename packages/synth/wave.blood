@@ -1,0 +1,337 @@
+/// The oscillators. Each reads its table with up to sixteen copies at once. Phases are whole numbers that
+/// wrap round, so pitch never drifts and every computer gives the same result.
+namespace synth
+
+/// How many samples of the song pass between two looks at the envelopes, LFOs and the matrix.
+const TICK: u64 = 16
+/// The same at the rate of the voices, and the size of every working buffer.
+const SPAN: u64 = 32
+const LANES: u64 = 16
+const CYCLE: f64 = 4294967296.0
+
+/// A value on its way in a straight line, so that nothing jumps between two ticks.
+@derive(Copy) struct Ramp { a: f32 = 0.0, d: f32 = 0.0, to: f32 = 0.0 }
+/// The next stretch, `n` samples long.
+@inline fn Ramp.next(mut r: Ramp, v: f64, n: u64) { r.a = r.to; r.to = v.to_f32(); r.d = (r.to - r.a) / n.to_f32() }
+@inline fn Ramp.jump(mut r: Ramp, v: f64) { r.to = v.to_f32(); r.a = r.to; r.d = 0.0 }
+/// The value at a sample of the stretch, counted from 0.
+@inline(always) fn Ramp.at(r: Ramp, k: u64) -> f32 { r.a + r.d * (k + 1).to_f32() }
+
+/// What one oscillator should do at the end of a tick.
+@derive(Copy) struct Want {
+    wave: u64 = 0, shape: f64 = 0.0, hz: f64 = 440.0
+    lanes: u64 = 1, detune: f64 = 0.0, blend: f64 = 1.0, width: f64 = 0.0, pan: f64 = 0.0
+    warp: u64 = 0, by: f64 = 0.0
+    /// How far its phase is pushed, in cycles, and how fast what pushes it is.
+    fm: f64 = 0.0, fm_hz: f64 = 0.0, own: bool = false
+    /// Multiplied with another wave later, which needs more room above hearing.
+    rung: bool = false
+    /// Pushes the phase of another wave, which spreads its overtones even further.
+    feeds: bool = false
+}
+
+@derive(Copy) struct Osc {
+    phase: [u32; 16] = [0u32; 16], step: [u32; 16] = [0u32; 16], bend: [u32; 16] = [0u32; 16]
+    left: [Ramp; 16] = [Ramp {}; 16], right: [Ramp; 16] = [Ramp {}; 16], ratio: [f64; 16] = [1.0f64; 16]
+    a: Ramp = Ramp {}, b: Ramp = Ramp {}, apart: Ramp = Ramp {}, by: Ramp = Ramp {}, fm: Ramp = Ramp {}
+    first: u64 = 0, second: u64 = 0, tier: u64 = 0, place: f64 = 0.0
+    warp: u64 = 0, lanes: u64 = 1, own: bool = false, pushed: bool = false
+    spread: [f64; 4] = [-1.0f64; 4], flat: bool = false
+    last: [f32; 16] = [0.0f32; 16], older: [f32; 16] = [0.0f32; 16]
+    tail: [f32; 100] = [0.0f32; 100], ringing: u64 = 0
+}
+
+@derive(Copy) struct Pair { l: [f32; 32] = [0.0f32; 32], r: [f32; 32] = [0.0f32; 32] }
+
+@overflow(wrap)
+fn cycles(x: f64) -> u32 { (x * CYCLE).to_i64().to_u32() }
+
+/// The first tier whose highest overtone stays below `top` at this pitch.
+fn tier_for(hz: f64, top: f64) -> u64 { let t: u64 = 0; while t < TIERS - 1 && TOPS[t].to_f64() * hz > top { t += 1 }; t }
+
+/// How far FM may push, in cycles, so that the sidebands past the `n`th stay below a thousandth. Their
+/// strength is a Bessel function, which starts as (x / 2)^n / n!.
+priv fn deepest(n: f64) -> f64 {
+    if n < 1.0 { return 0.0 }
+    let ways = n * std.f64.ln(n) - n + 0.5 * std.f64.ln(TAU * n)
+    2.0 * std.f64.exp((ways - 6.9) / n) / TAU
+}
+
+/// Sets up the next stretch of `n` samples.
+@overflow(wrap)
+fn Osc.next(mut o: Osc, w: Want, n: u64, fresh: bool) {
+    o.warp = w.warp
+    o.own = w.own
+    let by = std.num.clamp(w.by, 0.0, 1.0)
+    let ratio = if w.warp == 1 { std.f64.exp2(by * 4.0) } else { by * 0.97 }
+    if fresh { o.by.jump(ratio) } else { o.by.next(ratio, n) }
+    // FM reaches far up. At high notes less of it fits below hearing, so it gets weaker there.
+    let room = if w.fm <= 0.0 || w.own { 0.0 } else { deepest((66000.0 - w.hz) / std.num.max(w.fm_hz, 1.0)) }
+    let fm = if w.fm <= 0.0 { 0.0 } else if w.own { w.fm * std.num.min(1.0, 2400.0 / w.hz) } else { std.num.min(w.fm, room) }
+    if fresh { o.fm.jump(fm) } else { o.fm.next(fm, n) }
+    o.pushed = w.warp != 0 || o.fm.to > 0.0 || o.fm.a > 0.0
+
+    // Unison: where each copy is in pitch and between the speakers. The sides alternate from pair to
+    // pair, so that neither side is the sharp one.
+    let key = [w.lanes.to_f64() + w.detune * 1000.0, w.blend, w.width, w.pan]
+    let same = key[0] == o.spread[0] && key[1] == o.spread[1] && key[2] == o.spread[2] && key[3] == o.spread[3]
+    if !same {
+        o.spread = key
+        o.lanes = w.lanes
+        let sum: f64 = 0.0
+        let loud: [f64; 16] = [0.0f64; 16]
+        for i in 0..w.lanes {
+            let x = if w.lanes == 1 { 0.0 } else { 2.0 * i.to_f64() / (w.lanes - 1).to_f64() - 1.0 }
+            // Uneven gaps keep the copies from beating all together.
+            let uneven = x * (0.82 + 0.18 * x.abs()) + (if i == 0 || i + 1 == w.lanes { 0.0 } else { 0.25 * sway(i * 97 + w.lanes) / w.lanes.to_f64() })
+            let c = uneven * w.detune * 0.0005776226504666211
+            o.ratio[i] = 1.0 + c * (1.0 + c * (0.5 + c / 6.0))
+            loud[i] = 1.0 - x.abs() * (1.0 - w.blend)
+            if w.lanes > 1 { loud[i] = std.num.max(loud[i], 0.02) }
+            sum += loud[i] * loud[i]
+        }
+        let even = 1.0 / std.f64.sqrt(sum)
+        for i in 0..w.lanes {
+            let x = if w.lanes == 1 { 0.0 } else { 2.0 * i.to_f64() / (w.lanes - 1).to_f64() - 1.0 }
+            let pair = std.num.min(i, w.lanes - 1 - i)
+            let p = std.num.clamp(w.pan + w.width * (if pair % 2 == 0 { x } else { -x }), -1.0, 1.0)
+            let (l, r) = (loud[i] * even * std.f64.sqrt(1.0 - p), loud[i] * even * std.f64.sqrt(1.0 + p))
+            if fresh { o.left[i].jump(l); o.right[i].jump(r) } else { o.left[i].next(l, n); o.right[i].next(r, n) }
+        }
+        o.flat = false
+    } else if !o.flat {
+        for i in 0..o.lanes { o.left[i].next(o.left[i].to.to_f64(), n); o.right[i].next(o.right[i].to.to_f64(), n) }
+        o.flat = true
+    }
+
+    // The widest that the overtones spread while the phase is pushed.
+    let fastest = w.hz * (1.0 + w.detune / 1700.0) * (if w.warp == 1 { std.num.max(ratio, o.by.a.to_f64()) } else if w.warp == 2 { 1.0 + by } else { 1.0 })
+        + (if w.own { fm * w.hz * 2.0 } else { fm * w.fm_hz * 7.0 })
+    o.tier = tier_for(fastest, if w.feeds { 14000.0 } else if w.rung { 24000.0 } else { 48000.0 })
+
+    let t = std.num.clamp(w.shape, 0.0, 1.0)
+    let (a, b, apart): (f64, f64, f64) = (1.0, 0.0, 0.0)
+    if w.wave == SAW {
+        let g = 1.0 / std.f64.sqrt(1.0 + t * t)
+        a = g
+        b = g * t
+        apart = 0.5 * t
+        o.first = first_frame(SAW)
+        o.second = o.first
+    } else if w.wave == PULSE {
+        apart = 0.5 - 0.48 * t
+        let g = 0.6 / std.f64.sqrt(std.f64.sqrt(4.0 * apart * (1.0 - apart)))
+        a = g
+        b = -g
+        o.first = first_frame(PULSE)
+        o.second = o.first
+    } else {
+        // Between two frames at a time. A fast move stops at the next frame until the next tick.
+        let goal = t * (FRAMES - 1).to_f64()
+        if fresh { o.place = goal }
+        let at = o.place
+        let low = std.num.min(at.to_u64(), FRAMES - 2)
+        if goal < at && at == low.to_f64() && low > 0 { low -= 1 }
+        let to = std.num.clamp(goal, low.to_f64(), (low + 1).to_f64())
+        // The stretch begins in this pair of frames, which may not be the one before.
+        o.b.jump(at - low.to_f64())
+        o.a.jump(1.0 - o.b.to.to_f64())
+        o.place = to
+        b = to - low.to_f64()
+        a = 1.0 - b
+        o.first = first_frame(w.wave) + low
+        o.second = o.first + 1
+    }
+    if fresh { o.a.jump(a); o.b.jump(b); o.apart.jump(apart) } else { o.a.next(a, n); o.b.next(b, n); o.apart.next(apart, n) }
+
+    let base = w.hz / FAST * CYCLE
+    for i in 0..o.lanes {
+        let to = std.num.min(base * o.ratio[i], CYCLE * 0.45).to_u32()
+        if fresh { o.step[i] = to; o.bend[i] = 0u32 }
+        else { o.bend[i] = ((to.to_i64() - o.step[i].to_i64()) / n.to_i64()).to_u32() }
+    }
+}
+
+/// Reads a table at a phase, on a straight line between two points.
+@inline(always) @overflow(wrap)
+fn look(t: [f32], ph: u32, shift: u32, rest: u32, fine: f32) -> f32 {
+    let i = (ph >> shift).to_u64()
+    let v = t[i]
+    v + (ph & rest).to_i32().to_f32() * fine * (t[i + 1] - v)
+}
+
+/// A rough sine of a phase, within a thousandth.
+@inline(always) @overflow(wrap)
+fn rough(ph: u32) -> f32 {
+    let x = ph.to_i32().to_f32() * (1.0 / 2147483648.0f32)
+    let y = 4.0 * x * (1.0 - x.abs())
+    y * (0.775 + 0.225 * y.abs())
+}
+
+/// Moves on without sounding.
+@overflow(wrap)
+fn Osc.skip(mut o: Osc, n: u64) {
+    for i in 0..o.lanes {
+        for _ in 0..n { o.phase[i] = o.phase[i] + o.step[i]; o.step[i] = o.step[i] + o.bend[i] }
+    }
+}
+
+/// Writes `n` samples from the `from`th of the stretch on. `push` holds what moves the phase, in cycles.
+@overflow(wrap)
+fn Osc.run(mut o: Osc, bank: Bank, push: [f32; 32], from: u64, n: u64, mut out: Pair) {
+    for k in 0..n { out.l[k] = 0.0; out.r[k] = 0.0 }
+    let bits = BITS[o.tier]
+    let size = (1u64 << bits) + 1
+    let (at, also) = (o.first * FRAME + FROM[o.tier], o.second * FRAME + FROM[o.tier])
+    let one = bank.data[at..at + size]
+    let two = bank.data[also..also + size]
+    let shift = 32u32 - bits
+    let rest = (1u32 << shift) - 1u32
+    let fine = 1.0f32 / (rest.to_f32() + 1.0)
+    if o.pushed || o.own && o.fm.to > 0.0 { o.pressed(bank, one, two, shift, push, from, n, mut out); return }
+    let a: [f32; 32] = [0.0f32; 32]
+    let b: [f32; 32] = [0.0f32; 32]
+    let apart: [u32; 32] = [0u32; 32]
+    for k in 0..n { a[k] = o.a.at(from + k); b[k] = o.b.at(from + k); apart[k] = (o.apart.at(from + k) * 4294967296.0).to_i64().to_u32() }
+    let single = o.b.a == 0.0 && o.b.to == 0.0
+    for i in 0..o.lanes {
+        let (ph, step, bend) = (o.phase[i], o.step[i], o.bend[i])
+        let (l, r) = (o.left[i], o.right[i])
+        if single {
+            for k in 0..n {
+                let v = look(one, ph, shift, rest, fine) * a[k]
+                out.l[k] += v * l.at(from + k)
+                out.r[k] += v * r.at(from + k)
+                ph = ph + step
+                step = step + bend
+            }
+        } else {
+            for k in 0..n {
+                let v = look(one, ph, shift, rest, fine) * a[k] + look(two, ph + apart[k], shift, rest, fine) * b[k]
+                out.l[k] += v * l.at(from + k)
+                out.r[k] += v * r.at(from + k)
+                ph = ph + step
+                step = step + bend
+            }
+        }
+        o.phase[i] = ph
+        o.step[i] = step
+    }
+}
+
+/// The same with sync, bend or FM.
+@overflow(wrap)
+priv fn Osc.pressed(mut o: Osc, bank: Bank, one: [f32], two: [f32], shift: u32, push: [f32; 32], from: u64, n: u64, mut out: Pair) {
+    let rest = (1u32 << shift) - 1u32
+    let fine = 1.0f32 / (rest.to_f32() + 1.0)
+    let sync = o.warp == 1
+    let bent = o.warp == 2
+    for i in 0..o.lanes {
+        let (ph, step, bend) = (o.phase[i], o.step[i], o.bend[i])
+        let (l, r) = (o.left[i], o.right[i])
+        let (last, older) = (o.last[i], o.older[i])
+        for k in 0..n {
+            let (a, b) = (o.a.at(from + k), o.b.at(from + k))
+            let apart = (o.apart.at(from + k) * 4294967296.0).to_i64().to_u32()
+            let deep = o.fm.at(from + k)
+            // The mean of the last two values keeps feedback from rattling, as in the first FM synthesizers.
+            let pushed = (if o.own { deep * 0.7 * (last + older) } else { deep * push[k] })
+            let off = (pushed * 4294967296.0).to_i64().to_u32()
+            let by = o.by.at(from + k)
+            let x = if sync { ((ph.to_u64() * (by * 65536.0).to_u64()) >> 16u32).to_u32() } else if bent { ph + (rough(ph) * by * 683565275.0).to_i64().to_u32() } else { ph }
+            let p = x + off
+            let v = look(one, p, shift, rest, fine) * a + look(two, p + apart, shift, rest, fine) * b
+            older = last
+            last = v
+            let (gl, gr) = (l.at(from + k), r.at(from + k))
+            out.l[k] += v * gl
+            out.r[k] += v * gr
+            let was = ph
+            ph = ph + step
+            if sync && ph < was {
+                // The wave starts over between two samples. The jump is mended from there on.
+                let end = ((by * 65536.0).to_u64() << 16u32).to_u32() + off
+                let begin = off
+                let jump = (look(one, begin, shift, rest, fine) - look(one, end, shift, rest, fine)) * a + (look(two, begin + apart, shift, rest, fine) - look(two, end + apart, shift, rest, fine)) * b
+                // The slope on both sides, for the corner that a jump of 0 still has.
+                let hop = 1u32 << shift
+                let rise = by * step.to_f32() / hop.to_f32()
+                let corner = ((look(one, begin + hop, shift, rest, fine) - look(one, begin, shift, rest, fine) - look(one, end, shift, rest, fine) + look(one, end - hop, shift, rest, fine)) * a
+                    + (look(two, begin + apart + hop, shift, rest, fine) - look(two, begin + apart, shift, rest, fine) - look(two, end + apart, shift, rest, fine) + look(two, end + apart - hop, shift, rest, fine)) * b) * rise
+                let since = ph.to_f32() / step.to_f32() * 64.0
+                let at = since.to_u64()
+                let part = since - at.to_f32()
+                for j in 0..MEND {
+                    let i = at + j * FINER
+                    let (m, s) = (bank.mend[i], bank.slope[i])
+                    let c = (m + part * (bank.mend[i + 1] - m)) * jump + (s + part * (bank.slope[i + 1] - s)) * corner
+                    o.tail[(k + 1 + j) * 2] += c * gl
+                    o.tail[(k + 1 + j) * 2 + 1] += c * gr
+                }
+                o.ringing = k + 1 + MEND
+            }
+            step = step + bend
+        }
+        o.phase[i] = ph
+        o.step[i] = step
+        o.last[i] = last
+        o.older[i] = older
+    }
+    if o.ringing > 0 {
+        for k in 0..n { out.l[k] += o.tail[k * 2]; out.r[k] += o.tail[k * 2 + 1] }
+        for i in 0..(MEND + 2) * 2 { o.tail[i] = o.tail[i + n * 2] }
+        for i in (MEND + 2) * 2..(MEND + 2 + n) * 2 { o.tail[i] = 0.0 }
+        o.ringing = if o.ringing > n { o.ringing - n } else { 0 }
+    }
+}
+
+/// Noise: hiss, crackles, or steps that follow the key.
+@derive(Copy) struct Hiss { dice: u64 = 1, l: f32 = 0.0, r: f32 = 0.0, held: [f32; 2] = [0.0f32; 2], phase: u32 = 0u32, at: f64 = 0.0, pass: Ramp = Ramp {}, gain: Ramp = Ramp {}, high: bool = false }
+
+fn Hiss.next(mut h: Hiss, color: f64, n: u64, fresh: bool) {
+    let c = std.num.clamp(color, -1.0, 1.0)
+    h.high = c > 0.0
+    // A single pole that closes to the left of the middle, and takes away the low end to its right.
+    let hz = if h.high { 20.0 * std.f64.pow(350.0, c) } else { 30000.0 * std.f64.pow(0.006, -c) }
+    let a = 1.0 - (-TAU * hz / FAST).exp()
+    let power = if h.high { (1.0 - a) * (1.0 - a) * 2.0 / (2.0 - a) } else { a / (2.0 - a) }
+    // Dark noise is hardly heard at the same power, so only part of the loss is made up.
+    let gain = std.f64.pow(power, -0.42)
+    if fresh { h.pass.jump(a); h.gain.jump(gain) } else { h.pass.next(a, n); h.gain.next(gain, n) }
+}
+
+@overflow(wrap)
+fn Hiss.run(mut h: Hiss, kind: u64, color: f64, width: f32, hz: f64, from: u64, n: u64, mut out: Pair) {
+    let even = 1.0f32 / std.f32.sqrt((1.0 - width) * (1.0 - width) + width * width)
+    let step = cycles(std.num.clamp(hz * 8.0 * std.f64.exp2(color * 3.0) / FAST, 0.0001, 0.45))
+    let odds = (4294967296.0 * 90.0 / FAST).to_u32()
+    for k in 0..n {
+        // Xorshift, by Marsaglia, 2003.
+        let d = h.dice
+        d = d ^ (d << 13u32)
+        d = d ^ (d >> 7u32)
+        d = d ^ (d << 17u32)
+        h.dice = d
+        let one = (d & 0xffffffffu64).to_u32().to_i32().to_f32() * (1.0 / 2147483648.0f32)
+        let two = (d >> 32u32).to_u32().to_i32().to_f32() * (1.0 / 2147483648.0f32)
+        if kind == 1 {
+            let on = (d * 0x2545f4914f6cdd1du64 >> 32u32).to_u32() < odds
+            let size = if on { one * one * one * 14.0 } else { 0.0 }
+            two = if on { two * two * two * 14.0 } else { 0.0 }
+            one = size
+        } else if kind == 2 {
+            let was = h.phase
+            h.phase = h.phase + step
+            if h.phase < was { h.held = [one, two] }
+            one = h.held[0]
+            two = h.held[1]
+        }
+        let r = (one + (two - one) * width) * even
+        let (a, g) = (h.pass.at(from + k), h.gain.at(from + k))
+        if kind == 2 { out.l[k] = one; out.r[k] = r; continue }
+        h.l += a * (one - h.l)
+        h.r += a * (r - h.r)
+        out.l[k] = (if h.high { one - h.l } else { h.l }) * g
+        out.r[k] = (if h.high { r - h.r } else { h.r }) * g
+    }
+}

@@ -1,0 +1,116 @@
+/// What moves by itself: envelopes, LFOs and steps.
+namespace synth
+
+@derive(Copy) enum Stage { Idle, Delay, Attack, Hold, Decay, Sustain, Release }
+
+@derive(Copy) struct Env { stage: Stage = .Idle, t: f64 = 0.0, from: f64 = 0.0, v: f64 = 0.0 }
+
+/// The times in samples, and how bent the rise and the fall are.
+@derive(Copy) struct Times { delay: f64 = 0.0, attack: f64 = 0.0, hold: f64 = 0.0, decay: f64 = 0.0, sustain: f64 = 0.0, release: f64 = 0.0, rise: f64 = 0.0, fall: f64 = 0.0 }
+
+/// Goes from 0 to 1. Above 0 most of the way comes early, below 0 late.
+fn curve(x: f64, bend: f64) -> f64 {
+    let k = bend * 7.0
+    if k.abs() < 0.01 { return x }
+    (1.0 - (-k * x).exp()) / (1.0 - (-k).exp())
+}
+
+fn Env.start(mut e: Env) { e.stage = .Delay; e.t = 0.0; e.from = e.v }
+fn Env.let_go(mut e: Env) { if !(e.stage is .Idle | .Release) { e.stage = .Release; e.t = 0.0; e.from = e.v } }
+
+/// Moves on by `dt` samples and gives the height there. Stages end exactly where they should, also
+/// between two ticks. `down` tells that the key is still pressed.
+fn Env.step(mut e: Env, w: Times, dt: f64) -> f64 {
+    e.t += dt
+    // Every stage but the last can end within one tick.
+    for _ in 0..6u64 {
+        match e.stage {
+            .Delay => { if e.t < w.delay { return e.v }; e.t -= w.delay; e.stage = .Attack }
+            .Attack => {
+                if e.t < w.attack { e.v = e.from + (1.0 - e.from) * curve(e.t / w.attack, w.rise); return e.v }
+                e.t -= w.attack
+                e.v = 1.0
+                e.stage = .Hold
+            }
+            .Hold => { if e.t < w.hold { return e.v }; e.t -= w.hold; e.stage = .Decay }
+            .Decay => {
+                if e.t < w.decay { e.v = 1.0 + (w.sustain - 1.0) * curve(e.t / w.decay, w.fall); return e.v }
+                e.stage = .Sustain
+            }
+            .Sustain => { e.v = w.sustain; return e.v }
+            .Release => {
+                if e.t < w.release { e.v = e.from * (1.0 - curve(e.t / w.release, w.fall)); return e.v }
+                e.v = 0.0
+                e.stage = .Idle
+            }
+            .Idle => { return e.v }
+        }
+    }
+    e.v
+}
+
+/// The height of an LFO, from -1 to 1. The whole part of `x` counts its rounds, so that chance gives
+/// every round its own value.
+fn swing(shape: u64, x: f64, seed: u64) -> f64 {
+    let round = x.floor()
+    let f = x - round
+    match shape {
+        0 => (TAU * f).sin()
+        1 => if f < 0.25 { 4.0 * f } else if f < 0.75 { 2.0 - 4.0 * f } else { 4.0 * f - 4.0 }
+        2 => 2.0 * f - 1.0
+        3 => 1.0 - 2.0 * f
+        4 => if f < 0.5 { 1.0 } else { -1.0 }
+        5 => sway(seed ^ round.to_i64().to_u64() * 3)
+        _ => {
+            let n = round.to_i64().to_u64()
+            let (a, b) = (sway(seed ^ n * 3), sway(seed ^ (n + 1) * 3))
+            a + (b - a) * f * f * (3.0 - 2.0 * f)
+        }
+    }
+}
+
+/// The step at `x` steps from the start. `smooth` is the part of a step that it takes to get there.
+fn stair(values: [f64], count: u64, smooth: f64, x: f64) -> f64 {
+    let at = std.num.max(x, 0.0)
+    let i = at.floor()
+    let n = i.to_u64()
+    let now = values[n % count]
+    let part = (at - i) / std.num.max(smooth, 0.01)
+    if part >= 1.0 || n == 0 && smooth < 0.01 { return now }
+    let was = values[(n + count - 1) % count]
+    was + (now - was) * part
+}
+
+test "an envelope keeps its times to the sample and its heights exactly" {
+    let w = Times { delay: 100.0, attack: 480.0, hold: 240.0, decay: 960.0, sustain: 0.5, release: 480.0, rise: 0.2, fall: 0.6 }
+    let e = Env {}
+    e.start()
+    let (top, half): (u64, u64) = (0, 0)
+    for i in 1..4000u64 {
+        let v = e.step(w, 1.0)
+        if i == 100 { assert v == 0.0 }
+        if v == 1.0 && top == 0 { top = i }
+        if v == 0.5 && half == 0 { half = i }
+        assert v >= 0.0 && v <= 1.0
+    }
+    assert top == 580 && half == 580 + 240 + 960
+    e.let_go()
+    for i in 1..481u64 { let v = e.step(w, 1.0); assert if i < 480 { v > 0.0 } else { v == 0.0 } }
+    assert e.stage is .Idle
+    // Long steps end at the same heights.
+    let big = Env {}
+    big.start()
+    let _ = big.step(w, 100.0 + 480.0 + 240.0 + 480.0)
+    let small = Env {}
+    small.start()
+    for _ in 0..1300u64 { let _ = small.step(w, 1.0) }
+    assert (big.v - small.v).abs() < 1.0e-9
+}
+
+test "every LFO shape stays in range and begins where it should" {
+    for s in 0..SHAPES.len { for i in 0..400u64 { let v = swing(s, i.to_f64() / 37.0, 5); assert v >= -1.0 && v <= 1.0 } }
+    assert swing(0, 0.25, 1) > 0.999 && swing(1, 0.25, 1) == 1.0 && swing(1, 0.75, 1) == -1.0 && swing(2, 0.0, 1) == -1.0 && swing(4, 0.6, 1) == -1.0
+    assert swing(5, 3.2, 9) == swing(5, 3.9, 9) && swing(5, 3.2, 9) != swing(5, 4.2, 9)
+    let v = [0.1f64, -0.5, 1.0]
+    assert stair(v[0..3], 3, 0.0, 1.5) == -0.5 && stair(v[0..3], 3, 0.0, 3.5) == 0.1 && (stair(v[0..3], 3, 1.0, 2.5) - 0.25).abs() < 1.0e-9
+}

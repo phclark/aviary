@@ -1,0 +1,319 @@
+/// The filters, in stereo, at twice the rate of the song. All but the combs are built from integrators
+/// without delay in their loops: Zavalishin, "The Art of VA Filter Design", 2012, and Simper, 2013. They
+/// stay stable however fast the cutoff moves.
+namespace synth
+
+/// Room for the lowest comb, as a power of two, for each side.
+const LINE: u64 = 4096
+
+@derive(Copy) struct Filter {
+    /// Cutoff on both sides, damping of both stages, drive, its makeup and share, and the mix.
+    g: [Ramp; 2] = [Ramp {}; 2], k: [Ramp; 2] = [Ramp {}; 2], push: Ramp = Ramp {}, ease: Ramp = Ramp {}, rough: Ramp = Ramp {}, mix: Ramp = Ramp {}
+    /// Gain after the filter, feedback and damping of a comb, and the peaks of a vowel.
+    gain: Ramp = Ramp {}, fb: Ramp = Ramp {}, damp: Ramp = Ramp {}, peak: [Ramp; 6] = [Ramp {}; 6], loud: [Ramp; 3] = [Ramp {}; 3]
+    s: [f32; 16] = [0.0f32; 16], at: u64 = 0, was: [Worn; 2] = [Worn {}; 2]
+}
+
+/// A soft limit that starts at once: a fraction close to tanh, from -1 to 1.
+@inline(always) fn soft(x: f32) -> f32 { let v = std.f32.max(-3.0, std.f32.min(3.0, x)); let s = v * v; v * (27.0 + s) / (27.0 + 9.0 * s) }
+/// The same with much less of what would fold over: the mean between two samples, from the area below the
+/// curve. Parker, Zavalishin and Le Bivic, 2016.
+@derive(Copy) struct Worn { x: f64 = 0.0, area: f64 = 1.464816384891 }
+@inline fn Worn.soft(mut w: Worn, v: f32) -> f32 {
+    let x = v.to_f64()
+    let a = x.abs()
+    let area = if a >= 3.0 { a + 0.813208866384 } else { x * x / 18.0 + std.f64.ln(3.0 + x * x) * (4.0 / 3.0) }
+    let d = x - w.x
+    let out = if d.abs() > 0.0002 { ((area - w.area) / d).to_f32() } else { soft((0.5 * (x + w.x)).to_f32()) }
+    w.x = x
+    w.area = area
+    out
+}
+/// Straight up to 1, then ever flatter, and never past 2.
+@inline(always) fn knee(x: f32) -> f32 { let a = x.abs(); if a <= 1.0 { x } else { let d = a - 1.0; std.f32.copysign(1.0 + d / (1.0 + d), x) } }
+
+@derive(Copy) struct Tuned { k1: f64 = 0.0, k2: f64 = 0.0, gain: f64 = 1.0, fb: f64 = 0.0, damp: f64 = 0.0 }
+
+/// From one value to another in even steps of loudness.
+priv fn slope(from: f64, to: f64, t: f64) -> f64 { from * std.f64.pow(to / from, t) }
+
+/// How the controls become numbers for the loop. The drawn curve uses the same ones.
+fn tuned(kind: u64, res: f64, color: f64) -> Tuned {
+    let r = std.num.clamp(res, 0.0, 1.0)
+    match kind {
+        1 | 3 => Tuned { k1: slope(1.4142, 0.05, r), gain: 1.0 - 0.4 * r }
+        2 | 4 => Tuned { k1: slope(1.8478, 0.7, r), k2: slope(0.7654, 0.06, r), gain: 1.0 - 0.4 * r }
+        5 => { let k = slope(1.2, 0.05, r); Tuned { k1: k, gain: 1.0 + 2.5 * r } }
+        6 => { let k = slope(1.2, 0.08, r); Tuned { k1: k, k2: k, gain: 1.0 + 3.5 * r } }
+        7 => Tuned { k1: slope(2.0, 0.15, r) }
+        8 => Tuned { k1: slope(1.2, 0.12, r), k2: slope(1.2, 0.12, r) }
+        // The ladder whistles by itself from about 92 on.
+        LADDER => Tuned { k1: r * 4.35, gain: 1.0 + 0.9 * r }
+        COMB | HOLLOW => {
+            let fb = 1.0 - std.f64.pow(10.0, -3.0 * r)
+            let d = 1.0 - std.num.clamp(color, 0.0, 1.0)
+            Tuned { fb: if kind == HOLLOW { -fb } else { fb }, damp: 0.9 * d * d, gain: std.f64.sqrt(1.0 - fb) * 0.85 + 0.15 }
+        }
+        VOWEL => Tuned { k1: slope(0.34, 0.06, r), gain: 3.2 + 2.6 * r }
+        _ => Tuned {}
+    }
+}
+
+/// A peak of the vowel between two others: its frequency and strength.
+fn formant(color: f64, n: u64) -> (f64, f64) {
+    let at = std.num.clamp(color, 0.0, 1.0) * 4.0
+    let i = std.num.min(at.to_u64(), 3)
+    let f = at - i.to_f64()
+    let hz = VOWELS[i][n] + (VOWELS[i + 1][n] - VOWELS[i][n]) * f
+    (hz, std.f64.pow(10.0, (LOUDS[i][n] + (LOUDS[i + 1][n] - LOUDS[i][n]) * f) / 28.0))
+}
+
+/// The step of an integrator for a frequency.
+@inline fn grip(hz: f64) -> f64 { let (s, c) = (std.f64.PI / FAST * std.num.clamp(hz, 8.0, 30000.0)).sin_cos(); s / c }
+
+/// How many samples a comb waits, less what its damping already takes.
+fn loop_time(hz: f64, damp: f64, hollow: bool) -> f64 {
+    let f = std.num.clamp(hz, 24.0, 19000.0)
+    let w = TAU * f / FAST
+    let (s, c) = w.sin_cos()
+    let late = if damp <= 0.0 { 0.0 } else { std.f64.atan2(damp * s, 1.0 - damp * c) / w }
+    std.num.clamp(FAST / f * (if hollow { 0.5 } else { 1.0 }) - late, 3.0, (LINE - 4).to_f64())
+}
+
+/// What one filter should do at the end of a tick.
+@derive(Copy) struct Sift { kind: u64 = 0, hz: [f64; 2] = [1000.0f64; 2], res: f64 = 0.0, drive: f64 = 0.0, color: f64 = 0.5, mix: f64 = 1.0 }
+
+@inline fn Ramp.go(mut r: Ramp, v: f64, n: u64, fresh: bool) { if fresh { r.jump(v) } else { r.next(v, n) } }
+
+fn Filter.next(mut f: Filter, w: Sift, n: u64, fresh: bool) {
+    if w.kind == 0 { return }
+    let t = tuned(w.kind, w.res, w.color)
+    let drive = std.num.clamp(w.drive, 0.0, 1.0)
+    let push = std.f64.pow(10.0, drive * 1.7)
+    f.push.go(push, n, fresh)
+    f.ease.go(0.55 / soft((push * 0.55).to_f32()).to_f64(), n, fresh)
+    f.rough.go(std.num.min(1.0, drive * 6.0), n, fresh)
+    f.mix.go(std.num.clamp(w.mix, 0.0, 1.0), n, fresh)
+    f.gain.go(t.gain, n, fresh)
+    f.k[0].go(t.k1, n, fresh)
+    f.k[1].go(t.k2, n, fresh)
+    f.fb.go(t.fb, n, fresh)
+    f.damp.go(t.damp, n, fresh)
+    if w.kind == COMB || w.kind == HOLLOW {
+        for i in 0..2u64 { f.g[i].go(loop_time(w.hz[i], t.damp, w.kind == HOLLOW), n, fresh) }
+    } else if w.kind == VOWEL {
+        for i in 0..3u64 {
+            let (hz, loud) = formant(w.color, i)
+            f.loud[i].go(loud, n, fresh)
+            f.peak[i].go(grip(hz * w.hz[0] / 1000.0), n, fresh)
+            f.peak[i + 3].go(grip(hz * w.hz[1] / 1000.0), n, fresh)
+        }
+    } else {
+        let g = grip(w.hz[0])
+        f.g[0].go(g, n, fresh)
+        f.g[1].go(if w.hz[1] == w.hz[0] { g } else { grip(w.hz[1]) }, n, fresh)
+    }
+    // What is left of an old sound never gets so small that the processor slows down.
+    for i in 0..16u64 { if f.s[i].abs() < 1.0e-15 { f.s[i] = 0.0 } }
+    // A ladder that whistles by itself begins with a push, or low notes would take seconds to grow.
+    if fresh && w.kind == LADDER { let kick = (std.num.clamp(w.res - 0.91, 0.0, 0.09) * 4.0).to_f32(); f.s[0] = kick; f.s[4] = kick }
+}
+
+/// Runs both sides in place. `line` is the memory of a comb.
+@overflow(wrap)
+fn Filter.run(mut f: Filter, kind: u64, mut line: [f32], from: u64, n: u64, mut x: Pair) {
+    if kind == 0 { return }
+    let dry = x
+    if f.rough.a > 0.0 || f.rough.to > 0.0 {
+        for k in 0..n {
+            let (p, e, m) = (f.push.at(from + k), f.ease.at(from + k), f.rough.at(from + k))
+            x.l[k] += m * (f.was[0].soft(x.l[k] * p) * e - x.l[k])
+            x.r[k] += m * (f.was[1].soft(x.r[k] * p) * e - x.r[k])
+        }
+    }
+    match kind {
+        1 | 2 | 3 | 4 | 5 | 6 | 7 | 8 => {
+            let double = kind % 2 == 0
+            let what = (kind - 1) / 2
+            f.stage(what, 0, if kind == 8 { 0.78 } else { 1.0 }, from, n, mut x)
+            if double { f.stage(what, 1, if kind == 8 { 1.28 } else { 1.0 }, from, n, mut x) }
+        }
+        LADDER => f.ladder(from, n, mut x)
+        COMB | HOLLOW => f.comb(mut line, from, n, mut x)
+        _ => f.speak(from, n, mut x)
+    }
+    let wet = f.mix.a == 1.0 && f.mix.to == 1.0
+    for k in 0..n {
+        let g = f.gain.at(from + k)
+        let (l, r) = (x.l[k] * g, x.r[k] * g)
+        if wet { x.l[k] = l; x.r[k] = r }
+        else { let m = f.mix.at(from + k); x.l[k] = dry.l[k] + m * (l - dry.l[k]); x.r[k] = dry.r[k] + m * (r - dry.r[k]) }
+    }
+}
+
+/// One stage of two poles. `what` is low, high, band or notch. Both sides go side by side, because the
+/// processor can work on one while it waits for the other.
+priv fn Filter.stage(mut f: Filter, what: u64, which: u64, off: f32, from: u64, n: u64, mut x: Pair) {
+    let (kr, gl, gr) = (f.k[which], f.g[0], f.g[1])
+    let at = which * 4
+    let (l1, l2, r1, r2) = (f.s[at], f.s[at + 1], f.s[at + 2], f.s[at + 3])
+    let still = gl.d == 0.0 && gr.d == 0.0 && kr.d == 0.0
+    let (g, h, k) = (gl.at(from) * off, gr.at(from) * off, kr.at(from))
+    let (a, b) = (1.0 / (1.0 + g * (g + k)), 1.0 / (1.0 + h * (h + k)))
+    for i in 0..n {
+        if !still {
+            g = gl.at(from + i) * off
+            h = gr.at(from + i) * off
+            k = kr.at(from + i)
+            a = 1.0 / (1.0 + g * (g + k))
+            b = 1.0 / (1.0 + h * (h + k))
+        }
+        let (l, r) = (x.l[i], x.r[i])
+        let lb = a * (l1 + g * (l - l2))
+        let rb = b * (r1 + h * (r - r2))
+        let ll = l2 + g * lb
+        let rl = r2 + h * rb
+        l1 = 2.0 * lb - l1
+        r1 = 2.0 * rb - r1
+        l2 = 2.0 * ll - l2
+        r2 = 2.0 * rl - r2
+        x.l[i] = if what == 0 { ll } else if what == 1 { l - k * lb - ll } else if what == 2 { k * lb } else { l - k * lb }
+        x.r[i] = if what == 0 { rl } else if what == 1 { r - k * rb - rl } else if what == 2 { k * rb } else { r - k * rb }
+    }
+    f.s[at] = l1
+    f.s[at + 1] = l2
+    f.s[at + 2] = r1
+    f.s[at + 3] = r2
+}
+
+/// Four poles in a row with feedback around them that saturates, after Moog, 1965.
+@inline(always) priv fn rung(mut s: [f32; 4], x: f32, g: f32, k: f32) -> f32 {
+    let h = 1.0 / (1.0 + g)
+    let p = g * h
+    let held = ((s[0] * p + s[1]) * p + s[2]) * p * h + s[3] * h
+    let u = soft((x * (1.0 + 0.3 * k) - k * held) / (1.0 + k * p * p * p * p) * 0.8) * 1.25
+    let a = (u - s[0]) * p
+    let y1 = a + s[0]
+    s[0] = y1 + a
+    let b = (y1 - s[1]) * p
+    let y2 = b + s[1]
+    s[1] = y2 + b
+    let c = (y2 - s[2]) * p
+    let y3 = c + s[2]
+    s[2] = y3 + c
+    let d = (y3 - s[3]) * p
+    let y4 = d + s[3]
+    s[3] = y4 + d
+    y4
+}
+priv fn Filter.ladder(mut f: Filter, from: u64, n: u64, mut x: Pair) {
+    let l = [f.s[0], f.s[1], f.s[2], f.s[3]]
+    let r = [f.s[4], f.s[5], f.s[6], f.s[7]]
+    for i in 0..n {
+        let k = f.k[0].at(from + i)
+        x.l[i] = rung(mut l, x.l[i], f.g[0].at(from + i), k)
+        x.r[i] = rung(mut r, x.r[i], f.g[1].at(from + i), k)
+    }
+    for i in 0..4u64 { f.s[i] = l[i]; f.s[i + 4] = r[i] }
+}
+
+/// A delay as long as one cycle that feeds itself: Karplus and Strong, 1983, tuned as by Jaffe and Smith.
+@overflow(wrap)
+priv fn Filter.comb(mut f: Filter, mut line: [f32], from: u64, n: u64, mut x: Pair) {
+    for side in 0..2u64 {
+        let base = side * LINE
+        let w = f.at
+        let low = f.s[side]
+        for i in 0..n {
+            let wait = f.g[side].at(from + i)
+            let whole = wait.to_u64()
+            let d = wait - whole.to_f32()
+            // A cubic through four points around the place to read.
+            let m1 = line[base + ((w - whole + 1) & (LINE - 1))]
+            let c0 = line[base + ((w - whole) & (LINE - 1))]
+            let c1 = line[base + ((w - whole - 1) & (LINE - 1))]
+            let c2 = line[base + ((w - whole - 2) & (LINE - 1))]
+            let v = c0 + d * (c1 * 1.0 - m1 / 3.0 - c0 / 2.0 - c2 / 6.0 + d * ((m1 + c1) * 0.5 - c0 + d * ((c2 - m1) / 6.0 + (c0 - c1) * 0.5)))
+            let p = f.damp.at(from + i)
+            low = v + p * (low - v)
+            let y = knee((if side == 0 { x.l[i] } else { x.r[i] }) + f.fb.at(from + i) * low)
+            line[base + (w & (LINE - 1))] = if y.abs() < 1.0e-15 { 0.0 } else { y }
+            w += 1
+            if side == 0 { x.l[i] = y } else { x.r[i] = y }
+        }
+        f.s[side] = low
+        if side == 1 { f.at = w }
+    }
+}
+
+/// Three peaks side by side.
+priv fn Filter.speak(mut f: Filter, from: u64, n: u64, mut x: Pair) {
+    for side in 0..2u64 {
+        let sum: [f32; 32] = [0.0f32; 32]
+        for p in 0..3u64 {
+            let (gr, kr, lr) = (f.peak[side * 3 + p], f.k[0], f.loud[p])
+            let at = side * 6 + p * 2
+            let (one, two) = (f.s[at], f.s[at + 1])
+            for i in 0..n {
+                let (g, k) = (gr.at(from + i), kr.at(from + i))
+                let a1 = 1.0 / (1.0 + g * (g + k))
+                let v1 = a1 * (one + g * ((if side == 0 { x.l[i] } else { x.r[i] }) - two))
+                let v2 = two + g * v1
+                one = 2.0 * v1 - one
+                two = 2.0 * v2 - two
+                sum[i] += k * v1 * lr.at(from + i)
+            }
+            f.s[at] = one
+            f.s[at + 1] = two
+        }
+        for i in 0..n { if side == 0 { x.l[i] = sum[i] } else { x.r[i] = sum[i] } }
+    }
+}
+
+/// A number with a real and an imaginary part, for the curves that are drawn.
+@derive(Copy) priv struct Both { a: f64, b: f64 }
+priv fn Both.times(x: Both, y: Both) -> Both { Both { a: x.a * y.a - x.b * y.b, b: x.a * y.b + x.b * y.a } }
+priv fn Both.over(x: Both, y: Both) -> Both { let m = y.a * y.a + y.b * y.b; Both { a: (x.a * y.a + x.b * y.b) / m, b: (x.b * y.a - x.a * y.b) / m } }
+priv fn Both.plus(x: Both, y: Both) -> Both { Both { a: x.a + y.a, b: x.b + y.b } }
+
+priv fn two_poles(at: f64, what: u64, g: f64, k: f64) -> Both {
+    let s = at / g
+    let over = if what == 0 { Both { a: 1.0, b: 0.0 } } else if what == 1 { Both { a: -s * s, b: 0.0 } } else if what == 2 { Both { a: 0.0, b: k * s } } else { Both { a: 1.0 - s * s, b: 0.0 } }
+    over.over(Both { a: 1.0 - s * s, b: k * s })
+}
+
+/// What a filter does to a steady tone that is quiet enough not to saturate.
+fn through(w: Sift, hz: f64) -> (f64, f64) {
+    if w.kind == 0 { return (1.0, 0.0) }
+    let t = tuned(w.kind, w.res, w.color)
+    let at = grip(std.num.min(hz, 29000.0))
+    let one = Both { a: 1.0, b: 0.0 }
+    let g = grip(w.hz[0])
+    let wet = match w.kind {
+        LADDER => {
+            let pole = one.over(Both { a: 1.0, b: at / g })
+            let four = pole.times(pole).times(pole.times(pole))
+            Both { a: four.a * (1.0 + 0.3 * t.k1), b: four.b * (1.0 + 0.3 * t.k1) }.over(Both { a: 1.0 + t.k1 * four.a, b: t.k1 * four.b })
+        }
+        COMB | HOLLOW => {
+            let x = TAU * hz / FAST
+            let (s, c) = (x * loop_time(w.hz[0], t.damp, w.kind == HOLLOW)).sin_cos()
+            let (s1, c1) = x.sin_cos()
+            let low = Both { a: 1.0 - t.damp, b: 0.0 }.over(Both { a: 1.0 - t.damp * c1, b: t.damp * s1 })
+            let back = low.times(Both { a: c * t.fb, b: -s * t.fb })
+            one.over(Both { a: 1.0 - back.a, b: -back.b })
+        }
+        VOWEL => {
+            let sum = Both { a: 0.0, b: 0.0 }
+            for i in 0..3u64 { let (f, loud) = formant(w.color, i); let p = two_poles(at, 2, grip(f * w.hz[0] / 1000.0), t.k1); sum = sum.plus(Both { a: p.a * loud, b: p.b * loud }) }
+            sum
+        }
+        _ => {
+            let what = (w.kind - 1) / 2
+            let first = two_poles(at, what, if w.kind == 8 { g * 0.78 } else { g }, t.k1)
+            if w.kind % 2 == 0 { first.times(two_poles(at, what, if w.kind == 8 { g * 1.28 } else { g }, t.k2)) } else { first }
+        }
+    }
+    let m = std.num.clamp(w.mix, 0.0, 1.0)
+    (1.0 - m + m * wet.a * t.gain, m * wet.b * t.gain)
+}

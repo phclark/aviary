@@ -1,0 +1,71 @@
+namespace synthproof
+
+fn say(s: str) needs { std.sys.Stdio } { try { std.sys.Stdio.write_out("${s}\n")? } catch { _ => () } }
+
+fn f(x: f64) -> f64 { (x * 100.0).round() / 100.0 }
+
+fn speed(values: [(str, f64)], keys: u64) -> f64 {
+    let p = synth.Player.new(1)
+    let all = synth.controls()
+    for (id, v) in values { if synth.find(all.view_of(), id) is .Some(i) { p.set(i, v) } }
+    for i in 0..keys { p.on(40 + (i * 5).to_i64(), 0.8, 1.0, 0) }
+    let out = Vec.filled<f32>(512, 0.0)
+    for _ in 0..50u64 { p.run(mut out.slice_mut(0, 512)) }
+    let a = std.perf.now_ns()
+    for _ in 0..400u64 { p.run(mut out.slice_mut(0, 512)) }
+    let b = std.perf.now_ns()
+    let peak = 0.0f32
+    for v in out { peak = std.f32.max(peak, v.abs()) }
+    peak.to_f64().black_box()
+    (b - a).to_f64() / 400.0 / 1.0e6
+}
+
+pub fn main() {
+    provide { std.sys.Host } {
+        if std.os.args().len() > 0 { probe(); return }
+        let a = std.perf.now_ns()
+        let p = synth.Player.new(1)
+        let b = std.perf.now_ns()
+        say("new: ${(b - a).to_f64() / 1.0e6} ms still ${p.still()}")
+        say("plain saw, 8 keys: ${speed([("drift", 10.0)], 8)} ms")
+        say("3 osc, 8 keys: ${speed([("b_level", 60.0), ("c_level", 60.0)], 8)} ms")
+        say("3 osc x 7, 8 keys: ${speed([("b_level", 60.0), ("c_level", 60.0), ("a_unison", 7.0), ("b_unison", 7.0), ("c_unison", 7.0)], 8)} ms")
+        say("ladder, 8 keys: ${speed([("f1_type", 9.0), ("f1_cutoff", 900.0)], 8)} ms")
+        say("fm, 8 keys: ${speed([("a_wave", 0.0), ("b_wave", 0.0), ("a_fm", 50.0), ("f1_type", 0.0)], 8)} ms")
+        say("vowel, 8 keys: ${speed([("f1_type", 12.0)], 8)} ms")
+        say("no filter, 8 keys: ${speed([("f1_type", 0.0)], 8)} ms")
+        say("3 osc x 16, 16 keys: ${speed([("voices", 16.0), ("b_level", 60.0), ("c_level", 60.0), ("a_unison", 16.0), ("b_unison", 16.0), ("c_unison", 16.0)], 16)} ms")
+    }
+}
+
+fn look(name: str, values: [(str, f64)], key: i64) needs { std.sys.Stdio } {
+    let p = synth.Player.new(1)
+    let all = synth.controls()
+    for (id, v) in [("drift", 0.0f64), ("f1_type", 0.0), ("amp_sustain", 100.0), ("a_loose", 0.0), ("velocity", 0.0), ("amp_release", 5.0), ("level", 0.0)] { if synth.find(all.view_of(), id) is .Some(i) { p.set(i, v) } }
+    for (id, v) in values { if synth.find(all.view_of(), id) is .Some(i) { p.set(i, v) } else { say("?? $id") } }
+    let pcm = p.play([synth.Stroke { at: 0, long: 44000, pitch: key }], 120.0, 48000)
+    let s = synth.spectrum(pcm.view_of(), 8000, 0, 32768)
+    let hz = 440.0 * std.f64.exp2((key - 69).to_f64() / 12.0)
+    let got = synth.tuned_to(s.view_of(), hz, 32768)
+    say("$name key $key: stray ${f(synth.stray(s.view_of(), hz, 32768))} dB, pitch ${f(1200.0 * std.f64.log2(got / hz))} cents, peak ${f(synth.peak(pcm.view_of()))}, loud ${f(synth.loudness(pcm.view_of()))}, end ${pcm[95999]}")
+}
+fn probe() needs { std.sys.Stdio } {
+    for k in [33i64, 60, 84, 96, 108] {
+        look("saw", [("a_wave", 2.0f64)], k)
+        look("pulse 70", [("a_wave", 3.0f64), ("a_shape", 70.0)], k)
+        look("digital", [("a_wave", 13.0f64), ("a_shape", 50.0)], k)
+        look("sync 40", [("a_wave", 2.0f64), ("a_warp", 1.0), ("a_warp_by", 40.0)], k)
+        look("sync sine", [("a_wave", 0.0f64), ("a_warp", 1.0), ("a_warp_by", 33.0)], k)
+        look("bend", [("a_wave", 2.0f64), ("a_warp", 2.0), ("a_warp_by", 60.0)], k)
+        look("fm 50", [("a_wave", 0.0f64), ("b_wave", 0.0), ("a_fm", 50.0)], k)
+        look("fm 100 x3", [("a_wave", 0.0f64), ("b_wave", 0.0), ("a_fm", 100.0), ("b_octave", 1.0)], k)
+        look("fm saw", [("a_wave", 2.0f64), ("b_wave", 2.0), ("a_fm", 30.0)], k)
+        look("feedback 100", [("a_wave", 0.0f64), ("a_fm_from", 4.0), ("a_fm", 100.0)], k)
+        look("ring saws", [("a_wave", 2.0f64), ("b_wave", 2.0), ("a_ring", 100.0)], k)
+        look("ladder drive", [("a_wave", 2.0f64), ("f1_type", 9.0), ("f1_cutoff", 20000.0), ("f1_drive", 60.0)], k)
+        look("ladder plain", [("a_wave", 2.0f64), ("a_level", 0.0), ("f1_type", 9.0), ("f1_cutoff", 261.6255653), ("f1_keys", 100.0), ("f1_resonance", 100.0)], k)
+        look("ladder drive 25", [("a_wave", 2.0f64), ("f1_type", 9.0), ("f1_cutoff", 3000.0), ("f1_drive", 25.0)], k)
+        look("fm sine-saw", [("a_wave", 2.0f64), ("b_wave", 0.0), ("a_fm", 45.0)], k)
+        look("push", [("a_wave", 2.0f64), ("push", 100.0)], k)
+    }
+}
