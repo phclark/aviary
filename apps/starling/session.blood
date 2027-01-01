@@ -137,6 +137,7 @@ fn porter(folder: str, knocks: std.sync.Channel<Knock>, said: std.sync.Channel<S
     while !begin.load(.Relaxed) { if stop.load(.Relaxed) { return }; std.sys.Clock.sleep(std.time.nanos(20_000_000)) }
     let d = match agent.Door.open(folder, "starling") { .Some(d) => move d, .None => { let _ = news.try_send(.Note { text: "Agent connection unavailable" }); return } }
     let door = move d
+    let _ = news.try_send(.Door { file: door.file.clone() })
     defer door.close()
     let doc = match try std.json.Doc.parse(request_rules()) { .Ok(d) => move d, .Err(_) => { return } }
     let rules = doc.root()

@@ -110,6 +110,8 @@ fn App.menus(s: App) -> Vec<shell.Menu<Msg>> {
         shell.option("Full Screen", .Named { key: .F { n: 11u8 } }, true, s.full, Msg.Full)
         shell.gap<Msg>()
         shell.entry("Keyboard Shortcuts…", .None, true, Msg.Panel { panel: .Shortcuts })
+        shell.entry(if s.news.version == "" { "Updates…" } else { "Update to Starling ${s.news.version}…" }, .None, true, Msg.Panel { panel: .Update })
+        shell.entry("About Starling ${s.news.mine} and Its Licenses", .None, true, Msg.Licenses)
     ]
     let out: Vec<shell.Menu<Msg>> = [
         shell.Menu<Msg> { title: "File", items: move file }

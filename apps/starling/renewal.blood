@@ -1,0 +1,148 @@
+/// Newer versions: what the window says about them, and the step from Starling 0.1.0, which installs this
+/// version in its own way. People may be recording, so nothing is fetched before they ask for it, and
+/// nothing is installed before the song is saved.
+namespace starling
+
+/// What the window knows of a newer version.
+struct Newer { version: str = "", say: str = "", loading: bool = false, ready: bool = false, restart: bool = false, mine: str = "0.1.0" }
+
+const PAGE: str = "https://github.com/phclark/aviary/releases"
+const FAILED_UPDATE: str = "The update did not install. This is still the earlier version."
+
+/// Takes in where the update stands.
+fn App.hear_news(mut s: App, state: update.State) {
+    match state {
+        .Offered(v) => {
+            s.news.version = v.clone()
+            s.news.say = ""
+            if s.hands_on() || s.keys { s.tell("Starling ${v} is available · See View") } else { s.show(.Update) }
+        }
+        .Loading { percent, .. } => { s.news.loading = true; s.news.say = if percent == 0 { "Downloading…" } else { "Downloading…  ${percent}%" } }
+        .Ready(_) => { s.news.loading = false; s.news.ready = true; s.news.say = "Ready to install." }
+        .Failed(why) => { s.news.loading = false; s.news.say = why.clone() }
+        .Quiet => ()
+    }
+}
+
+/// The person wants to restart into the new version. `others` is true while another window is open,
+/// which runs from the same folder.
+fn App.restart_update(mut s: App, others: bool) {
+    if !s.news.ready { return }
+    if s.deck.recording { s.tell("Stop recording first"); return }
+    if s.deck.settling || s.busy is .Some(_) || s.ask is .Some(_) { return }
+    if s.dirty() { s.tell("Save your song first"); return }
+    if others { s.tell("Close the other Starling windows first"); return }
+    s.news.restart = true
+    s.leave(.Quit)
+}
+
+/// A message too long for one line, parted after a sentence or else between two words.
+fn halves(say: str) -> (str, str) {
+    if say.len() <= 58 { return (say.clone(), "") }
+    let most = say[0..58].clone()
+    let stop = std.text.rfind(most, ". ") ?? 0
+    let at = if stop > 0 { stop + 1 } else { std.text.rfind(most, " ") ?? 57 }
+    (say[0..at].clone(), say[at + 1..say.len()].clone())
+}
+
+fn update_panel(mut v: ui.View<Msg>, s: App, f: shell.Area) {
+    let here = "This is Starling ${s.news.mine}."
+    let any = s.news.version != ""
+    text(mut v, "update title", f.x, f.y + 22.0, if any { "Starling ${s.news.version} is available. ${here}" } else { here }, 15.0, TEXT, .Left, f.w)
+    let (one, two) = halves(if s.news.say == "" { "Your songs and settings stay as they are." } else { s.news.say.clone() })
+    text(mut v, "update state", f.x, f.y + 52.0, one, 13.0, DIM, .Left, f.w)
+    if two != "" { text(mut v, "update state 2", f.x, f.y + 70.0, two, 13.0, DIM, .Left, f.w) }
+    let (end, y) = (f.x + f.w, f.y + f.h - 20.0)
+    if !any { button(mut v, s, "Open download page", end - 180.0, y, 180.0, "Open download page", "", Look { tip: "Open download page" }, .Visit { url: PAGE }); return }
+    button(mut v, s, "What is new", f.x, y, 120.0, "What is new", "", Look { tip: "What is new" }, .Visit { url: "${PAGE}/tag/starling-v${s.news.version}" })
+    button(mut v, s, "Later", end - 238.0, y, 80.0, "Later", "", Look { tip: "Later" }, .Dismiss)
+    if s.news.ready { button(mut v, s, "Restart to update", end - 150.0, y, 150.0, "Restart to update", "", Look { on: true, tip: "Restart to update" }, .RestartUpdate) }
+    else { button(mut v, s, "Download update", end - 150.0, y, 150.0, "Download update", "", Look { on: !s.news.loading, off: s.news.loading, tip: "Download update" }, .GetUpdate) }
+}
+
+/// Where this program's files are. On Windows everything but the programs is in a folder of its own.
+fn app_home() -> str needs { desk.Win, desk.Mac, std.sys.Fs } {
+    let h = desk.home()
+    if std.os.target() is .Windows { if std.sys.Fs.exists("${h}_internal") ?? false { return "${h}_internal/" } }
+    move h
+}
+
+/// Another Starling that is open now. `mine` is this window's own file.
+fn others_open(folder: str, mine: str) -> bool needs { agent.Win, agent.Mac, std.sys.Fs, std.sys.Random, std.sys.Clock } {
+    for e in std.sys.Fs.list(folder) ?? [] {
+        let path = "${folder}/${e.name}"
+        if !e.name.starts_with("starling-") || !e.name.ends_with(".json") || path == mine { continue }
+        match agent.ask(path, "starling", std.bytes.of_str("null"), 1000) { .Err(.Gone) | .Err(.Strange) => (), _ => return true }
+    }
+    false
+}
+
+/// Tells the updater of 0.1.0 that this window opened. Until then it keeps the old version at hand. It
+/// only ever makes the one file that the updater waits for.
+fn say_open(marker: str) needs { std.sys.Fs } {
+    let p = marker.replace("\\", "/").split("/")
+    let n = p.len()
+    if n < 3 || p[n - 1] != "opened" || !p[n - 2].starts_with(".starling-update-") { return }
+    let _ = try std.sys.Fs.write(marker, [])
+}
+
+const DAY: i64 = 86_400_000_000_000
+
+/// What 0.1.0 left beside the app at `at`: the version it replaced, and the folder its updater ran in.
+/// True once nothing is left that could go soon. Only what the updater itself made is deleted.
+fn sweep_old(at: str, windows: bool) -> bool needs { std.sys.Fs, std.sys.Clock } {
+    let cut = (std.text.rfind(at, "/") ?? 0)
+    let (near, name) = (at[0..cut].clone(), at[cut + 1..at.len()].clone())
+    let now = std.sys.Clock.wall().ns
+    let helper = if windows { "helper.exe" } else { "helper" }
+    let done = true
+    let rest: Vec<str> = []
+    for e in std.sys.Fs.list(near) ?? [] {
+        if !e.name.starts_with(".starling-update-") || !(e.kind is .Dir) { continue }
+        let path = "${near}/${e.name}"
+        let fresh = try { now - std.sys.Fs.stat(path)?.modified.ns < DAY } catch { std.sys.IoError { .. } => continue }
+        let names = [x.name.clone() for x in std.sys.Fs.list(path) ?? []]
+        // On a Mac the helper removes its own folder once it knows that this window opened.
+        if !windows && fresh && names.contains(helper) { return false }
+        if fresh && (names.any { x => x != helper && x != "opened" }) { continue }
+        rest.push(path)
+    }
+    for path in rest {
+        // While the helper runs it may not have seen the sign yet, and Windows won't delete it.
+        if (std.sys.Fs.exists("${path}/${helper}") ?? false) && (try std.sys.Fs.remove("${path}/${helper}")) is .Err(_) { done = false; continue }
+        if (try std.sys.Fs.remove_tree(path)) is .Err(_) { done = false }
+    }
+    if !done { return false }
+    let aside = if windows { "${near}/${name} (previous)" } else { "${near}/${name[0..name.len() - 4]} (previous).app" }
+    if only_program(aside, windows) { if (try std.sys.Fs.remove_tree(aside)) is .Err(_) { done = false } }
+    done
+}
+
+/// True when a folder holds Starling and nothing of the person's.
+fn only_program(at: str, windows: bool) -> bool needs { std.sys.Fs } {
+    let plain = try { std.sys.Fs.lstat(at)?.kind is .Dir } catch { std.sys.IoError { .. } => false }
+    if !plain { return false }
+    if !windows { return std.sys.Fs.exists("${at}/Contents/MacOS/Starling") ?? false }
+    let n: u64 = 0
+    for e in std.sys.Fs.list(at) ?? [] {
+        let low = e.name.lower()
+        if low == "desktop.ini" || low == "thumbs.db" { continue }
+        if e.name != "Starling.exe" && e.name != "StarlingMCP.exe" && e.name != "_internal" { return false }
+        n += 1
+    }
+    n > 0
+}
+
+/// Clears up after 0.1.0 without keeping the window waiting.
+fn clear_old(home: str, closing: std.sync.Atomic<bool>) needs { std.sys.Fs, std.sys.Clock } {
+    let at = home.clone()
+    while at.ends_with("/") { at = at[0..at.len() - 1].clone() }
+    let windows = std.os.target() is .Windows
+    let tail = if windows { "/_internal" } else { "/Contents/Resources" }
+    if !at.ends_with(tail) || !(std.sys.Fs.exists("${home}assets/release.json") ?? false) { return }
+    at = at[0..at.len() - tail.len()].clone()
+    for _ in 0..10u64 {
+        for _ in 0..20u64 { if closing.load(.Relaxed) { return }; std.sys.Clock.sleep(std.time.millis(100)) }
+        if sweep_old(at, windows) { return }
+    }
+}

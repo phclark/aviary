@@ -119,3 +119,57 @@ test "a program cut off while it has two names is put back" {
         }
     }
 }
+
+/// Version 1 as Starling keeps it, with everything but the programs in one folder, and version 2 beside it.
+fn tucked(at: str) -> Place needs { std.sys.Fs } fails { std.sys.IoError } {
+    for (f, t) in [("Wren.exe", "one"), ("WrenMCP.exe", "one"), ("_internal/assets/a.txt", "one"), ("_internal/LICENSE", "one"), ("holiday.jpg", "mine")] { put("${at}/${f}", t)? }
+    for (f, t) in [("Wren.exe", "two"), ("WrenMCP.exe", "two"), ("_internal/assets/a.txt", "two"), ("_internal/LICENSE", "two"), ("_internal/extra.dll", "two")] { put("${at}/.update/new/${f}", t)? }
+    windows_place("${at}/_internal/", "Wren")
+}
+fn tucked_whole(at: str, v: str) -> bool needs { std.sys.Fs } {
+    got("${at}/Wren.exe") == v && got("${at}/WrenMCP.exe") == v && got("${at}/_internal/assets/a.txt") == v && got("${at}/_internal/LICENSE") == v && got("${at}/_internal/extra.dll") == (if v == "two" { "two" } else { "-" }) && got("${at}/holiday.jpg") == "mine"
+}
+
+test "an app that keeps its files in one folder is swapped and put back whole" {
+    provide { std.sys.Host } {
+        for stop in 0..6u64 {
+            let t = std.r#test.TempDir.with_prefix("aviary-tucked")?
+            defer { let _ = try std.r#test.TempDir.close(move t) }
+            let at = t.path().replace("\\", "/")
+            let p = tucked(at)?
+            assert p.base == at && p.start == "${at}/Wren.exe"
+            let done = swap(p, if stop == 5 { std.u64.MAX } else { stop })
+            assert done == (stop == 5)
+            settle(p)
+            assert tucked_whole(at, if done { "two" } else { "one" }) && !there(p.side)
+        }
+    }
+}
+
+@target(os: "windows")
+test "a library in use and a helper that still runs don't stop this update or the next" {
+    provide { std.sys.Host } {
+        let t = std.r#test.TempDir.with_prefix("aviary-used")?
+        defer { let _ = try std.r#test.TempDir.close(move t) }
+        let at = t.path().replace("\\", "/")
+        let p = tucked(at)?
+        // A real program that waits, in the place of the helper.
+        let system = std.sys.Env.var("SystemRoot") ?? "C:/Windows"
+        std.sys.Fs.write("${at}/WrenMCP.exe", std.sys.Fs.read("${system}/System32/sort.exe")?)?
+        let c = std.sys.command("${at}/WrenMCP.exe")
+        let k = std.sys.spawn_io(c, std.sys.SpawnOptions { stdin: .Pipe, stdout: .Null, stderr: .Null, own_group: false, reset_sigpipe: true, detached: false })?
+        let steps = ""
+        try {
+            if swap(p) && tucked_whole(at, "two") { steps.push("in ") }
+            settle(p)
+            if there("${p.side}/old/WrenMCP.exe") { steps.push("still-there ") }
+            make_room(p, "old")?
+            if !there("${p.side}/old") && there("${p.side}/left-0") { steps.push("aside ") }
+            for (f, x) in [("Wren.exe", "three"), ("WrenMCP.exe", "three"), ("_internal/LICENSE", "three")] { put("${p.side}/new/${f}", x)? }
+            if swap(p) && got("${at}/WrenMCP.exe") == "three" && got("${at}/_internal/LICENSE") == "three" { steps.push("again") }
+        } catch { std.sys.IoError { .. } => steps.push("failed") }
+        std.sys.IoChild.abort(move k)
+        for _ in 0..40u64 { settle(p); if !there(p.side) { break }; std.sys.Clock.sleep(std.time.millis(50)) }
+        assert steps == "in still-there aside again" && !there(p.side)
+    }
+}

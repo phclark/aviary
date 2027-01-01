@@ -30,7 +30,7 @@ enum Done {
     Exported { path: str }, Loud { peak: f64 }, Peak { v: f64 }, Studied { study: Study }
     Preset { track: Track, sounds: Bank, pack: bool }, Stored { name: str }
     Found { left: Vec<Left>, presets: Vec<str>, packs: Vec<str> }
-    Copied { id: u64, answer: Result<str, str> }, Note { text: str }
+    Copied { id: u64, answer: Result<str, str> }, Note { text: str }, Door { file: str }
     /// Failed ends what the person waits for. Missed is about work in the background.
     Stopped { what: str }, Failed { why: str }, Missed { why: str }
 }

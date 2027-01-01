@@ -114,6 +114,25 @@ test "a release that is damaged or not this app is refused" {
     } }
 }
 
+@target(os: "windows")
+test "an app can keep the day's note in its own folder and give up a version that is ready" {
+    provide { std.sys.Host } { provide { std.sys.Env.Test } {
+        let t = std.r#test.TempDir.with_prefix("aviary-own")?
+        defer { let _ = try std.r#test.TempDir.close(move t) }
+        let at = t.path().replace("\\", "/")
+        put("${at}/Wren/Wren.exe", "one")?
+        put("${at}/Wren/_internal/assets/release.json", note("wren", "1.0.0"))?
+        std.sys.Env.Test.set("SystemRoot", "C:/Windows")
+        std.sys.Env.Test.set("AVIARY_UPDATE_URL", "http://127.0.0.1:9/list")
+        let u = Updater.open("${at}/Wren/_internal/", "${at}/mine/")
+        assert u.stage is .List && there("${at}/mine/update-check") && u.place.base == "${at}/Wren"
+        u.state = .Ready("2.0.0")
+        put("${u.place.side}/new/Wren.exe", "two")?
+        u.forget()
+        assert !u.close(true) && got("${at}/Wren/Wren.exe") == "one" && !there(u.place.side)
+    } }
+}
+
 test "a program built for development never checks" {
     provide { std.sys.Host } { let temp = std.sys.Env.var("TEMP") ?? "/tmp"; provide { std.sys.Env.Test } {
         std.sys.Env.Test.set("TEMP", temp)

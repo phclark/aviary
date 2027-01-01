@@ -62,8 +62,10 @@ fn data_folder(app: str) -> str needs { std.sys.Env } {
     if base == "" { "" } else { "${base.replace("\\", "/")}/Aviary/${app}" }
 }
 
-/// Clears up after an earlier update and starts today's check when one is due.
-pub fn Updater.open(home: str) -> Updater needs { std.sys.Fs, std.sys.Process, std.sys.Env, std.sys.Clock } {
+/// Clears up after an earlier update and starts today's check when one is due. `notes` is a folder for
+/// the time of the last check, for an app that has a place of its own for such things. With `quiet` it only
+/// clears up.
+pub fn Updater.open(home: str, notes: str = "", quiet: bool = false) -> Updater needs { std.sys.Fs, std.sys.Process, std.sys.Env, std.sys.Clock } {
     let none = Release { app: "", name: "", version: "0.0.0", system: "" }
     // A swap cut short can have taken the release note away, so undoing it cannot depend on one.
     if std.os.target() is .Windows { settle(windows_place(home, "")) }
@@ -72,7 +74,8 @@ pub fn Updater.open(home: str) -> Updater needs { std.sys.Fs, std.sys.Process, s
     let u = Updater { me: move me, place: Place { base: "", side: "", main: "", start: "" }, found: blank(""), hash: std.crypto.Sha256.new(), zip: zip.Archive.new() }
     if move where is .Some(p) { u.place = move p } else { return u }
     settle(u.place)
-    u.data = data_folder(u.me.app)
+    if quiet { return u }
+    u.data = if notes != "" { notes.clone() } else { data_folder(u.me.app) }
     let other = std.sys.Env.var("AVIARY_UPDATE_URL") ?? ""
     u.local = other != ""
     u.feed = if u.local { other } else { FEED }
@@ -114,12 +117,13 @@ priv fn Updater.launch(mut u: Updater, program: str, args: [str], to: str, secs:
 
 /// The person wants the offered version. Starts getting it.
 pub fn Updater.accept(mut u: Updater) needs { std.sys.Fs, std.sys.Process, std.sys.Env, std.sys.Clock } {
-    let version = if u.state is .Offered(v) { v.clone() } else { return }
+    // Asking again after a failure is fine.
+    let version = if u.state is .Offered(_) | .Failed(_) && u.found.version != "" { u.found.version.clone() } else { return }
     if busy(u.place) { u.fail_with("Another window is already updating ${u.me.name}"); return }
     let ready = try {
         let _ = try std.sys.Fs.remove_tree(u.place.side)
-        std.sys.Fs.remove_tree("${u.place.side}/new")?
-        std.sys.Fs.remove_tree("${u.place.side}/old")?
+        if there("${u.place.side}/new") { make_room(u.place, "new")? }
+        if there("${u.place.side}/old") { make_room(u.place, "old")? }
         u.get = "${u.place.side}/get-${std.sys.Process.pid()}"
         std.sys.Fs.make_dir_all("${u.place.side}/new")?
         mark_busy(u.place)
@@ -287,7 +291,7 @@ priv fn Updater.unpack_one(u: Updater) -> bool needs { std.sys.Fs } {
 /// The last look before the version counts as ready: it is the app and version it claims to be.
 priv fn Updater.finish(mut u: Updater, unpacked: bool) needs { std.sys.Fs } {
     let new = "${u.place.side}/new"
-    let home = if u.me.system.starts_with("windows") { "${new}/" } else { "${new}/${u.place_name()}/Contents/Resources/" }
+    let home = if u.me.system.starts_with("windows") { if u.place.within == "" { "${new}/" } else { "${new}/${u.place.within}/" } } else { "${new}/${u.place_name()}/Contents/Resources/" }
     let program = if u.me.system.starts_with("windows") { "${new}/${u.place.main}" } else { "${new}/${u.place_name()}/Contents/MacOS/${u.me.name}" }
     let r = release(home) ?? Release { app: "", name: "", version: "", system: "" }
     if !unpacked || r.app != u.me.app || r.version != u.found.version || r.system != u.me.system || !there(program) { u.fail_with(DAMAGED); return }
@@ -303,8 +307,9 @@ priv fn Updater.finish(mut u: Updater, unpacked: bool) needs { std.sys.Fs } {
 }
 
 /// Call after the window is gone. Installs a ready version and, with `restart`, opens it. Stops a
-/// download that is still running. True when the new version is in place.
-pub fn Updater.close(mut u: Updater, restart: bool) -> bool needs { std.sys.Fs, std.sys.Process, std.sys.Clock } {
+/// download that is still running. True when the new version is in place. `with` are the words the new
+/// start gets on its command line, such as the file that was open.
+pub fn Updater.close(mut u: Updater, restart: bool, with: [str] = []) -> bool needs { std.sys.Fs, std.sys.Process, std.sys.Clock } {
     if u.pid != 0u32 && !(u.stage is .Idle) { let _ = try std.sys.Process.kill(u.pid.to_u64(), 9i32) }
     if !(u.state is .Ready(_)) {
         if u.place.side == "" || busy(u.place) { return false }
@@ -315,18 +320,25 @@ pub fn Updater.close(mut u: Updater, restart: bool) -> bool needs { std.sys.Fs, 
     let done = swap(u.place)
     let _ = try std.sys.Fs.remove("${u.place.side}/busy")
     // The person asked to come back to the app, so it opens again even if the old version stayed.
-    if restart { u.reopen() }
+    if restart { u.reopen(with) }
     done
 }
 
-priv fn Updater.reopen(u: Updater) needs { std.sys.Process } {
+priv fn Updater.reopen(u: Updater, with: [str]) needs { std.sys.Process } {
     let c = if std.os.target() is .Windows { std.sys.command(u.place.start) } else { std.sys.command("/usr/bin/open") }
-    if std.os.target() is .Windows { std.sys.in_dir(mut c, u.place.base) } else { std.sys.arg(mut c, "-n"); std.sys.arg(mut c, u.place.start) }
+    if std.os.target() is .Windows { std.sys.in_dir(mut c, u.place.base) } else { std.sys.arg(mut c, "-n"); std.sys.arg(mut c, u.place.start); if with.len > 0 { std.sys.arg(mut c, "--args") } }
+    for a in with { std.sys.arg(mut c, a) }
     let started = try { Option<std.sys.IoChild>.Some(std.sys.spawn_io(c, std.sys.SpawnOptions { stdin: .Null, stdout: .Null, stderr: .Null, own_group: false, reset_sigpipe: true, detached: true })?) } catch { std.sys.IoError { .. } => Option<std.sys.IoChild>.None }
     if move started is .Some(k) {
         match move std.sys.IoChild.detach(move k) { .Ok(_) => (), .Err(e) => { let std.sys.IoDetachError { child, .. } = move e; std.sys.IoChild.abort(move child) } }
     }
 }
+
+/// Gives up a version that is ready, so that `close` leaves the app as it is.
+pub fn Updater.forget(mut u: Updater) { u.stage = .Idle; u.state = .Quiet }
+
+/// The version that is running.
+pub fn Updater.have(u: Updater) -> str { u.me.version.clone() }
 
 /// One line for the person, or nothing when there is nothing to say.
 pub fn Updater.words(u: Updater) -> str {

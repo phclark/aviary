@@ -253,3 +253,24 @@ test "a name is typed into a question, and everything else waits" {
     h.send(mut s, .Key { key: .Escape })
     assert s.ask is .None && s.doc.song.bpm == 132.0
 }
+
+test "the update panel's buttons fetch, wait while it loads, and restart" {
+    let s = night(780.0, 500.0)
+    s.saved = s.doc.song.clone()
+    s.jobs.clear()
+    s.hear_news(.Offered("2.0.0"))
+    let h = Hand.new(s)
+    let a = s.panel_box() ?? area(0.0, 0.0, 0.0, 0.0)
+    let (x, y) = (a.x + a.w - 98.0, a.y + a.h - 36.0)
+    h.click(mut s, x, y)
+    assert s.jobs.len() == 1 && s.news.loading
+    h.click(mut s, x, y)
+    assert s.jobs.len() == 1 && s.panel == .Some(.Update)
+    s.jobs.clear()
+    s.hear_news(.Ready("2.0.0"))
+    h.frame(s)
+    h.click(mut s, x, y)
+    assert s.jobs.len() == 1 && (s.jobs.any { j => j is .RestartUpdate })
+    h.click(mut s, a.x + a.w - 220.0, y)
+    assert s.panel is .None
+}

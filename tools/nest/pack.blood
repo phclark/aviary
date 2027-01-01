@@ -19,6 +19,11 @@ fn Repo.build(r: Repo, name: str, release: bool) -> Built needs { Sys } fails { 
     r.compose(a, t, dir, release)?
 }
 
+/// Says what a download is made of and under which terms.
+fn licenses(name: str) -> str {
+    "${name}\n\n${name} is free to use, change and share under the MIT License. Its text is in the file LICENSE, one folder up.\n\nSome parts come from others and keep their own licenses:\n\n- Blood, the language ${name} is written in, with its libraries: blood/LICENSE, blood/THIRD-PARTY-NOTICES.md and blood/UNICODE-LICENSE.txt next to this file\n- The Manrope font, under the SIL Open Font License: ../assets/fonts/Manrope-LICENSE.txt\n- The icons from Lucide, under the ISC License: ../assets/icons/LICENSE\n\nhttps://github.com/phclark/aviary\n"
+}
+
 /// Builds a Blood app into `dir`, laid out the way it is shipped.
 fn Repo.compose(r: Repo, a: App, t: Target, dir: str, release: bool) -> Built needs { Sys } fails { Oops } {
     let from = std.sys.Clock.now()
@@ -69,6 +74,7 @@ fn Repo.compose(r: Repo, a: App, t: Target, dir: str, release: bool) -> Built ne
     refresh(r.at("LICENSE"), "${top}/LICENSE")?
     let sdk = above(above(slashes(r.blood)))
     for f in ["LICENSE", "THIRD-PARTY-NOTICES.md", "UNICODE-LICENSE.txt"] { if sdk != "" && there("${sdk}/${f}") { refresh("${sdk}/${f}", "${top}/licenses/blood/${f}")? } }
+    write("${top}/licenses/README.txt", licenses(a.name))?
     if !windows() { r.bundle(a, icon, dir)? }
     say("ok    build ${a.id} ${a.version}${if release { " release" } else { "" }}  ${seconds((std.sys.Clock.now() - from) / 1_000_000)}  ${exe[r.root.len() + 1..exe.len()]}")
     Built { exe, top, version: a.version.clone() }

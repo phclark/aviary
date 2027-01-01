@@ -12,6 +12,13 @@ u.close(restart)                    // the window is gone, their work is saved
 
 `u.state` is `Quiet`, `Offered`, `Loading`, `Ready` or `Failed`. Show nothing for `Quiet`. In `Ready`, offer **Restart now** and call `close(true)` after the window closed. An ordinary quit calls `close(false)`, which installs it too. Start `step` again soon while `Loading`, because it does a small part of the work each time.
 
+After `Failed`, `accept` tries again. `forget()` gives up a version that is ready, so that `close` leaves the app as it is: call it when the person's work isn't saved or another window still runs from the same folder.
+
+An app that needs more can say so:
+
+- `open(home, notes, quiet)` keeps the time of the last check in `notes` instead of the usual folder. With `quiet` it never looks for a release, for test runs.
+- `close(restart, with)` starts the new version with the words in `with`, such as the song that was open.
+
 `open` also puts back the old version when a swap was cut short, so call it before anything reads `assets`.
 
 ## What it promises
@@ -27,6 +34,8 @@ The checksum comes from the same release as the file. It catches damage, not som
 ## How
 
 Downloads run in the system's own `curl`, because Blood's TLS is not meant for production yet. A download lives in `.update` in the app's folder on Windows, and in `.<Name>-update` beside the app on a Mac. There the new version is unpacked and then swapped in by renaming. The next start clears it.
+
+Starling keeps everything but its programs in `_internal`, because its first version, written in Python, accepts no other names in a download. When `home` ends in `_internal/`, the entries of that folder are replaced one by one, since Windows won't move a folder while a library in it is in use. A helper program that still runs is moved out of the way, and a later start deletes it.
 
 Two cases need a new start of the app: after a crash in the middle of a swap, the first start puts the old version back and the second can update again. If the person has no right to change the folder, the app says so and names the page with the download.
 
