@@ -63,7 +63,7 @@ test "every key sounds in every kit, starts at once and is balanced" {
             while first < 6000 && pcm[first * 2].abs() + pcm[first * 2 + 1].abs() < 1.0e-5 { first += 1 }
             if first < 100 || first > 112 { let _ = dbg("kit ${kit} ${k.1} starts at ${first}"); assert false }
             let top = db(peak(pcm))
-            if top > -0.5 || top < -34.0 { let _ = dbg("kit ${kit} ${k.1}: ${top} dB"); assert false }
+            if top > -2.0 || top < -36.0 { let _ = dbg("kit ${kit} ${k.1}: ${top} dB"); assert false }
         }
         let p = a_kit([("kit", kit.to_f64())])
         p.on(12, 1.0, 1.0, 0)
@@ -159,6 +159,7 @@ fn busy(mut p: Player, n: u64, sizes: [u64]) -> Vec<f32> {
         if at % 1024 == 0 {
             let s = at / 1024
             if s == 9 { p.set(place("snare_level"), -6.0); p.set(place("character"), 3.0); p.wheel(0.5) }
+            if s == 12 { p.set(place("character"), 4.0); p.set(place("output"), -3.0) }
             if s == 15 { p.set(place("room_size"), 80.0); p.bend(2.0) }
         }
         for s in 0..n / 1700 { let t = s * 1700; if t >= at && t < at + m { p.on(list[(s * 7) % list.len()].0, 0.3 + 0.1 * (s % 7).to_f64(), 1.0, t - at); if s % 3 == 0 { p.on(42, 0.5, 1.0, t - at) } } }
@@ -183,6 +184,7 @@ test "the kit sounds the same in blocks of any size, after hush and on other thr
         // Hushed in the middle of everything, then asked for the same again from a new one with these controls.
         q.set(place("snare_level"), 0.0)
         q.set(place("character"), 0.0)
+        q.set(place("output"), 0.0)
         q.set(place("room_size"), 40.0)
         q.on(49, 1.0, 1.0, 3)
         q.hush()

@@ -1,0 +1,92 @@
+/// What the drummer sounds like: each style, each kit, and the pad from corner to corner.
+namespace listen
+
+fn kit_of(name: str) -> drummer.Player {
+    let p = drummer.Player.new(1)
+    let list = drummer.controls()
+    for s in drummer.presets() { if s.name == name { for v in s.values { for i in 0..list.len() { if list[i].id == v.0 { p.set(i, v.1) } } } } }
+    move p
+}
+
+/// Plays notes on a kit and lets the last ones ring. Also gives the ms that the slowest block took, and
+/// the share of one core in percent.
+fn perform(kit: str, notes: [drummer.Stroke], beats: f64, bpm: f64) -> (Vec<f32>, f64, f64) {
+    let p = kit_of(kit)
+    let per = 48000.0 * 60.0 / bpm
+    let n = ((beats * per).to_u64() + 72000) / 256
+    let out = Vec.filled<f32>(n * 512, 0.0)
+    let (next, sum, worst): (u64, u64, u64) = (0, 0, 0)
+    for b in 0..n {
+        let from = std.perf.now_ns()
+        while next < notes.len {
+            let at = (notes[next].beat * per).to_u64()
+            if at >= (b + 1) * 256 { break }
+            p.on(notes[next].key, notes[next].velocity, 1.0, at - b * 256)
+            // A brush that has gone round is lifted.
+            if notes[next].key == 40 { p.off(40, at - b * 256 + (notes[next].length * per).to_u64()) }
+            next += 1
+        }
+        p.run(mut out.items.slice_mut(b * 512, b * 512 + 512))
+        let took = std.perf.now_ns() - from
+        sum += took
+        worst = std.num.max(worst, took)
+    }
+    (move out, worst.to_f64() / 1.0e6, sum.to_f64() / (n.to_f64() * 256.0 / 48000.0 * 1.0e9) * 100.0)
+}
+
+/// Every style as it comes, eight bars with its fills.
+fn show_drummer(folder: str) needs { std.sys.Fs, std.sys.Stdio } fails { std.sys.IoError } {
+    std.sys.Fs.make_dir_all(folder)?
+    for s in drummer.styles() {
+        let bpm = drummer.tempo_for(s.id)
+        let set = drummer.Settings.new(s.id, 0)
+        set.set("complexity", 55.0)
+        set.set("ending", 1.0)
+        save("${folder}/style ${s.name}.wav", perform(drummer.kit_for(s.id), drummer.beat(set, 9, 1), 36.0, bpm).0)?
+    }
+    // The pad from simple and soft to complex and loud, over sixteen bars.
+    for (style, player) in [("funk", 0u64), ("rock", 0)] {
+        let notes: Vec<drummer.Stroke> = []
+        for bar in 0..16u64 {
+            let t = bar.to_f64() / 15.0
+            let set = drummer.Settings.new(style, player)
+            set.set("complexity", 100.0 * t)
+            set.set("loudness", 15.0 + 80.0 * t)
+            let (from, to) = (bar.to_f64() * 4.0, bar.to_f64() * 4.0 + 4.0)
+            for n in drummer.beat(set, 16, 1) { if n.beat >= from && n.beat < to { notes.push(n) } }
+        }
+        save("${folder}/pad ${style}, simple and soft to complex and loud.wav", perform(drummer.kit_for(style), notes, 64.0, drummer.tempo_for(style)).0)?
+    }
+    for k in drummer.presets() {
+        let style = if k.group == "Brushed" { "brushes" } else if k.group == "Electronic" { "house" } else { "rock" }
+        let set = drummer.Settings.new(style, if style == "brushes" { 1 } else { 0 })
+        set.set("fills", 90.0)
+        set.set("fill_size", 100.0)
+        save("${folder}/kit ${k.name}.wav", perform(k.name, drummer.beat(set, 2, 3), 8.0, 110.0).0)?
+    }
+    for (style, name) in [("funk", "Punchy drums"), ("rock", "Drums in a room")] {
+        let dry = perform("Dry and close", drummer.beat(drummer.Settings.new(style, 0), 4, 1), 16.0, 104.0).0
+        let wet = dry.clone()
+        put_chain(mut wet, name, 104.0)
+        save("${folder}/chain ${name}, before and after.wav", pair(dry, wet))?
+    }
+}
+
+/// The busiest that each style gets, with everything on.
+fn pace_drummer() needs { std.sys.Stdio } {
+    for s in drummer.styles() {
+        let (most, slowest, top) = (0.0f64, 0.0f64, 0.0f64)
+        for player in 0..5u64 {
+            let set = drummer.Settings.new(s.id, player)
+            for v in [("complexity", 100.0f64), ("loudness", 100.0), ("fills", 100.0), ("crashes", 100.0), ("percussion", 6.0)] { set.set(v.0, v.1) }
+            let notes = drummer.beat(set, 2, 1)
+            let (pcm, worst, share) = perform(drummer.kit_for(s.id), notes, 8.0, drummer.tempo_for(s.id))
+            // The best of three, because the system sometimes takes a moment for itself.
+            for _ in 0..2u64 { let (_, w, h) = perform(drummer.kit_for(s.id), notes, 8.0, drummer.tempo_for(s.id)); worst = std.num.min(worst, w); share = std.num.min(share, h) }
+            most = std.num.max(most, share)
+            slowest = std.num.max(slowest, worst)
+            for x in pcm { top = std.num.max(top, x.abs().to_f64()) }
+        }
+        say("${wide(s.name, 14)} ${short(most, 2)}% of a core, slowest block ${short(slowest, 3)} ms, peak ${short(top, 2)}")
+    }
+}

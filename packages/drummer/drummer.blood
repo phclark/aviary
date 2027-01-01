@@ -103,6 +103,8 @@ pub struct Player {
     priv tuned: f64 = 1.0, priv open: f64 = 0.0
     /// Left and right of each piece, the room, the whole, width, drive: where it is, and how far it moves in a sample.
     priv now: [f64; 34] = [0.0f64; 34], priv to: [f64; 34] = [0.0f64; 34], priv by: [f64; 34] = [0.0f64; 34], priv moving: bool = false
+    /// What the step works out from them: how dull the end of the highs is, and how much of the drive's level is taken back.
+    priv dark: f64 = 0.0, priv tamed: f64 = 1.0
     /// Two filters in a row that end the highs, and one that keeps them from being driven.
     priv low: [f64; 12] = [0.0f64; 12]
     priv top: f64 = 21000.0
@@ -167,6 +169,11 @@ priv fn Player.land(mut p: Player) {
     p.now = p.to
     p.by = [0.0f64; 34]
     p.moving = false
+    p.derive()
+}
+priv fn Player.derive(mut p: Player) {
+    p.dark = if p.now[END] < 20900.0 { (-std.f64.TAU * p.now[END] / HZ).exp() } else { 0.0 }
+    p.tamed = if p.now[DRIVE] > 0.0 { std.f64.pow(1.0 + 1.6 * p.now[DRIVE], -0.65) } else { 1.0 }
 }
 
 pub fn Player.set(mut p: Player, i: u64, v: f64) {
@@ -290,12 +297,14 @@ priv fn Player.hit(mut p: Player, e: Event) -> bool {
 /// Once in 16 samples: levels move on, and what has faded rests.
 priv fn Player.step(mut p: Player) {
     if p.moving {
+        for i in 0..34u64 { p.now[i] = p.now[i] + p.by[i] * STEP.to_f64() }
         let moving = false
         for i in 0..34u64 {
             let d = p.to[i] - p.now[i]
             if d.abs() <= 1.0e-5 * (1.0 + p.to[i].abs()) { p.now[i] = p.to[i]; p.by[i] = 0.0 } else { p.by[i] = d * 0.105 / STEP.to_f64(); moving = true }
         }
         p.moving = moving
+        p.derive()
     }
     for v in mut p.voices { if v.on { v.step() } }
     for i in 0..12u64 { if p.low[i].abs() < 1.0e-14 { p.low[i] = 0.0 } }
@@ -318,7 +327,6 @@ pub fn Player.run(mut p: Player, mut out: [f32]) {
         let m = std.num.min(p.wait, n - at)
         if done < p.waiting { m = std.num.min(m, p.queue[done].at - at) }
         if !p.asleep { p.mix(mut out[at * 2..(at + m) * 2], m, none) }
-        if p.moving { for i in 0..34u64 { p.now[i] = p.now[i] + p.by[i] * m.to_f64() } }
         at += m
         p.wait -= m
     }
@@ -332,6 +340,8 @@ pub fn Player.run(mut p: Player, mut out: [f32]) {
 priv fn Player.mix(mut p: Player, mut out: [f32], m: u64, none: [f32]) {
     let zero = eight(0.0)
     let (dl, dr, sl, sr) = ([zero; 16], [zero; 16], [zero; 16], [zero; 16])
+    // How far into the step this is. Counting from its start keeps the sound the same in blocks of any size.
+    let gone = (STEP - p.wait).to_f64()
     let busy = false
     for i in 0..VOICES {
         if !p.voices[i].on { continue }
@@ -343,8 +353,8 @@ priv fn Player.mix(mut p: Player, mut out: [f32], m: u64, none: [f32]) {
         let (own, other, send) = (eight(0.5 + p.now[WIDE] * 0.5), eight(0.5 - p.now[WIDE] * 0.5), eight(NAMES[k].3))
         let (g, keep) = (p.voices[i].g, p.voices[i].keep)
         for j in 0..m {
-            let a = (l[j] * own + r[j] * other) * std.simd.f32x8.splat((gl + bl * j.to_f64()).to_f32() * g)
-            let b = (r[j] * own + l[j] * other) * std.simd.f32x8.splat((gr + br * j.to_f64()).to_f32() * g)
+            let a = (l[j] * own + r[j] * other) * std.simd.f32x8.splat((gl + bl * (gone + j.to_f64())).to_f32() * g)
+            let b = (r[j] * own + l[j] * other) * std.simd.f32x8.splat((gr + br * (gone + j.to_f64())).to_f32() * g)
             dl[j] = dl[j] + a
             dr[j] = dr[j] + b
             sl[j] = sl[j] + a * send
@@ -361,11 +371,11 @@ priv fn Player.mix(mut p: Player, mut out: [f32], m: u64, none: [f32]) {
     // One pole twice for the end of the highs, and the lows below 2.5 kHz through a soft curve. Driving
     // only the lows keeps the overtones it makes in the range of hearing.
     let (dark, driven) = (p.now[END] < 20900.0, p.now[DRIVE] > 0.0 || p.to[DRIVE] > 0.0)
-    let g: f64 = if dark { (-std.f64.TAU * p.now[END] / HZ).exp() } else { 0.0 }
+    let g = p.dark
     let h = 0.7209f64
     for j in 0..m {
         let x = [sum_of(dl[j]).to_f64(), sum_of(dr[j]).to_f64()]
-        let t = j.to_f64()
+        let t = gone + j.to_f64()
         let (wet, drive) = (p.now[ROOM] + p.by[ROOM] * t, p.now[DRIVE] + p.by[DRIVE] * t)
         let much = p.now[OUT] + p.by[OUT] * t
         for c in 0..2u64 {
@@ -381,7 +391,7 @@ priv fn Player.mix(mut p: Player, mut out: [f32], m: u64, none: [f32]) {
                 let deep = p.low[6 + c]
                 let z = deep * (1.0 + 1.6 * drive)
                 let bent = z / (1.0 + z * z * 0.55).sqrt()
-                y = y + (bent - deep) * std.num.min(drive * 3.0, 1.0)
+                y = y + (bent * p.tamed - deep) * std.num.min(drive * 3.0, 1.0)
             }
             out[j * 2 + c] = out[j * 2 + c] + (y * much).to_f32()
         }
