@@ -20,7 +20,7 @@ pub enum Side { None, Clip, Adjust, Looks, Resize, Text }
 /// Everything a slider can change.
 @derive(Copy, Eq)
 pub enum Dial {
-    Begin, End, Start, Duration, Speed, Volume, Fade, Letters, Height, Scale, Across, Down, Hue, Depth, Light
+    Begin, End, Start, Duration, Speed, Volume, FadeIn, FadeOut, Letters, Height, Scale, Across, Down, Hue, Depth, Light
     Tune { key: darkroom.Key }
     /// How strong the look is, and how far the picture in the crop view is straightened.
     Grade, Tilt
@@ -377,6 +377,7 @@ fn App.append(mut s: App, items: Vec<Clip>) {
 struct Setting { low: i64, high: i64, value: i64, plain: i64, text: str }
 
 fn hundredth(v: f64) -> i64 { (v * 100.0).round().to_i64() }
+fn fade_text(v: f64) -> str { if v <= 0.0 { "Off" } else { "${plain(hundredth(v))} s" } }
 
 fn App.setting(s: App, d: Dial, ruler: bool) -> Option<Setting> {
     let c = match s.live() { .Some(c) => c.clone(), .None => { return .None } }
@@ -389,7 +390,8 @@ fn App.setting(s: App, d: Dial, ruler: bool) -> Option<Setting> {
         .Duration => { let n = (c.seconds() * 10.0).round().to_i64(); Setting { low: 1, high: std.num.max(if ruler { 150 } else { 600 }, n), value: n, plain: 50, text: "${plain(n * 10)} s" } }
         .Speed => Setting { low: 50, high: 200, value: hundredth(c.rate), plain: 100, text: "${plain(hundredth(c.rate))}×" }
         .Volume => Setting { low: 0, high: 200, value: hundredth(c.volume), plain: 100, text: "${hundredth(c.volume)}%" }
-        .Fade => Setting { low: 0, high: half, value: hundredth(c.fade), plain: 0, text: "${plain(hundredth(c.fade))} s" }
+        .FadeIn => Setting { low: 0, high: half, value: hundredth(c.fade_in), plain: 0, text: fade_text(c.fade_in) }
+        .FadeOut => Setting { low: 0, high: half, value: hundredth(c.fade_out), plain: 0, text: fade_text(c.fade_out) }
         .Letters => Setting { low: 2, high: 20, value: c.size.to_i64(), plain: 7, text: "${c.size}%" }
         .Height => Setting { low: 0, high: 95, value: c.position.to_i64(), plain: 75, text: "${c.position}%" }
         .Scale => Setting { low: 10, high: 400, value: hundredth(c.zoom), plain: 100, text: "${hundredth(c.zoom)}%" }
@@ -428,7 +430,8 @@ priv fn App.dial(mut s: App, d: Dial, n: i64) {
         .Duration => { c.length = k.to_f64() / 10.0; c.begin = 0.0; c.end = c.length; c.rate = 1.0 }
         .Speed => c.rate = v
         .Volume => c.volume = v
-        .Fade => c.fade = v
+        .FadeIn => c.fade_in = v
+        .FadeOut => c.fade_out = v
         .Letters => c.size = k.to_u64()
         .Height => c.position = k.to_u64()
         .Scale => c.zoom = v
@@ -441,7 +444,8 @@ priv fn App.dial(mut s: App, d: Dial, n: i64) {
         .Grade => c.retouch.strength = k
         .Tilt => { s.crop.tilt = k.to_f64() / 10.0; return }
     }
-    c.fade = std.num.min(c.fade, c.seconds() / 2.0)
+    c.fade_in = std.num.min(c.fade_in, c.seconds() / 2.0)
+    c.fade_out = std.num.min(c.fade_out, c.seconds() / 2.0)
     s.preview(move c)
 }
 
@@ -481,7 +485,7 @@ priv fn App.match_tint(mut s: App) {
 fn App.ruled(s: App) -> Option<Dial> {
     if s.side != .None || s.playing || s.crop.on { return .None }
     if s.selected() is .Some(c) {
-        return match s.tool { .Speed => .Some(if c.photo() { Dial.Duration } else { .Speed }), .Volume => if c.audio { .Some(Dial.Volume) } else { .None }, .Fade => .Some(Dial.Fade), _ => .None }
+        return match s.tool { .Speed => .Some(if c.photo() { Dial.Duration } else { .Speed }), .Volume => if c.audio { .Some(Dial.Volume) } else { .None }, .Fade => .Some(Dial.FadeIn), _ => .None }
     }
     .None
 }
@@ -646,7 +650,8 @@ fn App.act(mut s: App, move msg: Msg) {
         .Settings => { s.finish(); s.quiet = false; s.side = if s.side == .Clip || s.selected() is .None { .None } else { .Clip }; s.scroll = 0.0 }
         .HideSide => { s.finish(); s.side = .None }
         .ResetClip => { let track = s.track; s.modify(|mut c| {
-            c.fade = 0.0
+            c.fade_in = 0.0
+            c.fade_out = 0.0
             c.rate = 1.0
             c.begin = 0.0
             if c.photo() { c.length = 5.0 } else { c.volume = 1.0; if track { c.offset = 0.0 } }

@@ -65,7 +65,8 @@ fn App.rows(s: App) -> Vec<Row> {
             out.push(.Head { group: .Sound, name: "Sound", art: "volume-2 small", open })
             if open {
                 if c.audio { out.push(.Slide { dial: .Volume, name: "Volume", ends: .None }) }
-                out.push(.Slide { dial: .Fade, name: "Fade in / out", ends: .None })
+                out.push(.Slide { dial: .FadeIn, name: "Fade in", ends: .None })
+                out.push(.Slide { dial: .FadeOut, name: "Fade out", ends: .None })
                 if !c.audio { out.push(.Press { name: "Add audio…", msg: .AddAudio, lit: false }) }
             }
         }

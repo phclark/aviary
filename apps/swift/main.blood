@@ -45,8 +45,8 @@ test "command-line options are read in any order" {
     assert o.w == 780.0 && o.files == ["a b.mp4", "c.png"] && o.steps == ["Seek 3.2", "Split"] && o.time
 }
 
-const DIALS: [(str, Dial); 15] = [
-    ("In", .Begin), ("Out", .End), ("Start", .Start), ("Duration", .Duration), ("Speed", .Speed), ("Volume", .Volume), ("Fade", .Fade), ("Text size", .Letters)
+const DIALS: [(str, Dial); 16] = [
+    ("In", .Begin), ("Out", .End), ("Start", .Start), ("Duration", .Duration), ("Speed", .Speed), ("Volume", .Volume), ("Fade in", .FadeIn), ("Fade out", .FadeOut), ("Text size", .Letters)
     ("Position", .Height), ("Scale", .Scale), ("Horizontal", .Across), ("Vertical", .Down), ("Hue", .Hue), ("Strength", .Depth), ("Brightness", .Light)
 ]
 
@@ -118,14 +118,14 @@ fn draft_home(given: str) -> str needs { std.sys.Env } {
     "${std.sys.Env.var_non_empty("HOME") ?? "."}/Library/Application Support/Swift/"
 }
 
-/// A draft with edits that version 2.0 does not know has its own name, so that version can't write over it.
-const DRAFTS: [str; 2] = ["draft.json", "draft-3.json"]
+/// A draft with edits that an earlier version does not know has its own name, so that version can't write over it.
+const DRAFTS: [str; 3] = ["draft.json", "draft-3.json", "draft-4.json"]
 
 /// The draft to offer: the newest of Swift's own and the one from before version 2.
 fn draft_path(home: str) -> Option<str> needs { std.sys.Fs } {
     let best: Option<str> = .None
     let at: i64 = 0
-    for p in ["${home}${DRAFTS[0]}", "${home}${DRAFTS[1]}", "${home}../Vela Native/recovery.json"] {
+    for p in ["${home}${DRAFTS[0]}", "${home}${DRAFTS[1]}", "${home}${DRAFTS[2]}", "${home}../Vela Native/recovery.json"] {
         let when = try { std.sys.Fs.stat(p)?.modified.ns } catch { _ => { continue } }
         if best is .Some(_) && when <= at { continue }
         if read_project(p) is .Some(d) { if d.clips.len() + d.tracks.len() > 0 { best = .Some(p.clone()); at = when } }
@@ -145,9 +145,9 @@ fn write_project(path: str, p: Project) -> bool needs { std.sys.Fs } {
 }
 
 fn write_draft(home: str, p: Project) -> bool needs { std.sys.Fs } {
-    let n: u64 = if p.newer() { 1 } else { 0 }
+    let n: u64 = match p.era() { 0 => 0, 3 => 1, _ => 2 }
     if !write_project("${home}${DRAFTS[n]}", p) { return false }
-    let _ = std.sys.Fs.remove("${home}${DRAFTS[1 - n]}") ?? ()
+    for i in 0..DRAFTS.len { if i != n { let _ = std.sys.Fs.remove("${home}${DRAFTS[i]}") ?? () } }
     true
 }
 

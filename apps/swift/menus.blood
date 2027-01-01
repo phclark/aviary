@@ -52,7 +52,7 @@ fn App.menus(s: App) -> Vec<shell.Menu<Msg>> {
         shell.option("Clip Settings", shell.Keys.Plain { ch: key("i") }, some, s.side == .Clip, Msg.Settings)
         shell.option(if c.photo() { "Duration" } else { "Speed" }, .None, some, s.ruled() == .Some(Dial.Speed) || s.ruled() == .Some(Dial.Duration), Msg.Use { tool: .Speed })
         shell.option("Volume", .None, some && c.audio, s.ruled() == .Some(Dial.Volume), Msg.Use { tool: .Volume })
-        shell.option("Fade", .None, some, s.ruled() == .Some(Dial.Fade), Msg.Use { tool: .Fade })
+        shell.option("Fade", .None, some, s.ruled() == .Some(Dial.FadeIn), Msg.Use { tool: .Fade })
         shell.gap<Msg>()
         shell.option("Text", shell.Keys.Plain { ch: key("t") }, film, s.side == .Text, Msg.Use { tool: .Text })
         shell.gap<Msg>()

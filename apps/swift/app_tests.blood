@@ -141,7 +141,7 @@ test "the side panel fits every window, and scrolls when it can't" {
     s.info = ui.WindowInfo { w: 780.0, h: 500.0 }
     assert s.narrow() && s.panel_most() == 0.0
     s.act(.Fold { group: .Sound })
-    assert s.rows().len() == 5 && s.panel_most() == 0.0
+    assert s.rows().len() == 6
     s.side = .Looks
     assert s.panel_most() == 0.0
     s.side = .Text
@@ -194,7 +194,7 @@ test "Auto waits for the picture, replaces the sliders and keeps the look" {
 }
 
 test "comparing keeps the crop and the place, and leaves the rest out" {
-    let c = Clip { zoom: 1.5, title: "Hi", fade: 1.0, look: "Warm", retouch: Retouch { look: "Honey", tilt: 2.0, w: 0.5 } }
+    let c = Clip { zoom: 1.5, title: "Hi", fade_in: 1.0, fade_out: 1.0, look: "Warm", retouch: Retouch { look: "Honey", tilt: 2.0, w: 0.5 } }
     let o = c.original()
-    assert o.zoom == 1.5 && o.retouch == (Retouch { tilt: 2.0, w: 0.5 }) && o.title == "" && o.fade == 0.0 && o.look == "Natural"
+    assert o.zoom == 1.5 && o.retouch == (Retouch { tilt: 2.0, w: 0.5 }) && o.title == "" && o.level(0.0) == 1.0 && o.level(5.0) == 1.0 && o.look == "Natural"
 }

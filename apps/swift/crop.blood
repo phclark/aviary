@@ -91,7 +91,8 @@ fn App.crop_sight(s: App, c: Clip) -> Sight {
     whole.fill = false
     whole.zoom = 1.0
     whole.title = ""
-    whole.fade = 0.0
+    whole.fade_in = 0.0
+    whole.fade_out = 0.0
     let f = s.crop.shape.frame()
     let k = std.num.min(1.0, (s.crop_screen().w * s.info.scale).to_f64() / f.w.to_f64())
     let size = Size { w: std.num.max(2, (f.w.to_f64() * k).round().to_u64()), h: std.num.max(2, (f.h.to_f64() * k).round().to_u64()) }

@@ -48,11 +48,15 @@ test "looks and fades change every pixel by the same rule" { provide { std.tasks
     let p = make(sample_frame(0), c, 64, 32, 0.0)
     let i = (20 * 64 + 40) * 4
     assert p.rgba[i] == 80u8 && p.rgba[i + 1] == 67u8 && p.rgba[i + 2] == 44u8
-    let f = Clip { fade: 1.0 }
+    let f = Clip { fade_in: 1.0, fade_out: 1.0 }
     assert at(make(sample_frame(0), f, 64, 32, 0.0), 40, 20) == 0u8
     assert at(make(sample_frame(0), f, 64, 32, 0.5), 3, 3) == 128u8
     assert at(make(sample_frame(0), f, 64, 32, 2.5), 3, 3) == 255u8
     assert at(make(sample_frame(0), f, 64, 32, 4.75), 3, 3) == 64u8
+    // Each end has a fade of its own.
+    let slow = Clip { fade_in: 2.0, fade_out: 0.5 }
+    for (t, light) in [(0.5f64, 64u8), (1.0, 128), (2.0, 255), (4.5, 255), (4.75, 128)] { assert at(make(sample_frame(0), slow, 64, 32, t), 3, 3) == light }
+    assert at(make(sample_frame(0), Clip { fade_out: 1.0 }, 64, 32, 0.0), 3, 3) == 255u8
 } }
 
 test "photos and encoder pixels keep their colors" { provide { std.tasks.PoolTasks } {

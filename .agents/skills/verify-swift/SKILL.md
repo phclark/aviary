@@ -40,7 +40,7 @@ $X --home $P/home --do "Try Sample;Seek 7;Split;Set Speed=150;Look Honey;Adjust 
 | Any menu row, such as `Split`, `Rotate Right` or `Portrait Movie` | The row's action. `Play` is called `Pause` while the movie plays |
 | `Menu Clip` | Opens that menu, so the picture shows it |
 | `Seek 3.2` | Moves the playhead to that second and selects the clip there |
-| `Set Speed=150` | Moves a slider. In, Out, Start, Duration and Fade are in hundredths of a second. The others, in the numbers shown: Speed, Volume, Text size, Position, Scale, Horizontal, Vertical, Hue, Strength, Brightness |
+| `Set Speed=150` | Moves a slider. In, Out, Start, Duration, Fade in and Fade out are in hundredths of a second. The others, in the numbers shown: Speed, Volume, Text size, Position, Scale, Horizontal, Vertical, Hue, Strength, Brightness |
 | `Adjust Contrast=18` | Moves a slider in Adjust, by its name there. Exposure is in hundredths of a stop |
 | `Look Honey`, `Look Strength=50` | Chooses a look for the selected clip, and its strength |
 | `Straighten=3.5`, `Ratio Square`, `Full Picture`, `Apply` | In the crop view, which `Crop` opens. Only `Apply` or `Enter` keeps the crop |

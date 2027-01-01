@@ -18,7 +18,7 @@ Keep a movie to work on later.
 
 - **Draft.** `--do "Try Sample;Split;Wait 1500"` with `--shot`, then a second run with `--do "Resume Draft;State"`. Five clips are back.
 - **Open.** `$X movie.swiftproj --do State`.
-- **Older version.** Without new edits the draft is called `draft.json`, and 2.0.0 can open it. Add `Look Honey` and it is called `draft-3.json`. 2.0.0 says that it can't open a project like that.
+- **Older version.** Without new edits the draft is called `draft.json`, and 2.0.0 can open it. Add `Look Honey` and it is called `draft-3.json`. 2.0.0 says that it can't open a project like that. Add `Set Fade in=100` and it is called `draft-4.json`, which needs version 2.2.
 - **Save, Windows.** `drive.ps1` with the File menu, then `dialog C:\full\path.swiftproj`. The title then shows the project's name. Open the file in a second run and compare `State`.
 - **Missing file.** Rename a file the project uses and open the project. A dialog called "Locate <name>" opens. Pick the renamed file with `dialog`.
 

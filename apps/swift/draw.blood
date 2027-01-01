@@ -194,7 +194,7 @@ priv fn ruler(mut v: ui.View<Msg>, s: App, p: Plan) {
     let n = match s.setting(d, true) { .Some(n) => move n, .None => { return } }
     let a = p.ruler
     glass(mut v, "ruler glass", s, 1, a, 17.0)
-    let name = match d { .Duration => "Duration", .Speed => "Speed", .Volume => "Volume", _ => "Fade" }
+    let name = match d { .Duration => "Duration", .Speed => "Speed", .Volume => "Volume", _ => "Fade in" }
     shell.words(mut v, "ruler name", shell.Area { x: a.x + 15.0, y: a.y + 5.0, w: a.w / 2.0 - 20.0, h: 20.0 }, name, 13.0, .Semi, shell.ink(shell.TEXT), .Right)
     shell.words(mut v, "ruler value", shell.Area { x: a.x + a.w / 2.0 + 8.0, y: a.y + 5.0, w: 100.0, h: 20.0 }, n.text, 13.0, .Semi, shell.ink(ACCENT), .Left)
     let (x, w) = (a.x + 15.0, a.w - 30.0)
