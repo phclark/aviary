@@ -339,6 +339,7 @@ fn run(d: Desks, mut u: update.Updater, mut bad: bool) -> (bool, Vec<str>) needs
     let s = App { info: ui.WindowInfo { w: o.w, h: o.h }, group: o.group }
     // Photos opened from Finder can arrive before the window does.
     let documents = desk.watch_documents()
+    s.taps.limit = desk.double_click_time()
     let _ = desk.own_title_bar()
     let r = ui.app.Runner<ui.app.Main, Msg>.open()
     defer r.close()
@@ -428,7 +429,7 @@ fn run(d: Desks, mut u: update.Updater, mut bad: bool) -> (bool, Vec<str>) needs
         // The note beside the button under the pointer.
         if r.find_slot(id) is .Some(at) {
             let leased = r.take_slot(at)
-            if move leased is .Some(w) { let (t, drawn) = s.tips.watch(w.session.scene, s.now, || s.menus()); s.tips = move t; if drawn { changed = true }; r.restore_slot(at, move w) }
+            if move leased is .Some(w) { s.taps.watch(w.session.scene); let (t, drawn) = s.tips.watch(w.session.scene, s.now, || s.menus()); s.tips = move t; if drawn { changed = true }; r.restore_slot(at, move w) }
         }
         if changed { r.invalidate(id) }
         let waiting = s.busy > 0 || s.saving > 0

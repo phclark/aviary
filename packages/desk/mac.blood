@@ -120,6 +120,7 @@ pub extern service Mac {
     @objc("isMovable") fn movable(window: Cocoa) -> bool
     @objc("setMovable:") fn set_movable(window: Cocoa, on: bool)
     @objc("hobbyMouseDown:") fn mouse_down(view: Cocoa, event: Cocoa)
+    @c_symbol("hobby_can_move") fn can_move() -> std.ffi.CFn<fn(u64, u64) -> bool>
     @c_symbol("hobby_title_press") fn title_press() -> std.ffi.CFn<fn(u64, u64, u64)>
     @c_symbol("hobby_menu_pick") fn picked() -> std.ffi.CFn<fn(u64, u64, u64)>
 }
@@ -532,12 +533,14 @@ fn mac_drag_window(window: u64) needs { Mac } {
     if Mac.mouse_event(Mac.event_class(), LEFT_UP, Mac.event_place(e), 0, Mac.event_time(e), Mac.window_number(w), 0, 0, 1, 0.0f32) is .Some(up) { Mac.post(app, up, false) }
 }
 
-/// Blood forwards mouseDown: to the title bar even over buttons. Keep the original handler
-/// on Blood's view under a second name. Leave AppKit's own views and windows alone.
+/// WindowServer asks which views can move the window before mouseDown:.
+/// Blood also forwards mouseDown: to AppKit. Stop both paths on its view.
+/// Only an empty part of the header should start a drag, through drag_window.
 pub fn own_title_bar() -> bool needs { Mac, std.Unsafe } {
     if !(std.os.target() is .MacOs) { return false }
     let cls = Mac.view_class(c"UiMetalView")
     if cls == 0 { return false }
+    if !method(cls, c"mouseDownCanMoveWindow", Mac.can_move().raw(), c"B@:") { return false }
     let down = Mac.selector(c"mouseDown:")
     let original = Mac.implementation(cls, down)
     let ours = Mac.title_press().raw()
@@ -546,6 +549,9 @@ pub fn own_title_bar() -> bool needs { Mac, std.Unsafe } {
     let _ = Mac.replace(cls, down, ours, c"v@:@")
     true
 }
+
+@c_fn("hobby_can_move")
+pub fn can_move(_view: u64, _cmd: u64) -> bool { false }
 
 /// Disable the automatic drag only for this press. The window is movable again
 /// when the app tests for a drag on empty space, or macOS arranges windows.

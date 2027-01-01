@@ -44,17 +44,18 @@ pub fn Grip.take(mut g: Grip) -> Option<GripAsk> { let w = g.want; g.want = .Non
 /// The layer that takes the presses, as wide as the window. Draw it before everything else in the header,
 /// so that buttons lie over it. `taken` are places that are no empty header although they take no press
 /// themselves, such as a button that is switched off.
-pub fn grip<Msg>(mut v: ui.View<Msg>, g: Grip, w: f32, h: f32, taken: [Area], send: |GripStep| -> Msg) {
+pub fn grip<Msg>(mut v: ui.View<Msg>, g: Grip, w: f32, h: f32, taken: [Area], send: |GripStep| -> Msg, taps: Taps = Taps {}) {
     if !g.mac { return }
     let clear = v.style(ui.Style { bg: .Some(ui.Color.clear()) })
     let held = g.down is .Some(_)
     v.stack("grip", at(Area { x: 0.0, y: 0.0, w, h })) { mut v =>
+        let on = v.scope_id().child("area")
         v.col("area", ui.Box { w: pt(w), h: pt(h), style: clear }) { mut _v => }
         v.on_input_masked(ui.InputMask.of(.Down).with(.Move).with(.Up).with(.Cancel), |move ev| match ev.kind {
             .Down { button, clicks } => {
                 if button != .Left { return ui.Reply<Msg>.Pass }
                 for a in taken { if a.contains(ev.x, ev.y) { return ui.Reply<Msg>.Pass } }
-                ui.Reply<Msg>.Send(send(.Down { clicks, x: ev.x, y: ev.y }))
+                ui.Reply<Msg>.Send(send(.Down { clicks: taps.clicks(on, ev, clicks), x: ev.x, y: ev.y }))
             }
             .Move => if held { ui.Reply<Msg>.Send(send(.Move { x: ev.x, y: ev.y })) } else { ui.Reply<Msg>.Pass }
             .Up { button } => if held && button == .Left { ui.Reply<Msg>.Send(send(.Up)) } else { ui.Reply<Msg>.Pass }

@@ -200,7 +200,7 @@ const UNDO: u64 = 80
 const SETTLE: u64 = 350_000_000
 
 struct App {
-    info: ui.WindowInfo = ui.WindowInfo {}, now: u64 = 0, tips: shell.Tips = shell.Tips {}, about: shell.About = shell.About {}, grip: shell.Grip = shell.Grip {}
+    info: ui.WindowInfo = ui.WindowInfo {}, now: u64 = 0, tips: shell.Tips = shell.Tips {}, about: shell.About = shell.About {}, grip: shell.Grip = shell.Grip {}, taps: shell.Taps = shell.Taps {}
     p: Project = Project {}, starts: Vec<f64> = [0.0], length: f64 = 0.0
     /// The project's file, or nothing yet. `kept` is the project as it was last saved.
     path: str = "", name: str = "", kept: Project = Project {}

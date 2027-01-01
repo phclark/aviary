@@ -18,6 +18,7 @@ priv fn Hand.frame(mut h: Hand, s: App) { let _ = h.scene.step_with(s, mut h.scr
 /// Sends one input and draws the next frame, like the running app.
 priv fn Hand.send(mut h: Hand, mut s: App, ev: ui.Input, button: ui.Button, shift: bool) {
     h.time += 20_000_000
+    s.taps.watch(h.scene)
     let (drv, first) = ui.engine.InputDriver.begin_input_with_meta(mut h.scene, ev, 0, ui.engine.InputMeta { button, mods: ui.Mods { shift }, time_ns: h.time })
     let pump = first
     loop {
@@ -42,6 +43,8 @@ priv fn Hand.press(mut h: Hand, mut s: App, x: f32, y: f32, button: ui.Button, s
     h.send(mut s, .Up { x, y }, button, shift)
 }
 priv fn Hand.click(mut h: Hand, mut s: App, x: f32, y: f32) { h.time += 1_000_000_000; h.press(mut s, x, y, .Left, false) }
+/// A second press `ms` milliseconds after the one before it. Most people's double clicks take 200 to 500.
+priv fn Hand.again(mut h: Hand, mut s: App, x: f32, y: f32, ms: u64) { h.time += (ms - 60) * 1_000_000; h.press(mut s, x, y, .Left, false) }
 priv fn Hand.drag(mut h: Hand, mut s: App, x: f32, y: f32, to_x: f32, to_y: f32) {
     h.time += 1_000_000_000
     h.move_to(mut s, x, y)
@@ -101,7 +104,8 @@ test "on the board a click selects, Shift extends, a double click opens and the 
     h.send(mut s, .Wheel { x: bx, y: by, dy: -900.0 }, .Left, false)
     assert s.scroll == 0.0
     h.click(mut s, bx, by)
-    h.press(mut s, bx, by, .Left, false)
+    assert s.board
+    h.again(mut s, bx, by, 450)
     assert !s.board && s.want == 3
 }
 
@@ -189,6 +193,10 @@ test "a double click on the empty header zooms the window on a Mac, a drag moves
             assert s.grip.take() is .None
             h.press(mut s, x, at, .Left, false)
             assert s.grip.take() == .Some(shell.GripAsk.Zoom)
+            h.again(mut s, x, at, 450)
+            assert s.grip.take() is .None
+            h.again(mut s, x, at, 450)
+            assert s.grip.take() == .Some(shell.GripAsk.Zoom)
             h.drag(mut s, x, at, x - 40.0, at + 9.0)
             assert s.grip.take() == .Some(shell.GripAsk.Drag) && s.grip.down is .None
         }
@@ -271,4 +279,31 @@ test "the Photo menu's Light, Color and Detail open Adjust at that group and clo
     for i in 0..3u64 { s.act(.Section { i }); assert s.adjust && s.group == i }
     s.act(.Section { i: 2 })
     assert !s.adjust
+}
+
+test "a slow double click on the photo zooms in and back, and one on a slider resets it" {
+    let s = sample()
+    s.adjust = true
+    let h = Hand.new(s)
+    h.click(mut s, 700.0, 400.0)
+    assert s.zoom == 1.0 && s.tap > 0
+    h.again(mut s, 702.0, 400.0, 450)
+    assert s.zoom > 1.0 && s.tap == 0
+    // The third press starts again, and the fourth is the second of two.
+    h.again(mut s, 702.0, 400.0, 450)
+    assert s.zoom > 1.0
+    h.again(mut s, 702.0, 400.0, 100)
+    assert s.zoom == 1.0
+    h.click(mut s, 700.0, 400.0)
+    h.again(mut s, 720.0, 400.0, 300)
+    assert s.zoom == 1.0
+    let p = s.plan()
+    let Option.Some(a) = p.panel else { assert false; return }
+    let row: Option<(f32, f32)> = .None
+    for m in h.scene.slab.shown.presented { if row is .None && m.h == p.row_h && m.w > 150.0 && m.x >= a.x && m.y > a.y { row = .Some((m.x + m.w * 0.8, m.y + m.h - 9.0)) } }
+    let Option.Some(at) = row else { assert false; return }
+    h.click(mut s, at.0, at.1)
+    assert s.recipe().edit.values != (darkroom.Adjust {})
+    h.again(mut s, at.0, at.1, 450)
+    assert s.recipe().edit.values == (darkroom.Adjust {})
 }

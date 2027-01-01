@@ -65,7 +65,7 @@ priv fn row(mut v: ui.View<Msg>, s: App, r: Row, w: f32, h: f32, top: bool) {
             let n = match s.setting(dial) { .Some(n) => move n, .None => { return } }
             shell.words(mut v, "name", shell.Area { x: 0.0, y: 0.0, w: w - 60.0, h: 22.0 }, name, 13.0, .Semi, shell.ink(shell.TEXT), .Left)
             shell.words(mut v, "value", shell.Area { x: w - 80.0, y: 0.0, w: 80.0, h: 22.0 }, n.text, 13.0, .Semi, shell.ink(ACCENT), .Right)
-            shell.slider(mut v, "slide", name, shell.Area { x: 0.0, y: 20.0, w, h: 22.0 }, 10.0, shell.Range { low: n.low, high: n.high, value: n.value }, ACCENT, |slide| Msg.Turn { dial, slide })
+            shell.slider(mut v, "slide", name, shell.Area { x: 0.0, y: 20.0, w, h: 22.0 }, 10.0, shell.Range { low: n.low, high: n.high, value: n.value }, ACCENT, |slide| Msg.Turn { dial, slide }, s.taps)
             if ends is .Some(e) {
                 for i in 0..23u64 { shell.fill(mut v, "mark ${i}", shell.Area { x: ((w - 1.0) * i.to_f32() / 22.0).round(), y: 38.0, w: 1.0, h: if i == 0 || i == 22 { 6.0 } else { 4.0 } }, ui.Style { bg: .Some(shell.veil(0xffffff, 0.35)) }) }
                 shell.words(mut v, "low", shell.Area { x: 0.0, y: 44.0, w: 60.0, h: 18.0 }, e.0, 11.0, .Medium, shell.ink(shell.TEXT), .Left)
@@ -183,11 +183,12 @@ priv fn grip(mut v: ui.View<Msg>, s: App, key: str, label: str, a: shell.Area, x
     let n = match s.setting(d) { .Some(n) => move n, .None => { return } }
     let clear = v.style(ui.Style { bg: .Some(ui.Color.clear()) })
     v.stack("grip ${key}", shell.at(shell.Area { x, y: 0.0, w, h: a.h })) { mut v =>
+        let on = v.scope_id().child("press")
         v.button_box("press", "", shell.pt(w), shell.pt(a.h), clear, .Turn { dial: d, slide: .Step { by: 1 } })
         v.describe_label(label)
         v.describe_range(n.value.to_f32(), n.low.to_f32(), n.high.to_f32(), true, true)
         v.on_input_masked(ui.InputMask.of(.Down), |move ev| {
-            if ev.kind is .Down { clicks: k, .. } { if k == 2u32 { return ui.Reply<Msg>.Send(Msg.Turn { dial: d, slide: .Reset }) } }
+            if ev.kind is .Down { button: .Left, clicks: k } { if s.taps.clicks(on, ev, k) == 2u32 { return ui.Reply<Msg>.Send(Msg.Turn { dial: d, slide: .Reset }) } }
             ui.Reply<Msg>.Pass
         })
         v.on_drag(|ev: ui.DragEvent| -> Option<Msg> {

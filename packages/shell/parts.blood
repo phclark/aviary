@@ -114,7 +114,7 @@ fn Range.share(r: Range, n: i64) -> f32 {
 
 /// The track and handle. `a` is the area that responds; the line sits `line` points below its top.
 /// Double-click resets. Arrow keys step by one, Page keys by ten, Home and End jump to the limits.
-pub fn slider<Msg: std.Clone>(mut v: ui.View<Msg>, key: str, label: str, a: Area, line: f32, r: Range, accent: u32, send: |Slide| -> Msg) {
+pub fn slider<Msg: std.Clone>(mut v: ui.View<Msg>, key: str, label: str, a: Area, line: f32, r: Range, accent: u32, send: |Slide| -> Msg, taps: Taps = Taps {}) {
     let low = std.num.max(r.low, 0)
     let from = r.share(low)
     let to = r.share(r.value)
@@ -129,7 +129,7 @@ pub fn slider<Msg: std.Clone>(mut v: ui.View<Msg>, key: str, label: str, a: Area
         v.describe_label(label)
         v.describe_range(r.value.to_f32(), r.low.to_f32(), r.high.to_f32(), true, true)
         v.on_input_masked(ui.InputMask.of(.Down), |move ev| {
-            if ev.kind is .Down { clicks: n, .. } { if n == 2u32 { return ui.Reply<Msg>.Send(send(.Reset)) } }
+            if ev.kind is .Down { button: .Left, clicks: n } { if taps.clicks(owner, ev, n) == 2u32 { return ui.Reply<Msg>.Send(send(.Reset)) } }
             ui.Reply<Msg>.Pass
         })
         v.on_drag(|ev: ui.DragEvent| -> Option<Msg> {
