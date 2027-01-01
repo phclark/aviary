@@ -1,0 +1,54 @@
+/// The examples: a sound as it is, then with effects.
+namespace listen
+
+/// Runs a sound through one effect and blends it as Starling does: the dry sound waits for the wet one.
+fn put(mut pcm: Vec<f32>, effect: str, values: [(str, f64)], wet: f64, bpm: f64) {
+    let u = effects.Unit.new(effect)
+    let v = effects.values_of(effect, values)
+    for i in 0..v.len() { u.set(i, v[i]) }
+    let late = u.late() * 2
+    let out = pcm.clone()
+    for _ in 0..late { out.push(0.0) }
+    let none: [f32; 0] = []
+    let at: u64 = 0
+    while at < out.len() {
+        let n = std.num.min(512, out.len() - at)
+        u.place(tone.Place { beat: at.to_f64() / 96000.0 * bpm / 60.0, bpm, running: true })
+        u.run(mut out.items.slice_mut(at, at + n), none)
+        at += n
+    }
+    let t = (wet / 100.0).to_f32()
+    // In time with the rest again, so a comparison has no gap.
+    for i in 0..pcm.len() { pcm[i] = pcm[i] + (out[i + late] - pcm[i]) * t }
+}
+fn put_chain(mut pcm: Vec<f32>, name: str, bpm: f64) { for c in effects.chains() { if c.name == name { for s in c.steps { put(mut pcm, s.effect, s.values, s.wet, bpm) } } } }
+fn preset(effect: str, name: str) -> Vec<(str, f64)> { for p in effects.presets(effect) { if p.name == name { return p.values.clone() } }; [] }
+
+/// The plain sound, a short pause, and the same with effects, all in one file.
+fn pair(before: [f32], after: [f32]) -> Vec<f32> {
+    let out = before.to_vec()
+    for _ in 0..48000u64 { out.push(0.0) }
+    for x in after { out.push(x) }
+    move out
+}
+
+fn show_effects(folder: str) needs { std.sys.Fs, std.sys.Stdio } fails { std.sys.IoError } {
+    std.sys.Fs.make_dir_all(folder)?
+    let bpm = 100.0
+    let (g, b, p, v) = (guitar(4, bpm), bass(4, bpm), pad(4, bpm), voice(4, bpm))
+    for (name, sound) in [("guitar", 0u64), ("bass", 1), ("pad", 2), ("voice", 3)] {
+        let dry = match sound { 0 => g.clone(), 1 => b.clone(), 2 => p.clone(), _ => v.clone() }
+        let trials: Vec<(str, str, str, f64)> = match sound {
+            0 => [("amplifier", "Small and honest", "", 100.0), ("amplifier", "Scooped and heavy", "", 100.0), ("fuzz", "Classic wall", "", 100.0), ("phaser", "Swirl", "", 100.0), ("flanger", "Slow jet", "", 100.0), ("delay", "Dotted eighth", "", 30.0), ("spring", "Surf", "", 35.0), ("rotary", "Guitar through it", "", 100.0), ("", "", "Solo that sings", 0.0), ("", "", "Dream guitar", 0.0)]
+            1 => [("amplifier", "Growling bass", "", 100.0), ("compressor", "Even bass", "", 100.0), ("", "", "Round bass", 0.0)]
+            2 => [("hall", "Cathedral", "", 40.0), ("plate", "Long plate", "", 40.0), ("chorus", "String machine", "", 100.0), ("tremolo", "Chopped eighths", "", 100.0), ("filter", "Random steps", "", 100.0), ("crusher", "Toy", "", 100.0), ("", "", "Wide pad", 0.0)]
+            _ => [("deesser", "High voice", "", 100.0), ("plate", "Voice plate", "", 25.0), ("room", "Living room", "", 30.0), ("pitch", "A fifth above", "", 100.0), ("", "", "Lead voice", 0.0), ("", "", "Old telephone", 0.0)]
+        }
+        for t in trials {
+            let wet = dry.clone()
+            if t.0 == "" { put_chain(mut wet, t.2, bpm) } else { put(mut wet, t.0, preset(t.0, t.1), t.3, bpm) }
+            let label = if t.0 == "" { "chain ${t.2}" } else { "${t.0} ${t.1}" }
+            save("${folder}/${name} - ${label}.wav", pair(dry, wet))?
+        }
+    }
+}

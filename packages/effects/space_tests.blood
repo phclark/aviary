@@ -1,0 +1,209 @@
+/// Reverbs, delays and everything that moves, measured.
+namespace effects
+
+/// What comes out after one short burst of noise in both channels.
+fn answer(mut u: Unit, n: u64) -> Vec<f32> {
+    let pcm = Vec.filled<f32>(n * 2, 0.0)
+    for i in 0..480u64 { pcm[i * 2] = (scatter(i) * 0.5).to_f32(); pcm[i * 2 + 1] = (scatter(i + 7777) * 0.5).to_f32() }
+    through(mut u, mut pcm, 256)
+    move pcm
+}
+/// How long a band of the sound takes to fall by 60 dB, from Schroeder's backward sum between -5 and -25 dB.
+fn fall_time(pcm: [f32], hz: f64) -> f64 {
+    let f = Filter {}
+    f.go(band_pass(hz, 1.4, HZ), true)
+    let n = pcm.len / 2
+    let power = Vec.with_capacity<f64>(n)
+    for i in 0..n { let x = f.one(0, pcm[i * 2].to_f64()); power.push(x * x) }
+    let sum = 0.0f64
+    let k = n
+    while k > 0 { k -= 1; sum += power[k]; power[k] = sum }
+    let (a, b) = (0u64, 0u64)
+    for i in 0..n { let db = level(power[i] / power[0]) * 0.5; if db > -5.0 { a = i }; if db > -25.0 { b = i } }
+    (b - a).to_f64() / HZ * 3.0
+}
+
+test "reverbs fade in the time they say, and the top sooner" {
+    for (effect, decay) in [("room", 0.5f64), ("room", 1.5), ("hall", 1.0), ("hall", 3.0), ("plate", 1.0), ("plate", 2.5), ("spring", 1.5)] {
+        let u = dialed(effect, [("decay", decay), ("damping", 20.0), ("modulation", 0.0), ("early", 20.0)])
+        let pcm = answer(mut u, (HZ * std.num.min(decay, 2.0)).to_u64() + 9600)
+        near("${effect} ${decay}", fall_time(pcm, 500.0) / decay, 1.0, if effect == "spring" { 0.3 } else { 0.15 })
+    }
+    for effect in ["room", "hall", "plate"] {
+        let u = dialed(effect, [("decay", 1.5), ("damping", 80.0), ("high_cut", 20000.0)])
+        let pcm = answer(mut u, 72000)
+        under("${effect} damped", fall_time(pcm, 6000.0) / fall_time(pcm, 300.0), 0.6)
+    }
+}
+
+/// How much like noise a stretch is: 1 when as many samples lie outside one deviation as in noise. Abel and
+/// Huang, "A simple, robust measure of reverberation echo density" (2006).
+fn density(pcm: [f32], from: u64, n: u64) -> f64 {
+    let sum = 0.0f64
+    for i in from..from + n { let x = pcm[i * 2].to_f64(); sum += x * x }
+    let edge = (sum / n.to_f64()).sqrt()
+    let out: u64 = 0
+    for i in from..from + n { if pcm[i * 2].to_f64().abs() > edge { out += 1 } }
+    out.to_f64() / n.to_f64() / 0.3173
+}
+
+test "reverbs grow dense soon, wait as told and spread to both sides" {
+    for (effect, ms, least) in [("room", 60u64, 0.75f64), ("hall", 150, 0.75), ("plate", 80, 0.75)] {
+        let u = dialed(effect, [("decay", 1.5), ("high_cut", 20000.0), ("early", 20.0), ("predelay", 0.0)])
+        let pcm = Vec.filled<f32>(48000, 0.0)
+        pcm[0] = 1.0
+        pcm[1] = 1.0
+        through(mut u, mut pcm, 256)
+        let d = density(pcm, ms * 48, 1200)
+        if d < least { let _ = dbg("${effect} ${d}") }
+        assert d >= least
+        let (both, left, right) = (0.0f64, 0.0f64, 0.0f64)
+        for i in 9600..24000u64 { let (a, b) = (pcm[i * 2].to_f64(), pcm[i * 2 + 1].to_f64()); both += a * b; left += a * a; right += b * b }
+        under("${effect} alike", (both / (left * right).sqrt()).abs(), 0.35)
+        near("${effect} balance", level((left / right).sqrt()), 0.0, 1.5)
+        let w = dialed(effect, [("predelay", 100.0), ("width", 0.0), ("decay", 1.5)])
+        let late = Vec.filled<f32>(24000, 0.0)
+        late[0] = 1.0
+        through(mut w, mut late, 256)
+        assert first_over(late, 0, 1.0e-7) >= 4800
+        for i in 0..12000u64 { assert (late[i * 2] - late[i * 2 + 1]).abs() < 1.0e-6 }
+    }
+}
+
+fn side_sum(pcm: [f32], from: u64, c: u64) -> f64 { let s = 0.0f64; for i in from..from + 480 { s += pcm[i * 2 + c].to_f64().abs() }; s }
+
+test "echoes come when the note or the milliseconds say" {
+    let starts: Vec<(f64, f64, f64, u64)> = [(6.0, 350.0, 120.0, 12000), (7.0, 350.0, 100.0, 21600), (0.0, 350.0, 97.0, 16800), (5.0, 1.0, 90.0, 10667)]
+    for (time, ms, bpm, want) in starts {
+        let u = dialed("delay", [("time", time), ("ms", ms), ("feedback", 50.0), ("low_cut", 20.0), ("high_cut", 20000.0), ("drive", 0.0)])
+        u.place(tone.Place { bpm })
+        let pcm = Vec.filled<f32>((want * 3 + 600) * 2, 0.0)
+        for i in 0..40u64 { let v = (0.5 * (i.to_f64() / 40.0 * TAU / 2.0).sin()).to_f32(); pcm[i * 2] = v; pcm[i * 2 + 1] = v }
+        let none: [f32; 0] = []
+        for b in 0..pcm.len() / 512 { u.place(tone.Place { bpm }); u.run(mut pcm.items.slice_mut(b * 512, b * 512 + 512), none) }
+        let (a, b) = (peak(pcm.view_of()[want * 2 - 40..want * 2 + 160]), peak(pcm.view_of()[want * 4 - 40..want * 4 + 160]))
+        near("first echo ${want}", a, 0.5, 0.04)
+        near("second echo", b / a, 0.5, 0.03)
+        // Its middle lies where it was sent, that much later.
+        let (top, at) = (0.0f32, 0u64)
+        for i in want - 100..want + 200 { if pcm[i * 2] > top { top = pcm[i * 2]; at = i } }
+        near("time ${want}", at.to_f64(), want.to_f64() + 20.0, 1.0)
+    }
+    let u = dialed("delay", [("time", 0.0), ("ms", 100.0), ("path", 1.0), ("feedback", 70.0)])
+    let pcm = answer(mut u, 24000)
+    for n in 1..5u64 { let (near_, far) = (side_sum(pcm, n * 4800, (n + 1) & 1), side_sum(pcm, n * 4800, n & 1)); assert near_ > far * 20.0 }
+}
+
+/// The pitch of a tone over time, from how long its waves take, in cents from `hz`. Lowest and highest.
+fn bends(pcm: [f32], hz: f64, from: u64) -> (f64, f64) {
+    let (low, high, last) = (1.0e9f64, -1.0e9f64, -1.0f64)
+    for i in from..pcm.len / 2 - 1 {
+        let (a, b) = (pcm[i * 2].to_f64(), pcm[i * 2 + 2].to_f64())
+        if a < 0.0 && b >= 0.0 {
+            let t = i.to_f64() + a / (a - b)
+            if last > 0.0 { let c = 1200.0 * std.f64.log2(HZ / (t - last) / hz); low = std.num.min(low, c); high = std.num.max(high, c) }
+            last = t
+        }
+    }
+    (low, high)
+}
+
+test "vibrato bends by what it says, and the pitch shifter shifts" {
+    let u = dialed("vibrato", [("rate", 5.0), ("depth", 50.0), ("drift", 0.0)])
+    let pcm = tone_of(1000.0, 0.5, 24000)
+    through(mut u, mut pcm, 256)
+    let (low, high) = bends(pcm, 1000.0, 2400)
+    near("down", low, -50.0, 4.0)
+    near("up", high, 50.0, 4.0)
+    for st in [-12.0f64, -5.0, 3.0, 7.0, 12.0] {
+        let w = dialed("pitch", [("semitones", st)])
+        let hz = 440.0 * std.f64.pow(2.0, st / 12.0)
+        let tone_ = tone_of(440.0, 0.5, 33600)
+        through(mut w, mut tone_, 256)
+        near("shift ${st}", level(part_at(tone_, hz, 9600, 24000) / 0.5), 0.0, 0.7)
+        // What is left when the shifted tone is taken away.
+        let whole = rms(tone_.view_of()[19200..67200]) * 1.41421
+        let p = part_at(tone_, hz, 9600, 24000)
+        under("traces at ${st}", level(std.num.max(whole * whole - p * p * 1.0, 0.0).sqrt() / whole), -10.0)
+    }
+}
+
+/// The level of a tone in each stretch of 5 ms.
+fn levels(pcm: [f32], c: u64) -> Vec<f64> { let out: Vec<f64> = []; for b in 0..pcm.len / 480 { let m: f32 = 0.0; for i in 0..240u64 { m = std.num.max(m, pcm[(b * 240 + i) * 2 + c].abs()) }; out.push(m.to_f64()) }; move out }
+
+test "tremolo and auto-pan keep time with the song from any place" {
+    for from in [0.0f64, 17.25] {
+        let u = dialed("tremolo", [("time", 9.0), ("depth", 100.0), ("smooth", 0.0)])
+        let pcm = tone_of(1000.0, 0.5, 48000)
+        for b in 0..pcm.len() / 512 { let none: [f32; 0] = []; u.place(tone.Place { beat: from + b.to_f64() * 256.0 / 24000.0, bpm: 120.0, running: true }); u.run(mut pcm.items.slice_mut(b * 512, b * 512 + 512), none) }
+        let l = levels(pcm, 0)
+        // Loudest on each beat, silent half way between.
+        for i in 4..l.len() - 4 {
+            let beat = from + (i.to_f64() + 0.5) * 240.0 / 24000.0
+            near("at beat ${beat}", l[i], 0.25 * (1.0 + (beat * TAU).cos()), 0.04)
+        }
+    }
+    let u = dialed("autopan", [("time", 11.0), ("depth", 100.0), ("smooth", 0.0)])
+    let pcm = tone_of(1000.0, 0.5, 48000)
+    for b in 0..pcm.len() / 512 { let none: [f32; 0] = []; u.place(tone.Place { beat: b.to_f64() * 256.0 / 24000.0, bpm: 120.0, running: true }); u.run(mut pcm.items.slice_mut(b * 512, b * 512 + 512), none) }
+    let (l, r) = (levels(pcm, 0), levels(pcm, 1))
+    assert l[50] < 0.05 && r[50] > 0.6 && l[150] > 0.6 && r[150] < 0.05
+}
+
+test "the sweeps make the hollows they should" {
+    // A flanger that stands still at 1 ms is a comb: nothing at 500 Hz, twice as much at 1000 Hz.
+    let still: Vec<(str, f64)> = [("rate", 0.02), ("depth", 0.0), ("feedback", 0.0), ("delay", 1.0), ("width", 0.0)]
+    assert change("flanger", still, 1000.0, -20.0) - change("flanger", still, 500.0, -20.0) > 25.0
+    // Four all-passes turn twice, so there are two hollows.
+    for (stages, want) in [(1.0f64, 2u64), (3.0, 4)] {
+        let u = dialed("phaser", [("rate", 0.02), ("depth", 0.0), ("feedback", 0.0), ("stages", stages), ("width", 0.0)])
+        let pcm = Vec.filled<f32>(16384, 0.0)
+        pcm[0] = 1.0
+        through(mut u, mut pcm, 256)
+        let re = [pcm[i * 2].to_f64() for i in 0..8192u64]
+        let im = Vec.filled<f64>(8192, 0.0)
+        fourier(mut re, mut im)
+        let s = [level((re[i] * re[i] + im[i] * im[i]).sqrt()) for i in 0..4096u64]
+        let hollows: u64 = 0
+        for i in 3..4000u64 { if s[i] < s[i - 1] && s[i] <= s[i + 1] && s[i] < -18.0 { hollows += 1 } }
+        near("hollows of ${stages}", hollows.to_f64(), want.to_f64(), 0.0)
+    }
+}
+
+test "the rotating speaker turns at its speeds and takes time to change" {
+    let u = dialed("rotary", [("speed", 1.0), ("drive", 0.0), ("fast", 6.0), ("balance", 100.0)])
+    let pcm = tone_of(3000.0, 0.3, 48000)
+    through(mut u, mut pcm, 256)
+    near("fast", turns(levels(pcm, 0)), 6.0, 1.0)
+    u.set(0, 0.0)
+    let slowing = tone_of(3000.0, 0.3, 9600)
+    through(mut u, mut slowing, 256)
+    let most = 0.0f64
+    let l = levels(slowing, 0)
+    for i in 1..l.len() { most = std.num.max(most, (l[i] - l[i - 1]).abs()) }
+    under("no jump", most, 0.06)
+}
+/// How often a level goes up through its own middle.
+fn turns(l: [f64]) -> f64 {
+    let sum = 0.0f64
+    for x in l { sum += x }
+    let mid = sum / l.len.to_f64()
+    let n = 0.0f64
+    let low = false
+    for x in l { if x < mid * 0.95 { low = true }; if low && x > mid * 1.05 { low = false; n += 1.0 } }
+    n
+}
+
+test "the widener keeps the sum of both sides" {
+    let u = dialed("widener", [("width", 180.0), ("spread", 80.0), ("mono", 150.0)])
+    let pcm = busy(9600)
+    let was = pcm.clone()
+    through(mut u, mut pcm, 256)
+    let apart = 0.0f64
+    for i in 0..9600u64 { near("sum", (pcm[i * 2] + pcm[i * 2 + 1]).to_f64(), (was[i * 2] + was[i * 2 + 1]).to_f64(), 1.0e-5); apart += (pcm[i * 2] - pcm[i * 2 + 1]).to_f64().abs() }
+    assert apart / 9600.0 > 0.02
+    let w = dialed("widener", [("width", 0.0)])
+    let mono = was.clone()
+    through(mut w, mut mono, 256)
+    for i in 0..9600u64 { near("mono", mono[i * 2].to_f64(), mono[i * 2 + 1].to_f64(), 1.0e-6) }
+}

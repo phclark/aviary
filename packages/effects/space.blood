@@ -1,0 +1,342 @@
+/// Room, hall, plate and spring reverbs. Each gives only the wet sound.
+namespace effects
+
+fn reverb_controls(effect: str) -> Vec<tone.Control> {
+    let (size, decay, damping, early, wide): (f64, f64, f64, f64, f64) = match effect { "room" => (35.0, 0.6, 45.0, 55.0, 100.0), "hall" => (60.0, 2.4, 40.0, 30.0, 100.0), "plate" => (50.0, 1.8, 30.0, 70.0, 100.0), _ => (50.0, 2.0, 40.0, 50.0, 70.0) }
+    let most: f64 = match effect { "room" => 4.0, "spring" => 8.0, _ => 20.0 }
+    let list: Vec<tone.Control> = [
+        dial("size", if effect == "spring" { "Length" } else { "Size" }, "Reverb", 0.0, 100.0, size, "%", true, if effect == "spring" { "Longer springs answer later and more loosely." } else { "How big the space is." })
+        bent("decay", "Decay", "Reverb", 0.1, most, decay, "s", true, "How long the sound takes to fade away.")
+        dial("damping", "Damping", "Reverb", 0.0, 100.0, damping, "%", true, "The bright part fades sooner, as in a room with curtains.")
+        bent("predelay", "Pre-delay", "Reverb", 0.0, 250.0, if effect == "hall" { 15.0 } else { 0.0 }, "ms", true, "Waits before the space answers, which keeps the sound in front.")
+        dial("width", "Width", "Output", 0.0, 100.0, wide, "%", false, "How far it spreads to both sides.")
+        dial("modulation", "Modulation", "Reverb", 0.0, 100.0, if effect == "spring" { 15.0 } else { 25.0 }, "%", false, "A slow movement inside, which makes the tail smoother and richer.")
+        bent("low_cut", "Low cut", "Tone", 20.0, 1000.0, if effect == "plate" { 120.0 } else { 80.0 }, "Hz", false, "Keeps low notes out of the reverb, so it stays clear.")
+        bent("high_cut", "High cut", "Tone", 1000.0, 20000.0, if effect == "spring" { 5000.0 } else { 12000.0 }, "Hz", false, "Takes away the top of the reverb.")
+    ]
+    if effect == "room" || effect == "hall" { list.push(dial("early", "Near", "Reverb", 0.0, 100.0, early, "%", false, "More of the first echoes from the walls, as if you stood closer.")) }
+    if effect == "plate" { list.push(dial("density", "Density", "Reverb", 0.0, 100.0, early, "%", false, "Lower lets single echoes through at the start.")) }
+    if effect == "spring" { list.push(dial("twang", "Twang", "Reverb", 0.0, 100.0, early, "%", true, "The metal chirp after each hit.")) }
+    move list
+}
+
+/// Pre-delay, cuts and width, the same for all.
+struct Porch { wait: [Line; 2], ease: Ease = Ease {}, d: Ramp = Ramp {}, low: Filter = Filter {}, high: Filter = Filter {}, width: Ramp = Ramp {} }
+fn Porch.new() -> Porch { Porch { wait: [Line.new(12100), Line.new(12100)] } }
+fn Porch.hush(mut p: Porch) { for l in mut p.wait { l.hush() }; p.low.hush(); p.high.hush() }
+fn Porch.step(mut p: Porch, v: [f64], c: Cue) {
+    p.low.hold()
+    p.high.hold()
+    p.d.go(p.ease.go(1.0 + (v[3] * HZ / 1000.0).round(), 60.0, c.jump), c.jump)
+    p.width.go(v[4] / 100.0, c.jump)
+    if c.moved { p.low.go(high_pass(v[6], 0.7071, HZ), c.jump); p.high.go(low_pass(v[7], 0.7071, HZ), c.jump) }
+}
+@inline fn Porch.enter(mut p: Porch, x: f64, y: f64) -> (f64, f64) {
+    p.wait[0].put(x)
+    p.wait[1].put(y)
+    let d = p.d.next()
+    (p.wait[0].read(d), p.wait[1].read(d))
+}
+@inline fn Porch.leave(mut p: Porch, x: f64, y: f64) -> (f64, f64) {
+    let a = p.high.one(0, p.low.one(0, x))
+    let b = p.high.one(1, p.low.one(1, y))
+    p.low.slide()
+    p.high.slide()
+    let w = p.width.next()
+    let (mid, side) = ((a + b) * 0.5, (a - b) * 0.5 * w)
+    (mid + side, mid - side)
+}
+
+/// A delay that lets everything through at the same level and smears it: Schroeder's all-pass (1962).
+struct Smear { line: Line, n: u64, g: f64 }
+fn Smear.new(ms: f64, g: f64) -> Smear { let n = std.num.max((ms * HZ / 1000.0).to_u64() | 1, 3); Smear { line: Line.new(n + 64), n, g } }
+@inline(always) fn Smear.at(mut s: Smear, x: f64) -> f64 { let old = s.line.back(s.n - 1); let w = x - old * s.g; s.line.put(w); old + w * s.g }
+/// The same with a length that moves.
+@inline(always) fn Smear.move_at(mut s: Smear, x: f64, n: f64, g: f64) -> f64 { let old = s.line.read(n - 1.0); let w = x - old * g; s.line.put(w); old + w * g }
+
+// ---- room and hall ----
+
+const LANES: u64 = 16
+/// How long each lane is at full size, in ms. They share no common measure, so their echoes never line up.
+priv const HALL: [f64; 16] = [37.1, 41.3, 44.9, 48.7, 53.3, 57.1, 61.7, 66.1, 70.9, 75.3, 79.7, 84.1, 89.3, 95.3, 101.9, 108.7]
+priv const ROOM: [f64; 16] = [11.3, 13.1, 14.7, 16.3, 18.1, 19.7, 21.7, 23.3, 25.7, 27.7, 29.9, 31.9, 34.3, 36.7, 39.1, 41.9]
+
+/// A feedback delay network with a Hadamard matrix and a filter in each lane that sets how fast it fades:
+/// Jot and Chaigne, "Digital delay networks for designing artificial reverberators" (1991). The first
+/// echoes come from the walls of a box, after Allen and Berkley, "Image method for efficiently simulating
+/// small-room acoustics" (1979).
+struct Hall {
+    porch: Porch, lanes: Vec<Line> = [], smears: Vec<Smear> = [], big: bool, size: Ease = Ease {}
+    d: [Ramp; 16] = [Ramp {}; 16], g: [f64; 16] = [0.0f64; 16], p: [f64; 16] = [0.0f64; 16], low: [f64; 16] = [0.0f64; 16]
+    sway: [Lfo; 4] = [Lfo {}; 4], near: [Line; 2], taps: Vec<Ramp> = [], loud: Vec<f64> = []
+    wet: Ramp = Ramp {}, first: Ramp = Ramp {}
+}
+/// The walls that are looked at: how many lengths, widths and heights away the mirrored source stands.
+priv const WALLS: [(f64, f64, f64); 12] = [(1.0, 0.0, 0.0), (0.0, 1.0, 0.0), (-1.0, 0.0, 0.0), (0.0, -1.0, 0.0), (0.0, 0.0, 1.0), (1.0, 1.0, 0.0), (-1.0, 1.0, 0.0), (1.0, -1.0, 0.0), (2.0, 0.0, 0.0), (0.0, 2.0, 0.0), (-1.0, 0.0, 1.0), (0.0, -2.0, 1.0)]
+
+fn Hall.new(big: bool) -> Hall {
+    let most = if big { 160.0 } else { 70.0 }
+    let h = Hall { porch: Porch.new(), big, near: [Line.new(9000), Line.new(9000)] }
+    for _ in 0..LANES { h.lanes.push(Line.new((most * HZ / 1000.0).to_u64())) }
+    for side in 0..2u64 { for ms in [4.77f64, 3.59, 12.73, 9.31] { h.smears.push(Smear.new(ms * (if side == 0 { 1.0 } else { 1.083 }) * (if big { 1.0 } else { 0.55 }), 0.65)) } }
+    for _ in 0..WALLS.len * 2 { h.taps.push(Ramp {}); h.loud.push(0.0) }
+    for i in 0..4u64 { h.sway[i].phase = i.to_f64() * 0.25 }
+    move h
+}
+fn Hall.hush(mut h: Hall) {
+    h.porch.hush()
+    for l in mut h.lanes { l.hush() }
+    for s in mut h.smears { s.line.hush() }
+    for l in mut h.near { l.hush() }
+    h.low = [0.0f64; 16]
+    for i in 0..4u64 { h.sway[i] = Lfo { phase: i.to_f64() * 0.25 } }
+}
+
+fn Hall.step(mut h: Hall, v: [f64], c: Cue) {
+    h.porch.step(v, c)
+    for i in 0..LANES { h.low[i] = rest(h.low[i]) }
+    for i in 0..4u64 { h.sway[i].go(0.31 + 0.17 * i.to_f64(), 0.0, c) }
+    let was = h.size.v
+    let aim = if h.big { 0.35 + v[0] * 0.01 } else { 0.25 + v[0] * 0.0125 }
+    let scale = h.size.go(aim, 150.0, c.jump)
+    let moving = c.moved || c.jump || was != scale
+    let depth = v[5] * (if h.big { 0.12 } else { 0.05 })
+    for i in 0..LANES {
+        let long = ((if h.big { HALL[i] } else { ROOM[i] }) * scale * HZ / 1000.0)
+        // Lengths are whole samples unless they move, because reading between samples dulls the sound a bit.
+        let at = if scale == aim { long.round() } else { long }
+        h.d[i].go(at + depth * (1.0 + h.sway[i & 3].wave(0, (i / 4).to_f64() * 0.25 + 0.1)), c.jump)
+        if moving {
+            // 60 dB less after the decay, and sooner at the top.
+            let low = std.f64.pow(10.0, -3.0 * long / HZ / v[1])
+            let high = std.f64.pow(10.0, -3.0 * long / HZ / (v[1] * spread(1.0, 0.06, v[2] / 100.0)))
+            h.p[i] = (low - high) / (low + high)
+            h.g[i] = low * (1.0 - h.p[i])
+        }
+    }
+    if moving {
+        let (l, w, t): (f64, f64, f64) = if h.big { (31.0, 19.0, 11.0) } else { (11.0, 7.3, 3.1) }
+        l *= scale
+        w *= scale
+        t *= scale
+        for side in 0..2u64 {
+            // Two ears, left and right of the middle, and a source in front of them.
+            let x0 = if side == 0 { -0.09 } else { 0.11 }
+            for i in 0..WALLS.len {
+                let m = WALLS[i]
+                let dx = m.1 * w + (if m.1.abs() == 1.0 { 0.16 * w } else { 0.0 }) + x0 * w
+                let dy = m.0 * l + (if m.0.abs() == 1.0 { -0.22 * l } else { 0.0 }) + 0.3 * l
+                let dz = m.2 * t
+                let far = (dx * dx + dy * dy + dz * dz).sqrt()
+                let n = std.num.min(far / 343.0 * HZ, 8900.0)
+                if scale == aim { n = n.round() }
+                h.taps[side * WALLS.len + i].go(1.0 + n, c.jump)
+                h.loud[side * WALLS.len + i] = 1.6 / (1.0 + far / (0.4 * l)) * (if i % 3 == 1 { -1.0 } else { 1.0 })
+            }
+        }
+    } else { for t in mut h.taps { t.go(t.to, false) } }
+    // Longer decays pile up more sound. Half of that is taken back.
+    let mean = 72.0 * scale * (if h.big { 1.0 } else { 0.37 }) / 1000.0
+    let keep = std.f64.pow(10.0, -6.0 * mean / v[1])
+    let near = (if v.len > 8 { v[8] } else { 50.0 }) / 100.0
+    h.wet.go((1.0 - keep).sqrt() * (if h.big { 1.0 } else { 0.75 }) * std.f64.pow(v[1] / (if h.big { 2.4 } else { 0.6 }), 0.2) * (1.0 - near * 0.6), c.jump)
+    h.first.go(near * 0.55, c.jump)
+}
+
+/// Every lane into every other at the same strength: a fast Walsh-Hadamard transform.
+@inline(always) priv fn mingle(mut x: [f64; 16]) {
+    let gap: u64 = 1
+    while gap < 16 {
+        let i: u64 = 0
+        while i < 16 {
+            for k in i..i + gap { let (a, b) = (x[k], x[k + gap]); x[k] = a + b; x[k + gap] = a - b }
+            i += gap * 2
+        }
+        gap *= 2
+    }
+    for i in 0..16u64 { x[i] = x[i] * 0.25 }
+}
+
+fn Hall.run(mut h: Hall, mut pcm: [f64]) {
+    for i in 0..pcm.len / 2 {
+        let (x, y) = h.porch.enter(pcm[i * 2], pcm[i * 2 + 1])
+        h.near[0].put(x)
+        h.near[1].put(y)
+        let first: [f64; 2] = [0.0f64; 2]
+        for side in 0..2u64 { for t in 0..WALLS.len { let k = side * WALLS.len + t; first[side] = first[side] + h.near[(side + t / 5) & 1].read(h.taps[k].next()) * h.loud[k] } }
+        let (a, b) = (x + first[0] * 0.3, y + first[1] * 0.3)
+        for s in 0..4u64 { a = h.smears[s].at(a); b = h.smears[s + 4].at(b) }
+        let lane: [f64; 16] = [0.0f64; 16]
+        for l in 0..LANES {
+            let old = h.lanes[l].read(h.d[l].next())
+            h.low[l] = old * h.g[l] + h.low[l] * h.p[l]
+            lane[l] = h.low[l]
+        }
+        let (p, q) = (0.0f64, 0.0f64)
+        for l in 0..8u64 { let s = if l & 2 == 0 { 1.0 } else { -1.0 }; p += lane[l * 2] * s; q += lane[l * 2 + 1] * s }
+        mingle(mut lane)
+        for l in 0..8u64 { h.lanes[l * 2].put(lane[l * 2] + a * (if l & 1 == 0 { 0.5 } else { -0.5 })); h.lanes[l * 2 + 1].put(lane[l * 2 + 1] + b * (if l & 1 == 0 { 0.5 } else { -0.5 })) }
+        let (wet, near) = (h.wet.next(), h.first.next())
+        let (l, r) = h.porch.leave(p * wet + first[0] * near, q * wet + first[1] * near)
+        pcm[i * 2] = l
+        pcm[i * 2 + 1] = r
+    }
+}
+
+// ---- plate ----
+
+/// The figure of eight of all-passes and delays in Dattorro, "Effect design, part 1: reverberator and other
+/// filters" (1997), with his lengths, at any size.
+struct Plate { porch: Porch, ring: [f64; 4] = [0.0f64; 4], smears: Vec<Smear> = [], lines: Vec<Line> = [], size: Ease = Ease {}, n: Ramp = Ramp {}, sway: [Lfo; 2] = [Lfo {}; 2], bend: [Ramp; 2] = [Ramp {}; 2], low: [f64; 4] = [0.0f64; 4], back: [f64; 2] = [0.0f64; 2], g: Ramp = Ramp {}, damp: Ramp = Ramp {}, dense: Ramp = Ramp {}, wet: Ramp = Ramp {} }
+/// Samples at his 29761 Hz, as samples here.
+priv const HIS: f64 = HZ / 29761.0
+priv const PLATE_LINES: [f64; 4] = [4453.0, 3720.0, 4217.0, 3163.0]
+priv const PLATE_SMEARS: [f64; 4] = [672.0, 1800.0, 908.0, 2656.0]
+/// All-passes before the tank. He has four, and two more fill the first tenth of a second.
+priv const INTO: u64 = 6
+priv const BIGGEST: f64 = 1.2
+
+fn Plate.new() -> Plate {
+    let p = Plate { porch: Porch.new() }
+    for (n, g) in [(142.0f64, 0.75f64), (107.0, 0.75), (379.0, 0.625), (277.0, 0.625), (211.0, 0.6), (463.0, 0.6)] { p.smears.push(Smear.new(n / 29.761, g)) }
+    for n in PLATE_SMEARS { p.smears.push(Smear.new(n * BIGGEST / 29.761, 0.5)) }
+    for n in PLATE_LINES { p.lines.push(Line.new((n * BIGGEST * HIS).to_u64() + 8)) }
+    p.sway[1].phase = 0.25
+    move p
+}
+fn Plate.hush(mut p: Plate) { p.porch.hush(); for s in mut p.smears { s.line.hush() }; for l in mut p.lines { l.hush() }; p.low = [0.0f64; 4]; p.back = [0.0f64; 2]; p.sway = [Lfo {}, Lfo { phase: 0.25 }] }
+
+fn Plate.step(mut p: Plate, v: [f64], c: Cue) {
+    p.porch.step(v, c)
+    for i in 0..4u64 { p.low[i] = rest(p.low[i]) }
+    p.n.go(p.size.go(0.25 + v[0] * 0.009, 150.0, c.jump), c.jump)
+    for i in 0..2u64 { p.sway[i].go(0.9 + 0.13 * i.to_f64(), 0.0, c); p.bend[i].go(1.0 + v[5] * 0.16 * (1.0 + p.sway[i].wave(0, 0.0)), c.jump) }
+    // Two of four factors lie on each half of the figure of eight.
+    let round = 21589.0 / 29761.0 * p.size.v
+    let g = std.f64.pow(10.0, -0.75 * round / v[1])
+    p.g.go(std.num.min(g, 0.999), c.jump)
+    // The all-passes inside must not ring longer than the plate does.
+    for i in 0..4u64 { p.ring[i] = std.num.min(if i & 1 == 0 { 0.7 } else { 0.5 }, std.f64.pow(10.0, -5.0 * PLATE_SMEARS[i] / 29761.0 * p.size.v / v[1])) }
+    // The one-pole filter that takes away as much at 5 kHz as the shorter decay up there asks for.
+    let less = std.f64.pow(10.0, -1.5 * round / v[1] * (spread(1.0, 6.0, v[2] / 100.0) - 1.0))
+    let (a, b) = (1.0 - less, 1.0 - less * (std.f64.TAU * 5000.0 / HZ).cos())
+    p.damp.go(if a < 1.0e-6 { 0.0 } else { (b - (b * b - a * a).sqrt()) / a }, c.jump)
+    p.dense.go(v[8] / 100.0, c.jump)
+    p.wet.go(1.05 * (1.0 - g * g * g * g).sqrt() * std.f64.pow(v[1] / 1.8, 0.2), c.jump)
+}
+
+fn Plate.run(mut p: Plate, mut pcm: [f64]) {
+    for i in 0..pcm.len / 2 {
+        let (x, y) = p.porch.enter(pcm[i * 2], pcm[i * 2 + 1])
+        let (n, g, damp, dense, wet) = (p.n.next(), p.g.next(), p.damp.next(), p.dense.next(), p.wet.next())
+        let a = (x + y) * 0.5
+        for s in 0..INTO { let k = p.smears[s].g * (0.35 + 0.65 * dense); let m = p.smears[s].n.to_f64(); a = p.smears[s].move_at(a, m, k) }
+        let out: [f64; 2] = [0.0f64; 2]
+        let size = n * HIS
+        for h in 0..2u64 {
+            // A little of the difference keeps left and right apart.
+            let w = a + (if h == 0 { x - y } else { y - x }) * 0.2 + p.back[1 - h] * g
+            w = p.smears[INTO + h * 2].move_at(w, PLATE_SMEARS[h * 2] * size + p.bend[h].next(), -p.ring[h * 2])
+            p.lines[h * 2].put(w)
+            let far = p.lines[h * 2].read(PLATE_LINES[h * 2] * size)
+            p.low[h] = far * (1.0 - damp) + p.low[h] * damp
+            w = p.smears[INTO + 1 + h * 2].move_at(p.low[h] * g, PLATE_SMEARS[h * 2 + 1] * size, p.ring[h * 2 + 1])
+            p.lines[h * 2 + 1].put(w)
+            p.low[h + 2] = p.lines[h * 2 + 1].read(PLATE_LINES[h * 2 + 1] * size) * (1.0 - damp) + p.low[h + 2] * damp
+            p.back[h] = p.low[h + 2]
+        }
+        // His seven taps for each side.
+        out[0] = p.lines[2].read(266.0 * size) + p.lines[2].read(2974.0 * size) - p.smears[INTO + 3].line.read(1913.0 * size) + p.lines[3].read(1996.0 * size) - p.lines[0].read(1990.0 * size) - p.smears[INTO + 1].line.read(187.0 * size) - p.lines[1].read(1066.0 * size)
+        out[1] = p.lines[0].read(353.0 * size) + p.lines[0].read(3627.0 * size) - p.smears[INTO + 1].line.read(1228.0 * size) + p.lines[1].read(2673.0 * size) - p.lines[2].read(2111.0 * size) - p.smears[INTO + 3].line.read(335.0 * size) - p.lines[3].read(121.0 * size)
+        let (l, r) = p.porch.leave(out[0] * wet * 0.6, out[1] * wet * 0.6)
+        pcm[i * 2] = l
+        pcm[i * 2 + 1] = r
+    }
+}
+
+// ---- spring ----
+
+const CHAIN: u64 = 72
+
+/// Four springs, two for each side. Each sends the sound through a long row of stretched all-passes, which
+/// makes high notes arrive after low ones, and back again: Välimäki, Parker and Abel, "Parametric spring
+/// reverberation effect" (2010).
+struct Spring { porch: Porch, rows: Vec<f32> = [], turn: u64 = 0, lines: Vec<Line> = [], size: Ease = Ease {}, d: [Ramp; 4] = [Ramp {}; 4], sway: [Lfo; 2] = [Lfo {}; 2], g: [f64; 4] = [0.0f64; 4], low: [f64; 4] = [0.0f64; 4], block: [f64; 4] = [0.0f64; 4], damp: f64 = 0.0, twang: Ramp = Ramp {}, wet: Ramp = Ramp {}, top: Filter = Filter {}, top2: Filter = Filter {} }
+/// Round trips at full length, in ms.
+priv const COILS: [f64; 4] = [56.3, 72.1, 61.9, 79.7]
+/// The all-passes look back this many samples. The chirp ends at 48000 / 2 / 6 = 4000 Hz.
+priv const STRETCH: u64 = 6
+
+fn Spring.new() -> Spring {
+    let s = Spring { porch: Porch.new(), rows: Vec.filled<f32>((CHAIN + 1) * STRETCH * 4, 0.0) }
+    for _ in 0..4u64 { s.lines.push(Line.new(8192)) }
+    s.sway[1].phase = 0.4
+    move s
+}
+fn Spring.hush(mut s: Spring) { s.porch.hush(); for i in 0..s.rows.len() { s.rows[i] = 0.0 }; for l in mut s.lines { l.hush() }; s.turn = 0; s.low = [0.0f64; 4]; s.block = [0.0f64; 4]; s.top.hush(); s.top2.hush(); s.sway = [Lfo {}, Lfo { phase: 0.4 }] }
+
+fn Spring.step(mut s: Spring, v: [f64], c: Cue) {
+    s.porch.step(v, c)
+    s.top.hold()
+    s.top2.hold()
+    for i in 0..4u64 { s.low[i] = rest(s.low[i]); s.block[i] = rest(s.block[i]) }
+    for k in 0..s.rows.len() { if s.rows[k].abs() < 1.0e-9 { s.rows[k] = 0.0 } }
+    s.sway[0].go(0.7, 0.0, c)
+    s.sway[1].go(1.13, 0.0, c)
+    let scale = s.size.go(0.45 + v[0] * 0.0085, 150.0, c.jump)
+    s.twang.go(0.2 + v[8] * 0.0052, c.jump)
+    // The row itself takes time too: this much at low notes.
+    let a = s.twang.to
+    let row = CHAIN.to_f64() * STRETCH.to_f64() * (1.0 - a) / (1.0 + a)
+    for i in 0..4u64 {
+        let long = COILS[i] * scale * HZ / 1000.0
+        s.g[i] = -std.f64.pow(10.0, -3.0 * (long + row) / HZ / v[1])
+        s.d[i].go(long + v[5] * 0.12 * (1.0 + s.sway[i & 1].wave(0, i.to_f64() * 0.2)), c.jump)
+    }
+    s.damp = v[2] * 0.006
+    s.wet.go(1.5 * std.f64.pow(v[1] / 2.0, -0.3), c.jump)
+    s.top.go(low_pass(4300.0, 0.9, HZ), c.jump)
+    s.top2.go(low_pass(4700.0, 0.6, HZ), c.jump)
+}
+
+fn Spring.run(mut s: Spring, mut pcm: [f64]) {
+    for i in 0..pcm.len / 2 {
+        let (x, y) = s.porch.enter(pcm[i * 2], pcm[i * 2 + 1])
+        let in4: [f32; 4] = [0.0f32; 4]
+        for k in 0..4u64 {
+            let back = s.lines[k].read(s.d[k].next())
+            s.low[k] = back * (1.0 - s.damp) + s.low[k] * s.damp
+            in4[k] = ((if k < 2 { x } else { y }) * 0.5 + s.low[k] * s.g[k]).to_f32()
+        }
+        // y = a (x - y') + x' with x' and y' from `STRETCH` samples ago. Each row keeps its input there,
+        // and the next row's input is this one's output.
+        let a = std.simd.f32x4.splat(s.twang.next().to_f32())
+        let now = std.simd.f32x4.from_array(in4)
+        let slot = s.turn * 4
+        for r in 0..CHAIN {
+            let at = r * STRETCH * 4 + slot
+            let old = std.simd.f32x4.load_slice(s.rows, at)
+            let was = std.simd.f32x4.load_slice(s.rows, at + STRETCH * 4)
+            std.simd.f32x4.store_slice(now, mut s.rows, at)
+            now = a * (now - was) + old
+        }
+        std.simd.f32x4.store_slice(now, mut s.rows, CHAIN * STRETCH * 4 + slot)
+        s.turn = if s.turn + 1 == STRETCH { 0 } else { s.turn + 1 }
+        let out = now.to_array()
+        for k in 0..4u64 {
+            // Springs carry nothing that stands still, or the row would hum.
+            let w = out[k].to_f64()
+            s.block[k] = s.block[k] + (w - s.block[k]) * 0.004
+            s.lines[k].put(w - s.block[k])
+        }
+        let wet = s.wet.next()
+        let (l, r) = ((out[0] + out[1] * 0.8).to_f64() * wet, (out[2] - out[3] * 0.8).to_f64() * wet)
+        l = s.top2.one(0, s.top.one(0, l))
+        r = s.top2.one(1, s.top.one(1, r))
+        s.top.slide()
+        s.top2.slide()
+        let (p, q) = s.porch.leave(l, r)
+        pcm[i * 2] = p
+        pcm[i * 2 + 1] = q
+    }
+}

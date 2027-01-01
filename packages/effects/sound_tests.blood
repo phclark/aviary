@@ -1,0 +1,237 @@
+/// What each effect is meant to do, measured.
+namespace effects
+
+fn same(x: f64, n: u64) -> Vec<f32> { Vec.filled<f32>(n * 2, x.to_f32()) }
+fn join(mut a: Vec<f32>, b: Vec<f32>) { for x in b { a.push(x) } }
+/// dB between what came out and what went in, near the end of a steady tone.
+fn change(effect: str, named: [(str, f64)], hz: f64, db: f64) -> f64 {
+    let u = dialed(effect, named)
+    let pcm = tone_of(hz, gain(db), 24000)
+    through(mut u, mut pcm, 256)
+    level(part_at(pcm, hz, 14400, 9600)) - db
+}
+/// The first sample at which the left channel reaches `loud`.
+fn first_over(pcm: [f32], from: u64, loud: f64) -> u64 { for i in from..pcm.len / 2 { if pcm[i * 2].to_f64().abs() >= loud { return i } }; pcm.len / 2 }
+
+/// A fast Fourier transform in place, for spectra. The length is a power of two.
+fn fourier(mut re: Vec<f64>, mut im: Vec<f64>) {
+    let n = re.len()
+    let j: u64 = 0
+    for i in 1..n {
+        let bit = n / 2
+        while j & bit != 0 { j ^= bit; bit /= 2 }
+        j |= bit
+        if i < j { let (a, b) = (re[i], im[i]); re[i] = re[j]; im[i] = im[j]; re[j] = a; im[j] = b }
+    }
+    let size: u64 = 2
+    while size <= n {
+        for k in 0..size / 2 {
+            let (s, c) = (-TAU * k.to_f64() / size.to_f64()).sin_cos()
+            let i = k
+            while i < n {
+                let m = i + size / 2
+                let (a, b) = (re[m] * c - im[m] * s, re[m] * s + im[m] * c)
+                re[m] = re[i] - a
+                im[m] = im[i] - b
+                re[i] = re[i] + a
+                im[i] = im[i] + b
+                i += size
+            }
+        }
+        size *= 2
+    }
+}
+/// The strength of every bin of `n` samples of the left channel, under a window of Blackman and Harris.
+fn spectrum(pcm: [f32], from: u64, n: u64) -> Vec<f64> {
+    let re = Vec.with_capacity<f64>(n)
+    for i in 0..n { let t = i.to_f64() / n.to_f64() * TAU; re.push(pcm[(from + i) * 2].to_f64() * (0.35875 - 0.48829 * t.cos() + 0.14128 * (t * 2.0).cos() - 0.01168 * (t * 3.0).cos())) }
+    let im = Vec.filled<f64>(n, 0.0)
+    fourier(mut re, mut im)
+    [((re[i] * re[i] + im[i] * im[i]).sqrt() / n.to_f64() * 5.5748) for i in 0..n / 2]
+}
+/// The loudest part that is not an overtone of bin `k`, in dB below the tone itself.
+fn false_notes(pcm: [f32], from: u64, n: u64, k: u64) -> f64 {
+    let s = spectrum(pcm, from, n)
+    let worst = 0.0f64
+    for i in 8..n / 2 * 20 / 24 { let off = i % k; if std.num.min(off, k - off) > 5 { worst = std.num.max(worst, s[i]) } }
+    level(worst) - level(s[k])
+}
+
+test "the compressor follows its curve, its times and another track" {
+    let set: Vec<(str, f64)> = [("threshold", -20.0), ("ratio", 4.0), ("knee", 0.0), ("attack", 1.0), ("release", 200.0)]
+    near("below", change("compressor", set, 1000.0, -26.0), 0.0, 0.05)
+    near("10 dB over", change("compressor", set, 1000.0, -10.0), -7.5, 0.3)
+    near("20 dB over", change("compressor", set, 1000.0, 0.0), -15.0, 0.4)
+    near("at a soft knee", change("compressor", [("threshold", -20.0), ("ratio", 4.0), ("knee", 12.0), ("attack", 1.0), ("release", 200.0)], 1000.0, -20.0), -1.125, 0.15)
+    near("average", change("compressor", [("threshold", -20.0), ("ratio", 4.0), ("knee", 0.0), ("detector", 1.0)], 1000.0, -10.0), -7.5, 0.2)
+    near("makeup", change("compressor", [("threshold", 0.0), ("makeup", 6.0)], 1000.0, -26.0), 6.0, 0.05)
+    near("half mixed", change("compressor", [("threshold", -20.0), ("ratio", 20.0), ("knee", 0.0), ("attack", 1.0), ("mix", 50.0), ("release", 300.0)], 1000.0, -0.0), level(0.5 + 0.5 * gain(-19.0)), 0.4)
+    // A steady sound that jumps 20 dB over, as the key: the time to 1/e of the way is the attack.
+    let u = dialed("compressor", [("threshold", -40.0), ("ratio", 20.0), ("knee", 0.0), ("attack", 20.0), ("release", 100.0)])
+    let key = same(0.001, 4800)
+    join(mut key, same(gain(-20.0), 14400))
+    join(mut key, same(0.001, 24000))
+    let pcm = same(0.5, 43200)
+    let deepest = 0.0f64
+    for b in 0..43200u64 / 100 { u.run(mut pcm.items.slice_mut(b * 200, b * 200 + 200), key.view_of()[b * 200..b * 200 + 200]); deepest = std.num.max(deepest, u.taken()) }
+    near("taken", deepest, 19.0, 0.05)
+    let down: u64 = 4800
+    while level(pcm[down * 2].to_f64() / 0.5) > -19.0 * 0.632 { down += 1 }
+    near("attack", (down - 4800).to_f64() / 48.0, 20.0, 1.0)
+    let up: u64 = 19200
+    while level(pcm[up * 2].to_f64() / 0.5) < -19.0 * 0.368 { up += 1 }
+    // The decoupled detector adds the attack to the release, as the paper says.
+    near("release", (up - 19200).to_f64() / 48.0, 120.0, 12.0)
+}
+
+test "nothing gets through the limiter, and quiet sounds only come later" {
+    let u = dialed("limiter", [("gain", 18.0), ("ceiling", -3.0)])
+    let pcm = busy(24000)
+    through(mut u, mut pcm, 256)
+    under("ceiling", peak(pcm), gain(-3.0) + 1.0e-6)
+    assert peak(pcm) > gain(-3.5)
+    // A tone at a quarter of the rate, between whose samples the real peaks lie 3 dB higher.
+    let sly = Vec.with_capacity<f32>(48000)
+    for i in 0..24000u64 { let v = ((i.to_f64() / 4.0 + 0.125) * TAU).sin().to_f32(); sly.push(v); sly.push(v) }
+    let w = dialed("limiter", [("ceiling", -6.0)])
+    through(mut w, mut sly, 256)
+    near("between samples", level(peak(sly.view_of()[24000..48000])), -9.01, 0.15)
+    let plain = Unit.new("limiter")
+    let was = busy(4000)
+    let now = was.clone()
+    through(mut plain, mut now, 100)
+    for i in 0..(4000 - LIMITER_LATE) * 2 { assert (now[i + LIMITER_LATE * 2] - was[i]).abs() < 1.0e-6 }
+    assert plain.taken() == 0.0
+}
+
+test "the gate opens for loud sounds, waits and closes at its speed" {
+    let set: Vec<(str, f64)> = [("threshold", -30.0), ("range", 60.0), ("attack", 2.0), ("hold", 100.0), ("release", 200.0), ("return", 6.0)]
+    let u = dialed("gate", set)
+    let pcm = tone_of(1000.0, gain(-50.0), 4800)
+    join(mut pcm, tone_of(1000.0, gain(-10.0), 9600))
+    join(mut pcm, tone_of(1000.0, gain(-50.0), 38400))
+    through(mut u, mut pcm, 256)
+    under("closed", level(peak(pcm.view_of()[2000..9000])), -109.0)
+    near("open", level(peak(pcm.view_of()[16000..28000])), -10.0, 0.05)
+    near("held", level(peak(pcm.view_of()[31000..36000])), -50.0, 0.3)
+    // The follower falls for about 20 ms before the hold of 100 ms begins. Then 20 dB go in 200 ms.
+    near("closing", level(part_at(pcm, 1000.0, 14400 + 15000, 480)) - level(part_at(pcm, 1000.0, 14400 + 15000 + 4800, 480)), 10.0, 0.5)
+    // A tone that hovers 3 dB under the threshold keeps an open gate open, but does not open it.
+    near("steady", change("gate", set, 1000.0, -33.0), -60.0, 1.0)
+}
+
+test "the de-esser takes sharp sounds down and leaves the rest" {
+    let set: Vec<(str, f64)> = [("threshold", -40.0), ("range", 12.0)]
+    near("sharp", change("deesser", set, 12000.0, -12.0), -12.0, 0.7)
+    near("a voice", change("deesser", set, 300.0, -12.0), 0.0, 0.1)
+    near("quiet", change("deesser", set, 9000.0, -50.0), 0.0, 0.1)
+    near("around it", change("deesser", [("threshold", -40.0), ("range", 12.0), ("mode", 1.0)], 6000.0, -12.0), -12.0, 0.3)
+}
+
+/// How loud the start and the rest of the second hit are.
+fn shaped(hit: [f32], attack: f64, sustain: f64) -> (f64, f64) {
+    let u = dialed("transients", [("attack", attack), ("sustain", sustain)])
+    let pcm = hit.to_vec()
+    through(mut u, mut pcm, 256)
+    (level(rms(pcm.view_of()[48000..48000 + 1400])), level(rms(pcm.view_of()[48000 + 19200..48000 + 28800])))
+}
+
+test "the transient shaper moves the start and the rest of a sound apart" {
+    let hit = Vec.with_capacity<f32>(96000)
+    for i in 0..48000u64 { let t = (i % 24000).to_f64() / HZ; let v = ((t * 200.0 * TAU).sin() * 0.25 * (-t * 7.0).exp()).to_f32(); hit.push(v); hit.push(v) }
+    let (a, b) = shaped(hit, 0.0, 0.0)
+    let (a1, b1) = shaped(hit, 100.0, 0.0)
+    let (a2, b2) = shaped(hit, -100.0, 0.0)
+    let (_, b3) = shaped(hit, 0.0, 100.0)
+    let (_, b4) = shaped(hit, 0.0, -100.0)
+    assert a1 > a + 3.0 && a2 < a - 3.0 && (b1 - b).abs() < 1.0 && (b2 - b).abs() < 1.0
+    assert b3 > b + 4.0 && b4 < b - 4.0
+}
+
+/// Where a small click comes out loudest.
+fn arrives(mut u: Unit) -> f64 {
+    let pcm = same(0.0, 6000)
+    for i in 0..20u64 { pcm[2000 + i * 2] = (0.002 * (i.to_f64() / 19.0 * TAU / 2.0).sin()).to_f32(); pcm[2001 + i * 2] = pcm[2000 + i * 2] }
+    through(mut u, mut pcm, 256)
+    let (best, top) = (0u64, 0.0f32)
+    for i in 0..6000u64 { if pcm[i * 2].abs() > top { top = pcm[i * 2].abs(); best = i } }
+    best.to_f64() - 1009.0
+}
+
+test "every effect is as late as it says" {
+    for a in all() {
+        if a.group == "Space" || (a.group == "Movement" && a.id != "rotary") || a.id == "fuzz" || a.id == "gate" { continue }
+        let u = Unit.new(a.id)
+        if a.id == "filter" { u.set(1, 20000.0) }
+        if a.id == "crusher" { u.set(0, 16.0); u.set(1, 48000.0) }
+        let late = u.late()
+        // The tone filters of two of them add a little of their own, and the horn comes nearer and goes away.
+        near(a.id, arrives(mut u), late.to_f64(), if a.id == "rotary" { 25.0 } else if a.id == "overdrive" || a.id == "amplifier" { 6.0 } else { 2.0 })
+    }
+}
+
+test "drive adds overtones and no false notes" {
+    // 1172 Hz is the top of a guitar, 3516 Hz the top of most melodies. Both lie on a bin of the spectrum.
+    for (effect, named, k) in aliasing_trials() {
+        let u = dialed(effect, named)
+        let pcm = tone_of(k.to_f64() * HZ / 8192.0, 0.35, 16384)
+        through(mut u, mut pcm, 256)
+        under("${effect} at ${k}", false_notes(pcm, 8192, 8192, k), -60.0)
+    }
+    let u = dialed("saturation", [("drive", 60.0), ("warmth", 100.0)])
+    let pcm = tone_of(1000.0, 0.3, 14400)
+    through(mut u, mut pcm, 256)
+    assert part_at(pcm, 2000.0, 4800, 9600) > 0.02 && part_at(pcm, 3000.0, 4800, 9600) > 0.01
+    // The level stays about the same at any drive, and quiet tones stay clean.
+    for d in [0.0f64, 50.0, 100.0] { for c in 0..4u64 { near("level at ${d} ${c}", change("saturation", [("drive", d), ("character", c.to_f64())], 500.0, -12.0), 0.0, 2.5) } }
+}
+fn aliasing_trials() -> Vec<(str, Vec<(str, f64)>, u64)> {
+    let out: Vec<(str, Vec<(str, f64)>, u64)> = []
+    for k in [200u64, 600] {
+        for c in 0..4u64 { out.push(("saturation", [("drive", 60.0), ("character", c.to_f64())], k)) }
+        out.push(("overdrive", [("drive", 60.0), ("tone", 80.0)], k))
+        out.push(("rotary", [("drive", 100.0), ("speed", 2.0)], k))
+        for m in 0..7u64 { if m != 4 { out.push(("amplifier", [("model", m.to_f64()), ("gain", 50.0), ("sag", 0.0)], k)) } }
+    }
+    out.push(("amplifier", [("model", 4.0), ("gain", 50.0), ("sag", 0.0)], 200))
+    out.push(("fuzz", [("fuzz", 60.0)], 200))
+    move out
+}
+
+test "the crusher makes the steps it says" {
+    let u = dialed("crusher", [("bits", 3.0), ("rate", 48000.0), ("smooth", 0.0)])
+    let pcm = tone_of(20.0, 0.9, 9600)
+    through(mut u, mut pcm, 256)
+    let seen: Vec<i64> = []
+    let between: u64 = 0
+    for i in 4800..9600u64 { let v = pcm[i * 2].to_f64() * 4.0; let n = v.round().to_i64(); if (v - v.round()).abs() > 0.05 { between += 1 } else if !seen.contains(n) { seen.push(n) } }
+    assert seen.len() == 9 && between < 800
+}
+
+test "an amplifier has a speaker, and its models differ in dirt and not in level" {
+    let clean = false_or_true_dirt(0.0)
+    let lead = false_or_true_dirt(4.0)
+    assert lead > clean + 15.0
+    for m in 0..7u64 { for g in [20.0f64, 50.0, 90.0] { near("model ${m} gain ${g}", loudness_of([("model", m.to_f64()), ("gain", g)]), -20.0, 4.0) } }
+    for c in 1..7u64 {
+        let named: Vec<(str, f64)> = [("model", 0.0), ("gain", 0.0), ("cabinet", c.to_f64())]
+        let mid = change("amplifier", named, 500.0, -40.0)
+        assert change("amplifier", named, 12000.0, -40.0) < mid - 25.0 && change("amplifier", named, 20.0, -40.0) < mid - 6.0
+    }
+}
+fn loudness_of(named: [(str, f64)]) -> f64 {
+    let u = dialed("amplifier", named)
+    let pcm = Vec.with_capacity<f32>(48000)
+    for i in 0..24000u64 { let t = i.to_f64() / HZ; let v = 0.0f64; for h in 1..7u64 { v += ((t * 196.0 * h.to_f64() * TAU).sin() + (t * 294.0 * h.to_f64() * TAU).sin()) * 0.07 / h.to_f64() }; pcm.push(v.to_f32()); pcm.push(v.to_f32()) }
+    through(mut u, mut pcm, 256)
+    level(rms(pcm.view_of()[24000..48000]))
+}
+/// How loud the overtones are beside a tone, in dB.
+fn false_or_true_dirt(m: f64) -> f64 {
+    let u = dialed("amplifier", [("model", m), ("cabinet", 0.0)])
+    let pcm = tone_of(400.0, 0.2, 14400)
+    through(mut u, mut pcm, 256)
+    let sum = 0.0f64
+    for h in 2..8u64 { let p = part_at(pcm, 400.0 * h.to_f64(), 4800, 9600); sum += p * p }
+    level(sum.sqrt()) - level(part_at(pcm, 400.0, 4800, 9600))
+}
