@@ -2,11 +2,11 @@
 /// edit.blood, drags in hand.blood. Whatever needs the system or takes long waits in `jobs`.
 namespace starling
 
-@derive(Copy, Eq) enum Panel { Examples, Shortcuts, Add, Devices, Outputs, LiveInputs, Tracks, Record, Library, Learn, Recover, Chords, Exported, Export, Mastering }
+@derive(Copy, Eq) enum Panel { Examples, Shortcuts, Add, Devices, Outputs, LiveInputs, Tracks, Record, Library, Learn, Recover, Chords, Exported, Export, Mastering, Update }
 fn Panel.title(p: Panel) -> str {
     match p {
         .Examples => "Example songs", .Shortcuts => "Keyboard shortcuts", .Add => "Add track", .Devices => "Devices", .Outputs => "Outputs", .LiveInputs => "Live inputs", .Tracks => "Tracks"
-        .Record => "Record", .Library => "Library", .Learn => "MIDI Learn", .Recover => "Recover", .Chords => "Chords", .Exported => "Exported", .Export => "Export song", .Mastering => "Mastering"
+        .Record => "Record", .Library => "Library", .Learn => "MIDI Learn", .Recover => "Recover", .Chords => "Chords", .Exported => "Exported", .Export => "Export song", .Mastering => "Mastering", .Update => "Update"
     }
 }
 
@@ -57,6 +57,7 @@ enum Msg {
     Keys, KeyDown { ch: u32, again: bool }, KeyUp { ch: u32 }, KeysOff
     Assign { slot: str, id: str }, Unassign { slot: str }, Refresh { slot: str }, Midi { name: str }, Phones { id: str, on: bool }, PhonesOnly, MuteSlot { slot: str }, ClickSlot { slot: str }, Custom { on: bool }, Resume, PlayThrough { id: str }, Learn { name: str }, ClearLearned, Map { to: Mapping }
     ExportLoop { on: bool }, CheckPeak, WriteFile { midi: bool }, WriteLoud, ShowFolder, Analyze, Compare { on: bool }, KeepMaster
+    GetUpdate, RestartUpdate, Visit { url: str }, Licenses
     New, Example { i: u64 }, Browse, Save { choose: bool }, Export, Restore { path: str }, Discard { path: str }, DiscardNow { path: str }, StopWork, Quit
     Ask { aim: Aim }, Answer { reply: Reply }, Typed { text: str }, Row { i: u64, clicks: u32 }, Walk { by: i64 }
 }
@@ -65,7 +66,7 @@ enum Msg {
 enum Job {
     Save { choose: bool, next: Option<Next> }, Browse, Open { path: str }, Recover { path: str }, Sample, Export { midi: bool }, CheckPeak, WriteLoud, Analyze, ShowFolder, Quit
     SavePreset { name: str }, SavePack { name: str }, UsePreset { path: str }, LoadPack { path: str }, Discard { path: str }, Look, Journal { tags: Vec<str> }
-    Play, Halt, Seek, Record { on: bool }, Ports, Silence
+    Play, Halt, Seek, Record { on: bool }, Ports, Silence, GetUpdate, RestartUpdate, Visit { url: str }, Licenses
 }
 
 /// A project left behind by a run that ended badly.
@@ -122,7 +123,7 @@ struct App {
     taps: Vec<(u64, str, i64)> = []
     jobs: Vec<Job> = [], busy: Option<(str, f64)> = .None, slow: bool = false, stop_work: bool = false, stale: bool = false, snap: bool = false
     shown: Shown = Shown {}
-    session: Session = Session {}
+    session: Session = Session {}, news: Newer = Newer {}
 }
 
 fn App.ready(s: App) -> bool { s.doc.song.tracks.len() > 0 }
@@ -282,6 +283,10 @@ fn App.act(mut s: App, move m: Msg) {
         .Analyze => if s.deck.recording { s.tell("Stop recording before analyzing the mix") } else { s.jobs.push(.Analyze) }
         .Compare { on } => s.compare(on)
         .KeepMaster => s.keep_master()
+        .GetUpdate => if !s.news.loading { s.news.loading = true; s.news.say = "Downloading…"; s.jobs.push(.GetUpdate) }
+        .RestartUpdate => s.jobs.push(.RestartUpdate)
+        .Visit { url } => s.jobs.push(.Visit { url })
+        .Licenses => s.jobs.push(.Licenses)
         .New => s.leave(.New)
         .Example { i } => if s.deck.recording { s.tell("Stop recording first") } else { s.leave(.Example { i }) }
         .Browse => if s.deck.recording { s.tell("Stop recording first") } else { s.jobs.push(.Browse) }

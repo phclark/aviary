@@ -15,6 +15,8 @@ struct Launch {
     /// Uses devices that don't exist. Nothing is heard or recorded.
     sim: bool = false
     shot: str = "", steps: Vec<str> = []
+    /// How the updater of 0.1.0 starts this version, and the old one after a failure.
+    opened: str = "", failed: bool = false
 }
 fn Launch.offline(o: Launch) -> bool { o.export != "" || o.raw != "" || o.midi != "" || o.save != "" || o.master || o.pace }
 
@@ -39,6 +41,8 @@ fn launch(args: [str]) -> Launch {
             "--home" => o.home = move next
             "--shot" => o.shot = move next
             "--do" => for part in next.split(";") { if part.trim().len() > 0 { o.steps.push(part.trim()) } }
+            "--updated" => o.opened = move next
+            "--update-failed" => { o.failed = true; used = 1 }
             "--sim" => { o.sim = true; used = 1 }
             _ => { if o.file == "" { o.file = args[i].clone() } else { o.more.push(args[i].clone()) }; used = 1 }
         }
@@ -116,7 +120,11 @@ struct Desk {
     stale_at: u64 = 0, leaving: bool = false, busy_at: u64 = 0
     /// Files waiting for a project that is being opened.
     later: Vec<str> = []
+    /// The file where assistants find this window.
+    door: str = ""
     timing: Timing = Timing {}
+    /// The person asked for the newer version.
+    wants: bool = false, restarts: bool = false
 }
 
 /// For checks: draws as fast as possible and keeps how long each round of the loop took, in microseconds.
@@ -178,7 +186,7 @@ fn App.bring(mut s: App, mut d: Desk, k: Desks, paths: Vec<str>) {
 
 /// Takes in finished work.
 fn App.collect(mut s: App, mut d: Desk, k: Desks, move done: Done) {
-    let waited = !(done is .Found { .. } | .Copied { .. } | .Note { .. } | .Stored { .. } | .Missed { .. })
+    let waited = !(done is .Found { .. } | .Copied { .. } | .Note { .. } | .Door { .. } | .Stored { .. } | .Missed { .. })
     if waited { s.busy = .None; s.slow = false }
     match move done {
         .Opened { song, bank, path, left } => {
@@ -240,6 +248,7 @@ fn App.collect(mut s: App, mut d: Desk, k: Desks, move done: Done) {
         .Stored { name } => { s.tell("Saved ${name}"); let _ = k.chores.try_send(.Look) }
         .Found { left, presets, packs } => { s.left = move left; s.presets = move presets; s.packs = move packs }
         .Copied { id, answer } => { s.session.copying = false; let _ = k.said.try_send(Said { id, json: answer_json(answer) }) }
+        .Door { file } => d.door = file
         .Stopped { what } | .Note { text: what } => s.tell(what)
         .Failed { why } | .Missed { why } => s.fault(why)
     }
@@ -303,6 +312,10 @@ fn App.work(mut s: App, mut d: Desk, k: Desks, move job: Job) needs { std.sys.Fs
         // Stopping overtakes everything that is still being prepared.
         .Halt => { s.deck.levels.clear(); let _ = k.crew.x.orders.try_send(.Halt { round: s.deck.round }) }
         .Silence => { let _ = k.crew.x.orders.try_send(.Silence) }
+        .GetUpdate => d.wants = true
+        .RestartUpdate => d.restarts = true
+        .Visit { url } => if !desk.visit(url) { s.tell("The page couldn't be opened") }
+        .Licenses => if !desk.launch("${d.folder}licenses/README.txt") { s.tell("The licenses couldn't be opened") }
     }
 }
 
@@ -365,11 +378,14 @@ fn same_rows(a: Vec<desk.MenuRow>, b: Vec<desk.MenuRow>) -> bool {
 fn say(s: str) needs { std.sys.Stdio } { std.sys.Stdio.write_out("${s}\n") ?? () }
 fn App.caption(s: App) -> str { "${s.doc.song.title}${if s.ready() && s.dirty() { " *" } else { "" }}  ·  Starling" }
 
-fn run(k: Desks, o: Launch, home: str) needs { jacks.Win, jacks.Mac, std.Unsafe, std.tasks.Tasks, desk.Win, desk.Mac, desk.WinLaunch, desk.MacLaunch, ui.WindowHost, std.sys.Env, std.sys.Fs, std.sys.Stdio, std.sys.Process, std.sys.Clock, std.sys.Random } {
-    let d = Desk { folder: desk.home(), home: home.clone(), sim: o.sim }
+/// True when the song is saved and a new version is to be opened.
+fn run(k: Desks, o: Launch, home: str, folder: str, rooms: str, mut u: update.Updater) -> (bool, str) needs { agent.Win, agent.Mac, jacks.Win, jacks.Mac, std.Unsafe, std.tasks.Tasks, desk.Win, desk.Mac, desk.WinLaunch, desk.MacLaunch, ui.WindowHost, std.sys.Env, std.sys.Fs, std.sys.Stdio, std.sys.Process, std.sys.Clock, std.sys.Random } {
+    let d = Desk { folder: folder.clone(), home: home.clone(), sim: o.sim }
     let s = App { info: ui.WindowInfo { w: o.w, h: o.h }, ids: Ids.open() }
     try { s.deck.recall(read_file("${home}Listening.json")?) } catch { Trouble { .. } => () }
     d.told.listening = s.deck.listening()
+    s.news.mine = u.have()
+    if o.failed { s.news.say = FAILED_UPDATE; s.show(.Update) }
     if o.sim { s.deck.pretend() }
     let documents = desk.watch_documents()
     let r = ui.app.Runner<ui.app.Main, Msg>.open()
@@ -403,11 +419,16 @@ fn run(k: Desks, o: Launch, home: str) needs { jacks.Win, jacks.Mac, std.Unsafe,
         }
         if !begun && d.handle != 0 || !begun && tries > 20 {
             begun = true
+            if o.opened != "" { say_open(o.opened) }
             s.jobs.push(.Look)
             if o.example > 0 && o.example <= EXAMPLES.len { s.act(.Example { i: o.example - 1 }) }
             else if o.file != "" { let all: Vec<str> = [o.file.clone()]; for f in o.more { all.push(f.clone()) }; s.bring(mut d, k, all) }
             changed = true
         }
+        // Not while the first song still opens, or the offer would be no more than a passing line.
+        if k.at_home.load(.Relaxed) && u.step() { s.hear_news(u.state); changed = true }
+        if d.wants { d.wants = false; u.accept(); s.hear_news(u.state); changed = true }
+        if d.restarts { d.restarts = false; s.restart_update(!s.dirty() && others_open(rooms, d.door)); changed = true }
         let free = s.busy is .None && s.ask is .None && s.jobs.len() == 0 && !s.deck.recording && !s.holding()
         if documents && !d.leaving && free { let list = desk.take_documents(); if list.len() > 0 { s.bring(mut d, k, list); changed = true } }
         if d.handle != 0 { let dropped = desk.take_drops(d.handle); if dropped.len() > 0 { s.bring(mut d, k, dropped); changed = true } }
@@ -503,8 +524,11 @@ fn run(k: Desks, o: Launch, home: str) needs { jacks.Win, jacks.Mac, std.Unsafe,
         r.request_quit()
     }
     s.keep_listening(mut d, k, true)
+    // A version that is ready also goes in when the person quits, unless that could cost them something.
+    if !s.news.restart && (s.dirty() || u.state is .Ready(_) && others_open(rooms, d.door)) { u.forget() }
     // Saved work needs no recovery copy. Discarded work was given up on purpose.
     let _ = k.chores.try_send(.Settle)
+    (s.news.restart, s.path.clone())
 }
 
 /// A step of a check: a row of the menus by its words, or one of a few other actions.
@@ -522,6 +546,8 @@ fn App.named_step(s: App, name: str) -> Vec<Msg> {
         "Lane" => if part.len() == 2 { return [Msg.Lane { name: part[1].clone() }] }
         "Output" => if part.len() == 3 { return [Msg.Assign { slot: part[1].clone(), id: part[2].clone() }] }
         "Restore" => if i >= 1 && i <= s.left.len() { return [Msg.Restore { path: s.left[i - 1].path.clone() }] }
+        "Download" => return [Msg.GetUpdate]
+        "Restart" => return [Msg.RestartUpdate]
         "Yes" => return [Msg.Answer { reply: .Yes }]
         "No" => return [Msg.Answer { reply: .No }]
         "Escape" => return [Msg.Escape]
@@ -535,7 +561,7 @@ fn App.named_step(s: App, name: str) -> Vec<Msg> {
         "Key" => if part.len() == 2 { return [Msg.KeyDown { ch: part[1].byte(0).to_u32(), again: false }] }
         _ => ()
     }
-    for p in [Panel.Examples, .Shortcuts, .Add, .Devices, .Outputs, .LiveInputs, .Tracks, .Record, .Library, .Recover, .Chords, .Export, .Mastering] { if name == "Panel ${p.title()}" { return [Msg.Panel { panel: p }] } }
+    for p in [Panel.Examples, .Shortcuts, .Add, .Devices, .Outputs, .LiveInputs, .Tracks, .Record, .Library, .Recover, .Chords, .Export, .Mastering, .Update] { if name == "Panel ${p.title()}" { return [Msg.Panel { panel: p }] } }
     for m in s.menus() { for it in m.items { if it.label.replace("…", "") == name { if it.msg is .Some(g) { return [g.clone()] } } } }
     if name == "Octave up" { return [Msg.Octave { by: 1 }] }
     if name == "Octave down" { return [Msg.Octave { by: -1 }] }
@@ -547,16 +573,23 @@ fn work_and_run(o: Launch) needs { agent.Win, agent.Mac, jacks.Win, jacks.Mac, s
     let k = Desks.new()
     let given = if o.home != "" { o.home.clone() } else { std.sys.Env.var_non_empty("STARLING_TEST_PROFILE") ?? "" }
     let home = data_home(given)
+    let folder = app_home()
+    // Checks look for a newer version only when they bring a list of their own.
+    let u = update.Updater.open(folder, home, given != "" && std.sys.Env.var_non_empty("AVIARY_UPDATE_URL") is .None)
+    let (restart, song) = (false, "")
     scope {
-        let folder = session_folder(home)
-        let a = fork { clerk(k.chores, k.done, k.progress, home, folder) }
+        let session = session_folder(home)
+        let a = fork { clerk(k.chores, k.done, k.progress, home, session) }
         let b = fork { prepare(k.crew.plays, k.crew.back, k.crew.x, o.sim) }
         let e = fork { perform(k.crew.x) }
         let m = fork { carry(k.crew.x, k.crew.plugs, k.crew.back, o.sim) }
-        let t = fork { keep(k.crew.x, k.crew.back, k.crew.names, folder) }
+        let t = fork { keep(k.crew.x, k.crew.back, k.crew.names, session) }
         let rooms = if given != "" { "${home}Agent" } else { agent.meeting_place("Starling") }
+        let w = fork { clear_old(folder, k.closing) }
         let p = fork { porter(rooms, k.knocks, k.said, k.done, k.at_home, k.closing) }
-        run(k, o, home)
+        let (again, path) = run(k, o, home, folder, rooms, mut u)
+        restart = again
+        song = move path
         k.closing.store(true, .Relaxed)
         k.progress.stop.store(true, .Relaxed)
         // The devices close first. The recorder ends once the engine can't bring any more.
@@ -570,8 +603,12 @@ fn work_and_run(o: Launch) needs { agent.Win, agent.Mac, jacks.Win, jacks.Mac, s
         k.chores.close()
         a.join_ok()
         p.join_ok()
+        w.join_ok()
     }
     Desks.release(move k)
+    // Nothing of this program is in use any more.
+    let words: Vec<str> = if song == "" { [] } else { [song] }
+    let _ = u.close(restart, words)
 }
 
 pub fn main() -> u8 {

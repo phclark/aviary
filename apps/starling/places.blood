@@ -169,7 +169,7 @@ fn App.panel_box(s: App) -> Option<shell.Area> {
     let h = std.num.min(s.info.h - top - 26.0, if p == .Record || p == .Learn { 232.0 } else { 472.0 })
     let kind = s.kind()
     match p {
-        .Exported => { w = 460.0; h = 196.0 }
+        .Exported | .Update => { w = 460.0; h = 196.0 }
         .Examples => { w = std.num.min(w, 496.0); h = std.num.min(h, 340.0) }
         .Add => h = std.num.min(h, 394.0)
         .Devices => { w = if kind == "External" { 630.0 } else { 548.0 }; h = std.num.min(h, if kind == "" || kind == "Bus" { 303.0 } else if kind != "External" { 400.0 } else { h }) }

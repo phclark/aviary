@@ -46,6 +46,7 @@ fn panel_view(mut v: ui.View<Msg>, s: App, p: Plan) {
         }
         .Export => export_panel(mut v, s, f)
         .Mastering => mastering(mut v, s, f)
+        .Update => update_panel(mut v, s, f)
     }
 }
 

@@ -1,0 +1,99 @@
+/// What people see of an update, and what is cleared away after the step from 0.1.0.
+namespace starling
+
+priv fn with_song() -> App {
+    let (song, bank) = example(0, Ids.fixed(3))
+    let s = App { info: ui.WindowInfo { w: 1376.0, h: 862.0 } }
+    s.take(move song, move bank, "C:/mine.starling")
+    s.jobs.clear()
+    move s
+}
+
+test "a newer version never interrupts, is only fetched when asked for, and waits for a saved song" {
+    let s = with_song()
+    s.deck.playing = true
+    s.hear_news(.Offered("2.0.0"))
+    assert s.panel is .None && s.say == "Starling 2.0.0 is available · See View" && s.jobs.len() == 0
+    s.deck.playing = false
+    s.hear_news(.Offered("2.0.0"))
+    assert s.panel == .Some(.Update) && s.jobs.len() == 0
+    s.act(.GetUpdate)
+    s.act(.GetUpdate)
+    assert s.jobs.len() == 1 && s.news.say == "Downloading…"
+    s.jobs.clear()
+    s.hear_news(.Loading { version: "2.0.0", percent: 40 })
+    assert s.news.say == "Downloading…  40%"
+    // After a failure the person may try again.
+    s.hear_news(.Failed("No."))
+    s.act(.GetUpdate)
+    assert s.jobs.len() == 1
+    s.jobs.clear()
+    s.hear_news(.Ready("2.0.0"))
+    s.act(.Loop)
+    s.restart_update(false)
+    assert s.say == "Save your song first" && !s.news.restart && s.jobs.len() == 0
+    s.saved = s.doc.song.clone()
+    s.deck.recording = true
+    s.restart_update(false)
+    assert s.say == "Stop recording first" && !s.news.restart
+    s.deck.recording = false
+    s.restart_update(true)
+    assert s.say == "Close the other Starling windows first" && !s.news.restart
+    s.restart_update(false)
+    assert s.news.restart && (s.jobs.any { j => j is .Quit })
+}
+
+priv fn lay(path: str) needs { std.sys.Fs } fails { std.sys.IoError } { std.sys.Fs.make_dir_all(std.path.parent(path) ?? ".")?; std.sys.Fs.write(path, std.bytes.of_str("x"))? }
+priv fn there(path: str) -> bool needs { std.sys.Fs } { std.sys.Fs.exists(path) ?? false }
+
+test "only what the updater of 0.1.0 made is cleared away" {
+    provide { std.sys.Host } {
+        let t = std.r#test.TempDir.with_prefix("aviary-old")?
+        defer { let _ = try std.r#test.TempDir.close(move t) }
+        let at = t.path().replace("\\", "/")
+        for f in ["Starling/Starling.exe", "Starling (previous)/Starling.exe", "Starling (previous)/_internal/a.txt", "Starling (previous)/desktop.ini", ".starling-update-a/helper.exe", ".starling-update-a/opened", ".starling-update-b/Starling-9.zip", "Song.starling"] { lay("${at}/${f}")? }
+        assert sweep_old("${at}/Starling", true)
+        assert !there("${at}/Starling (previous)") && !there("${at}/.starling-update-a") && there("${at}/Starling/Starling.exe") && there("${at}/Song.starling")
+        // Another window may still be downloading. It goes after a day.
+        assert there("${at}/.starling-update-b/Starling-9.zip")
+        // A song that someone kept in the old folder stays, and so does the folder.
+        for f in ["Starling (previous)/Starling.exe", "Starling (previous)/My song.starling"] { lay("${at}/${f}")? }
+        assert sweep_old("${at}/Starling", true) && there("${at}/Starling (previous)/My song.starling") && there("${at}/Starling (previous)/Starling.exe")
+        // On a Mac the helper still watches until it has seen the sign.
+        for f in ["Starling.app/Contents/MacOS/Starling", "Starling (previous).app/Contents/MacOS/Starling", ".starling-update-c/helper", ".starling-update-c/opened"] { lay("${at}/${f}")? }
+        assert !sweep_old("${at}/Starling.app", false) && there("${at}/Starling (previous).app") && there("${at}/.starling-update-c/opened")
+        std.sys.Fs.remove_tree("${at}/.starling-update-c")?
+        assert sweep_old("${at}/Starling.app", false) && !there("${at}/Starling (previous).app") && there("${at}/Starling.app")
+    }
+}
+
+test "the sign for the updater is only ever the one file it waits for" {
+    provide { std.sys.Host } {
+        let t = std.r#test.TempDir.with_prefix("aviary-sign")?
+        defer { let _ = try std.r#test.TempDir.close(move t) }
+        let at = t.path().replace("\\", "/")
+        std.sys.Fs.make_dir_all("${at}/.starling-update-x")?
+        lay("${at}/opened")?
+        say_open("${at}/.starling-update-x/opened")
+        say_open("${at}/.starling-update-x/other")
+        say_open("${at}/opened")
+        say_open("opened")
+        assert there("${at}/.starling-update-x/opened") && !there("${at}/.starling-update-x/other") && std.sys.Fs.read_text("${at}/opened")? == "x"
+    }
+}
+
+test "the updater's words on the command line are understood" {
+    let o = launch(["--updated", "C:\\a\\.starling-update-x\\opened", "C:\\My song.starling"])
+    assert o.opened.ends_with("opened") && o.file == "C:\\My song.starling" && !o.failed
+    let p = launch(["--update-failed", "a.starling"])
+    assert p.failed && p.file == "a.starling" && p.opened == ""
+}
+
+test "a long message is parted after a sentence" {
+    let (a, b) = halves("The download was damaged, so it was not installed. Try again later")
+    assert a == "The download was damaged, so it was not installed." && b == "Try again later"
+    let (c, d) = halves("Starling can't change the folder it is in. Download 2.0.0 from github.com/phclark/aviary/releases")
+    assert c == "Starling can't change the folder it is in." && d == "Download 2.0.0 from github.com/phclark/aviary/releases"
+    let (e, f) = halves("The download stopped. Try again later")
+    assert e == "The download stopped. Try again later" && f == ""
+}
