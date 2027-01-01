@@ -78,10 +78,11 @@ fn Repo.find(r: Repo, name: str) -> Option<view Target> from { r } {
     .None
 }
 
-/// The target whose folder holds `path`.
+/// The target whose folder holds `path`. An app can have a part with a folder of its own inside.
 fn Repo.owner(r: Repo, path: str) -> Option<view Target> from { r } {
-    for t in r.targets { if under(path, t.dir) { return .Some(t) } }
-    .None
+    let best = r.targets.len()
+    for i in 0..r.targets.len() { if under(path, r.targets[i].dir) && (best == r.targets.len() || r.targets[i].dir.len() > r.targets[best].dir.len()) { best = i } }
+    if best == r.targets.len() { .None } else { .Some(r.targets[best]) }
 }
 
 /// `name` and every workspace package it is built from, in a settled order.
@@ -140,7 +141,9 @@ fn Repo.read(root: str, src: str, move files: Vec<str>) -> Repo needs { std.sys.
     for d in dirs {
         if !there("${src}/${d}/package.blood") { fail Oops { why: "workspace.blood names ${d}, which has no package.blood" } }
         let m = manifest(read("${src}/${d}/package.blood")?)
-        let kind = if d == "tools/nest" { Kind.Tool } else if under(d, "apps") { Kind.App } else { Kind.Package }
+        let kind = if d == "tools/nest" { Kind.Tool } else if above(d) == "apps" { Kind.App } else { Kind.Package }
+        // An app's further programs are built, checked and tested with it.
+        if kind == .App { for p in programs(read("${src}/${d}/nest.json") ?? "{}") { m.inside.push(p.1.clone()) } }
         r.targets.push(Target { name: move m.name, dir: d.clone(), kind, needs_: move m.inside })
     }
     for f in r.files {

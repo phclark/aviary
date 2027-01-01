@@ -19,6 +19,8 @@ enum Chore {
     /// Writes a small file of settings.
     Write { path: str, text: str, why: str }
     Forget { path: str, quietly: bool }
+    /// A copy for an assistant, into a new folder. It is written between other work.
+    Copy { id: u64, song: Song, version: str, wave: bool, midi: bool }
 }
 
 enum Done {
@@ -28,6 +30,7 @@ enum Done {
     Exported { path: str }, Loud { peak: f64 }, Peak { v: f64 }, Studied { study: Study }
     Preset { track: Track, sounds: Bank, pack: bool }, Stored { name: str }
     Found { left: Vec<Left>, presets: Vec<str>, packs: Vec<str> }
+    Copied { id: u64, answer: Result<str, str> }, Note { text: str }
     /// Failed ends what the person waits for. Missed is about work in the background.
     Stopped { what: str }, Failed { why: str }, Missed { why: str }
 }
@@ -179,6 +182,50 @@ fn session_folder(home: str) -> str needs { std.sys.Clock, std.sys.Random } {
     "${home}Recovery/${stamp}-${ids.next()[0..8]}"
 }
 
+/// A copy that is being written. `render` is its mix, or empty without one. `own` are the recordings once the window has gone on to another song.
+struct Copying { id: u64, folder: str, said: Fields, render: Vec<Render> = [], own: Option<Bank> = .None }
+
+/// A path the way the system writes it.
+priv fn local(path: str) -> str { if std.os.target() is .Windows { path.replace("/", "\\") } else { path.clone() } }
+
+/// Writes what is quick and prepares the mix.
+priv fn start_copy(id: u64, song: Song, version: str, wave: bool, midi: bool, bank: Bank, home: str, mut ids: Ids) -> Copying needs { std.sys.Fs } fails { Trouble } {
+    let folder = "${home}Agent exports/Starling-${ids.next()[0..8]}"
+    try { std.sys.Fs.make_dir_all(folder)? } catch { std.sys.IoError { kind, .. } => fail Trouble { why: "${folder} can't be made: ${kind.message()}" } }
+    let c = Copying { id, folder: folder.clone(), said: Fields {} }
+    save_project("${folder}/Song.starling", song, bank)?
+    c.said.put("version", agent.quoted(version))
+    c.said.put("project", agent.quoted(local("${folder}/Song.starling")))
+    if midi { write_file("${folder}/Notes.mid", write_midi(song))?; c.said.put("midi", agent.quoted(local("${folder}/Notes.mid"))) }
+    if wave { try { c.render = [Render.new(song, bank, .Whole, Cue {}, mut ids)?] } catch { Trouble { why } => c.said.put("render_error", agent.quoted(why)) } }
+    move c
+}
+
+/// Goes on with the mix for a moment. True when everything has been written.
+priv fn Copying.step(mut c: Copying, bank: Bank) -> bool needs { std.sys.Fs } fails { Trouble } {
+    let path = "${c.folder}/Mix.wav"
+    for r in mut c.render {
+        let more = true
+        try { more = if c.own is .Some(b) { r.step(b)? } else { r.step(bank)? } } catch { Trouble { why } => { c.said.put("render_error", agent.quoted(why)); return true } }
+        if more { return false }
+        write_file(path, fine_wave(r.pcm))?
+        c.said.put("sample_peak", plain(r.peak.to_f64()))
+        c.said.put("wav", agent.quoted(local(path)))
+    }
+    true
+}
+
+priv fn waiting_chore(inbox: std.sync.Channel<Chore>) -> Option<Chore> { match inbox.try_recv() { .Ok(c) => .Some(move c), .Err(_) => .None } }
+
+/// Starts a copy when that is what the chore asks for.
+priv fn Chore.begins_copy(c: Chore, mut copying: Vec<Copying>, out: std.sync.Channel<Done>, bank: Bank, home: str, mut ids: Ids) -> bool needs { std.sys.Fs } {
+    if c is .Copy { id, song, version, wave, midi } {
+        try { copying.push(start_copy(id, song, version, wave, midi, bank, home, mut ids)?) } catch { Trouble { why } => { let _ = out.try_send(.Copied { id, answer: .Err(why) }) } }
+        return true
+    }
+    false
+}
+
 /// Works until its inbox closes. `home` is where Starling keeps presets, packs and recovery copies.
 fn clerk(inbox: std.sync.Channel<Chore>, out: std.sync.Channel<Done>, progress: Progress, home: str, folder: str) needs { std.sys.Fs, std.sys.Clock, std.sys.Random, std.Unsafe, reel.Win, reel.Mac } {
     let _ = reel.enter()
@@ -187,8 +234,17 @@ fn clerk(inbox: std.sync.Channel<Chore>, out: std.sync.Channel<Done>, progress: 
     let held: Option<(str, Vec<f32>)> = .None
     std.sys.Fs.make_dir_all(folder) ?? ()
     let mine = lease(folder)
+    let copying: Vec<Copying> = []
     loop {
-        let chore = try { inbox.recv()? } catch { _ => break }
+        let over = false
+        for c in mut copying {
+            let answer: Result<str, str> = try { over = c.step(bank)?; .Ok(c.said.json()) } catch { Trouble { why } => { over = true; .Err(why) } }
+            if over { let _ = out.try_send(.Copied { id: c.id, answer: move answer }) }
+        }
+        if over { copying.clear() }
+        let chore = if copying.len() == 0 { try { inbox.recv()? } catch { _ => break } } else { match waiting_chore(inbox) { .Some(c) => move c, .None => { if inbox.is_closed() { break }; continue } } }
+        if chore is .Fresh { for c in mut copying { if c.own is .None { c.own = .Some(std.mem.replace(mut bank, Bank {})) } } }
+        if chore.begins_copy(mut copying, out, bank, home, mut ids) { continue }
         let aside = chore is .Write { .. } | .Journal { .. } | .Store { .. } | .Forget { .. } | .Look
         let done = try { chore_done(move chore, mut bank, mut held, mut ids, progress, home, folder)? } catch { Trouble { why } => if aside { Done.Missed { why } } else { Done.Failed { why } } }
         if !(done is .Stopped { what } && what == "") { let _ = out.try_send(move done) }
@@ -202,6 +258,7 @@ fn clerk(inbox: std.sync.Channel<Chore>, out: std.sync.Channel<Done>, progress: 
 priv fn chore_done(move chore: Chore, mut bank: Bank, mut held: Option<(str, Vec<f32>)>, mut ids: Ids, progress: Progress, home: str, folder: str) -> Done needs { std.sys.Fs, std.sys.Clock, std.Unsafe, reel.Win, reel.Mac } fails { Trouble } {
     let quiet = Done.Stopped { what: "" }
     match move chore {
+        .Copy { .. } => move quiet
         .Fresh => { bank = Bank {}; held = .None; move quiet }
         .Sound { name, sound } => { bank.add(name, move sound); move quiet }
         .Open { path } => { let (song, b) = open_project(path)?; .Opened { song: move song, bank: move b, path, left: false } }

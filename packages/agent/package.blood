@@ -1,0 +1,18 @@
+/// Lets a program that helps the person, such as an assistant, work in an open window of an app: the
+/// Model Context Protocol on one side, a private channel between two programs of one person on the other.
+Package {
+    name: "agent"
+    version: "0.1.0"
+    ffi: Ffi {
+        symbols: [
+            "CreateNamedPipeW", "ConnectNamedPipe", "CreateFileW", "SetNamedPipeHandleState", "WaitNamedPipeW"
+            "ReadFile", "WriteFile", "GetOverlappedResult", "CancelIoEx", "CloseHandle", "CreateEventW", "ResetEvent"
+            "WaitForSingleObject", "WaitForMultipleObjects", "GetLastError", "LocalAlloc", "LocalFree", "memmove"
+            "GetCurrentProcess", "OpenProcessToken", "GetTokenInformation", "ConvertSidToStringSidW"
+            "ConvertStringSecurityDescriptorToSecurityDescriptorW", "wcslen", "GetNamedPipeServerProcessId", "OpenProcess"
+            "socket", "bind", "listen", "accept", "connect", "poll", "recv", "send", "close", "setsockopt", "unlink", "chmod"
+            "getpeereid", "getuid"
+        ]
+        windows: Link { libs: ["advapi32"] }
+    }
+}

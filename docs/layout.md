@@ -7,6 +7,7 @@
 | `packages/desk` | What the apps ask of Windows and macOS. `desk.blood` is the front, one file per system does the work |
 | `packages/drop` | Windows helper library for files dropped on a window |
 | `packages/reel` | Reads, writes and plays movies and sound through Windows and macOS |
+| `packages/agent` | Lets assistants work in an open window through the Model Context Protocol |
 | `packages/jacks` | Sound devices and MIDI ports through Windows and macOS, and what keeps several of them in step |
 | `packages/update` | Finds, checks and installs new releases |
 | `assets` | Fonts and icons every app ships |

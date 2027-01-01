@@ -9,7 +9,8 @@ struct Launch {
     /// Times the engine, with the song as it is or much fuller.
     pace: bool = false, heavy: bool = false
     w: f32 = 1376.0, h: f32 = 862.0
-    /// Where presets and recovery copies are kept, so checks never touch the person's own.
+    /// Where presets and recovery copies are kept, so checks never touch the person's own. The variable
+    /// STARLING_TEST_PROFILE does the same for programs that another one starts.
     home: str = ""
     /// Uses devices that don't exist. Nothing is heard or recorded.
     sim: bool = false
@@ -90,6 +91,20 @@ fn recording(path: str, mut ids: Ids) -> (Song, Bank) needs { std.sys.Fs, std.Un
 struct Desks {
     chores: std.sync.Channel<Chore>, done: std.sync.Channel<Done>, progress: Progress
     crew: Crew
+    /// Requests from assistants, and their answers.
+    knocks: std.sync.Channel<Knock>, said: std.sync.Channel<Said>, closing: std.sync.Atomic<bool>
+    /// The song that the program was started with is open, so assistants may find it.
+    at_home: std.sync.Atomic<bool>
+}
+
+fn Desks.new() -> Desks { Desks { chores: std.sync.Channel.unbounded<Chore>(), done: std.sync.Channel.unbounded<Done>(), progress: Progress.new(), crew: Crew.new(), knocks: std.sync.Channel.unbounded<Knock>(), said: std.sync.Channel.unbounded<Said>(), closing: std.sync.Atomic.new(false), at_home: std.sync.Atomic.new(false) } }
+fn Desks.release(move k: Desks) {
+    let Desks { chores, done, crew, knocks, said, .. } = move k
+    chores.release()
+    done.release()
+    crew.release()
+    knocks.release()
+    said.release()
 }
 
 /// The main loop's own notes, which the window's contents never need.
@@ -163,7 +178,7 @@ fn App.bring(mut s: App, mut d: Desk, k: Desks, paths: Vec<str>) {
 
 /// Takes in finished work.
 fn App.collect(mut s: App, mut d: Desk, k: Desks, move done: Done) {
-    let waited = !(done is .Found { .. } | .Stored { .. } | .Missed { .. })
+    let waited = !(done is .Found { .. } | .Copied { .. } | .Note { .. } | .Stored { .. } | .Missed { .. })
     if waited { s.busy = .None; s.slow = false }
     match move done {
         .Opened { song, bank, path, left } => {
@@ -224,7 +239,8 @@ fn App.collect(mut s: App, mut d: Desk, k: Desks, move done: Done) {
         }
         .Stored { name } => { s.tell("Saved ${name}"); let _ = k.chores.try_send(.Look) }
         .Found { left, presets, packs } => { s.left = move left; s.presets = move presets; s.packs = move packs }
-        .Stopped { what } => s.tell(what)
+        .Copied { id, answer } => { s.session.copying = false; let _ = k.said.try_send(Said { id, json: answer_json(answer) }) }
+        .Stopped { what } | .Note { text: what } => s.tell(what)
         .Failed { why } | .Missed { why } => s.fault(why)
     }
 }
@@ -287,6 +303,15 @@ fn App.work(mut s: App, mut d: Desk, k: Desks, move job: Job) needs { std.sys.Fs
         // Stopping overtakes everything that is still being prepared.
         .Halt => { s.deck.levels.clear(); let _ = k.crew.x.orders.try_send(.Halt { round: s.deck.round }) }
         .Silence => { let _ = k.crew.x.orders.try_send(.Silence) }
+    }
+}
+
+/// Answers an assistant. One that has waited too long has been told so already, and nothing happens then.
+fn App.open_to(mut s: App, mut d: Desk, k: Desks, move x: Knock) needs { std.sys.Clock } {
+    if std.sys.Clock.now() > x.until { let _ = k.said.try_send(Said { id: x.id, json: answer_json(.Err(AGENT_BUSY)) }); return }
+    match s.serve(x) {
+        .Now { answer } => { let _ = k.said.try_send(Said { id: x.id, json: answer_json(answer) }) }
+        .Later => if x.request is .Copy { version, wave, midi } { s.supply(mut d, k); let _ = k.chores.try_send(.Copy { id: x.id, song: s.doc.song.clone(), version: version.clone(), wave, midi }) }
     }
 }
 
@@ -401,6 +426,8 @@ fn run(k: Desks, o: Launch, home: str) needs { jacks.Win, jacks.Mac, std.Unsafe,
             changed = true
             s.work(mut d, k, move job)
         }
+        if begun && s.busy is .None && s.jobs.len() == 0 { k.at_home.store(true, .Relaxed) }
+        loop { if k.knocks.try_recv() is .Ok(x) { s.open_to(mut d, k, move x); changed = true } else { break } }
         let i: u64 = 0
         while i < s.taps.len() { if s.now < s.taps[i].0 { i += 1; continue }; let t = s.taps.try_remove(i) ?? (0, "", 0); s.sound_note(t.1, t.2, false) }
         s.feed(mut d, k)
@@ -516,9 +543,10 @@ fn App.named_step(s: App, name: str) -> Vec<Msg> {
     []
 }
 
-fn work_and_run(o: Launch) needs { jacks.Win, jacks.Mac, std.Unsafe, std.tasks.Tasks, reel.Win, reel.Mac, desk.Win, desk.Mac, desk.WinLaunch, desk.MacLaunch, ui.WindowHost, std.sys.Env, std.sys.Fs, std.sys.Stdio, std.sys.Process, std.sys.Clock, std.sys.Random } {
-    let k = Desks { chores: std.sync.Channel.unbounded<Chore>(), done: std.sync.Channel.unbounded<Done>(), progress: Progress.new(), crew: Crew.new() }
-    let home = data_home(o.home)
+fn work_and_run(o: Launch) needs { agent.Win, agent.Mac, jacks.Win, jacks.Mac, std.Unsafe, std.tasks.Tasks, reel.Win, reel.Mac, desk.Win, desk.Mac, desk.WinLaunch, desk.MacLaunch, ui.WindowHost, std.sys.Env, std.sys.Fs, std.sys.Stdio, std.sys.Process, std.sys.Clock, std.sys.Random } {
+    let k = Desks.new()
+    let given = if o.home != "" { o.home.clone() } else { std.sys.Env.var_non_empty("STARLING_TEST_PROFILE") ?? "" }
+    let home = data_home(given)
     scope {
         let folder = session_folder(home)
         let a = fork { clerk(k.chores, k.done, k.progress, home, folder) }
@@ -526,7 +554,10 @@ fn work_and_run(o: Launch) needs { jacks.Win, jacks.Mac, std.Unsafe, std.tasks.T
         let e = fork { perform(k.crew.x) }
         let m = fork { carry(k.crew.x, k.crew.plugs, k.crew.back, o.sim) }
         let t = fork { keep(k.crew.x, k.crew.back, k.crew.names, folder) }
+        let rooms = if given != "" { "${home}Agent" } else { agent.meeting_place("Starling") }
+        let p = fork { porter(rooms, k.knocks, k.said, k.done, k.at_home, k.closing) }
         run(k, o, home)
+        k.closing.store(true, .Relaxed)
         k.progress.stop.store(true, .Relaxed)
         // The devices close first. The recorder ends once the engine can't bring any more.
         k.crew.plays.close()
@@ -538,11 +569,9 @@ fn work_and_run(o: Launch) needs { jacks.Win, jacks.Mac, std.Unsafe, std.tasks.T
         t.join_ok()
         k.chores.close()
         a.join_ok()
+        p.join_ok()
     }
-    let Desks { chores, done, crew, .. } = move k
-    chores.release()
-    done.release()
-    crew.release()
+    Desks.release(move k)
 }
 
 pub fn main() -> u8 {
@@ -555,6 +584,6 @@ pub fn main() -> u8 {
             }
         } } }
     }
-    provide { std.sys.Host } { provide { std.tasks.PoolTasks } { provide { std.Unsafe } { provide { reel.Win, reel.Mac, jacks.Win, jacks.Mac, desk.Win, desk.Mac, desk.WinLaunch, desk.MacLaunch, ui.WindowHost } { work_and_run(o) } } } }
+    provide { std.sys.Host } { provide { std.tasks.PoolTasks } { provide { std.Unsafe } { provide { reel.Win, reel.Mac, jacks.Win, jacks.Mac, desk.Win, desk.Mac, desk.WinLaunch, desk.MacLaunch, agent.Win, agent.Mac, ui.WindowHost } { work_and_run(o) } } } }
     0u8
 }

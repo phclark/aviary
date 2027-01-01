@@ -1,0 +1,72 @@
+/// The program: reads lines from the assistant, and answers each on a line of its own.
+namespace starlingmcp
+
+priv fn write(out: std.sync.Mutex<u64>, line: str) needs { std.sys.Stdio } { out.with { mut n => { n += 1; let _ = try std.sys.Stdio.write_out_no_sigpipe(std.bytes.of_str("${line}\n")) } } }
+
+/// Runs the calls one after the other, so that each finds the window the one before it chose.
+priv fn work(calls: std.sync.Channel<agent.Call>, at: std.sync.Mutex<Option<Chosen>>, out: std.sync.Mutex<u64>, folder: str) needs { agent.Win, agent.Mac, std.tasks.Tasks, std.sys.Fs, std.sys.Random, std.sys.Clock, std.sys.Stdio } {
+    let s = match try agent.Server.new("Starling", starlingtools.LIST) { .Ok(s) => move s, .Err(_) => { return } }
+    loop {
+        let c = match try calls.recv() { .Ok(c) => c.clone(), .Err(_) => { return } }
+        let o = match s.accept(c) {
+            .Err(text) => agent.Outcome.Bad { text: text.clone() }
+            .Ok(args) => match run(at, folder, c.tool, args) { .Ok(json) => agent.Outcome.Good { json: json.clone() }, .Err(text) => agent.Outcome.Bad { text: "Error executing tool ${c.tool}: ${text}" } }
+        }
+        write(out, s.answer(c, move o))
+    }
+}
+
+priv fn listen(calls: std.sync.Channel<agent.Call>, copies: std.sync.Channel<agent.Call>, out: std.sync.Mutex<u64>) needs { std.sys.Stdio } {
+    let s = match try agent.Server.new("Starling", starlingtools.LIST) { .Ok(s) => move s, .Err(_) => { return } }
+    let had = std.bytes.Bytes.new()
+    let from: u64 = 0
+    loop {
+        let n = std.sys.Stdio.read_in(mut had) ?? 0
+        if n == 0 { return }
+        let at: u64 = 0
+        loop {
+            let end = std.bytes.find_byte(had.view_of(), from, had.len(), 10u8)
+            if end == had.len() { from = end; break }
+            match s.hear(had.view_of()[at..end]) {
+                .Nothing => ()
+                .Say { line } => write(out, line)
+                // A copy with sound takes minutes. Nothing else waits for it.
+                .Call { call } => { let _ = if call.tool == "save_copy" { copies.try_send(call.clone()) } else { calls.try_send(call.clone()) } }
+            }
+            at = end + 1
+            from = at
+        }
+        if at > 0 {
+            let rest = std.bytes.Bytes.new()
+            rest.push_bytes(had.view_of()[at..had.len()])
+            from = rest.len()
+            had = move rest
+        }
+    }
+}
+
+pub fn main() -> u8 {
+    provide { std.sys.Host, std.os.Libc } { provide { std.tasks.PoolTasks } { provide { agent.Win, agent.Mac } {
+        let folder = agent.meeting_place("Starling")
+        let calls = std.sync.Channel<agent.Call>.unbounded()
+        let copies = std.sync.Channel<agent.Call>.unbounded()
+        let at = std.sync.Mutex<Option<Chosen>>.new(.None)
+        let out = std.sync.Mutex<u64>.new(0)
+        scope {
+            let a = fork { work(calls, at, out, folder) }
+            let b = fork { work(copies, at, out, folder) }
+            listen(calls, copies, out)
+            calls.close()
+            copies.close()
+            a.join_ok()
+            // The assistant has gone. The window finishes a copy without anyone waiting for it.
+            if !b.is_finished() { std.sys.Clock.sleep(std.time.millis(50)); if !b.is_finished() { std.os.exit(0u8) } }
+            b.join_ok()
+        }
+        calls.release()
+        copies.release()
+        let _ = std.sync.Mutex.into_inner(move at)
+        let _ = std.sync.Mutex.into_inner(move out)
+    } } }
+    0u8
+}

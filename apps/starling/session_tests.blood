@@ -1,0 +1,167 @@
+/// An assistant and a person with the same song: who may do what, and when.
+namespace starling
+
+priv fn asked(mut s: App, order: str) -> Result<str, str> {
+    s.session()
+    let doc = match try std.json.Doc.parse(request_rules()) { .Ok(d) => move d, .Err(_) => { return .Err("no rules") } }
+    let text = "{\"song_id\":\"${s.session.id}\",\"command\":${order.replace("VERSION", s.version())}}"
+    match read_request(doc.root(), std.bytes.of_str(text)) {
+        .Err(why) => .Err(why.clone())
+        .Ok(r) => { let (song, request) = move r; match s.serve(Knock { id: 1, until: 0, song: move song, request: move request }) { .Now { answer } => answer.clone(), .Later => .Ok("later") } }
+    }
+}
+priv fn said(r: Result<str, str>) -> str { match r { .Ok(t) => t.clone(), .Err(t) => t.clone() } }
+/// Plans an edit and makes it.
+priv fn made(mut s: App, actions: str) -> str {
+    let plan = match asked(mut s, "{\"tool\":\"plan_edit\",\"version\":\"VERSION\",\"actions\":${actions}}") { .Ok(t) => t.clone(), .Err(t) => { return t.clone() } }
+    let at = plan.find("\"proposal\":\"") ?? 0
+    said(asked(mut s, "{\"tool\":\"apply_edit\",\"proposal\":\"${plan[at + 12..at + 44]}\"}"))
+}
+priv fn opened_example() -> App {
+    let s = App {}
+    let (song, bank) = example(0, Ids.fixed(5))
+    s.take(move song, move bank, "")
+    s.jobs.clear()
+    move s
+}
+const RETITLE: str = r#"[{"op":"song","title":"Other"}]"#
+const NO_MATCH: str = "No matching agent edit. Use the editor's history for manual changes."
+
+test "an edit by an assistant is one step for Undo and keeps what was chosen" {
+    let s = opened_example()
+    let id = s.doc.song.tracks[1].id.clone()
+    let clip = s.doc.song.tracks[1].clips[1].id.clone()
+    s.select(id, .Some(1))
+    let before = s.doc.song.clone()
+    let text = made(mut s, r#"[{"op":"song","title":"Other","bpm":120},{"op":"track","ref":"a","name":"New","kind":"Synth"},{"op":"remove_clip","track":"ID","clip":"CLIP"}]"#.replace("ID", id).replace("CLIP", s.doc.song.tracks[1].clips[0].id))
+    assert text.contains("\"title\":\"Other\"") && s.doc.song.tracks.len() == before.tracks.len() + 1
+    assert s.selected == id && s.clip == .Some(0) && s.clip_id() == clip
+    assert s.say == "Agent edited this song · Undo to revert" && s.dirty() && (s.jobs.any { j => j is .Journal { .. } })
+    s.jobs.clear()
+    s.act(.Undo)
+    assert s.doc.song == before && s.clip == .Some(1)
+    s.act(.Redo)
+    assert s.doc.song.title == "Other"
+}
+
+test "an assistant only takes back its own edits" {
+    let s = opened_example()
+    assert said(asked(mut s, r#"{"tool":"history","version":"VERSION","undo":true}"#)) == NO_MATCH
+    for name in ["One", "Two"] { let _ = made(mut s, RETITLE.replace("Other", name)); s.jobs.clear() }
+    assert said(asked(mut s, r#"{"tool":"history","version":"VERSION","undo":true}"#)).contains("\"title\":\"One\"")
+    s.jobs.clear()
+    assert said(asked(mut s, r#"{"tool":"history","version":"VERSION","undo":false}"#)).contains("\"title\":\"Two\"")
+    s.jobs.clear()
+    assert said(asked(mut s, r#"{"tool":"history","version":"VERSION","undo":false}"#)) == NO_MATCH
+    // The person's own change comes between.
+    s.act(.Loop)
+    assert said(asked(mut s, r#"{"tool":"history","version":"VERSION","undo":true}"#)) == NO_MATCH
+    let _ = made(mut s, RETITLE)
+    s.jobs.clear()
+    assert s.doc.song.title == "Other" && s.session.undos == 1
+}
+
+test "a plan is only good for the version it was made for" {
+    let s = opened_example()
+    let plan = said(asked(mut s, "{\"tool\":\"plan_edit\",\"version\":\"VERSION\",\"actions\":${RETITLE}}"))
+    let at = plan.find("\"proposal\":\"") ?? 0
+    let apply = "{\"tool\":\"apply_edit\",\"proposal\":\"${plan[at + 12..at + 44]}\"}"
+    s.act(.Loop)
+    assert said(asked(mut s, apply)) == "Song changed. Inspect it and plan again."
+    assert s.doc.song.title != "Other"
+    // Another song forgets the plan, even when it is the same file again.
+    let was = s.session.id.clone()
+    let (song, bank) = example(0, Ids.fixed(5))
+    s.take(move song, move bank, "")
+    s.jobs.clear()
+    assert said(asked(mut s, apply)) == "Proposal expired. Plan again." && s.session.id != was
+    assert match s.serve(Knock { id: 1, until: 0, song: was, request: .Inspect }) { .Now { answer } => said(answer) == "The open song changed. Inspect the song again.", .Later => false }
+}
+
+test "nothing changes while the person is busy, and reading always works" {
+    let n: u64 = 0
+    while n < 19 {
+        let s = opened_example()
+        let id = s.doc.song.tracks[0].id.clone()
+        match n {
+            0 => s.deck.playing = true
+            1 => s.deck.recording = true
+            2 => s.deck.settling = true
+            3 => s.deck.live.push(id)
+            4 => s.doc.begin()
+            5 => s.panel = .Some(.Export)
+            6 => s.ask = .Some(.Tell { title: "", text: "" })
+            7 => s.pop = .Some(.Track)
+            8 => s.act(.Menu { step: .Toggle { i: 0 } })
+            9 => s.held.push(Held { ch: 97u32, id, pitch: 60 })
+            10 => s.taps.push((1, id, 60))
+            11 => s.trying = .Some(s.doc.song.tracks[0].clone())
+            12 => s.comparing = true
+            13 => s.listening = .Some(0.0)
+            14 => s.after = .Some(.New)
+            15 => s.busy = .Some(("", 0.0))
+            16 => s.jobs.push(.Browse)
+            17 => s.grab = .Fader { id }
+            _ => s.deck.asking = .Some(Asking { name: "", track: "", port: Port { id: "", name: "" } })
+        }
+        let before = s.doc.song.clone()
+        for order in ["{\"tool\":\"plan_edit\",\"version\":\"VERSION\",\"actions\":${RETITLE}}", r#"{"tool":"history","version":"VERSION","undo":true}"#, r#"{"tool":"save_copy","version":"VERSION"}"#] { assert said(asked(mut s, order)) == HANDS_OFF }
+        assert asked(mut s, r#"{"tool":"inspect_song"}"#) is .Ok(_) && asked(mut s, r#"{"tool":"catalog"}"#) is .Ok(_)
+        assert s.doc.song == before
+        n += 1
+    }
+}
+
+test "one copy is written at a time" {
+    let s = opened_example()
+    assert said(asked(mut s, r#"{"tool":"save_copy","version":"VERSION"}"#)) == "later"
+    assert said(asked(mut s, r#"{"tool":"save_copy","version":"VERSION"}"#)) == "An export is already running in this window."
+    // Editing goes on while it is being written.
+    assert made(mut s, RETITLE).contains("Other")
+}
+
+test "a copy is finished with its own recordings after another song was opened" {
+    provide { std.sys.Host, std.tasks.PoolTasks } { provide { std.Unsafe } { provide { reel.Win, reel.Mac } {
+        let dir = std.r#test.TempDir.with_prefix("aviary-copy")?
+        defer { let _ = try std.r#test.TempDir.close(move dir) }
+        let home = "${dir.path().replace("\\", "/")}/"
+        let inbox = std.sync.Channel.unbounded<Chore>()
+        let out = std.sync.Channel.unbounded<Done>()
+        defer { inbox.release(); out.release() }
+        let progress = Progress.new()
+        let (song, bank) = example(0, Ids.fixed(5))
+        // Short, with a track that plays a recording.
+        for t in mut song.tracks { t.clips.retain { c => c.start < 1.0 } }
+        let i = song.tracks.len() - 1
+        song.tracks[i].clips = [Clip { start: 0.0, length: 4.0, audio: "rise", id: "r" }]
+        let answer = ""
+        scope {
+            let a = fork { clerk(inbox, out, progress, home, "${home}Recovery/now") }
+            for k in 0..bank.sounds.len() { let _ = inbox.try_send(.Sound { name: bank.names[k].clone(), sound: Sound { pcm: bank.sounds[k].pcm.clone() } }) }
+            let _ = inbox.try_send(.Copy { id: 7, song: song.clone(), version: "v", wave: true, midi: true })
+            let _ = inbox.try_send(.Fresh)
+            loop { if (try { out.recv()? } catch { _ => break }) is .Copied { id, answer: x } { assert id == 7; answer = said(x); break } }
+            inbox.close()
+            a.join_ok()
+        }
+        assert answer.contains("\"wav\"") && answer.contains("\"midi\"") && !answer.contains("render_error")
+        let folder = std.sys.Fs.list("${home}Agent exports")?[0].name.clone()
+        let (again, _) = open_project("${home}Agent exports/${folder}/Song.starling")?
+        assert again == song
+        let w = read_wave(read_file("${home}Agent exports/${folder}/Mix.wav")?)?
+        let r = Render.new(song, bank, .Whole, Cue {}, mut Ids.fixed(3))?
+        while r.step(bank)? {}
+        assert w.pcm.len() == r.pcm.len()
+        for k in 0..w.pcm.len() { assert (w.pcm[k] - r.pcm[k]).abs() < 0.000001 }
+    } } }
+}
+
+test "numbers and changes are told briefly" {
+    assert brief(12.0) == "12" && brief(300.1234567) == "300.123" && brief(0.0625) == "0.0625" && brief(16383.96) == "16384"
+    assert plain(-3.0) == "-3" && plain(0.1) == "0.1"
+    let a = Song { tracks: [Track { name: "A", id: "a", automation: [Lane { name: "Level", points: [Point { at: 0.0, v: 1.0 }, Point { at: 1.0, v: 2.0 }] }] }] }
+    let b = a.clone()
+    b.tracks[0].automation[0].points[1].v = 3.0
+    let text = describe_edit(a, b)
+    assert text == r#"{"song":{},"tracks":[{"id":"a","name":"A","changes":{"automation_points":{"Level":{"offset":1,"before":[[1,2]],"after":[[1,3]],"more":false}}},"clips_changed":0,"removed_clips":[],"examples":[]}],"removed_tracks":[]}"#
+}

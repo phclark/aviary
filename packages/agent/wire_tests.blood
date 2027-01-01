@@ -1,0 +1,56 @@
+/// A window and its helpers talk through the system, each in a thread of its own.
+namespace agent
+
+/// A window that answers every request with its own text until `stop`. A request "slow" is never answered.
+fn echo(folder: str, place: std.sync.Channel<str>, stop: std.sync.Atomic<bool>) needs { Win, Mac, std.sys.Fs, std.sys.Random, std.sys.Clock } {
+    let d = match move Door.open(folder, "kite") { .Some(d) => move d, .None => { let _ = place.try_send(""); return } }
+    let _ = place.try_send(d.file.clone())
+    while !stop.load(.Relaxed) { for a in d.turn(20) { if a.json.view_of() != std.bytes.of_str("slow") { d.reply(a.id, a.json.view_of()) } } }
+    d.close()
+}
+
+priv fn told(r: Result<std.bytes.Bytes, Miss>) -> str { match r { .Ok(b) => b.to_str() ?? "?", .Err(e) => "${e}" } }
+priv fn asked(file: str, text: str, ms: u64) -> str needs { Win, Mac, std.sys.Fs, std.sys.Random, std.sys.Clock } { told(ask(file, "kite", std.bytes.of_str(text), ms)) }
+
+test "helpers ask a window, one after the other and together, with short and very long messages" {
+    provide { std.sys.Host, std.tasks.PoolTasks } { provide { Win, Mac } {
+        let dir = std.r#test.TempDir.with_prefix("aviary-agent")?
+        defer { let _ = try std.r#test.TempDir.close(move dir) }
+        let folder = dir.path().replace("\\", "/")
+        let stop = std.sync.Atomic<bool>.new(false)
+        let place = std.sync.Channel<str>.unbounded()
+        defer place.release()
+        let (file, text) = ("", "")
+        let got: Vec<str> = []
+        let lost = told(.Err(.Lost { text: "Connection lost." }))
+        scope {
+            let t = fork { echo(folder, place, stop) }
+            file = place.recv() ?? ""
+            for i in 0..12u64 { got.push(asked(file, "hello ${i}", 5000)) }
+            got.push("${asked(file, "x".repeat(3_000_000), 20000).len()}")
+            let a = fork { asked(file, "a", 9000) }
+            let b = fork { asked(file, "b", 9000) }
+            let c = fork { asked(file, "c", 9000) }
+            got.push("${a.join_ok()}${b.join_ok()}${c.join_ok()}")
+            got.push(asked(file, "slow", 300))
+            // The place that the slow one had is free again for others.
+            got.push(asked(file, "still", 5000))
+            // Someone who doesn't know the key is turned away.
+            text = std.sys.Fs.read_text(file) ?? ""
+            let at = (std.text.find(text, "\"key\": \"") ?? 0) + 8
+            let _ = try std.sys.Fs.write_atomic(file, std.bytes.of_str("${text[0..at]}${if text.byte(at) == '0' { "1" } else { "0" }}${text[at + 1..text.len()]}"))
+            got.push(asked(file, "hello", 2000))
+            stop.store(true, .Relaxed)
+            t.join_ok()
+        }
+        for i in 0..12u64 { assert got[i] == "hello ${i}" }
+        assert got[12] == "3000000" && got[13] == "abc"
+        assert got[14] == told(.Err(.Lost { text: "The window did not respond." })) && got[15] == "still" && got[16] == lost
+        // A closed window takes its file along. One that was left behind leads nowhere.
+        assert ask(file, "kite", std.bytes.of_str("x"), 500) is .Err(.Gone)
+        std.sys.Fs.write_atomic(file, std.bytes.of_str(text))?
+        assert ask(file, "kite", std.bytes.of_str("x"), 500) is .Err(.Gone)
+        std.sys.Fs.write_atomic(file, std.bytes.of_str(text.replace("kite-", "crow-")))?
+        assert ask(file, "kite", std.bytes.of_str("x"), 500) is .Err(.Strange)
+    } }
+}

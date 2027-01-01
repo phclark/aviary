@@ -1,0 +1,12 @@
+/// StarlingMCP: the program an assistant starts to work in open Starling windows. It opens no window and
+/// reads no song itself.
+Package {
+    name: "starlingmcp"
+    version: "0.1.0"
+    entry: "starlingmcp.main"
+    ffi: Ffi {}
+    deps: [
+        Dep { name: "agent", allow_ffi: true }
+        Dep { name: "starlingtools" }
+    ]
+}

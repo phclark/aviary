@@ -1,0 +1,71 @@
+/// One connection between two programs on this computer, which carries whole messages. Nothing here waits:
+/// a send or a receive is started, and `step` says how far it is.
+namespace agent
+
+@derive(Copy, Eq, Show) enum Doing { Idle, Join, Send, Take }
+/// What `step` found. `Took` has the message in `got`.
+@derive(Copy, Eq, Show) enum Step { Busy, Joined, Sent, Took, Gone }
+
+/// On Windows a pipe, an event, and memory the system writes to while the program does something else.
+/// On a Mac a socket.
+struct Line {
+    h: u64 = 0, event: u64 = 0, room: u64 = 0, outgoing: u64 = 0
+    doing: Doing = Doing.Idle
+    got: std.bytes.Bytes, most: u64 = 0
+    /// What is left to send on a Mac, and how long the message that is arriving will be.
+    out: std.bytes.Bytes, at: u64 = 0, size: u64 = 0, sized: bool = false
+}
+fn Line.new() -> Line { Line { got: std.bytes.Bytes.new(), out: std.bytes.Bytes.new() } }
+
+/// Starts sending a message.
+fn Line.send(mut l: Line, bytes: [u8]) needs { Win, Mac } {
+    l.doing = .Send
+    if std.os.target() is .Windows { win_send(mut l, bytes) } else {
+        l.out.clear()
+        let n = bytes.len
+        for k in 0..4u64 { l.out.push_byte((n >> (24 - k * 8) & 255).to_u8()) }
+        l.out.push_bytes(bytes)
+        l.at = 0
+    }
+}
+
+/// Starts receiving a message of at most `most` bytes. A longer one ends the connection.
+fn Line.take(mut l: Line, most: u64) needs { Win, Mac } {
+    l.doing = .Take
+    l.most = most
+    l.got.clear()
+    l.sized = false
+    if std.os.target() is .Windows { win_take(mut l) }
+}
+
+fn Line.step(mut l: Line) -> Step needs { Win, Mac } {
+    if l.doing == .Idle { return .Busy }
+    let s = if std.os.target() is .Windows { win_step(mut l) } else { mac_step(mut l) }
+    if s != .Busy { l.doing = .Idle }
+    s
+}
+
+fn Line.close(mut l: Line) needs { Win, Mac } {
+    if l.h == 0 { return }
+    if std.os.target() is .Windows { win_close(mut l) } else { let _ = Mac.close(l.h.to_i32()) ?? 0i32 }
+    l.h = 0
+    l.doing = .Idle
+}
+
+/// What the system can wait for: on Windows the event, on a Mac the socket and what is wanted of it.
+@derive(Copy) struct Watch { h: u64, sends: bool, now: bool }
+/// Nothing while the line has nothing to do.
+fn Line.watch(l: Line) -> Option<Watch> {
+    if l.h == 0 || l.doing == .Idle { return .None }
+    .Some(if std.os.target() is .Windows { Watch { h: l.event, sends: false, now: l.size != 0 } } else { Watch { h: l.h, sends: l.doing == .Send, now: false } })
+}
+
+/// Waits until something may have moved, or the time is over.
+fn wait_for(list: Vec<Watch>, ms: u64) needs { Win, Mac, std.sys.Clock } {
+    if (list.any { w => w.now }) { return }
+    if list.len() == 0 { std.sys.Clock.sleep(std.time.millis(ms.to_i64())); return }
+    let n = list.len().to_u32()
+    if std.os.target() is .Windows { let _ = Win.wait_any(n, [w.h for w in list], 0i32, ms.to_u32()); return }
+    let all = [Poll { fd: w.h.to_i32(), wants: if w.sends { 4i16 } else { 1i16 }, has: 0i16 } for w in list]
+    let _ = Mac.poll(mut all, n, ms.to_i32()) ?? 0i32
+}

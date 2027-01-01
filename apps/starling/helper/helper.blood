@@ -1,0 +1,119 @@
+/// Finds the open windows, remembers the one the assistant chose, and passes each tool call to it.
+namespace starlingmcp
+
+/// The chosen window: its file, and the song it had then.
+@derive(Eq) struct Chosen { file: str, song: str }
+
+/// A window that answered.
+struct Open { file: str, song: str, summary: str }
+
+const BUSY: str = "Starling is busy. Inspect again when the window responds."
+const NOBODY: str = "Open a song in Starling first, or use its blank window to start a song."
+const LOST: str = "Connection lost. Inspect the open song before retrying."
+
+/// `value` in `{"result": value}`, or the words in `{"error": words}`.
+fn opened(answer: [u8]) -> Result<str, str> {
+    let doc = match try std.json.Doc.parse_bytes(answer) { .Ok(d) => move d, .Err(_) => { return .Err(LOST) } }
+    let root = doc.root()
+    if root.get("error") is .Some(e) { return .Err(e.as_str() ?? LOST) }
+    if root.get("result") is .Some(r) { return .Ok(r.encode()) }
+    .Err(LOST)
+}
+
+fn field(json: str, key: str) -> str {
+    let doc = match try std.json.Doc.parse(json) { .Ok(d) => move d, .Err(_) => { return "" } }
+    let root = doc.root()
+    if root.get(key) is .Some(v) { v.as_str() ?? "" } else { "" }
+}
+
+/// What one file leads to. `.Some(.None)` is a window that is there and doesn't answer.
+priv fn look(file: str) -> Option<Option<Open>> needs { agent.Win, agent.Mac, std.sys.Fs, std.sys.Random, std.sys.Clock } {
+    match agent.ask(file, "starling", std.bytes.of_str("null"), 2000) {
+        .Ok(a) => match opened(a.view_of()) {
+            .Ok(s) => { let song = field(s, "song_id"); if song == "" { .Some(.None) } else { .Some(.Some(Open { file: file.clone(), song, summary: s.clone() })) } }
+            .Err(_) => .Some(.None)
+        }
+        // Every window has a name of its own, so a file whose window has closed is of no more use.
+        .Err(.Gone) => { let _ = try std.sys.Fs.remove(file); .None }
+        .Err(.Strange) => .None
+        .Err(_) => .Some(.None)
+    }
+}
+
+/// The windows that answer, and how many don't.
+fn windows(folder: str) -> (Vec<Open>, u64) needs { agent.Win, agent.Mac, std.tasks.Tasks, std.sys.Fs, std.sys.Random, std.sys.Clock } {
+    let files = try { ["${folder}/${e.name}" for e in std.sys.Fs.list(folder)? if e.name.starts_with("starling-") && e.name.ends_with(".json")] } catch { std.sys.IoError { .. } => [] }
+    files.sort()
+    let out: Vec<Open> = []
+    let silent: u64 = 0
+    // All at once, so that one window that hangs doesn't keep the others waiting.
+    for r in std.tasks.par_map(files, |f| look(f)) {
+        match r { .Some(.Some(o)) => out.push(Open { file: o.file.clone(), song: o.song.clone(), summary: o.summary.clone() }), .Some(.None) => silent += 1, .None => () }
+    }
+    (move out, silent)
+}
+
+priv fn send(at: Option<Chosen>, tool: str, args: str) -> Result<str, str> needs { agent.Win, agent.Mac, std.sys.Fs, std.sys.Random, std.sys.Clock } {
+    let to = match at { .Some(c) => c.clone(), .None => { return .Err("Call inspect_song to select the open song first.") } }
+    let rest = if args == "{}" { "}" } else { ",${args[1..args.len()]}" }
+    let text = "{\"song_id\":${agent.quoted(to.song)},\"command\":{\"tool\":${agent.quoted(tool)}${rest}}"
+    match agent.ask(to.file, "starling", std.bytes.of_str(text), if tool == "save_copy" { 900_000 } else { 20_000 }) {
+        .Ok(a) => opened(a.view_of())
+        .Err(.Lost { text }) => .Err(if text == agent.TOO_LARGE { text.clone() } else { LOST })
+        .Err(_) => .Err(LOST)
+    }
+}
+
+/// Runs a tool whose arguments have been checked.
+fn run(at: std.sync.Mutex<Option<Chosen>>, folder: str, tool: str, args: str) -> Result<str, str> needs { agent.Win, agent.Mac, std.tasks.Tasks, std.sys.Fs, std.sys.Random, std.sys.Clock } {
+    if tool != "inspect_song" { let to = at.with { mut c => c.clone() }; return send(to, tool, args) }
+    at.with { mut c => c = .None }
+    let (open, silent) = windows(folder)
+    if open.len() == 0 { return .Err(if silent > 0 { BUSY } else { NOBODY }) }
+    let wanted = field(args, "song_id")
+    if wanted == "" {
+        if open.len() > 1 || silent > 0 { return .Ok("{\"songs\":[${std.text.join([o.summary.clone() for o in open], ",")}],\"unavailable\":${silent}}") }
+        wanted = open[0].song.clone()
+    }
+    for o in open { if o.song == wanted {
+        let c = Chosen { file: o.file.clone(), song: o.song.clone() }
+        let to = c.clone()
+        at.with { mut x => x = .Some(to.clone()) }
+        return send(.Some(move c), tool, "{}")
+    } }
+    .Err(if silent > 0 { "That song is closed or busy. Inspect again." } else { "Song closed. Inspect the open windows again." })
+}
+
+test "an answer is opened into its result or its words" {
+    assert match opened(std.bytes.of_str(r#"{"result": {"a": 1.5, "b": 2}}"#)) { .Ok(t) => t == r#"{"a":1.5,"b":2}"#, .Err(_) => false }
+    assert match opened(std.bytes.of_str(r#"{"error": "No."}"#)) { .Err(t) => t == "No.", .Ok(_) => false }
+    assert match opened(std.bytes.of_str("?")) { .Err(t) => t == LOST, .Ok(_) => false }
+}
+
+test "without a window the tools say what to do" {
+    provide { std.sys.Host, std.tasks.PoolTasks } { provide { agent.Win, agent.Mac } {
+        let dir = std.r#test.TempDir.with_prefix("aviary-helper")?
+        defer { let _ = try std.r#test.TempDir.close(move dir) }
+        let folder = dir.path().replace("\\", "/")
+        let at = std.sync.Mutex<Option<Chosen>>.new(.None)
+        defer { let _ = std.sync.Mutex.into_inner(move at) }
+        let file = "${folder}/starling-0123456789abcdef0123456789abcdef.json"
+        // A file whose window is gone is cleared away. Others stay.
+        let address = if std.os.target() is .Windows { "\\\\\\\\.\\\\pipe\\\\" } else { "/tmp/" }
+        std.sys.Fs.write_atomic(file, std.bytes.of_str("{\"address\": \"${address}starling-0123456789abcdef0123456789abcdef\", \"key\": \"${"ab".repeat(32)}\"}"))?
+        std.sys.Fs.write_atomic("${folder}/starling-half.json", std.bytes.of_str("{"))?
+        assert match run(at, folder, "inspect_song", "{}") { .Err(t) => t == NOBODY, .Ok(_) => false }
+        assert !(std.sys.Fs.exists(file)?) && std.sys.Fs.exists("${folder}/starling-half.json")?
+        assert match run(at, folder, "catalog", "{}") { .Err(t) => t == "Call inspect_song to select the open song first.", .Ok(_) => false }
+    } }
+}
+
+test "the list of tools is whole" {
+    let doc = std.json.Doc.parse(starlingtools.LIST)?
+    let list = doc.root()
+    assert list.len() == 7
+    let it = list.elems()
+    let names = ""
+    while it.next(list) is .Some(t) { names.push(" ${field(t.encode(), "name")}") }
+    assert names == " inspect_song catalog read_track plan_edit apply_edit history save_copy"
+}

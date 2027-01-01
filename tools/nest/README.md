@@ -33,6 +33,8 @@ It also needs `.agents/skills/verify-<name>/SKILL.md`.
 | `category` | The Mac App Store category, such as `public.app-category.photography` |
 | `documents` | Files the app opens on a Mac: `[{"name": "Photo", "endings": ["jpg"], "role": "Editor"}]` |
 | `asks` | What macOS tells the person when the app wants something: `{"NSMicrophoneUsageDescription": "..."}` |
+| `programs` | More programs in the download, each with its package: `{"StarlingMCP": "starlingmcp"}`. They are next to the app on Windows and in `Contents/Helpers` on a Mac |
+| `inside` | A folder on Windows for everything but the programs. Only Starling uses it, because its version 0.1.0 accepts no other package as an update |
 | `max_lines` | The longest file allowed in a Python app |
 | `commands` | A list of commands for a step. Each command is a list of words, run in the app's folder without a shell |
 

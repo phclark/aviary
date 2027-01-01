@@ -12,6 +12,11 @@ pub struct App {
     documents: Vec<Document> = []
     /// Extra Info.plist texts, such as why the app wants the microphone.
     asks: Vec<(str, str)> = []
+    /// Further programs in the download, each by its name and the package it is built from.
+    programs: Vec<(str, str)> = []
+    /// A folder on Windows that holds everything but the programs. An update from a version that only
+    /// accepts such a package needs it.
+    inside: str = ""
     raw: str = "{}"
 }
 
@@ -22,7 +27,7 @@ fn Repo.app(r: Repo, name: str) -> App needs { std.sys.Fs } fails { Oops } {
     let raw = read(r.at(path))?
     try {
         let c = std.json.Cursor.new(raw)
-        let a = App { id: name.clone(), name: c.str_or("name", name)?, version: read(r.at("${t.dir}/VERSION"))?.trim(), bundle: c.str_or("bundle", "")?, category: c.str_or("category", "")?, raw: raw.clone() }
+        let a = App { id: name.clone(), name: c.str_or("name", name)?, version: read(r.at("${t.dir}/VERSION"))?.trim(), bundle: c.str_or("bundle", "")?, category: c.str_or("category", "")?, inside: c.str_or("inside", "")?, programs: programs(raw), raw: raw.clone() }
         if c.opt_field("documents")? is .Some(found) {
             let list = found
             while list.next_elem()? is .Some(d) { a.documents.push(Document { name: d.str_or("name", "")?, endings: strings(d.opt_field("endings")?)?, role: d.str_or("role", "Editor")? }) }
@@ -33,6 +38,13 @@ fn Repo.app(r: Repo, name: str) -> App needs { std.sys.Fs } fails { Oops } {
         std.json.Bad { .. } => fail Oops { why: "${path} is not valid. See tools/nest/README.md for its fields" }
         Oops { why } => fail Oops { why }
     }
+}
+
+/// The further programs a nest.json names, with their packages.
+fn programs(raw: str) -> Vec<(str, str)> {
+    let out: Vec<(str, str)> = []
+    try { if std.json.Cursor.new(raw).opt_field("programs")? is .Some(found) { let map = found; while map.next_field()? is .Some(f) { out.push((f.key_str()?, f.value.as_str()?)) } } } catch { std.json.Bad { .. } => () }
+    move out
 }
 
 fn strings(list: Option<std.json.Cursor>) -> Vec<str> fails { std.json.Bad } {
@@ -56,6 +68,11 @@ fn App.commands(a: App, step: str, fill: [(str, str)]) -> Vec<Vec<str>> fails { 
         }
     } catch { std.json.Bad { .. } => fail Oops { why: "apps/${a.id}/nest.json: \"${step}\" must be a list of commands, each a list of words" } }
     move out
+}
+
+test "an app names its further programs" {
+    let p = programs(r#"{"name":"Lark","programs":{"LarkMCP":"larkmcp"}}"#)
+    assert p.len() == 1 && p[0].0 == "LarkMCP" && p[0].1 == "larkmcp" && programs("{}").len() == 0
 }
 
 test "commands choose this system and fill in names" {

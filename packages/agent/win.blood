@@ -1,0 +1,169 @@
+/// Named pipes that only the same person's programs can open.
+namespace agent
+
+@target(os: "windows")
+pub shareable extern service Win {
+    fn pipe(@ptr name: [u16], open: u32, kind: u32, most: u32, out: u32, into: u32, wait: u32, safety: Safety) -> u64 = "CreateNamedPipeW"
+    fn join(pipe: u64, over: u64) -> i32 = "ConnectNamedPipe"
+    fn open(@ptr name: [u16], access: u32, share: u32, safety: u64, how: u32, flags: u32, like: u64) -> u64 = "CreateFileW"
+    fn by_message(pipe: u64, mut mode: u32, most: u64, wait: u64) -> i32 = "SetNamedPipeHandleState"
+    fn free_soon(@ptr name: [u16], ms: u32) -> i32 = "WaitNamedPipeW"
+    fn read(pipe: u64, to: u64, bytes: u32, done: u64, over: u64) -> i32 = "ReadFile"
+    fn write(pipe: u64, from: u64, bytes: u32, done: u64, over: u64) -> i32 = "WriteFile"
+    fn result(pipe: u64, over: u64, mut bytes: u32, wait: i32) -> i32 = "GetOverlappedResult"
+    fn cancel(pipe: u64, over: u64) -> i32 = "CancelIoEx"
+    fn close(handle: u64) -> i32 = "CloseHandle"
+    fn event(safety: u64, manual: i32, set: i32, name: u64) -> u64 = "CreateEventW"
+    fn clear(event: u64) -> i32 = "ResetEvent"
+    fn wait_any(count: u32, @ptr events: [u64], all: i32, ms: u32) -> u32 = "WaitForMultipleObjects"
+    fn why() -> u32 = "GetLastError"
+    fn room(flags: u32, bytes: u64) -> u64 = "LocalAlloc"
+    fn free(at: u64) -> u64 = "LocalFree"
+    fn put(to: u64, @ptr from: [u8], bytes: u64) -> u64 = "memmove"
+    fn grab(@ptr mut to: [u8], from: u64, bytes: u64) -> u64 = "memmove"
+    fn letters(@ptr mut to: [u16], from: u64, bytes: u64) -> u64 = "memmove"
+    fn length(at: u64) -> u64 = "wcslen"
+    fn me() -> u64 = "GetCurrentProcess"
+    fn token(process: u64, access: u32, mut out: u64) -> i32 = "OpenProcessToken"
+    fn about(token: u64, kind: u32, @ptr mut out: [u64], bytes: u32, mut used: u32) -> i32 = "GetTokenInformation"
+    fn spell(sid: u64, mut out: u64) -> i32 = "ConvertSidToStringSidW"
+    fn describe(@ptr text: [u16], version: u32, mut out: u64, size: u64) -> i32 = "ConvertStringSecurityDescriptorToSecurityDescriptorW"
+}
+
+/// SECURITY_ATTRIBUTES.
+@repr(C) @derive(Copy) struct Safety { bytes: u32, pad: u32, rules: u64, inherit: u32, pad2: u32 }
+
+const CHUNK: u64 = 65536
+const WAITING: u32 = 997u32
+const NOT_YET: u32 = 996u32
+const LONGER: u32 = 234u32
+const NOBODY: u64 = 0xffffffffffffffff
+
+fn wide(s: str) -> Vec<u16> {
+    let out: Vec<u16> = []
+    for c in s.chars() {
+        if c < 0x10000u32 { out.push(c.to_u16()) } else {
+            let v = c - 0x10000u32
+            out.push((0xD800u32 + (v >> 10u32)).to_u16())
+            out.push((0xDC00u32 + (v & 1023u32)).to_u16())
+        }
+    }
+    out.push(0u16)
+    move out
+}
+
+/// Rules that let in this person and nobody else, or 0. Free it with `Win.free`.
+fn only_me() -> u64 needs { Win } {
+    let (token, text, rules): (u64, u64, u64) = (0, 0, 0)
+    if Win.token(Win.me(), 8u32, mut token) == 0i32 { return 0 }
+    // TOKEN_USER: where the name of the account is, which stands right behind.
+    let user = Vec.filled<u64>(32, 0)
+    let used = 0u32
+    let ok = Win.about(token, 1u32, mut user, 256u32, mut used) != 0i32 && Win.spell(user[0], mut text) != 0i32
+    let _ = Win.close(token)
+    if !ok { return 0 }
+    let name = Vec.filled<u16>(Win.length(text), 0u16)
+    let bytes = name.len() * 2
+    let _ = Win.letters(mut name, text, bytes)
+    let _ = Win.free(text)
+    let sid = std.text.from_utf8([c.to_u8() for c in name]) ?? ""
+    let _ = Win.describe(wide("D:P(A;;GA;;;${sid})"), 1u32, mut rules, 0)
+    rules
+}
+
+/// The event and the memory for what the system does on its own: OVERLAPPED, then what arrives.
+priv fn win_ready(mut l: Line) -> bool needs { Win } {
+    l.event = Win.event(0, 1i32, 0i32, 0)
+    l.room = Win.room(0x40u32, CHUNK + 64)
+    if l.event == 0 || l.room == 0 { return false }
+    let _ = Win.put(l.room + 24, [(l.event >> k * 8 & 255).to_u8() for k in 0..8u64], 8)
+    true
+}
+
+/// One place for a client at `address`. `first` fails when another program already has the name.
+fn win_place(address: str, rules: u64, first: bool) -> Line needs { Win } {
+    let l = Line.new()
+    if !win_ready(mut l) { return move l }
+    // Both ways, without waiting; whole messages, and never from another computer.
+    let h = Win.pipe(wide(address), 0x40000003u32 | (if first { 0x80000u32 } else { 0u32 }), 0xeu32, 255u32, 65536u32, 65536u32, 0u32, Safety { bytes: 24u32, pad: 0u32, rules, inherit: 0u32, pad2: 0u32 })
+    l.h = if h == NOBODY { 0 } else { h }
+    move l
+}
+
+/// Starts waiting for a client.
+fn win_join(mut l: Line) needs { Win } {
+    l.doing = .Join
+    let _ = Win.clear(l.event)
+    if Win.join(l.h, l.room) == 0i32 {
+        let why = Win.why()
+        // A client that was quicker than this is already here.
+        if why != WAITING { l.size = if why == 535u32 { 1 } else { 2 } }
+    }
+}
+
+fn win_send(mut l: Line, bytes: [u8]) needs { Win } {
+    l.outgoing = Win.room(0u32, bytes.len)
+    let _ = Win.put(l.outgoing, bytes, bytes.len)
+    let _ = Win.clear(l.event)
+    l.size = if Win.write(l.h, l.outgoing, bytes.len.to_u32(), 0, l.room) == 0i32 && Win.why() != WAITING { 2 } else { 0 }
+}
+
+fn win_take(mut l: Line) needs { Win } {
+    let _ = Win.clear(l.event)
+    l.size = 0
+    if Win.read(l.h, l.room + 64, CHUNK.to_u32(), 0, l.room) == 0i32 { let why = Win.why(); if why != WAITING && why != LONGER { l.size = 2 } }
+}
+
+fn win_step(mut l: Line) -> Step needs { Win } {
+    // 1: the client came before the wait began. 2: it could not even be started.
+    if l.size == 2 { return .Gone }
+    if l.size == 1 { l.size = 0; return .Joined }
+    let n = 0u32
+    let why = if Win.result(l.h, l.room, mut n, 0i32) != 0i32 { 0u32 } else { Win.why() }
+    if why == NOT_YET { return .Busy }
+    if l.doing == .Send { let _ = Win.free(l.outgoing); l.outgoing = 0; return if why == 0u32 { .Sent } else { .Gone } }
+    if why != 0u32 && why != LONGER { return .Gone }
+    if l.doing == .Join { return .Joined }
+    let some = Vec.filled<u8>(n.to_u64(), 0u8)
+    let _ = Win.grab(mut some, l.room + 64, n.to_u64())
+    l.got.push_bytes(some)
+    if l.got.len() > l.most { return .Gone }
+    if why == LONGER { win_take(mut l); return if l.size == 2 { .Gone } else { .Busy } }
+    .Took
+}
+
+/// Lets go of everything. What was already sent still reaches the other side.
+fn win_close(mut l: Line) needs { Win } {
+    if l.doing != .Idle && l.size == 0 {
+        // The system may still be writing to `room` until it has answered.
+        let _ = Win.cancel(l.h, l.room)
+        let n = 0u32
+        let _ = Win.result(l.h, l.room, mut n, 1i32)
+    }
+    let _ = Win.close(l.h)
+    let _ = Win.close(l.event)
+    let _ = Win.free(l.room)
+    if l.outgoing != 0 { let _ = Win.free(l.outgoing); l.outgoing = 0 }
+    l.event = 0
+    l.room = 0
+}
+
+/// Connects to a window. 0 in `h` with the system's reason when that fails.
+fn win_dial(address: str, until: u64) -> (Line, u32) needs { Win, std.sys.Clock } {
+    let name = wide(address)
+    let l = Line.new()
+    loop {
+        // The window must not act with the rights of whoever connects.
+        let h = Win.open(name, 0xC0000000u32, 0u32, 0, 3u32, 0x40110000u32, 0)
+        if h != NOBODY { l.h = h; break }
+        let why = Win.why()
+        let now = std.sys.Clock.now()
+        // Every place is taken for the moment.
+        if why != 231u32 || now >= until { return (move l, why) }
+        if Win.free_soon(name, std.num.max(1, std.num.min(1000, (until - now) / 1_000_000)).to_u32()) == 0i32 { let w = Win.why(); if w != 121u32 { return (move l, w) } }
+    }
+    let mode = 2u32
+    let _ = Win.by_message(l.h, mut mode, 0, 0)
+    if !win_ready(mut l) { win_close(mut l); l.h = 0; return (move l, 8u32) }
+    (move l, 0u32)
+}

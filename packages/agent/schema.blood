@@ -1,0 +1,253 @@
+/// Checks a request against a JSON Schema and says what is wrong with it in words an assistant can act
+/// on. It knows the part of JSON Schema that the tools use. Every limit stands in the schema that the
+/// assistant is given, so the two can't disagree.
+namespace agent
+
+/// One thing that is wrong, and where: `actions.0.phrase.length`.
+@derive(Eq, Show) pub struct Fault { at: str, text: str, kind: str }
+
+const DEEP: u64 = 40
+
+/// The name a `$ref` points to. Only names under `#/$defs/` occur.
+priv fn named(path: str) -> str { if path.starts_with("#/$$defs/") { path[8..path.len()].clone() } else { "" } }
+
+priv fn inner(at: str, name: str) -> str { if at == "" { name.clone() } else { "${at}.${name}" } }
+priv fn word(rule: std.json.DocNode, key: str) -> str { if rule.get(key) is .Some(v) { v.as_str() ?? "" } else { "" } }
+priv fn count(rule: std.json.DocNode, key: str) -> Option<u64> { if rule.get(key) is .Some(v) { v.as_u64() } else { .None } }
+priv fn some(n: u64, what: str) -> str { if n == 1 { "1 ${what}" } else { "${n} ${what}s" } }
+
+/// A whole number written as one. `96.0` is not.
+priv fn whole(v: std.json.DocNode) -> bool {
+    if !v.is_number() { return false }
+    for b in v.raw_bytes() { if b == '.' || b == 'e' || b == 'E' { return false } }
+    true
+}
+
+priv fn choices(list: std.json.DocNode) -> str {
+    let out = ""
+    let it = list.elems()
+    let (i, n): (u64, u64) = (0, list.len())
+    while it.next(list) is .Some(v) {
+        out.push("${if i == 0 { "" } else if i + 1 == n { " or " } else { ", " }}'${v.as_str() ?? ""}'")
+        i += 1
+    }
+    move out
+}
+
+/// Adds what is wrong with `v` to `out`.
+fn look(root: std.json.DocNode, rule: std.json.DocNode, v: std.json.DocNode, at: str, deep: u64, mut out: Vec<Fault>) {
+    if deep > DEEP || out.len() >= 100 { return }
+    let other = named(word(rule, "$$ref"))
+    if other != "" { if root.get("$$defs") is .Some(all) { if all.get(other) is .Some(one) { look(root, one, v, at, deep + 1, mut out) } }; return }
+    if rule.get("anyOf") is .Some(any) {
+        // Always one rule or nothing at all.
+        let it = any.elems()
+        while it.next(any) is .Some(one) { if word(one, "type") == "null" { if v.is_null() { return } } }
+        let again = any.elems()
+        while again.next(any) is .Some(one) { if word(one, "type") != "null" { look(root, one, v, at, deep + 1, mut out); return } }
+        return
+    }
+    if rule.get("discriminator") is .Some(d) {
+        let key = word(d, "propertyName")
+        if !v.is_object() { out.push(Fault { at: at.clone(), text: "Input should be a valid dictionary or object to extract fields from", kind: "model_attributes_type" }); return }
+        let tag = match v.get(key) { .Some(t) => t, .None => { out.push(Fault { at: at.clone(), text: "Unable to extract tag using discriminator '${key}'", kind: "union_tag_not_found" }); return } }
+        if d.get("mapping") is .Some(all) {
+            let name = tag.as_str() ?? std.text.from_utf8_lossy(tag.raw_bytes())
+            if all.get(name) is .Some(to) {
+                if root.get("$$defs") is .Some(defs) { if defs.get(named(to.as_str() ?? "")) is .Some(one) { look(root, one, v, inner(at, name), deep + 1, mut out) } }
+                return
+            }
+            // In the order of `oneOf`, which is how the tools list them.
+            let names = ""
+            if rule.get("oneOf") is .Some(list) {
+                let it = list.elems()
+                while it.next(list) is .Some(one) { if root.get("$$defs") is .Some(defs) { if defs.get(named(word(one, "$$ref"))) is .Some(real) { if real.get("properties") is .Some(p) { if p.get(key) is .Some(c) {
+                    names.push("${if names == "" { "" } else { ", " }}'${word(c, "const")}'")
+                } } } } }
+            }
+            out.push(Fault { at: at.clone(), text: "Input tag '${name}' found using '${key}' does not match any of the expected tags: ${names}", kind: "union_tag_invalid" })
+        }
+        return
+    }
+    match word(rule, "type") {
+        "object" => look_object(root, rule, v, at, deep, mut out)
+        "array" => {
+            if !v.is_array() { out.push(Fault { at: at.clone(), text: "Input should be a valid list", kind: "list_type" }); return }
+            let n = v.len()
+            if count(rule, "maxItems") is .Some(most) { if n > most { out.push(Fault { at: at.clone(), text: "List should have at most ${some(most, "item")} after validation, not ${n}", kind: "too_long" }); return } }
+            let before = out.len()
+            if rule.get("items") is .Some(one) {
+                let it = v.elems()
+                let i: u64 = 0
+                while it.next(v) is .Some(x) { look(root, one, x, inner(at, "${i}"), deep + 1, mut out); i += 1 }
+            }
+            if out.len() > before { return }
+            if count(rule, "minItems") is .Some(least) { if n < least { out.push(Fault { at: at.clone(), text: "List should have at least ${some(least, "item")} after validation, not ${n}", kind: "too_short" }) } }
+        }
+        "string" => {
+            let s = match v.as_str() {
+                .Some(s) => move s
+                .None => {
+                    if rule.get("const") is .Some(c) { out.push(Fault { at: at.clone(), text: "Input should be '${c.as_str() ?? ""}'", kind: "literal_error" }) }
+                    else if rule.get("enum") is .Some(list) { out.push(Fault { at: at.clone(), text: "Input should be ${choices(list)}", kind: "literal_error" }) }
+                    else { out.push(Fault { at: at.clone(), text: "Input should be a valid string", kind: "string_type" }) }
+                    return
+                }
+            }
+            if rule.get("const") is .Some(c) { if (c.as_str() ?? "") != s { out.push(Fault { at: at.clone(), text: "Input should be '${c.as_str() ?? ""}'", kind: "literal_error" }) }; return }
+            if rule.get("enum") is .Some(list) {
+                let it = list.elems()
+                while it.next(list) is .Some(x) { if (x.as_str() ?? "") == s { return } }
+                out.push(Fault { at: at.clone(), text: "Input should be ${choices(list)}", kind: "literal_error" })
+                return
+            }
+            let n = letters(s)
+            if count(rule, "minLength") is .Some(least) { if n < least { out.push(Fault { at: at.clone(), text: "String should have at least ${some(least, "character")}", kind: "string_too_short" }); return } }
+            if count(rule, "maxLength") is .Some(most) { if n > most { out.push(Fault { at: at.clone(), text: "String should have at most ${some(most, "character")}", kind: "string_too_long" }) } }
+        }
+        "integer" => if !whole(v) { out.push(Fault { at: at.clone(), text: "Input should be a valid integer", kind: "int_type" }) }
+            else if v.as_i64() is .None { out.push(Fault { at: at.clone(), text: "Unable to parse input string as an integer, exceeded maximum size", kind: "int_parsing_size" }) }
+            else { limits(rule, v, at, mut out) }
+        "number" => {
+            let x = if v.is_number() { v.as_f64() } else { Option<f64>.None }
+            match x {
+                .None => out.push(Fault { at: at.clone(), text: "Input should be a valid number", kind: "float_type" })
+                .Some(x) => if !x.is_finite() { out.push(Fault { at: at.clone(), text: "Input should be a finite number", kind: "finite_number" }) } else { limits(rule, v, at, mut out) }
+            }
+        }
+        "boolean" => if !v.is_bool() { out.push(Fault { at: at.clone(), text: "Input should be a valid boolean", kind: "bool_type" }) }
+        _ => ()
+    }
+}
+
+fn letters(s: str) -> u64 { let n: u64 = 0; for _ in s.chars() { n += 1 }; n }
+
+priv fn limits(rule: std.json.DocNode, v: std.json.DocNode, at: str, mut out: Vec<Fault>) {
+    let x = v.as_f64() ?? 0.0
+    let edges: Vec<(str, str, str)> = [("maximum", "less_than_equal", "less than or equal to"), ("exclusiveMaximum", "less_than", "less than"), ("minimum", "greater_than_equal", "greater than or equal to"), ("exclusiveMinimum", "greater_than", "greater than")]
+    for e in edges {
+        let (key, kind, words) = (e.0.clone(), e.1.clone(), e.2.clone())
+        let edge = if rule.get(key) is .Some(e) { e } else { continue }
+        let limit = edge.as_f64() ?? 0.0
+        let good = if key == "maximum" { x <= limit } else if key == "exclusiveMaximum" { x < limit } else if key == "minimum" { x >= limit } else { x > limit }
+        if !good { out.push(Fault { at: at.clone(), text: "Input should be ${words} ${std.text.from_utf8_lossy(edge.raw_bytes())}", kind }); return }
+    }
+}
+
+priv fn look_object(root: std.json.DocNode, rule: std.json.DocNode, v: std.json.DocNode, at: str, deep: u64, mut out: Vec<Fault>) {
+    let parts = rule.get("properties")
+    if !v.is_object() {
+        out.push(if parts is .Some(_) { Fault { at: at.clone(), text: "Input should be a valid dictionary or instance of ${word(rule, "title")}", kind: "model_type" } } else { Fault { at: at.clone(), text: "Input should be a valid dictionary", kind: "dict_type" } })
+        return
+    }
+    if parts is .Some(p) {
+        let it = p.fields()
+        while it.next(p) is .Some(f) {
+            let name = f.key_str()
+            match v.get(name) {
+                .Some(x) => look(root, f.value, x, inner(at, name), deep + 1, mut out)
+                .None => if rule.get("required") is .Some(must) { if listed(must, name) { out.push(Fault { at: inner(at, name), text: "Field required", kind: "missing" }) } }
+            }
+        }
+        if rule.get("additionalProperties") is .Some(more) { if more.as_bool() == .Some(false) {
+            let each = v.fields()
+            while each.next(v) is .Some(f) { if p.get(f.key_str()) is .None { out.push(Fault { at: inner(at, f.key_str()), text: "Extra inputs are not permitted", kind: "extra_forbidden" }) } }
+        } }
+        return
+    }
+    if count(rule, "maxProperties") is .Some(most) { if v.len() > most { out.push(Fault { at: at.clone(), text: "Dictionary should have at most ${some(most, "item")} after validation, not more", kind: "too_long" }); return } }
+    if rule.get("additionalProperties") is .Some(one) { if one.is_object() {
+        let each = v.fields()
+        while each.next(v) is .Some(f) { look(root, one, f.value, inner(at, f.key_str()), deep + 1, mut out) }
+    } }
+}
+
+fn listed(list: std.json.DocNode, name: str) -> bool {
+    let it = list.elems()
+    while it.next(list) is .Some(x) { if (x.as_str() ?? "") == name { return true } }
+    false
+}
+
+/// Everything that is wrong with `v`, in the schema's own order. `root` holds `$defs`.
+pub fn faults(root: std.json.DocNode, rule: std.json.DocNode, v: std.json.DocNode) -> Vec<Fault> {
+    let out: Vec<Fault> = []
+    look(root, rule, v, "", 0, mut out)
+    move out
+}
+
+/// The faults as the text of a failed call.
+pub fn report(name: str, list: [Fault]) -> str {
+    let out = "${list.len} validation error${if list.len == 1 { "" } else { "s" }} for ${name}"
+    for f in list { out.push("\n${f.at}\n  ${f.text} [type=${f.kind}]") }
+    move out
+}
+
+/// The arguments of a call, with what some assistants send as text turned into what it stands for: a list
+/// or an object written out in a string, and numbers and yes or no at the top level. Names the tool
+/// doesn't have are left out.
+pub fn loosened(rule: std.json.DocNode, v: std.json.DocNode) -> str {
+    let out = std.bytes.Bytes.new()
+    out.push_str("{")
+    if rule.get("properties") is .Some(p) {
+        let it = p.fields()
+        while it.next(p) is .Some(f) {
+            let x = if v.get(f.key_str()) is .Some(x) { x } else { continue }
+            if out.len() > 1 { out.push_str(",") }
+            std.json.push_str(mut out, f.key_str())
+            out.push_str(":")
+            out.push_bytes(std.bytes.of_str(meaning(word(f.value, "type"), x)))
+        }
+    }
+    out.push_str("}")
+    out.to_str() ?? "{}"
+}
+
+priv fn meaning(kind: str, x: std.json.DocNode) -> str {
+    let raw = x.encode()
+    if kind == "string" { return raw }
+    let text = match x.as_str() { .Some(s) => s.trim().clone(), .None => {
+        if kind == "integer" && x.is_number() && !whole(x) { if x.as_f64() is .Some(n) { if n == n.floor() && n.abs() < 9.0e15 { return "${n.to_i64()}" } } }
+        if kind == "boolean" && (raw == "0" || raw == "1") { return if raw == "1" { "true" } else { "false" } }
+        return raw
+    } }
+    match kind {
+        "integer" => { let n: Option<i64> = try text.parse_i64(); if n is .Some(n) { return "${n}" } }
+        "boolean" => {
+            let low = text.lower()
+            for w in ["true", "yes", "on", "y", "t", "1"] { if low == w { return "true" } }
+            for w in ["false", "no", "off", "n", "f", "0"] { if low == w { return "false" } }
+        }
+        _ => if (text.starts_with("[") || text.starts_with("{")) { if (try std.json.Doc.parse(text)) is .Ok(d) { return d.encode() } }
+    }
+    raw
+}
+
+test "faults name the place, the limit and the choices" {
+    let root = std.json.Doc.parse(r##"{"$defs":{"A":{"type":"object","title":"A","additionalProperties":false,"properties":{"op":{"const":"a","type":"string"},"n":{"anyOf":[{"type":"integer","minimum":0,"maximum":100},{"type":"null"}]},"x":{"type":"number","exclusiveMinimum":0}},"required":["op","x"]},"B":{"type":"object","title":"B","properties":{"op":{"const":"b","type":"string"}},"required":["op"]}},
+"type":"object","properties":{"list":{"type":"array","minItems":1,"maxItems":2,"items":{"discriminator":{"mapping":{"a":"#/$defs/A","b":"#/$defs/B"},"propertyName":"op"},"oneOf":[{"$ref":"#/$defs/A"},{"$ref":"#/$defs/B"}]}},"name":{"type":"string","minLength":1,"maxLength":3},"kind":{"type":"string","enum":["x","y","z"]}},"required":["list"]}"##)?
+    for (text, want) in [
+        (r#"{"list":[{"op":"a","x":1}]}"#, ""),
+        (r#"{}"#, "list: Field required"),
+        (r#"{"list":[]}"#, "list: List should have at least 1 item after validation, not 0"),
+        (r#"{"list":[{"op":"b"},{"op":"b"},{"op":"b"}]}"#, "list: List should have at most 2 items after validation, not 3"),
+        (r#"{"list":[{"op":"c"}]}"#, "list.0: Input tag 'c' found using 'op' does not match any of the expected tags: 'a', 'b'"),
+        (r#"{"list":[{}]}"#, "list.0: Unable to extract tag using discriminator 'op'"),
+        (r#"{"list":[{"op":"a","x":0,"n":101,"more":1}]}"#, "list.0.a.n: Input should be less than or equal to 100|list.0.a.x: Input should be greater than 0|list.0.a.more: Extra inputs are not permitted"),
+        (r#"{"list":[{"op":"a","x":1,"n":5.0}]}"#, "list.0.a.n: Input should be a valid integer"),
+        (r#"{"list":[{"op":"a","x":true,"n":null}]}"#, "list.0.a.x: Input should be a valid number"),
+        (r#"{"list":[{"op":"b"}],"name":"","kind":"w"}"#, "name: String should have at least 1 character|kind: Input should be 'x', 'y' or 'z'"),
+        (r#"{"list":[{"op":"b"}],"name":"äöüß"}"#, "name: String should have at most 3 characters"),
+    ] {
+        let v = std.json.Doc.parse(text)?
+        let got = std.text.join(["${f.at}: ${f.text}" for f in faults(root.root(), root.root(), v.root())], "|")
+        assert got == want
+    }
+}
+
+test "arguments written as text are understood" {
+    let rule = std.json.Doc.parse(r#"{"type":"object","properties":{"name":{"type":"string"},"n":{"type":"integer"},"on":{"type":"boolean"},"list":{"type":"array"}}}"#)?
+    let v = std.json.Doc.parse(r#"{"list":"[1, 2]","n":"12","on":"True","name":"[1]","other":3}"#)?
+    assert loosened(rule.root(), v.root()) == r#"{"name":"[1]","n":12,"on":true,"list":[1, 2]}"# || loosened(rule.root(), v.root()) == r#"{"name":"[1]","n":12,"on":true,"list":[1,2]}"#
+    let w = std.json.Doc.parse(r#"{"n":3.0,"list":"word"}"#)?
+    assert loosened(rule.root(), w.root()) == r#"{"n":3,"list":"word"}"#
+}

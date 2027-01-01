@@ -8,6 +8,7 @@ fn sample() -> Repo {
         Target { name: "desk", dir: "packages/desk", kind: .Package }
         Target { name: "kite", dir: "apps/kite", kind: .App, needs_: ["shell"] }
         Target { name: "wren", dir: "apps/wren", kind: .App, needs_: ["desk", "shell"] }
+        Target { name: "wrenmcp", dir: "apps/wren/helper", kind: .Package }
         Target { name: "nest", dir: "tools/nest", kind: .Tool }
         Target { name: "lark", dir: "apps/lark", kind: .Python }
     ] }
@@ -25,6 +26,7 @@ test "a change reaches its owner and everything built on it" {
     assert r.reached(["packages/desk/win.blood"]) == ["desk", "wren"]
     assert r.reached(["packages/shell/glass.blood"]) == ["shell", "kite", "wren"]
     assert r.reached(["apps/kite/a.blood", "tools/nest/main.blood"]) == ["kite", "nest"]
+    assert r.reached(["apps/wren/helper/main.blood"]) == ["wrenmcp"]
     assert r.reached(["docs/layout.md"]).is_empty()
     assert r.reached(["apps/lark/a.py"]) == ["lark"]
 }
@@ -32,7 +34,7 @@ test "a change reaches its owner and everything built on it" {
 test "shared pictures reach the apps and the lock file reaches all of Blood" {
     let r = sample()
     assert r.reached(["assets/icons/sun.svg"]) == ["kite", "wren"]
-    assert r.reached(["package.lock"]) == ["shell", "desk", "kite", "wren"]
+    assert r.reached(["package.lock"]) == ["shell", "desk", "kite", "wren", "wrenmcp"]
 }
 
 test "a lock file must hold the same packages" {

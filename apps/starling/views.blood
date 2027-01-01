@@ -183,8 +183,17 @@ fn App.history(mut s: App, undo: bool) {
     if s.deck.recording { s.tell("Stop recording before using history"); return }
     s.stop_trying()
     s.hush_take()
-    let id = if s.spot() is .Some(p) { s.doc.song.tracks[p.0].clips[p.1].id.clone() } else { "" }
+    let id = s.clip_id()
     if !s.doc.step(undo) { return }
+    s.reselect(id)
+    s.changed()
+}
+
+/// The chosen clip's own name.
+fn App.clip_id(s: App) -> str { if s.spot() is .Some(p) { s.doc.song.tracks[p.0].clips[p.1].id.clone() } else { "" } }
+
+/// Keeps what was chosen after the song became another one, as far as it is still there.
+fn App.reselect(mut s: App, clip: str) {
     if s.at() is .None {
         s.selected = if s.ready() { s.doc.song.tracks[0].id.clone() } else { "" }
         s.edit = .None
@@ -193,12 +202,11 @@ fn App.history(mut s: App, undo: bool) {
         if !s.ready() { s.tool = .Song }
     }
     s.clip = .None
-    if s.at() is .Some(i) { for k in 0..s.doc.song.tracks[i].clips.len() { if id != "" && s.doc.song.tracks[i].clips[k].id == id { s.clip = .Some(k) } } }
+    if s.at() is .Some(i) { for k in 0..s.doc.song.tracks[i].clips.len() { if clip != "" && s.doc.song.tracks[i].clips[k].id == clip { s.clip = .Some(k) } } }
     s.note = .None
     s.phrase = .None
     s.settle(false)
     if s.panel == .Some(.Chords) { if s.spot() is .Some(_) { s.find_chord_bar() } else { s.panel = .None } }
-    s.changed()
 }
 
 /// Chords stays open over undo, so it only goes back to songs that still have its clip.

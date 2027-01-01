@@ -1,0 +1,162 @@
+/// The open song as an assistant sees it. Each song that is opened gets a name of its own, and an edit
+/// only counts for the version that was read. A person always comes first: nothing changes while they
+/// are in the middle of something, and one Undo takes back a whole edit.
+namespace starling
+
+struct Session {
+    id: str = "", round: u64 = 0
+    /// The edit that was planned last: its name, the version it is for, and the song it makes.
+    plan: Option<(str, str, Song)> = .None
+    /// The version the last edit made, and how many edits lie before and after it.
+    last: str = "", undos: u64 = 0, redos: u64 = 0
+    /// A copy is being written.
+    copying: bool = false
+}
+
+/// A request on its way to the song, and its answer on the way back.
+struct Knock { id: u64, until: u64, song: str, request: Request }
+struct Said { id: u64, json: str }
+
+/// What a request leads to: words for the assistant, or a copy that the clerk writes first.
+enum Served { Now { answer: Result<str, str> }, Later }
+
+const HANDS_OFF: str = "Finish the current edit, close dialogs and stop playback, recording or Live before editing."
+
+const AGENT_BUSY: str = "Starling is busy. Inspect the song before retrying."
+
+fn answer_json(a: Result<str, str>) -> str { match a { .Ok(j) => "{\"result\":${j}}", .Err(why) => "{\"error\":${agent.quoted(why)}}" } }
+
+/// A new name for every song that is opened, even the same one again.
+fn App.session(mut s: App) {
+    if s.session.id != "" && s.session.round == s.bank_round { return }
+    s.session = Session { id: s.ids.next(), round: s.bank_round, copying: s.session.copying }
+}
+
+fn App.version(s: App) -> str { "${s.session.id}.${s.doc.revision}" }
+
+/// The person is doing something that an edit would disturb.
+fn App.hands_on(s: App) -> bool {
+    s.busy is .Some(_) || s.jobs.len() > 0 || s.panel is .Some(_) || s.ask is .Some(_) || s.pop is .Some(_) || s.menu.open is .Some(_) || s.doc.open() || s.holding() || s.held.len() > 0 || s.taps.len() > 0
+        || s.trying is .Some(_) || s.comparing || s.listening is .Some(_) || s.after is .Some(_) || s.deck.asking is .Some(_) || s.deck.playing || s.deck.recording || s.deck.settling || s.deck.live.len() > 0
+}
+
+priv fn App.may(s: App, version: str) -> Option<str> {
+    if version != s.version() { return .Some("Song changed. Inspect it and plan again.") }
+    if s.hands_on() { return .Some(HANDS_OFF) }
+    .None
+}
+
+fn App.inspect(s: App) -> str {
+    let f = Fields {}
+    f.put("playhead", plain(s.deck.beat))
+    f.put("playing", yes(s.deck.playing))
+    f.put("recording", yes(s.deck.recording))
+    f.put("selected_track", if s.at() is .Some(i) { agent.quoted(s.doc.song.tracks[i].id) } else { "null" })
+    f.put("selected_clip", if s.spot() is .Some(p) { agent.quoted(s.doc.song.tracks[p.0].clips[p.1].id) } else { "null" })
+    f.put("unsaved", yes(s.dirty()))
+    song_json(s.doc.song, s.session.id, s.version(), f)
+}
+
+/// An edit has been made: say so, and keep a copy for a bad day at once.
+priv fn App.edited(mut s: App, text: str) -> str {
+    s.session.last = s.version()
+    s.stale = false
+    s.jobs.push(.Journal { tags: [] })
+    s.tell(text)
+    s.inspect()
+}
+
+fn App.serve(mut s: App, k: Knock) -> Served {
+    s.session()
+    if k.request is .Who { return .Now { answer: .Ok("{\"song_id\":${agent.quoted(s.session.id)},\"title\":${agent.quoted(s.doc.song.title)}}") } }
+    if k.request is .Copy { .. } { if s.session.copying { return .Now { answer: .Err("An export is already running in this window.") } } }
+    if k.song != s.session.id { return .Now { answer: .Err("The open song changed. Inspect the song again.") } }
+    let answer: Result<str, str> = match k.request {
+        .Inspect | .Who => .Ok(s.inspect())
+        .Catalog => .Ok(catalog_json())
+        .Read { track, clip, offset, lane } => read_json(s.doc.song, s.version(), track, clip, offset, lane)
+        .Plan { version, acts } => s.plan_edit(version, acts)
+        .Apply { proposal } => s.apply_edit(proposal)
+        .History { version, undo } => s.turn_back(version, undo)
+        .Copy { version, wave, .. } => {
+            if s.may(version) is .Some(why) { .Err(why.clone()) }
+            else if wave && s.doc.song.end() * 60.0 / s.doc.song.bpm > 900.0 { .Err("The agent renderer supports up to 15 minutes.") }
+            else { s.session.copying = true; return .Later }
+        }
+    }
+    .Now { answer: move answer }
+}
+
+priv fn App.plan_edit(mut s: App, version: str, acts: Vec<Act>) -> Result<str, str> {
+    if s.may(version) is .Some(why) { return .Err(why.clone()) }
+    s.session.plan = .None
+    let made = try { arrange(s.doc.song, acts, s.bank, mut s.ids)? } catch { Trouble { why } => { return .Err(why) } }
+    if made.song == s.doc.song { return .Err("Edit has no effect.") }
+    let token = s.ids.next()
+    let refs = Fields {}
+    for r in made.refs { refs.put(r.0, agent.quoted(r.1)) }
+    let clips: u64 = 0
+    for t in made.song.tracks { clips += t.clips.len() }
+    let said = "{\"proposal\":${agent.quoted(token)},\"version\":${agent.quoted(version)},\"new_tracks\":${refs.json()},\"end_beat\":${plain(made.song.end())},\"tracks\":${made.song.tracks.len()},\"clips\":${clips},\"changes\":${describe_edit(s.doc.song, made.song)},\"warnings\":${array([agent.quoted(w) for w in made.warnings])}}"
+    s.session.plan = .Some((move token, version.clone(), made.song.clone()))
+    .Ok(move said)
+}
+
+priv fn App.apply_edit(mut s: App, proposal: str) -> Result<str, str> {
+    let (version, song) = match s.session.plan {
+        .Some(p) => { if p.0 != proposal { return .Err("Proposal expired. Plan again.") }; (p.1.clone(), p.2.clone()) }
+        .None => { return .Err("Proposal expired. Plan again.") }
+    }
+    if s.may(version) is .Some(why) { return .Err(why.clone()) }
+    s.session.plan = .None
+    let clip = s.clip_id()
+    s.doc.begin()
+    s.doc.song = move song
+    let _ = s.doc.commit()
+    s.reselect(clip)
+    s.changed()
+    if version != s.session.last { s.session.undos = 0 }
+    s.session.undos += 1
+    s.session.redos = 0
+    .Ok(s.edited("Agent edited this song · Undo to revert"))
+}
+
+priv fn App.turn_back(mut s: App, version: str, undo: bool) -> Result<str, str> {
+    if s.may(version) is .Some(why) { return .Err(why.clone()) }
+    if version != s.session.last || (if undo { s.session.undos } else { s.session.redos }) == 0 { return .Err("No matching agent edit. Use the editor's history for manual changes.") }
+    s.session.plan = .None
+    s.history(undo)
+    if s.version() == version { return .Err("No more history in that direction.") }
+    if undo { s.session.undos -= 1; s.session.redos += 1 } else { s.session.undos += 1; s.session.redos -= 1 }
+    .Ok(s.edited(if undo { "Agent undid an edit" } else { "Agent redid an edit" }))
+}
+
+/// Listens for assistants in a thread of its own. It checks every request, passes the good ones to the
+/// window, and gives up on those the window is too busy for.
+fn porter(folder: str, knocks: std.sync.Channel<Knock>, said: std.sync.Channel<Said>, news: std.sync.Channel<Done>, begin: std.sync.Atomic<bool>, stop: std.sync.Atomic<bool>) needs { agent.Win, agent.Mac, std.sys.Fs, std.sys.Random, std.sys.Clock } {
+    while !begin.load(.Relaxed) { if stop.load(.Relaxed) { return }; std.sys.Clock.sleep(std.time.nanos(20_000_000)) }
+    let d = match agent.Door.open(folder, "starling") { .Some(d) => move d, .None => { let _ = news.try_send(.Note { text: "Agent connection unavailable" }); return } }
+    let door = move d
+    defer door.close()
+    let doc = match try std.json.Doc.parse(request_rules()) { .Ok(d) => move d, .Err(_) => { return } }
+    let rules = doc.root()
+    let waiting: Vec<(u64, u64)> = []
+    while !stop.load(.Relaxed) {
+        for a in door.turn(if waiting.len() > 0 { 5 } else { 150 }) {
+            match read_request(rules, a.json.view_of()) {
+                .Err(why) => door.reply(a.id, std.bytes.of_str(answer_json(.Err(why.clone()))))
+                .Ok(r) => {
+                    let (song, request) = move r
+                    let until = std.sys.Clock.now() + 10_000_000_000
+                    // A copy may take long once the window has agreed to it.
+                    waiting.push((a.id, if request is .Copy { .. } { until + 900_000_000_000 } else { until }))
+                    let _ = knocks.try_send(Knock { id: a.id, until, song: move song, request: move request })
+                }
+            }
+        }
+        loop { if said.try_recv() is .Ok(w) { waiting.retain { x => x.0 != w.id }; door.reply(w.id, std.bytes.of_str(w.json)) } else { break } }
+        let now = std.sys.Clock.now()
+        for w in waiting { if now > w.1 { door.reply(w.0, std.bytes.of_str(answer_json(.Err(AGENT_BUSY)))) } }
+        waiting.retain { x => now <= x.1 }
+    }
+}

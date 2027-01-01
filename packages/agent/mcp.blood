@@ -1,0 +1,190 @@
+/// The Model Context Protocol over lines of JSON. The first request settles which of its two families a
+/// client speaks, for as long as it stays: the one that begins with `initialize`, or the newer one whose
+/// requests each name their version.
+///
+/// ```
+/// let s = Server.new("Kite", TOOLS)
+/// match s.hear(line) { .Nothing => (), .Say { line } => write(line), .Call { .. } => run the tool, then write(s.answer(call, result)) }
+/// ```
+namespace agent
+
+/// The versions that begin with a handshake, oldest first, and the one that doesn't.
+const SHAKEN: [str; 4] = ["2024-11-05", "2025-03-26", "2025-06-18", "2025-11-25"]
+const MODERN: str = "2026-07-28"
+const VERSION_KEY: str = "io.modelcontextprotocol/protocolVersion"
+const POWERS_KEY: str = "io.modelcontextprotocol/clientCapabilities"
+
+@derive(Copy, Eq) priv enum Era { Unknown, Shaken, Modern }
+
+pub struct Server {
+    name: str
+    /// The list of tools as the protocol wants it.
+    tools: std.json.Doc
+    priv era: Era = Era.Unknown
+    priv begun: bool = false
+}
+
+/// A tool that a client wants to run. `id` and `args` are JSON.
+pub struct Call { id: str, tool: str, args: str, modern: bool }
+
+pub enum Heard { Nothing, Say { line: str }, Call { call: Call } }
+
+/// What a tool came to: JSON, or words about what went wrong.
+pub enum Outcome { Good { json: str }, Bad { text: str } }
+
+pub fn Server.new(name: str, tools: str) -> Server fails { std.json.Bad } { Server { name: name.clone(), tools: std.json.Doc.parse(tools)? } }
+
+pub fn quoted(s: str) -> str { let out = std.bytes.Bytes.new(); std.json.push_str(mut out, s); out.to_str() ?? "\"\"" }
+
+priv fn good(id: str, result: str) -> Heard { .Say { line: "{\"jsonrpc\":\"2.0\",\"id\":${id},\"result\":${result}}" } }
+priv fn bad(id: str, code: i64, text: str, data: str) -> Heard {
+    .Say { line: "{\"jsonrpc\":\"2.0\",\"id\":${id},\"error\":{\"code\":${code},\"message\":${quoted(text)}${if data == "" { "" } else { ",\"data\":${data}" }}}}" }
+}
+
+/// The version a request names in its envelope, when it has one.
+priv fn enveloped(params: Option<std.json.DocNode>) -> bool {
+    if params is .Some(p) { if p.get("_meta") is .Some(m) { return m.get(VERSION_KEY) is .Some(_) } }
+    false
+}
+
+/// A request's name for itself: text or a whole number.
+priv fn known(id: Option<std.json.DocNode>) -> str {
+    if id is .Some(v) { if v.is_str() || v.is_number() && v.as_i64() is .Some(_) { return v.encode() } }
+    ""
+}
+
+/// Everything after the result of a request in the newer family.
+priv fn Server.stamp(s: Server) -> str { "\"resultType\":\"complete\",\"_meta\":{\"io.modelcontextprotocol/serverInfo\":{\"name\":${quoted(s.name)},\"version\":\"\"}}" }
+
+/// Takes one line from the client.
+pub fn Server.hear(mut s: Server, line: [u8]) -> Heard {
+    let doc = match try std.json.Doc.parse_bytes(line) { .Ok(d) => move d, .Err(_) => { return .Nothing } }
+    let m = doc.root()
+    if !m.is_object() { return .Nothing }
+    let id = known(m.get("id"))
+    let method = if m.get("method") is .Some(v) { v.as_str() ?? "" } else { "" }
+    // A notification asks for no answer, and the answers of a client are to questions never asked.
+    if id == "" || method == "" { return if m.get("method") is .Some(_) && m.get("id") is .Some(_) { bad("null", -32600, "Invalid request", "") } else { .Nothing } }
+    if (if m.get("jsonrpc") is .Some(v) { v.as_str() ?? "" } else { "" }) != "2.0" { return bad(id, -32600, "Invalid request", "") }
+    let params = m.get("params")
+    if s.era == .Unknown { s.era = if method != "initialize" && enveloped(params) { .Modern } else { .Shaken } }
+    if s.era == .Modern { return s.hear_modern(id, method, params) }
+    if method == "initialize" {
+        let asked = if params is .Some(p) { if p.get("protocolVersion") is .Some(v) { v.as_str() ?? "" } else { "" } } else { "" }
+        if asked == "" { return bad(id, -32602, "Invalid request parameters", "\"\"") }
+        s.begun = true
+        let version = SHAKEN[3].clone()
+        for v in SHAKEN { if v == asked { version = asked.clone() } }
+        return good(id, "{\"capabilities\":{\"prompts\":{\"listChanged\":false},\"resources\":{\"listChanged\":false,\"subscribe\":false},\"tools\":{\"listChanged\":false}},\"protocolVersion\":${quoted(version)},\"serverInfo\":{\"name\":${quoted(s.name)},\"version\":\"\"}}")
+    }
+    if enveloped(params) { return bad(id, -32600, "this connection serves the handshake protocol era; requests carrying the ${MODERN} envelope are not accepted on it", "") }
+    if method == "ping" { return good(id, "{}") }
+    if !s.begun { return bad(id, -32602, "Received request before initialization was complete", "\"\"") }
+    s.common(id, method, params, false)
+}
+
+priv fn Server.hear_modern(s: Server, id: str, method: str, params: Option<std.json.DocNode>) -> Heard {
+    if method == "initialize" {
+        let asked = if params is .Some(p) { if p.get("protocolVersion") is .Some(v) { v.as_str() ?? "" } else { "" } } else { "" }
+        return bad(id, -32022, "connection is serving the ${MODERN} protocol; the initialize handshake is not accepted", "{\"supported\":[\"${MODERN}\"],\"requested\":${quoted(asked)}}")
+    }
+    let missing = ""
+    let version: Option<str> = .None
+    let any = false
+    if params is .Some(p) { if p.get("_meta") is .Some(meta) { if meta.is_object() {
+        any = true
+        if meta.get(VERSION_KEY) is .Some(v) { version = .Some(v.as_str() ?? "") } else { missing = VERSION_KEY.clone() }
+        if meta.get(POWERS_KEY) is .None { missing = "${missing}${if missing == "" { "" } else { ", " }}${POWERS_KEY}" }
+    } } }
+    if !any { return bad(id, -32602, "params._meta must be an object carrying the required '${VERSION_KEY}' and '${POWERS_KEY}' envelope keys", "") }
+    if missing != "" { return bad(id, -32602, "params._meta is missing the required envelope key(s): ${missing}", "") }
+    if (version ?? "") != MODERN { return bad(id, -32022, "Unsupported protocol version", "{\"supported\":[\"${MODERN}\"],\"requested\":${quoted(version ?? "")}}") }
+    if method == "server/discover" {
+        return good(id, "{\"cacheScope\":\"private\",\"capabilities\":{\"prompts\":{\"listChanged\":false},\"resources\":{\"listChanged\":false,\"subscribe\":false},\"tools\":{\"listChanged\":false}},\"supportedVersions\":[\"${MODERN}\"],\"ttlMs\":0,${s.stamp()}}")
+    }
+    s.common(id, method, params, true)
+}
+
+/// What both families have. Lists other than the tools are empty.
+priv fn Server.common(s: Server, id: str, method: str, params: Option<std.json.DocNode>, modern: bool) -> Heard {
+    let more = if modern { ",\"cacheScope\":\"private\",\"ttlMs\":0,${s.stamp()}" } else { "" }
+    match method {
+        "tools/list" => { return good(id, "{\"tools\":${s.tools.encode()}${more}}") }
+        "resources/list" => { return good(id, "{\"resources\":[]${more}}") }
+        "resources/templates/list" => { return good(id, "{\"resourceTemplates\":[]${more}}") }
+        "prompts/list" => { return good(id, "{\"prompts\":[]${more}}") }
+        "resources/read" => if params is .Some(p) { if p.get("uri") is .Some(u) { if u.as_str() is .Some(uri) { return bad(id, -32602, "Unknown resource: ${uri}", "{\"uri\":${quoted(uri)}}") } } }
+        "prompts/get" => if params is .Some(p) { if p.get("name") is .Some(u) { if u.as_str() is .Some(name) { return bad(id, -32602, "Unknown prompt: ${name}", "") } } }
+        "tools/call" => if params is .Some(p) { if p.get("name") is .Some(n) { if n.as_str() is .Some(tool) {
+            let args = match p.get("arguments") { .Some(a) => if a.is_object() { a.encode() } else if a.is_null() { "{}" } else { "" }, .None => "{}" }
+            if args != "" { return .Call { call: Call { id: id.clone(), tool, args, modern } } }
+        } } }
+        _ => { return bad(id, -32601, "Method not found", quoted(method)) }
+    }
+    bad(id, -32602, "Invalid request parameters", "\"\"")
+}
+
+
+/// The arguments of a call once they have been checked, or what is wrong with them.
+pub fn Server.accept(s: Server, c: Call) -> Result<str, str> {
+    let list = s.tools.root()
+    let it = list.elems()
+    while it.next(list) is .Some(t) {
+        if (if t.get("name") is .Some(n) { n.as_str() ?? "" } else { "" }) != c.tool { continue }
+        if t.get("inputSchema") is .Some(rule) {
+            let given = match try std.json.Doc.parse(c.args) { .Ok(d) => move d, .Err(_) => { return .Err("Error executing tool ${c.tool}: the arguments are not JSON") } }
+            let text = loosened(rule, given.root())
+            let doc = match try std.json.Doc.parse(text) { .Ok(d) => move d, .Err(_) => { return .Err("Error executing tool ${c.tool}: the arguments are not JSON") } }
+            let wrong = faults(rule, rule, doc.root())
+            if wrong.len() > 0 { return .Err("Error executing tool ${c.tool}: ${report("${c.tool}Arguments", wrong)}") }
+            return .Ok(move text)
+        }
+    }
+    .Err("Unknown tool: ${c.tool}")
+}
+
+/// The line that answers a call.
+pub fn Server.answer(s: Server, c: Call, move o: Outcome) -> str {
+    let more = if c.modern { ",${s.stamp()}" } else { "" }
+    let body = match move o {
+        .Good { json } => "\"content\":[{\"type\":\"text\",\"text\":${quoted(json)}}],\"structuredContent\":${json}"
+        .Bad { text } => "\"content\":[{\"type\":\"text\",\"text\":${quoted(text)}}],\"isError\":true"
+    }
+    "{\"jsonrpc\":\"2.0\",\"id\":${c.id},\"result\":{${body}${more}}}"
+}
+
+test "a client with a handshake is served in its own version, and only after it" {
+    let s = Server.new("Kite", r#"[{"name":"fly","inputSchema":{"type":"object","properties":{"far":{"type":"integer"}},"required":["far"]}}]"#)?
+    assert heard(mut s, r#"{"jsonrpc":"2.0","id":1,"method":"tools/list"}"#).contains("before initialization")
+    assert heard(mut s, r#"{"jsonrpc":"2.0","id":2,"method":"initialize","params":{"protocolVersion":"2024-11-05"}}"#).contains(r#""protocolVersion":"2024-11-05""#)
+    assert heard(mut s, r#"{"jsonrpc":"2.0","id":"a","method":"initialize","params":{"protocolVersion":"1999-01-01"}}"#).contains(r#""protocolVersion":"2025-11-25""#)
+    assert heard(mut s, r#"{"jsonrpc":"2.0","method":"notifications/initialized"}"#) == ""
+    assert heard(mut s, r#"{"jsonrpc":"2.0","id":3,"method":"ping"}"#) == r#"{"jsonrpc":"2.0","id":3,"result":{}}"#
+    assert heard(mut s, r#"{"jsonrpc":"2.0","id":4,"method":"walk"}"#) == r#"{"jsonrpc":"2.0","id":4,"error":{"code":-32601,"message":"Method not found","data":"walk"}}"#
+    assert heard(mut s, r#"{"jsonrpc":"2.0","id":5,"method":"tools/call","params":{}}"#).contains("-32602")
+    let odds: Vec<str> = ["", "not json", "[]", "3", r#"{"id":12}"#, r#"{"jsonrpc":"2.0","id":9,"result":{}}"#]
+    for i in 0..odds.len() { let odd = odds[i].clone(); let got = heard(mut s, odd); assert got == "" }
+    assert heard(mut s, r#"{"jsonrpc":"2.0","id":6,"method":"tools/call","params":{"name":"fly","arguments":{"far":"3"}}}"#) == "call fly"
+}
+
+test "a client without a handshake names its version every time" {
+    let s = Server.new("Kite", "[]")?
+    let tail = r#""params":{"_meta":{"io.modelcontextprotocol/protocolVersion":"2026-07-28","io.modelcontextprotocol/clientCapabilities":{}}}}"#
+    let hello = heard(mut s, "{\"jsonrpc\":\"2.0\",\"id\":1,\"method\":\"server/discover\",${tail}")
+    assert hello.contains(r#""supportedVersions":["2026-07-28"]"#) && hello.contains(r#""resultType":"complete""#)
+    assert heard(mut s, r#"{"jsonrpc":"2.0","id":2,"method":"tools/list"}"#).contains("params._meta must be an object")
+    assert heard(mut s, r#"{"jsonrpc":"2.0","id":3,"method":"initialize","params":{"protocolVersion":"2025-11-25"}}"#).contains("-32022")
+    assert heard(mut s, "{\"jsonrpc\":\"2.0\",\"id\":4,\"method\":\"ping\",${tail}").contains("-32601")
+}
+
+test "a call is checked before it runs, and answered as text and as data" {
+    let s = Server.new("Kite", r#"[{"name":"fly","inputSchema":{"type":"object","properties":{"far":{"type":"integer"}},"required":["far"]}}]"#)?
+    let c = Call { id: "7", tool: "fly", args: r#"{"far":"3","more":1}"#, modern: false }
+    assert match s.accept(c) { .Ok(t) => t == r#"{"far":3}"#, .Err(_) => false }
+    assert s.answer(c, .Good { json: r#"{"a":[1]}"# }) == "{\"jsonrpc\":\"2.0\",\"id\":7,\"result\":{\"content\":[{\"type\":\"text\",\"text\":\"{\\\"a\\\":[1]}\"}],\"structuredContent\":{\"a\":[1]}}}"
+    let none = match s.accept(Call { id: "7", tool: "fly", args: "{}", modern: false }) { .Err(e) => e.clone(), .Ok(_) => "" }
+    assert none == "Error executing tool fly: 1 validation error for flyArguments\nfar\n  Field required [type=missing]"
+    assert match s.accept(Call { id: "7", tool: "walk", args: "{}", modern: false }) { .Err(e) => e == "Unknown tool: walk", .Ok(_) => false }
+}
+
+fn heard(mut s: Server, line: str) -> str { match s.hear(std.bytes.of_str(line)) { .Nothing => "", .Say { line } => line.clone(), .Call { call } => "call ${call.tool}" } }

@@ -1,0 +1,5 @@
+/// The tools an assistant gets. The window and its helper program both read this list.
+Package {
+    name: "starlingtools"
+    version: "0.1.0"
+}

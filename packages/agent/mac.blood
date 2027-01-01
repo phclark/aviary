@@ -1,0 +1,101 @@
+/// Unix sockets that only the same person's programs can open. A message follows its length in four bytes.
+namespace agent
+
+@repr(C) @derive(Copy) struct Poll { fd: i32, wants: i16, has: i16 }
+
+@target(os: "macos")
+pub shareable extern service Mac {
+    fn socket(family: i32, kind: i32, protocol: i32) -> i32 fails { std.os.Errno } = "socket"
+    fn bind(fd: i32, @ptr name: [u8], bytes: u32) -> i32 fails { std.os.Errno } = "bind"
+    fn listen(fd: i32, most: i32) -> i32 fails { std.os.Errno } = "listen"
+    fn accept(fd: i32, name: u64, bytes: u64) -> i32 fails { std.os.Errno } = "accept"
+    fn connect(fd: i32, @ptr name: [u8], bytes: u32) -> i32 fails { std.os.Errno } = "connect"
+    fn poll(@ptr mut list: [Poll], n: u32, ms: i32) -> i32 fails { std.os.Errno } = "poll"
+    fn recv(fd: i32, @ptr mut to: [u8], bytes: u64, flags: i32) -> i64 fails { std.os.Errno } = "recv"
+    fn send(fd: i32, @ptr from: [u8], bytes: u64, flags: i32) -> i64 fails { std.os.Errno } = "send"
+    fn close(fd: i32) -> i32 fails { std.os.Errno } = "close"
+    fn option(fd: i32, level: i32, name: i32, mut value: i32, bytes: u32) -> i32 fails { std.os.Errno } = "setsockopt"
+    fn forget(@ptr path: [u8]) -> i32 fails { std.os.Errno } = "unlink"
+    fn allow(@ptr path: [u8], mode: u32) -> i32 fails { std.os.Errno } = "chmod"
+    fn other(fd: i32, mut user: u32, mut group: u32) -> i32 fails { std.os.Errno } = "getpeereid"
+    fn me() -> u32 = "getuid"
+}
+
+const NOW: i32 = 0x80i32
+const AGAIN: i32 = 35i32
+
+priv fn ended(s: str) -> Vec<u8> { let out = [b for b in std.bytes.of_str(s)]; out.push(0u8); move out }
+/// sockaddr_un.
+priv fn spelled(path: str) -> Vec<u8> {
+    let out = Vec.filled<u8>(106, 0u8)
+    out[0] = 106u8
+    out[1] = 1u8
+    for i in 0..std.num.min(path.len(), 103) { out[i + 2] = path.byte(i) }
+    move out
+}
+/// A program that goes away must not end this one.
+priv fn no_signal(fd: i32) needs { Mac } { let on = 1i32; let _ = Mac.option(fd, 0xffffi32, 0x1022i32, mut on, 4u32) ?? 0i32 }
+
+/// Listens at a path. 0 when that fails.
+fn mac_listen(path: str) -> u64 needs { Mac } {
+    let fd = Mac.socket(1i32, 1i32, 0i32) ?? 0i32
+    if fd <= 0i32 { return 0 }
+    let ok = try { let _ = Mac.bind(fd, spelled(path), 106u32)?; let _ = Mac.allow(ended(path), 0x180u32)?; let _ = Mac.listen(fd, 8i32)?; true } catch { std.os.Errno { .. } => false }
+    if !ok { let _ = Mac.close(fd) ?? 0i32; return 0 }
+    fd.to_u64()
+}
+fn mac_unlisten(fd: u64, path: str) needs { Mac } { let _ = Mac.close(fd.to_i32()) ?? 0i32; let _ = Mac.forget(ended(path)) ?? 0i32 }
+
+/// Whether somebody waits to come in right now.
+fn mac_knock(listener: u64) -> bool needs { Mac } { let list: Vec<Poll> = [Poll { fd: listener.to_i32(), wants: 1i16, has: 0i16 }]; (Mac.poll(mut list, 1u32, 0i32) ?? 0i32) > 0i32 }
+
+/// Lets in the next client. Another person's program is turned away.
+fn mac_welcome(listener: u64) -> Line needs { Mac } {
+    let l = Line.new()
+    let fd = Mac.accept(listener.to_i32(), 0, 0) ?? 0i32
+    if fd <= 0i32 { return move l }
+    let (user, group) = (0u32, 0u32)
+    let mine = (Mac.other(fd, mut user, mut group) ?? -1i32) == 0i32 && user == Mac.me()
+    if !mine { let _ = Mac.close(fd) ?? 0i32; return move l }
+    no_signal(fd)
+    l.h = fd.to_u64()
+    move l
+}
+
+/// Connects to a window. 0 in `h` with the system's reason when that fails.
+fn mac_dial(path: str) -> (Line, u32) needs { Mac } {
+    let l = Line.new()
+    let fd = Mac.socket(1i32, 1i32, 0i32) ?? 0i32
+    if fd <= 0i32 { return (move l, 1u32) }
+    let why = try { let _ = Mac.connect(fd, spelled(path), 106u32)?; 0i32 } catch { std.os.Errno { code } => code }
+    if why != 0i32 { let _ = Mac.close(fd) ?? 0i32; return (move l, why.to_u32()) }
+    no_signal(fd)
+    l.h = fd.to_u64()
+    (move l, 0u32)
+}
+
+fn mac_step(mut l: Line) -> Step needs { Mac } {
+    let fd = l.h.to_i32()
+    if l.doing == .Send {
+        while l.at < l.out.len() {
+            let n = try { Mac.send(fd, l.out.view_of()[l.at..l.out.len()], l.out.len() - l.at, NOW)? } catch { std.os.Errno { code } => if code == AGAIN || code == 4i32 { return .Busy } else { return .Gone } }
+            l.at += n.to_u64()
+        }
+        return .Sent
+    }
+    let some = Vec.filled<u8>(65536, 0u8)
+    loop {
+        let want = std.num.min(if l.sized { l.size - l.got.len() } else { 4 - l.got.len() }, some.len())
+        if want == 0 { return .Took }
+        let n = try { Mac.recv(fd, mut some, want, NOW)? } catch { std.os.Errno { code } => if code == AGAIN || code == 4i32 { return .Busy } else { return .Gone } }
+        if n == 0 { return .Gone }
+        l.got.push_bytes(some[0..n.to_u64()])
+        if !l.sized && l.got.len() == 4 {
+            l.size = 0
+            for k in 0..4u64 { l.size = l.size << 8 | l.got.byte(k).to_u64() }
+            if l.size > l.most { return .Gone }
+            l.sized = true
+            l.got.clear()
+        }
+    }
+}

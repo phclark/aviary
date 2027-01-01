@@ -10,8 +10,6 @@ priv fn stage() -> App {
     s.deck.count_bars = 0
     move s
 }
-priv fn desks() -> Desks { Desks { chores: std.sync.Channel.unbounded<Chore>(), done: std.sync.Channel.unbounded<Done>(), progress: Progress.new(), crew: Crew.new() } }
-priv fn Desks.release(move k: Desks) { let Desks { chores, done, crew, .. } = move k; chores.release(); done.release(); crew.release() }
 
 /// One round of the main loop, without drawing.
 priv fn App.round_of(mut s: App, mut d: Desk, k: Desks) needs { std.sys.Fs, jacks.Win, jacks.Mac, desk.Win, desk.Mac, desk.WinLaunch, desk.MacLaunch, std.Unsafe } {
@@ -29,7 +27,7 @@ priv fn App.until(mut s: App, mut d: Desk, k: Desks, so: fn(App) -> bool) -> boo
 test "a person chooses an output and an input, records, and has a take that can be undone" { provide { std.sys.Host, std.Unsafe, std.tasks.PoolTasks } { provide { jacks.Win, jacks.Mac, desk.Win, desk.Mac, desk.WinLaunch, desk.MacLaunch } {
     let s = stage()
     let d = Desk { folder: "", home: "", sim: true }
-    let k = desks()
+    let k = Desks.new()
     scope {
         let b = fork { prepare(k.crew.plays, k.crew.back, k.crew.x, true) }
         let e = fork { perform(k.crew.x) }

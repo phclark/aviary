@@ -122,6 +122,7 @@ struct App {
     taps: Vec<(u64, str, i64)> = []
     jobs: Vec<Job> = [], busy: Option<(str, f64)> = .None, slow: bool = false, stop_work: bool = false, stale: bool = false, snap: bool = false
     shown: Shown = Shown {}
+    session: Session = Session {}
 }
 
 fn App.ready(s: App) -> bool { s.doc.song.tracks.len() > 0 }
