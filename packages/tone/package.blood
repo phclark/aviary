@@ -1,0 +1,2 @@
+/// What Starling's instruments and effects tell about their controls, so one panel can show them all.
+Package { name: "tone", version: "0.1.0" }
