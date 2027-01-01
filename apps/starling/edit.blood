@@ -245,6 +245,7 @@ fn App.add_pack(mut s: App, name: str) {
 fn App.last_effect(mut s: App) {
     s.open(.Chain)
     if s.at() is .Some(i) { s.step = std.num.max(1, s.doc.song.tracks[i].effects.len()) - 1 }
+    s.show_card()
 }
 
 fn App.move_effect(mut s: App, by: i64) {
@@ -256,10 +257,12 @@ fn App.move_effect(mut s: App, by: i64) {
     s.doc.song.tracks[i].effects.swap(from, to.to_u64())
     s.end()
     s.step = to.to_u64()
+    s.show_card()
 }
 
 fn App.remove_effect(mut s: App) {
     let at = s.step
+    s.whole = false
     s.wire { mut t => if t.effects.try_remove(at) is .Some(e) { t.automation.retain { l => !l.name.starts_with("${e.id}/") } } }
     if s.at() is .Some(i) { s.step = std.num.min(s.step, std.num.max(1, s.doc.song.tracks[i].effects.len()) - 1) }
 }

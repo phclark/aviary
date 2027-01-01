@@ -2,7 +2,7 @@
 /// in a moment.
 namespace starling
 
-struct Rig { e: Engine, x: Exchange, r: Recorder, back: std.sync.Channel<Back>, now: u64 = 1_000_000_000, bank: Bank = Bank {}, shape: Shape = Shape {}, round: u64 = 0, words: Vec<Word> = [], asked: u64 = 0, posts: Vec<Post> = [], jitter: u64 = 0, seats: Vec<(str, guests.Seat)> = [], seating: Seating = Seating.new(), band: Vec<Worker> = [], near: str = "", sleepy: bool = false }
+struct Rig { e: Engine, x: Exchange, r: Recorder, back: std.sync.Channel<Back>, now: u64 = 1_000_000_000, bank: Bank = Bank {}, shape: Shape = Shape {}, round: u64 = 0, words: Vec<Word> = [], asked: u64 = 0, posts: Vec<Post> = [], jitter: u64 = 0, seats: Vec<(str, guests.Seat)> = [], seating: Seating = Seating.new(), band: Vec<Worker> = [], near: str = "", sleepy: bool = false, cards: Vec<f32> = [] }
 
 fn Rig.new(folder: str = "") -> Rig {
     let g = Rig { e: Engine.new(), x: Exchange.new(), r: Recorder.new(folder, Ids.fixed(5)), back: std.sync.Channel.unbounded<Back>() }
@@ -57,7 +57,7 @@ fn Rig.run(mut g: Rig, seconds: f64) needs { guests.Mem, guests.WinRoom, guests.
         loop { if g.x.old.try_recv() is .Ok(_) { () } else { break } }
         loop { if g.x.words.try_recv() is .Ok(w) { g.words.push(w) } else { break } }
         loop { if g.x.posts.try_recv() is .Ok(p) { g.posts.push(p) } else { break } }
-        loop { if g.x.news.try_recv() is .Ok(n) { let _ = g.x.slips.try_send(move n) } else { break } }
+        loop { if g.x.news.try_recv() is .Ok(n) { for l in n.levels { if l.0 >= CARDS { let k = l.0 - CARDS; while g.cards.len() <= k { g.cards.push(0.0) }; g.cards[k] = std.num.max(g.cards[k], l.1) } }; let _ = g.x.slips.try_send(move n) } else { break } }
     }
 }
 fn Rig.takes(g: Rig) -> Vec<Take> {
@@ -179,5 +179,24 @@ test "stopping, moving, looping and changing a level make no click, and echoes g
     let top = loudest(std.buf.slice(all.items, all.len() - 2400, all.len()))
     std.sys.Stdio.eprintln("the room 120 ms after the stop: ${top}")
     assert top > 0.01 && g.asked == 0
+    g.close()
+} } }
+
+test "the cards of the track on show tell how loud each effect is and how far it turns down" { provide { std.sys.Host, std.Unsafe } { provide { guests.Mem, guests.WinRoom, guests.MacRoom, jacks.Win, jacks.Mac } {
+    let (song, _) = busy()
+    song.tracks[3].effects = [geared(tone.Step { effect: "compressor", values: [("threshold", -50.0), ("ratio", 8.0)] }, "a"), geared(tone.Step { effect: "hall", values: [] }, "b"), geared(tone.Step { effect: "limiter", values: [] }, "c")]
+    song.tracks[3].effects[2].bypass = true
+    let g = Rig.new()
+    { let (_, b) = busy(); fill(mut g, move b) }
+    g.speaker(MAIN, 333, 48000, 2, jacks.Sim { room: 48000 * 5 })
+    g.song(song, [], [], [])
+    g.run(0.2)
+    g.go(samples(32.0, song.spb()), 0, false)
+    g.run(0.5)
+    assert g.cards.len() == 0
+    g.order(.Hearing { h: Hearing { main_level: 1.0, head_level: 1.0, head_click: false, watch: 13 } })
+    g.run(1.5)
+    std.sys.Stdio.eprintln("cards ${g.cards}")
+    assert g.cards.len() >= 4 && g.cards[0] > 0.001 && g.cards[1] > 6.0 && g.cards[1] < 60.0 && g.cards[2] > 0.001 && g.cards[3] == 0.0 && g.asked == 0
     g.close()
 } } }

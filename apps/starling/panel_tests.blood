@@ -147,3 +147,97 @@ test "a knob that was learned turns a control of a new instrument on its own sca
     s.word(mut t, .Turned { track, control: OTHERS, v: 0.0 })
     assert value_of(s, "f1_cutoff") == (if s.control_of(.Ctl { id: "f1_cutoff" }) is .Some(c) { c.low } else { 0.0 })
 }
+
+priv fn with_chain(w: f32, h: f32) -> App {
+    let s = night(w, h)
+    s.add_sound(sound_key("strings/electric", strings.presets("electric")[0].name))
+    s.open(.Chain)
+    let i = s.at() ?? 0
+    s.doc.song.tracks[i].effects.clear()
+    for id in ["equalizer", "compressor", "delay", "hall"] { s.show(.Effects); s.use_effect(sound_key("fx", id)) }
+    move s
+}
+priv fn order_of(s: App) -> str { std.text.join([e.gear.clone() for e in s.doc.song.tracks[s.at() ?? 0].effects], " ") }
+
+test "a card turns, switches and carries its effect, and the row rolls" {
+    for (w, hh) in [(780.0f32, 500.0f32), (1376.0, 862.0)] {
+        let s = with_chain(w, hh)
+        let h = Hand.new(s)
+        assert order_of(s) == "equalizer compressor delay hall" && s.edit == .Chain
+        let all = s.rack()
+        assert all[all.len() - 1].at == 3
+        for c in all { let bottom = c.area.y + c.area.h; assert bottom <= (if s.drawer() is .Some(d) { d.y + d.h } else { 0.0 }); for k in c.cells { assert k.area.y + k.area.h <= bottom - 30.0 && k.area.h >= 30.0 } }
+        let i = s.at() ?? 0
+        let c = all[all.len() - 1]
+        let steps = s.doc.past.len()
+        // The switch of the card.
+        h.click(mut s, c.area.x + 19.0, c.area.y + 19.0)
+        assert s.doc.song.tracks[i].effects[3].bypass && s.step == 3
+        h.do(mut s, .Undo)
+        // A control of a card that isn't the chosen one.
+        let d = all[all.len() - 2]
+        let free = if s.atlas.find("delay") is .Some(b) { [n for n in 0..d.cells.len() if b.controls[d.cells[n].control].choices.len() == 0] } else { [] }
+        let k = d.cells[free[0]].area
+        h.drag(mut s, k.x + 4.0, k.y + k.h * 0.6, k.x + k.w * 0.8, k.y + k.h * 0.6)
+        assert s.doc.past.len() == steps + 1 && s.doc.song.tracks[i].effects[2].params.len() == 1
+        h.do(mut s, .Undo)
+        // By its name it is carried in front of the one before it, and back with one step.
+        h.drag(mut s, c.area.x + 80.0, c.area.y + 19.0, d.area.x + 20.0, c.area.y + 30.0)
+        assert order_of(s) == "equalizer compressor hall delay" && s.step == 2 && s.doc.past.len() == steps + 1
+        h.do(mut s, .Undo)
+        assert order_of(s) == "equalizer compressor delay hall"
+        // A short pull changes nothing.
+        h.drag(mut s, c.area.x + 80.0, c.area.y + 19.0, c.area.x + 86.0, c.area.y + 19.0)
+        assert s.doc.past.len() == steps
+        let first = all[0].at
+        h.send(mut s, .Wheel { x: c.area.x + 50.0, y: c.area.y + 19.0, dy: 40.0 })
+        assert s.rack()[0].at == (if first > 0 { first - 1 } else { 0 })
+    }
+}
+
+test "a double click opens everything an effect has, with its presets and what it follows" {
+    let s = with_chain(780.0, 500.0)
+    let h = Hand.new(s)
+    h.do(mut s, .Card { at: 1, step: .Choose })
+    let c = s.rack()[0]
+    assert c.at == 1
+    h.click(mut s, c.area.x + 50.0, c.area.y + c.area.h - 17.0)
+    assert s.whole && s.step == 1
+    h.do(mut s, .Card { at: 1, step: .All { on: false } })
+    h.click(mut s, c.area.x + 90.0, c.area.y + 19.0)
+    h.press(mut s, c.area.x + 90.0, c.area.y + 19.0)
+    assert s.whole && s.step == 1 && s.rack().len() == 0
+    let i = s.at() ?? 0
+    assert s.face().cells.len() == (if s.panel_table() is .Some(b) { b.controls.len() } else { 0 })
+    let name = gear_presets("compressor")[1].name.clone()
+    h.do(mut s, .Card { at: 1, step: .Preset { name: name.clone() } })
+    assert s.gear_preset(s.doc.song.tracks[i].effects[1]) == name
+    h.do(mut s, .Card { at: 1, step: .Key { id: s.doc.song.tracks[0].id.clone() } })
+    assert s.doc.song.tracks[i].effects[1].key == s.doc.song.tracks[0].id
+    let d = inner(s.drawer() ?? area(0.0, 0.0, 0.0, 0.0))
+    h.click(mut s, d.x + 40.0, d.y + 11.0)
+    assert !s.whole && s.rack().len() > 0
+    // Every effect fits the smallest window.
+    for a in gears() {
+        h.do(mut s, .Panel { panel: .Effects })
+        h.do(mut s, .Look { step: .Pick { key: "fx|${a.id}" } })
+        h.do(mut s, .Look { step: .Use })
+        let at = s.step
+        h.do(mut s, .Card { at, step: .All { on: true } })
+        assert s.whole && s.face().cells.len() > 0
+        h.do(mut s, .RemoveEffect)
+    }
+}
+
+test "an old effect keeps its sound until the person takes the new one" {
+    let s = night(1376.0, 862.0)
+    s.open(.Chain)
+    s.add_effect("Reverb")
+    let i = s.at() ?? 0
+    let at = s.step
+    let was = s.doc.song.clone()
+    s.act(.Card { at, step: .Renew })
+    assert s.doc.song.tracks[i].effects[at].gear == effects.heir("Reverb") && s.doc.song.tracks[i].effects[at].wet == was.tracks[i].effects[at].wet
+    s.act(.Undo)
+    assert s.doc.song == was
+}

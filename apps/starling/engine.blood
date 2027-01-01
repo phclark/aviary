@@ -74,6 +74,8 @@ const LEVEL: u64 = 104
     main_off: bool = false, head_off: bool = false, offset: i64 = 0, learn: bool = false
     /// A plug-in's window is open. It may sound at any time, so the engine never rests.
     awake: bool = false
+    /// The track whose effects are on show.
+    watch: u64 = NOWHERE
     punching: bool = false, punch_in: i64 = 0, punch_out: i64 = 0
 }
 
@@ -145,6 +147,8 @@ struct News {
 const ROOM_LEVEL: u64 = 0x1_0000_0000
 const MAIN_LEVEL: u64 = 0x1_0000_0001
 const PORTS: u64 = 0x2_0000_0000
+/// The effects of the track being watched: what leaves each of them, and after it how far it turns down.
+const CARDS: u64 = 0x3_0000_0000
 
 /// Everything the engine exchanges with others. None of it waits.
 struct Exchange {

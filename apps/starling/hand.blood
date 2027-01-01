@@ -18,6 +18,8 @@ enum Grab {
     Key { id: str, pitch: i64 }
     /// Something of the synth that will move the control it is dropped on.
     Source { from: u64, x: f32, y: f32 }
+    /// An effect's card being carried, and when the row last rolled for it.
+    Card { from: u64, x0: f32, x: f32, rolled: u64 }
     /// Drawing over the sixteen steps.
     Steps
 }
@@ -66,7 +68,7 @@ fn App.press(mut s: App, x: f32, y: f32, double: bool) {
     }
     if s.tool != .Song { return }
     if s.overview() is .Some(a) { if a.contains(x, y) { s.seek(s.bars() * 4.0 * ((x - a.x) / a.w).to_f64()); return } }
-    if s.press_face(x, y) { return }
+    if s.press_face(x, y) || s.press_rack(x, y, double) { return }
     if s.edit != .None { if s.pad() is .Some(a) { if a.contains(x, y) { s.press_pad(x, y, a, double); return } } }
     let g = match s.grid() { .Some(g) => g, .None => { return } }
     if y >= g.top && y < g.y && x >= g.start && x < g.end { s.seek(g.beat(x)); s.grab = .Loop { x }; return }
@@ -209,6 +211,13 @@ fn App.drag(mut s: App, x: f32, y: f32, alt: bool) {
         } } }
         .Key { .. } => ()
         .Source { from, .. } => { s.grab = .Source { from, x, y }; return }
+        .Card { from, x0, rolled, .. } => {
+            // At either end the row goes on under the card.
+            let when = rolled
+            if s.rack_area() is .Some(a) && s.now > rolled + 400_000_000 && (x < a.x + 12.0 || x > a.x + a.w - 12.0) { s.roll_rack(if x < a.x + 12.0 { -1.0 } else { 1.0 }); when = s.now }
+            s.grab = .Card { from, x0, x, rolled: when }
+            return
+        }
         .Steps => for p in s.face().pics { if p.0 is .Steps { s.drag_steps(x, y, p.1) } }
     }
     s.grab = grab
@@ -221,6 +230,7 @@ fn App.let_loose(mut s: App) {
         .None => { return }
         .Key { id, pitch } => s.sound_note(id, pitch, false)
         .Source { from, x, y } => { s.drop_source(from, x, y); return }
+        .Card { from, x0, x, .. } => { if (x - x0).abs() >= 12.0 { let to = s.card_slot(x); s.carry_effect(from, to) }; return }
         .Phrase { .. } => { let (a, b) = s.chosen(); if b - a < 0.001 { s.phrase = .None } }
         .Move { clip, start, .. } => if s.at() is .Some(i) { if s.doc.song.tracks[i].clips[clip].start != start { s.warn_overlap(i, clip) } }
         .Edge { clip, old, .. } => if s.at() is .Some(i) { let c = s.doc.song.tracks[i].clips[clip]; if c.start != old.start || c.end() != old.end() { s.warn_overlap(i, clip) } }
@@ -310,6 +320,7 @@ fn App.context(mut s: App, x: f32, y: f32) {
             s.open_pop(.Note, x, y)
             return
         } } }
+        for c in s.rack() { if c.area.contains(x, y) && s.dial_at(x, y) is .None { s.step = c.at; s.open_pop(.Card, x, y); return } }
         if s.dial_at(x, y) is .Some(d) { s.open_pop(.Dial { dial: d.clone() }, x, y); return }
         s.open_pop(.Editor, x, y)
         return
@@ -351,6 +362,7 @@ priv fn App.roll(mut s: App, x: f32, y: f32, dx: f32, dy: f32, shift: bool) {
         return
     }
     if s.tool != .Song { return }
+    if s.rack_area() is .Some(a) { if a.contains(x, y) { s.roll_rack(-s.steps(4u8, if across != 0.0 { across } else { up })); return } }
     if across != 0.0 { s.look.origin = std.num.max(0.0, s.look.origin - across * 4.0); return }
     if s.edit == .Notes { if s.pad() is .Some(a) { if a.contains(x, y) { s.pitch = std.num.clamp(s.pitch + s.steps(2u8, up).to_i64(), 0, 128 - s.pitch_rows()); return } } }
     let g = match s.grid() { .Some(g) => g, .None => { return } }

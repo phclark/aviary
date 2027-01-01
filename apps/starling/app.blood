@@ -14,7 +14,7 @@ fn Panel.title(p: Panel) -> str {
 @derive(Eq)
 enum Pop {
     Track, Clip { drawer: bool, at: Option<f64> }, Note, Ruler { beat: f64 }, Empty { beat: f64 }, Below, Sections, Lane { point: Option<u64> }
-    Output, Sound, Effects, Packs, Route, Insert, Recording, Learn, Control { id: str, name: str }, Tempo, Takes, Voice, Editor
+    Output, Sound, Card, FxPresets, FxKey, Route, Recording, Learn, Control { id: str, name: str }, Tempo, Takes, Voice, Editor
     /// The choices of a control, what can be done with one, and the words of a row of the synth's matrix.
     Choice { dial: Dial }, Dial { dial: Dial }, MoveFrom { slot: u64 }, MoveTo { slot: u64, group: str }, MoveVia { slot: u64 }, MoveBy { to: u64 }
     Detector, Scale, Trims, Device { slot: str, all: bool }, MidiIn, MidiOut, Channels { midi: bool }, Playing, Through { all: bool }
@@ -57,7 +57,7 @@ enum Msg {
     AddEffect { name: str }, AddPack { name: str }, Branch { name: str }, Bypass, MoveEffect { by: i64 }, RemoveEffect
     PlugIn { goal: Goal }, TryPlugIn { goal: Goal, path: str }, ShowPlugIn { id: str }, Reconnect { id: str }, NotNow
     Tab { name: str, part: u64 }, Choice { dial: Dial, v: f64 }, MoveAdd { from: u64, to: u64 }, MoveSet { slot: u64, what: str, v: f64 }, MoveDrop { slot: u64 }, MoveRoll { by: f64 }
-    Look { step: Look_ }, Preset { path: str }, LoadPack { path: str }, StorePreset { name: str }, StorePack { name: str }, ResetTrack
+    Look { step: Look_ }, Card { at: u64, step: Card_ }, RollRack { by: f64 }, Preset { path: str }, LoadPack { path: str }, StorePreset { name: str }, StorePack { name: str }, ResetTrack
     Keys, KeyDown { ch: u32, again: bool }, KeyUp { ch: u32 }, KeysOff
     Assign { slot: str, id: str }, UseUsual, Unassign { slot: str }, Refresh { slot: str }, Midi { name: str }, Phones { id: str, on: bool }, PhonesOnly, MuteSlot { slot: str }, ClickSlot { slot: str }, Custom { on: bool }, Resume, PlayThrough { id: str }, Learn { name: str }, ClearLearned, Map { to: Mapping }
     ExportLoop { on: bool }, CheckPeak, WriteFile { midi: bool }, WriteLoud, ShowFolder, Analyze, Compare { on: bool }, CompareKept, KeepMaster
@@ -111,7 +111,7 @@ struct App {
     phrase: Option<(f64, f64)> = .None
     tool: Tool = .Song, back: Option<Tool> = .None, edit: Edit = .None, expanded: bool = false
     /// The open page of the instrument's panel and the part of it, and whether all controls of an effect are on show.
-    atlas: Atlas = Atlas {}, tab: str = "", part: u64 = 0, whole: bool = false, moves_at: f64 = 0.0
+    atlas: Atlas = Atlas {}, tab: str = "", part: u64 = 0, whole: bool = false, moves_at: f64 = 0.0, rack_at: f64 = 0.0
     panel: Option<Panel> = .None, page: u64 = 0, details: bool = false, parked: bool = false, details_at: f32 = 0.0
     look: Sight = Sight {}, mix_at: f64 = 0.0
     /// The automated control on show, or nothing.
@@ -286,6 +286,8 @@ fn App.act(mut s: App, move m: Msg) {
         .MoveDrop { slot } => s.drop_move(slot)
         .MoveRoll { by } => if s.at() is .Some(i) { let n = moves_of(s.doc.song.tracks[i]).len().to_f64(); s.moves_at = std.num.clamp(std.num.min(s.moves_at, n - 1.0) + by, 0.0, n) }
         .Look { step } => s.look_around(step)
+        .Card { at, step } => s.on_card(at, step)
+        .RollRack { by } => s.roll_rack(by)
         .Preset { path } => { s.dismiss(); s.jobs.push(.UsePreset { path }) }
         .LoadPack { path } => { s.dismiss(); s.jobs.push(.LoadPack { path }) }
         .StorePreset { name } => s.jobs.push(.SavePreset { name })

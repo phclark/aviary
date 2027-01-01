@@ -5,7 +5,7 @@ namespace starling
 enum Dial {
     Gain { id: str }, Pan { id: str }, Send { id: str }, Main, Room, Cue { id: str }
     /// A control of the chosen track's instrument or of one of its effects, and the blend of an effect.
-    Ctl { id: str }, Gear { fx: str, id: str }, Mix { fx: str }
+    Ctl { id: str }, Gear { fx: str, id: str }, Mix { fx: str }, Dose { fx: str }
     Knob { name: str }, Amount, Wet, ClipGain, FadeIn, FadeOut, Velocity, Length
     Tail, Makeup, Finish, Level { slot: str }, Tick
 }
@@ -17,7 +17,7 @@ priv fn App.reach(s: App, d: Dial) -> (f64, f64, f64) {
         .Gain { .. } => (-60.0, 6.0, if s.tool == .Mix { 0.0 } else { -6.0 }), .Main => (-60.0, 6.0, 0.0), .Room => (-60.0, 6.0, 0.0)
         .Pan { .. } => (-100.0, 100.0, 0.0), .Send { .. } => (0.0, 100.0, 0.0), .Cue { .. } => (-60.0, 12.0, 0.0)
         .Knob { name } => (0.0, if name == "Root" { 127.0 } else { 100.0 }, s.usual_knob(name))
-        .Amount => (0.0, 100.0, 40.0), .Mix { fx } => (0.0, 100.0, s.usual_mix(fx)), .Ctl { .. } | .Gear { .. } => (0.0, 0.0, 0.0), .Wet => (0.0, 100.0, 100.0), .ClipGain => (-48.0, 12.0, 0.0), .FadeIn => (0.0, 2000.0, 0.0), .FadeOut => (0.0, 2000.0, 0.0)
+        .Amount | .Dose { .. } => (0.0, 100.0, 40.0), .Mix { fx } => (0.0, 100.0, s.usual_mix(fx)), .Ctl { .. } | .Gear { .. } => (0.0, 0.0, 0.0), .Wet => (0.0, 100.0, 100.0), .ClipGain => (-48.0, 12.0, 0.0), .FadeIn => (0.0, 2000.0, 0.0), .FadeOut => (0.0, 2000.0, 0.0)
         .Velocity => (1.0, 127.0, 96.0), .Length => (1.0, 64.0, 1.0), .Tail => (0.0, 15.0, 3.0), .Makeup => (-12.0, 12.0, 0.0), .Finish => (0.0, 100.0, 0.0)
         .Level { .. } => (-60.0, 0.0, -6.0), .Tick => (-60.0, 0.0, -15.0)
     }
@@ -50,6 +50,7 @@ fn App.dial_value(s: App, d: Dial) -> f64 {
         .Ctl { id } => if s.ready() { knob(song.tracks[i].params, id) ?? (if s.control_of(d) is .Some(c) { c.usual } else { 0.0 }) } else { 0.0 }
         .Gear { fx: which, id } => { if s.ready() { for e in song.tracks[i].effects { if e.id == which { if knob(e.params, id) is .Some(v) { return v } } } }; if s.control_of(d) is .Some(c) { c.usual } else { 0.0 } }
         .Mix { fx: which } => { if s.ready() { for e in song.tracks[i].effects { if e.id == which { return e.wet } } }; 0.0 }
+        .Dose { fx: which } => { if s.ready() { for e in song.tracks[i].effects { if e.id == which { return e.amount } } }; 0.0 }
         .Amount => if fx { song.tracks[i].effects[s.step].amount } else { 0.0 }
         .Wet => if fx { song.tracks[i].effects[s.step].wet } else { 0.0 }
         .ClipGain => if s.spot() is .Some(p) { song.tracks[p.0].clips[p.1].gain } else { 0.0 }
@@ -86,6 +87,7 @@ fn App.set_dial(mut s: App, d: Dial, v: f64) {
         .Ctl { id } => if s.ready() { set_knob(mut s.doc.song.tracks[i].params, id, v) }
         .Gear { fx, id } => if s.ready() { for e in mut s.doc.song.tracks[i].effects { if e.id == fx { set_knob(mut e.params, id, v) } } }
         .Mix { fx } => if s.ready() { for e in mut s.doc.song.tracks[i].effects { if e.id == fx { e.wet = v } } }
+        .Dose { fx } => if s.ready() { for e in mut s.doc.song.tracks[i].effects { if e.id == fx { e.amount = v } } }
         .Amount => if s.ready() && s.step < s.doc.song.tracks[i].effects.len() { s.doc.song.tracks[i].effects[s.step].amount = v }
         .Wet => if s.ready() && s.step < s.doc.song.tracks[i].effects.len() { s.doc.song.tracks[i].effects[s.step].wet = v }
         .ClipGain => if s.spot() is .Some(p) { s.doc.song.tracks[p.0].clips[p.1].gain = v }

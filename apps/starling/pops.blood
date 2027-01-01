@@ -61,9 +61,9 @@ fn App.pop_rows(s: App, pop: Pop) -> Vec<shell.Item<Msg>> {
         }
         .Editor => {
             if s.edit == .Chain {
-                if s.step < t.effects.len() { let e = t.effects[s.step]; if e.plugin != "" { out.push(row("Choose another plug-in…", Msg.PlugIn { goal: .Effect { id: e.id.clone() } })) } }
-                out.push(next("Add effect…", .Effects))
-                out.push(next("Effect packs…", .Packs))
+                out.push(panel("Add effect…", .Effects))
+                out.push(row("Ready-made chains…", Msg.Look { step: .Chains }))
+                if t.effects.len() > 0 { out.push(row("Save these effects as a chain…", Msg.Ask { aim: .Pack })) }
                 out.push(row("Open in Patch", Msg.Go { tool: .Patch }))
                 return out
             }
@@ -115,29 +115,50 @@ fn App.pop_rows(s: App, pop: Pop) -> Vec<shell.Item<Msg>> {
             }
             out.push(panel("Library…", .Library))
             out.push(row("Effects", Msg.Open { edit: .Chain }))
-            out.push(next("Add effect…", .Effects))
-            out.push(next("Insert effect pack…", .Packs))
+            out.push(panel("Add effect…", .Effects))
             out.push(row("Save track preset…", Msg.Ask { aim: .Preset }))
             out.push(next("MIDI Learn…", .Learn))
             if t.kind == "External" { out.push(panel("Hardware setup", .Devices)); out.push(row("Arm an audio return", Msg.Return)) }
             if t.kind != "Bus" { out.push(row("Edit clip", Msg.Open { edit: .Clip })) }
         }
-        .Effects => {
-            for name in EFFECTS { out.push(row(name, Msg.AddEffect { name: name.clone() })) }
-            out.push(row("Plug-in…", Msg.PlugIn { goal: .NewEffect { track: t.id.clone() } }))
-            let lost = [e.id.clone() for e in t.effects if e.plugin != "" && !(s.hosted(e.id) is .Some(h) && h.alive())]
-            if lost.len() > 0 { out.push(shell.gap<Msg>()); for id in lost { for e in t.effects { if e.id == id { out.push(row("Reconnect ${plug_name(e.plugin)}", Msg.Reconnect { id: id.clone() })) } } } }
+        .Card => if s.step < t.effects.len() {
+            let e = t.effects[s.step]
+            let at = s.step
+            if e.gear != "" {
+                out.push(row("All controls", Msg.Card { at, step: .All { on: true } }))
+                out.push(next("Presets…", .FxPresets))
+                if gear_hears(e.gear) { out.push(next("Follow another track…", .FxKey)) }
+                out.push(row("Set the mix…", Msg.Ask { aim: .Value { dial: .Mix { fx: e.id.clone() } } }))
+                out.push(row("Automate the mix", Msg.EditLane { id: t.id.clone(), name: gear_lane(e.id, "mix") }))
+            } else if e.plugin != "" {
+                let there = s.hosted(e.id) is .Some(h) && h.alive()
+                out.push(if there { row("Open its window", Msg.ShowPlugIn { id: e.id.clone() }) } else { row("Reconnect ${plug_name(e.plugin)}", Msg.Reconnect { id: e.id.clone() }) })
+                out.push(row("Choose another plug-in…", Msg.PlugIn { goal: .Effect { id: e.id.clone() } }))
+            } else if effects.heir(e.name) != "" { out.push(row("Use the new effect instead", Msg.Card { at, step: .Renew })) }
+            out.push(pick("On", !e.bypass, Msg.Card { at, step: .Power }))
+            out.push(shell.gap<Msg>())
+            out.push(next("Side by side with others…", .Route))
+            out.push(row("Move left", Msg.MoveEffect { by: -1 }, at > 0))
+            out.push(row("Move right", Msg.MoveEffect { by: 1 }, at + 1 < t.effects.len()))
+            if e.plugin == "" { out.push(row("Duplicate", Msg.Card { at, step: .Copy })) }
+            out.push(shell.gap<Msg>())
+            out.push(row("Remove", Msg.RemoveEffect))
         }
-        .Packs => {
-            for k in PACKS { out.push(row(k.0, Msg.AddPack { name: k.0.clone() })) }
-            for name in s.packs { out.push(row(name, Msg.LoadPack { path: name.clone() })) }
-            if t.effects.len() > 0 { out.push(shell.gap<Msg>()); out.push(row("Save chain as pack…", Msg.Ask { aim: .Pack })) }
+        .FxPresets => if s.step < t.effects.len() { if s.atlas.find(t.effects[s.step].gear) is .Some(b) {
+            let now = s.gear_preset(t.effects[s.step])
+            for p in b.presets { out.push(pick(p.name, p.name == now, Msg.Card { at: s.step, step: .Preset { name: p.name.clone() } })) }
+            out.push(shell.gap<Msg>())
+            out.push(row("Back to the usual", Msg.Card { at: s.step, step: .Preset { name: "" } }))
+        } }
+        .FxKey => if s.step < t.effects.len() {
+            let now = t.effects[s.step].key
+            out.push(pick("This track itself", now == "", Msg.Card { at: s.step, step: .Key { id: "" } }))
+            for k in song.tracks { if k.id != t.id { out.push(pick(k.name, now == k.id, Msg.Card { at: s.step, step: .Key { id: k.id.clone() } })) } }
         }
         .Route => if s.step < t.effects.len() {
             let now = t.effects[s.step].branch
-            for (label, name) in [("Serial", ""), ("Parallel A", "A"), ("Parallel B", "B")] { out.push(pick(label, now == name, Msg.Branch { name: name.clone() })) }
+            for (label, name) in [("After the one before it", ""), ("On path A, beside B", "A"), ("On path B, beside A", "B")] { out.push(pick(label, now == name, Msg.Branch { name: name.clone() })) }
         }
-        .Insert => for k in 0..t.effects.len() { out.push(pick("${k + 1}. ${t.effects[k].name}", k == s.step, Msg.ToStep { i: k })) }
         .Takes => for k in 0..t.takes.len() { out.push(pick("Take ${k + 1}", k == s.step, Msg.ToStep { i: k })) }
         .Tempo => {
             out.push(row("Tempo · ${short_number(song.bpm)} BPM…", Msg.Ask { aim: .Tempo }))

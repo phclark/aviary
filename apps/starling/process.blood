@@ -84,6 +84,11 @@ priv fn Engine.report(mut e: Engine, x: Exchange) {
             s.levels.push((r.ears[i].key * 2 + 1, r.graph.lines[i].down))
             r.graph.lines[i].peak = 0.0
         }
+        for i in 0..r.ears.len() { if r.ears[i].key == e.h.watch { for k in 0..r.score.effects_of(i) { if r.score.metered(i, k) is .Some(c) && s.levels.len() + 24 < s.levels.cap() {
+            let (loud, less) = r.graph.take_levels(c.0)
+            s.levels.push((CARDS + c.1 * 2, loud))
+            s.levels.push((CARDS + c.1 * 2 + 1, less))
+        } } } }
         s.levels.push((ROOM_LEVEL, r.graph.room_peak))
         s.levels.push((MAIN_LEVEL, r.graph.main_peak))
         r.graph.room_peak = 0.0

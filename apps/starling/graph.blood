@@ -30,7 +30,7 @@ priv struct Phrase {
 }
 enum Branch { None, A, B }
 /// An effect in a chain. `unit` is its place among the graph's units.
-struct Insert { id: str, name: str, amount: f64, wet: f32, branch: Branch, unit: u64, cue: u64 = NOWHERE, alone: u64 = NOWHERE, seat: guests.Seat = guests.nobody(), gearing: Gearing = Gearing {} }
+struct Insert { place: u64 = 0, id: str, name: str, amount: f64, wet: f32, branch: Branch, unit: u64, cue: u64 = NOWHERE, alone: u64 = NOWHERE, seat: guests.Seat = guests.nobody(), gearing: Gearing = Gearing {} }
 const NOWHERE: u64 = 0xffffffffffffffff
 priv const NOWHERE_YET: i64 = -0x4000000000000000
 
@@ -127,9 +127,10 @@ fn Score.new(s: Song, bank: Bank, cue: Cue) -> Score fails { Trouble } {
             if kind is .Bus { fail Trouble { why: "Use plug-ins on individual tracks before the monitor split." } }
         }
         if p.alone && kind is .Bus | .External | .Plugin { fail Trouble { why: "Private input monitoring requires built-in instruments and effects." } }
-        for e in t.effects {
+        for k in 0..t.effects.len() {
+            let e = t.effects[k]
             // One that does nothing still counts: without a branch it joins the split before it.
-            let it = Insert { id: e.id.clone(), name: e.name.clone(), amount: e.amount, wet: (e.wet / 100.0).to_f32(), branch: match e.branch { "A" => Branch.A, "B" => Branch.B, _ => Branch.None }, unit: NOWHERE }
+            let it = Insert { place: k, id: e.id.clone(), name: e.name.clone(), amount: e.amount, wet: (e.wet / 100.0).to_f32(), branch: match e.branch { "A" => Branch.A, "B" => Branch.B, _ => Branch.None }, unit: NOWHERE }
             if e.gear != "" && !e.bypass { it.gearing = Gearing.new(e, t); if e.key != "" { it.gearing.key = rank[s.find(e.key) ?? 0] } }
             if e.plugin != "" && !e.bypass { it.seat = cue.seat(e.id); if it.seat.there() { p.inserts.push(move it); continue } }
             if e.bypass || e.plugin != "" { if it.branch is .None { p.inserts.push(move it) }; continue }
@@ -409,6 +410,22 @@ priv fn Graph.ask_players(mut g: Graph, s: Score, at: guests.Place, start: i64, 
         blank(mut g.wet, n * 2)
         s.parts[i].seat.ask(g.notes, at, g.wet.view_of()[0..n * 2])
     }
+}
+
+/// Which unit stands for the effect `k` of a part, and its place among the track's effects. Nothing for one
+/// that has no meter.
+fn Score.metered(s: Score, i: u64, k: u64) -> Option<(u64, u64)> {
+    if k >= s.parts[i].inserts.len() || s.parts[i].inserts[k].gearing.id == "" || s.parts[i].inserts[k].unit == NOWHERE { return .None }
+    .Some((s.parts[i].inserts[k].unit, s.parts[i].inserts[k].place))
+}
+fn Score.effects_of(s: Score, i: u64) -> u64 { s.parts[i].inserts.len() }
+/// How loud it was since the last time, and how far it turned the sound down.
+fn Graph.take_levels(mut g: Graph, unit: u64) -> (f32, f32) {
+    if g.units[unit].gear.len() == 0 { return (0.0, 0.0) }
+    let out = (g.units[unit].gear[0].level, g.units[unit].gear[0].taken)
+    g.units[unit].gear[0].level = 0.0
+    g.units[unit].gear[0].taken = 0.0
+    out
 }
 
 /// Runs a track's chain. Neighbouring effects on A and B share one split, and the next plain one joins it.

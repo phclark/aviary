@@ -32,7 +32,7 @@ fn drawer(mut v: ui.View<Msg>, s: App) {
     let a = inner(d)
     match s.edit {
         .Instrument => instrument(mut v, s, t, a)
-        .Chain => chain_view(mut v, s, t, a)
+        .Chain => rack_view(mut v, s, t, a)
         _ => if s.spot() is .Some(p) { clip_view(mut v, s, t, t.clips[p.1], a) } else { no_clip(mut v, t, s, a) }
     }
 }
@@ -87,38 +87,6 @@ fn piano(mut v: ui.View<Msg>, s: App, t: Track) {
         if s.keys && i < PIANO.len().to_i64() { let c = i.to_u64(); text(mut v, "key name ${pitch}", k.x + k.w / 2.0, k.y + k.h - 12.0, PIANO[c..c + 1].upper(), 12.0, if black && !down { TEXT } else { INK }, .Mid) }
         else if i % 12 == 0 { text(mut v, "key name ${pitch}", k.x + k.w / 2.0, k.y + k.h - 12.0, "C${s.octave + i / 12}", 11.0, LINE, .Mid) }
     }
-}
-
-priv fn chain_view(mut v: ui.View<Msg>, s: App, t: Track, a: shell.Area) {
-    let (y, r, b) = (a.y + 16.0, a.x + a.w, a.y + a.h)
-    button(mut v, s, "Add effect", a.x, y, 124.0, "Effect", "plus", Look { tip: "Add an effect" }, .Pop { pop: .Effects, x: a.x, y: y + 18.0 })
-    button(mut v, s, "Effect packs", a.x + 133.0, y, 127.0, "Packs", "", Look { menu: true }, .Pop { pop: .Packs, x: a.x + 133.0, y: y + 18.0 })
-    button(mut v, s, "Open Patch", r - 143.0, y, 143.0, "Open in Patch", "", Look {}, .Go { tool: .Patch })
-    let n = t.effects.len()
-    if n == 0 { text(mut v, "chain hint", a.x + a.w / 2.0, a.y + a.h / 2.0, "Choose an effect or a pack to shape this track.", 14.0, DIM, .Mid); return }
-    let at = std.num.min(s.step, n - 1)
-    let e = t.effects[at]
-    button(mut v, s, "Insert routing", a.x + 265.0, y, 128.0, if e.branch != "" { "Path ${e.branch}" } else { "Serial" }, "", Look { menu: true }, .Pop { pop: .Route, x: a.x + 265.0, y: y + 18.0 })
-    if t.effects.any({ f => f.branch != "" }) { button(mut v, s, "Parallel blend", a.x + 400.0, y, std.num.min(142.0, a.w - 545.0), "B ${short_number(t.blend)}%", "", Look { tip: "Blend of paths A and B" }, .Ask { aim: .Blend }) }
-    let page = std.num.max(1, (a.w / 134.0).to_u64())
-    let start = at / page * page
-    for i in start..std.num.min(n, start + page) {
-        let f = t.effects[i]
-        let w = a.w / page.to_f32()
-        button(mut v, s, "Select effect ${i + 1}", a.x + (i - start).to_f32() * w, a.y + 65.0, w - 10.0, "${if f.bypass { "○ " } else { "" }}${if f.branch != "" { "${f.branch} " } else { "" }}${f.name}", "", Look { on: i == at, h: 39.0, tip: "Select ${f.name}" }, .ToStep { i })
-    }
-    if e.plugin != "" {
-        let note = s.plug_note(e.id)
-        let there = note == "" || note == "Loading…"
-        let w = std.num.min(140.0, a.w * 0.24)
-        button(mut v, s, "Plug-in editor", a.x, a.y + 117.0, w, if there { "Plug-in editor" } else { "Reconnect" }, "", Look { off: note == "Loading…", tip: if there { "Open the window of ${plug_name(e.plugin)}" } else { "${s.plug_fault(e.id)}. Load ${plug_name(e.plugin)} again" } }, if there { .ShowPlugIn { id: e.id.clone() } } else { .Reconnect { id: e.id.clone() } })
-        text(mut v, "plug-in note", a.x + w + 10.0, a.y + 117.0, note, 12.0, if there { DIM } else { ALERT }, .Left, a.w * 0.46 - w - 10.0)
-    }
-    else { value_bar(mut v, s, "amount", "Amount", a.x + 5.0, a.y + 117.0, a.w * 0.4, .Amount) }
-    value_bar(mut v, s, "wet", "Wet mix  ·  parallel", a.x + a.w * 0.48, a.y + 117.0, a.w * 0.48, .Wet)
-    let w = a.w / 5.0
-    let rows: [(str, Msg); 5] = [("Bypass", Msg.Bypass), ("Move left", Msg.MoveEffect { by: -1 }), ("Move right", Msg.MoveEffect { by: 1 }), ("Remove", Msg.RemoveEffect), ("Select…", Msg.Pop { pop: .Insert, x: a.x + w * 4.0, y: b - 130.0 })]
-    for i in 0..5u64 { button(mut v, s, rows[i].0, a.x + i.to_f32() * w, b - 19.0, w - 7.0, rows[i].0, "", Look { on: i == 0 && e.bypass }, rows[i].1.clone()) }
 }
 
 priv fn no_clip(mut v: ui.View<Msg>, t: Track, s: App, a: shell.Area) {

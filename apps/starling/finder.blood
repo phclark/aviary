@@ -9,7 +9,7 @@ struct Found { key: str, shelf: str, group: str, name: str, hint: str = "", also
 /// What a browser shows. `top` is the first row on show, and `low` the first group.
 struct Finder { find: str = "", shelf: str = "All", group: str = "", top: u64 = 0, low: u64 = 0, at: str = "", rest: f64 = 0.0 }
 
-enum Look_ { Find { text: str }, Shelf { name: str }, Group { name: str }, Roll { by: f64, groups: bool }, Pick { key: str, at: u64 = 0, y: f32 = 0.0 }, Renew, Star { key: str }, Next { by: i64 }, Use, Phrase }
+enum Look_ { Find { text: str }, Shelf { name: str }, Group { name: str }, Roll { by: f64, groups: bool }, Pick { key: str, at: u64 = 0, y: f32 = 0.0 }, Renew, Chains, Star { key: str }, Next { by: i64 }, Use, Phrase }
 
 const STARS: str = "Favorites"
 const MINE: str = "My sounds"
@@ -173,6 +173,7 @@ fn App.look_around(mut s: App, step: Look_) {
     let sounds = s.panel == .Some(.Library)
     if s.panel is .None { match step {
         .Next { by } => { s.next_sound(by); return }
+        .Chains => { s.show(.Effects); s.fx.shelf = "Ready-made chains"; s.fx.group = ""; s.fx.top = 0; s.fx.low = 0; return }
         .Star { key: k } => { flip(mut s.deck.stars, k); s.deck.touched = true; return }
         .Renew => { let shelf = if s.kind() == "Kit" { "Drums" } else { "Synth" }; s.show(.Library); s.sounds.shelf = shelf; s.sounds.group = ""; s.sounds.top = 0; s.sounds.low = 0; return }
         _ => ()
@@ -192,7 +193,7 @@ fn App.look_around(mut s: App, step: Look_) {
             let to = std.num.clamp(std.num.min((if groups { d.low } else { d.top }).to_i64(), most) + whole.to_i64(), 0, most).to_u64()
             if groups { d.low = to } else { d.top = to }
         }
-        .Renew => ()
+        .Renew | .Chains => ()
         .Star { key } => { flip(mut s.deck.stars, key); s.deck.touched = true }
         .Next { by } => {
             let list = d.pick(all, s.deck.stars)

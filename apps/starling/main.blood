@@ -634,6 +634,7 @@ fn App.named_step(s: App, name: str) -> Vec<Msg> {
         "Look" => return [Msg.Look { step: .Find { text: name[5..name.len()].clone() } }]
         "Shelf" => return [Msg.Look { step: .Shelf { name: name[6..name.len()].clone() } }]
         "Tab" => return [Msg.Tab { name: name[4..name.len()].clone(), part: 0 }]
+        "All" => return [Msg.Card { at: if i >= 1 { i - 1 } else { 0 }, step: .All { on: true } }]
         "Part" => return [Msg.Tab { name: s.tab.clone(), part: i }]
         "Add" => if name == "Add Instrument" || name == "Add New kit" { return [Msg.Add { kind: name[4..name.len()].clone() }] } else if part.len() == 2 && own_icon(part[1]) is .Some(_) { return [Msg.Add { kind: part[1].clone() }] }
         "Lane" => if part.len() == 2 { return [Msg.Lane { name: part[1].clone() }] }

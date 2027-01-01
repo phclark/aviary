@@ -9,10 +9,10 @@ priv fn put(mut sh: ui.Window, mut id: ui.ImageId, p: shell.Pixels) needs { ui.W
 /// Every icon in the window: its name, size and color.
 fn icons() -> Vec<(str, f32, u32)> {
     let out: Vec<(str, f32, u32)> = []
-    for name in ["play", "pause", "stop", "loop", "undo-2", "redo-2", "arrow-up-from-line", "layout-grid", "chevron-left", "chevron-right", "plus", "x", "star", "starred", "expand", "shrink", "rotate-ccw", "ear", "ellipsis", "zoom-in", "zoom-out", "square-dashed", "curve"] {
+    for name in ["play", "pause", "stop", "loop", "undo-2", "redo-2", "arrow-up-from-line", "layout-grid", "chevron-left", "chevron-right", "plus", "x", "star", "starred", "power", "expand", "shrink", "rotate-ccw", "ear", "ellipsis", "zoom-in", "zoom-out", "square-dashed", "curve"] {
         for rgb in [TEXT, VIOLET, OFF] { out.push((name.clone(), 18.0, rgb)) }
     }
-    for name in ["plus", "sliders-horizontal", "curve", "folder-open", "music-2", "headphones", "volume-2", "scissors"] {
+    for name in ["plus", "chevron-left", "sliders-horizontal", "curve", "folder-open", "music-2", "headphones", "volume-2", "scissors"] {
         for rgb in [TEXT, VIOLET, OFF] { out.push((name.clone(), 16.0, rgb)) }
     }
     let kinds: [str; 7] = ["Synth", "Kit", "Sampler", "Audio", "External", "Plugin", "Bus"]

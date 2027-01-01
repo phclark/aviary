@@ -18,6 +18,8 @@ fn App.select(mut s: App, id: str, clip: Option<u64>) {
     if s.at() is .Some(i) { if s.doc.song.tracks[i].clips.len() > 0 { s.clip = clip } }
     s.implicit = false
     s.step = 0
+    s.whole = false
+    s.rack_at = 0.0
     s.note = .None
     s.settle(true)
 }
@@ -100,6 +102,8 @@ fn App.open(mut s: App, edit: Edit) {
     s.edit = edit
     s.lane = ""
     s.step = 0
+    s.whole = false
+    s.rack_at = 0.0
     s.expanded = false
     s.note = .None
     s.phrase = .None

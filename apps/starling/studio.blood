@@ -39,10 +39,12 @@ fn App.hearing(s: App) -> Hearing {
     let d = s.deck
     let spb = s.doc.song.spb()
     let p = d.punch ?? (0.0, 0.0)
+    let watch = NOWHERE
+    if s.edit == .Chain { for i in 0..d.keys.len() { if d.keys[i] == s.selected { watch = i } } }
     Hearing {
         main_level: db(d.main_level).to_f32(), head_level: db(d.head_level).to_f32(), tick: db(d.click_gain).to_f32(), click: d.click, main_click: d.main_click, head_click: d.head_click
         main_off: d.phones_only || d.muted.contains("Main"), head_off: d.paused || d.muted.contains("Headphones"), offset: (d.offset * 48.0).round_ties_even().to_i64()
-        awake: s.cast.all.any({ h => h.shown }), learn: s.learning != "" && s.panel == .Some(.Learn), punching: d.punch is .Some(_), punch_in: samples(p.0, spb), punch_out: samples(p.1, spb)
+        watch, awake: s.cast.all.any({ h => h.shown }), learn: s.learning != "" && s.panel == .Some(.Learn), punching: d.punch is .Some(_), punch_in: samples(p.0, spb), punch_out: samples(p.1, spb)
     }
 }
 
@@ -289,10 +291,10 @@ fn App.hear(mut s: App, n: News) -> bool {
     // Levels rise at once and sink slowly, so that they can be read.
     let now: Vec<(str, f32)> = []
     for l in n.levels {
-        let name = if l.0 == ROOM_LEVEL { "room" } else if l.0 == MAIN_LEVEL { "main" } else if l.0 >= PORTS { s.deck.named(l.0 - PORTS) } else if l.0 % 2 == 1 { "duck ${s.deck.named(l.0 / 2)}" } else { s.deck.named(l.0 / 2) }
+        let name = if l.0 == ROOM_LEVEL { "room" } else if l.0 == MAIN_LEVEL { "main" } else if l.0 >= CARDS { "${if l.0 % 2 == 1 { "cut" } else { "card" }} ${(l.0 - CARDS) / 2}" } else if l.0 >= PORTS { s.deck.named(l.0 - PORTS) } else if l.0 % 2 == 1 { "duck ${s.deck.named(l.0 / 2)}" } else { s.deck.named(l.0 / 2) }
         if name == "" || name == "duck " { continue }
         let was = s.deck.level(name)
-        let v = if l.0 < PORTS && l.0 % 2 == 1 && l.0 != MAIN_LEVEL { l.1 } else { std.num.max(l.1, was * 0.86) }
+        let v = if (l.0 < PORTS || l.0 >= CARDS) && l.0 % 2 == 1 && l.0 != MAIN_LEVEL { l.1 } else { std.num.max(l.1, was * 0.86) }
         if v < 0.0003 { v = 0.0 }
         if v != was { loud = true }
         now.push((name, v))

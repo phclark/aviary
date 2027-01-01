@@ -8,10 +8,9 @@ const MOVING: u32 = SOLO
 const KIT_PADS: [(i64, str); 14] = [(36, "Kick"), (38, "Snare"), (37, "Stick"), (39, "Clap"), (42, "Hat"), (46, "Open"), (41, "Low"), (45, "Mid"), (48, "High"), (49, "Crash"), (51, "Ride"), (54, "Tamb"), (70, "Shaker"), (56, "Bell")]
 
 /// One control: its name, its value, and a line or a choice. `k` is its place in the table.
-fn knob_cell(mut v: ui.View<Msg>, s: App, t: Track, b: Table, values: [f64], a: shell.Area, k: u64) {
+fn knob_cell(mut v: ui.View<Msg>, s: App, t: Track, b: Table, values: [f64], a: shell.Area, k: u64, d: Dial) {
     let c = b.controls[k]
-    let d = s.dial_of(c.id)
-    let (lane_name, scope) = if d is .Gear { fx, .. } { (gear_lane(fx, c.id), "fx") } else { (c.id.clone(), "in") }
+    let (lane_name, scope) = if d is .Gear { fx, .. } { (gear_lane(fx, c.id), "fx $fx") } else { (c.id.clone(), "in") }
     let key = "$scope ${c.id}"
     let name = if c.group == "Matrix" { "by" } else { control_title(t, c) }
     let (ny, ly) = (a.y + std.num.min(13.0, a.h * 0.34), a.y + std.num.min(31.0, a.h * 0.34 + 16.0))
@@ -132,7 +131,7 @@ fn face_view(mut v: ui.View<Msg>, s: App, t: Track, b: Table, f: Face, values: [
     for (name, r) in f.heads { text(mut v, "head $name", r.x, r.y + 7.0, name, 11.5, DIM, .Left, r.w) }
     for i in 0..f.parts.len() { let (name, r) = f.parts[i]; let on = i == std.num.min(s.part, f.parts.len() - 1); button(mut v, s, "Part $name", r.x, r.y + r.h / 2.0, r.w, name, "", Look { on, line: .Some(on), h: r.h, size: 12.0, left: true }, .Tab { name: s.tab.clone(), part: i }) }
     for i in 0..f.pics.len() { if f.pics[i].0 is .Steps { steps_view(mut v, values, f.pics[i].1) } else { pic_view(mut v, s, i, f.pics[i].0, f.pics[i].1) } }
-    for c in f.cells { knob_cell(mut v, s, t, b, values, c.area, c.control) }
+    for c in f.cells { knob_cell(mut v, s, t, b, values, c.area, c.control, s.dial_of(b.controls[c.control].id)) }
 }
 
 /// The modulation page: a sentence for each row, whose words can be changed.
@@ -152,7 +151,7 @@ priv fn moves_view(mut v: ui.View<Msg>, s: App, t: Track, b: Table, a: shell.Are
         button(mut v, s, "Move to ${m.slot}", a.x + w1 + 48.0, y, w2, if m.to == 0 || m.to >= b.aims.len() { "Choose…" } else { b.aims[m.to].name.clone() }, "", Look { menu: true, h: 26.0, size: 12.0, tip: words }, .Pop { pop: .MoveTo { slot: m.slot, group: "" }, x: a.x + w1 + 48.0, y: y + 14.0 })
         let x = a.x + w1 + w2 + 64.0
         let end = a.x + a.w
-        if place_of_control(b.controls, "m${m.slot + 1}_amount") is .Some(k) { knob_cell(mut v, s, t, Table { id: "", controls: b.controls.clone() }, values_of(b.controls, t.params), area(x, y - h / 2.0, end - w3 - 50.0 - x, h), k) }
+        if place_of_control(b.controls, "m${m.slot + 1}_amount") is .Some(k) { knob_cell(mut v, s, t, Table { id: "", controls: b.controls.clone() }, values_of(b.controls, t.params), area(x, y - h / 2.0, end - w3 - 50.0 - x, h), k, .Ctl { id: b.controls[k].id.clone() }) }
         button(mut v, s, "Move via ${m.slot}", end - w3 - 34.0, y, w3, if m.via == 0 { "always" } else { "with ${synth.SOURCES[m.via]}" }, "", Look { menu: true, h: 26.0, size: 12.0, tip: "What decides how much of it is heard" }, .Pop { pop: .MoveVia { slot: m.slot }, x: end - w3 - 34.0, y: y + 14.0 })
         button(mut v, s, "Remove move ${m.slot}", end - 26.0, y, 26.0, "", "x", Look { h: 26.0, tip: "Remove" }, .MoveDrop { slot: m.slot })
     }
@@ -234,5 +233,6 @@ fn App.drop_source(mut s: App, from: u64, x: f32, y: f32) {
 /// The dial under a place on the open panel.
 fn App.dial_at(s: App, x: f32, y: f32) -> Option<Dial> {
     if s.panel_table() is .Some(b) { for c in s.face().cells { if c.area.contains(x, y) { return .Some(s.dial_of(b.controls[c.control].id)) } } }
+    if s.at() is .Some(i) { for c in s.rack() { let e = s.doc.song.tracks[i].effects[c.at]; if s.atlas.find(e.gear) is .Some(b) { for k in c.cells { if k.area.contains(x, y) { return .Some(.Gear { fx: e.id.clone(), id: b.controls[k.control].id.clone() }) } } } } }
     .None
 }
