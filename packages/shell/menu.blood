@@ -194,7 +194,7 @@ pub fn menu_sheet<Msg: std.Clone>(mut v: ui.View<Msg>, menu: Menu<Msg>, a: Area,
     }
     // Under full brightness the glass alone would make the rows hard to read.
     picture(mut v, "menu glass", a.inset(-HALO), glass)
-    fill(mut v, "menu back", a, ui.Style { radius: 12.0, border_w: 1.0, bg: .Some(veil(0x15171c, if glass.is_none() { 0.98 } else { 0.72 })), border: .Some(veil(0xffffff, 0.16)) })
+    fill(mut v, "menu back", a, ui.Style { radius: 12.0, border_w: 1.0, bg: .Some(veil(0x15171c, if glass.is_none() { 1.0 } else { 0.72 })), border: .Some(veil(0xffffff, 0.16)) })
     let y = a.y + 6.0
     for k in 0..menu.items.len() {
         let it = menu.items[k]
