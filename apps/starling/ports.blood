@@ -3,9 +3,12 @@
 namespace starling
 
 /// A device the computer offers.
-@derive(Eq) struct Port { id: str, name: str, host: str = "", channels: i64 = 2, usual: bool = false }
+@derive(Eq) struct Port { id: str, name: str, host: str = "", channels: i64 = 2, usual: bool = false, inputs: i64 = 0 }
 /// A device in use. `slot` is Main or Headphones for an output and the source's name for an input.
 @derive(Eq) struct Wire { slot: str, port: Port, drops: i64 = 0 }
+
+/// The track that will listen to an input.
+struct Asking { name: str, track: str, port: Port }
 
 struct Deck {
     beat: f64 = 0.0, playing: bool = false, recording: bool = false
@@ -30,8 +33,21 @@ struct Deck {
     trial: Option<Trial> = .None
     /// Notes to start and stop: track, pitch, and whether it goes down.
     notes: Vec<(str, i64, bool)> = []
-    /// Something the player has to be told about.
+    /// Something the engine has to be told about.
     touched: bool = false
+    /// The numbers that stand for tracks, sources and MIDI ports: each name has its place here.
+    keys: Vec<str> = []
+    /// MIDI outputs in use. They open when something is to be heard.
+    midi_out: Vec<str> = []
+    /// An input that is being opened.
+    asking: Option<Asking> = .None
+    /// The last samples of a take are still on their way, and what it will say of them.
+    settling: bool = false, settling_since: u64 = 0, warning: str = "", warned_until: u64 = 0
+    /// The outputs and MIDI inputs to come back to, and whether that has been done. `waiting` is set while
+    /// something waits for it.
+    kept: Vec<Kept> = [], kept_midi: Vec<str> = [], restored: bool = true, waiting: bool = false
+    /// When a knob last turned a control.
+    turned_at: u64 = 0
     /// The takes being recorded: track, beat where it starts, and length in beats.
     takes: Vec<(str, f64, f64)> = []
     /// How loud each track, Main, Room and every connected port is.
@@ -43,7 +59,8 @@ struct Deck {
 /// What stays when another song is opened: the devices and how they are heard.
 fn Deck.fresh(d: Deck) -> Deck {
     Deck {
-        round: d.round + 1, click: d.click, count_bars: d.count_bars, phones_only: d.phones_only, muted: d.muted.clone(), outputs: d.outputs.clone(), midi_in: d.midi_in.clone()
+        round: d.round + 1, click: d.click, count_bars: d.count_bars, phones_only: d.phones_only, muted: d.muted.clone(), outputs: d.outputs.clone(), midi_in: d.midi_in.clone(), midi_out: d.midi_out.clone(), paused: d.paused
+        keys: d.keys.clone(), kept: d.kept.clone(), kept_midi: d.kept_midi.clone(), restored: d.restored, main_click: d.main_click, head_click: d.head_click
         main_level: d.main_level, head_level: d.head_level, click_gain: d.click_gain, offset: d.offset, touched: true
         speakers: d.speakers.clone(), microphones: d.microphones.clone(), keyboards: d.keyboards.clone(), synths: d.synths.clone()
     }
@@ -79,25 +96,29 @@ fn App.heard(s: App) -> bool { s.deck.outputs.any { o => !s.deck.muted.contains(
 
 /// True when something can be heard. If not, it asks where to play, and `then` goes on after that.
 fn App.hear_through(mut s: App, move then: Msg) -> bool {
-    if s.heard() { return true }
+    if s.heard() { s.open_synths(); return true }
+    // The outputs of last time come back first, now that something is to be heard.
+    if !s.deck.restored { s.resume = .Some(then); s.deck.waiting = true; s.jobs.push(.Ports); return false }
     if s.deck.outputs.len() > 0 || s.deck.paused || s.deck.phones_only {
         s.show(.Outputs)
         s.tell("No active listening output · Check mute and headphones")
         return false
     }
     s.resume = .Some(then)
-    s.jobs.push(.Look)
+    s.jobs.push(.Ports)
     s.open_pop(.Through { all: false }, s.info.w / 2.0 - 160.0, HEADER + 6.0)
-    if s.deck.speakers.len() == 0 { s.tell("No audio devices found") }
     false
 }
+
+/// Opens the MIDI outputs that the song's tracks use.
+fn App.open_synths(mut s: App) { for t in s.doc.song.tracks { if t.kind == "External" && t.midi_out != "" && !s.deck.midi_out.contains(t.midi_out) && s.deck.synths.contains(t.midi_out) { s.deck.midi_out.push(t.midi_out.clone()) } } }
 
 /// Uses an output for everything, and goes on with what was waiting for it.
 fn App.play_through(mut s: App, id: str) {
     if s.deck.recording || s.deck.outputs.len() > 0 { return }
     let song = s.doc.song
     if s.deck.live.any({ k => if song.find(k) is .Some(i) { song.tracks[i].kind == "Audio" || song.tracks[i].kind == "External" } else { false } }) && !s.warned(.PlayThrough { id: id.clone() }) { return }
-    for p in s.deck.speakers { if p.id == id { s.deck.outputs.push(Wire { slot: "Main", port: p.clone() }) } }
+    for p in s.deck.speakers { if p.id == id { s.deck.outputs.push(Wire { slot: "Main", port: p.clone() }); s.keep_output("Main", p) } }
     s.deck.touched = true
     if !s.heard() { return }
     if std.mem.replace(mut s.resume, Option<Msg>.None) is .Some(m) { s.act(m.clone()) }
@@ -106,8 +127,7 @@ fn App.play_through(mut s: App, id: str) {
 fn App.play(mut s: App) {
     if s.listening is .Some(_) { s.hush_take(); return }
     if !s.ready() { return }
-    if s.deck.recording { s.halt(); return }
-    if s.deck.playing { s.deck.playing = false; s.deck.round += 1; s.jobs.push(.Halt); return }
+    if s.deck.playing { if s.deck.recording { s.end_capture() }; s.deck.playing = false; s.deck.round += 1; s.jobs.push(.Halt); return }
     if !s.hear_through(.Play) { return }
     if s.doc.song.looping && s.deck.beat >= s.doc.song.loop_out { s.deck.beat = s.doc.song.loop_in }
     s.deck.from = .Some(s.deck.beat)
@@ -122,23 +142,26 @@ fn App.halt(mut s: App) {
     let was = s.deck.playing
     let missed = s.deck.recording && s.deck.punch is .Some(_) && s.deck.elapsed == 0
     s.deck.beat = if was && s.deck.from is .Some(b) { b } else if s.doc.song.looping { s.doc.song.loop_in } else { 0.0 }
-    s.end_take(missed)
-}
-
-priv fn App.end_take(mut s: App, missed: bool) {
+    if s.deck.recording { s.end_capture() }
     s.deck.from = .None
     s.deck.playing = false
-    s.deck.recording = false
-    s.deck.count = 0
-    s.deck.takes.clear()
     s.deck.round += 1
     s.jobs.push(.Halt)
     if missed { s.tell("Nothing recorded · Punch not reached") }
 }
 
+/// Recording is over. Its takes come once their last samples have arrived.
+fn App.end_capture(mut s: App) {
+    s.deck.recording = false
+    s.deck.settling = true
+    s.deck.settling_since = s.now
+    s.deck.count = 0
+    s.deck.takes.clear()
+}
+
 fn App.record(mut s: App) {
     s.hush_take()
-    if s.deck.recording { let missed = s.deck.punch is .Some(_) && s.deck.elapsed == 0; s.end_take(missed); return }
+    if s.deck.recording { let missed = s.deck.punch is .Some(_) && s.deck.elapsed == 0; s.end_capture(); s.deck.round += 1; s.jobs.push(.Record { on: false }); if missed { s.tell("Nothing recorded · Punch not reached") }; return }
     let song = s.doc.song
     let i = match s.at() { .Some(i) => i, .None => { s.tell("Select an instrument or audio track to record"); return } }
     if s.deck.punch is .Some(p) { if !song.looping && s.deck.beat >= p.1 { s.tell("Move before the punch to record"); return } }
@@ -154,16 +177,18 @@ fn App.record(mut s: App) {
     }
     for t in s.doc.song.tracks { if t.kind == "Audio" && s.deck.armed.contains(t.id) && !s.deck.has_input(t.source) { s.show(.Devices); return } }
     s.dismiss()
-    if !s.deck.playing && s.doc.song.looping { s.deck.beat = s.doc.song.loop_in }
-    s.deck.count = if s.deck.playing { 0 } else { samples(s.deck.count_bars.to_f64() * 4.0, s.doc.song.spb()) }
+    let along = s.deck.playing
+    if !along && s.doc.song.looping { s.deck.beat = s.doc.song.loop_in }
+    s.deck.count = if along { 0 } else { samples(s.deck.count_bars.to_f64() * 4.0, s.doc.song.spb()) }
     s.deck.elapsed = 0
     s.deck.takes.clear()
     s.deck.from = .Some(s.deck.beat)
     s.deck.recording = true
     s.deck.playing = true
     s.deck.round += 1
-    s.jobs.push(.Journal)
-    s.jobs.push(.Play)
+    s.deck.warning = ""
+    s.jobs.push(.Journal { tags: [] })
+    s.jobs.push(if along { Job.Record { on: true } } else { Job.Play })
 }
 
 fn App.arm(mut s: App, id: str) {
@@ -244,26 +269,52 @@ fn App.assign(mut s: App, slot: str, id: str) {
     if s.deck.recording { s.tell("Stop the take before switching devices"); return }
     if slot == "Input" {
         let i = match s.at() { .Some(i) => i, .None => { return } }
+        if s.kind() != "Audio" && s.kind() != "External" { return }
         for p in s.deck.microphones { if p.id == id {
             let name = "${p.name}  ·  ${p.host}"
-            s.deck.live.retain { k => k != s.selected }
-            s.deck.inputs.retain { w => w.slot != name }
-            s.deck.inputs.push(Wire { slot: name.clone(), port: p.clone() })
-            s.begin()
-            s.doc.song.tracks[i].source = name
-            s.end()
-            break
+            if s.deck.source(name) is .Some(w) { if w.port.id == p.id {
+                // It is open already, for another track.
+                s.deck.live.retain { k => k != s.selected }
+                s.begin()
+                s.doc.song.tracks[i].source = name
+                s.end()
+                return
+            } }
+            // The track gets it once it is open, which a person may still refuse.
+            s.deck.asking = .Some(Asking { name, track: s.selected.clone(), port: p.clone() })
+            return
         } }
-        s.deck.touched = true
         return
     }
     if slot == "Main" && s.deck.live.len() > 0 && !s.warned(.Assign { slot: slot.clone(), id: id.clone() }) { return }
+    if s.deck.outputs.any({ w => w.slot != slot && w.port.id == id }) { s.fault("That device is already assigned."); return }
     for p in s.deck.speakers { if p.id == id {
+        s.keep_output(slot, p)
         s.deck.outputs.retain { w => w.slot != slot }
         s.deck.outputs.push(Wire { slot: slot.clone(), port: p.clone() })
         if slot == "Headphones" { s.deck.paused = false }
     } }
     s.deck.touched = true
+}
+
+/// Remembers an output for the next time.
+priv fn App.keep_output(mut s: App, slot: str, p: Port) {
+    s.deck.kept.retain { k => k.slot != slot }
+    s.deck.kept.push(Kept { slot: slot.clone(), name: p.name.clone(), host: p.host.clone(), inputs: p.inputs, outputs: p.channels, id: p.id.clone() })
+}
+
+/// Disconnects a device because the person asked for it.
+fn App.unassign(mut s: App, slot: str) {
+    if s.deck.recording { s.tell("Stop the take before switching devices"); return }
+    s.deck.kept.retain { k => k.slot != slot }
+    for t in s.doc.song.tracks { if t.source == slot { s.deck.live.retain { id => id != t.id }; s.deck.armed.retain { id => id != t.id } } }
+    if slot == "Headphones" && s.deck.out(slot) is .Some(_) { s.deck.paused = true }
+    s.deck.detach(slot)
+}
+
+fn App.use_midi(mut s: App, name: str) {
+    flip(mut s.deck.midi_in, name)
+    s.deck.kept_midi = s.deck.midi_in.clone()
 }
 
 priv fn App.has_phones(mut s: App) -> bool {

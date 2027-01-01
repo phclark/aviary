@@ -84,7 +84,7 @@ fn recording(path: str, mut ids: Ids) -> (Song, Bank) needs { std.sys.Fs, std.Un
 /// The helpers' inboxes and what comes back.
 struct Desks {
     chores: std.sync.Channel<Chore>, done: std.sync.Channel<Done>, progress: Progress
-    plays: std.sync.Channel<Play>, news: std.sync.Channel<News>
+    crew: Crew
 }
 
 /// The main loop's own notes, which the window's contents never need.
@@ -92,13 +92,10 @@ struct Desk {
     folder: str, home: str, handle: u64 = 0, sim: bool = false
     /// Which song's recordings the helpers have, and how many of them.
     round: u64 = 0, sounds: u64 = 0
-    /// What the player has: the song, and what of the deck changes how it sounds.
-    sent: Song = Song {}, sent_once: bool = false
+    told: Told = Told {}
     stale_at: u64 = 0, leaving: bool = false, busy_at: u64 = 0
     /// Files waiting for a project that is being opened.
     later: Vec<str> = []
-    /// For checks: how long each block took the player, at worst and altogether.
-    blocks: u64 = 0, took: u64 = 0, worst: u64 = 0
     timing: Timing = Timing {}
 }
 
@@ -139,11 +136,11 @@ priv fn App.wait_for(mut s: App, mut d: Desk, k: Desks, what: str, move c: Chore
 
 /// Sends the recordings that the helpers don't have yet.
 fn App.supply(s: App, mut d: Desk, k: Desks) {
-    if d.round != s.bank_round { let _ = k.chores.try_send(.Fresh); let _ = k.plays.try_send(.Fresh); d.round = s.bank_round; d.sounds = 0; d.sent_once = false }
+    if d.round != s.bank_round { let _ = k.chores.try_send(.Fresh); let _ = k.crew.plays.try_send(.Fresh); d.round = s.bank_round; d.sounds = 0; d.told.once = false }
     while d.sounds < s.bank.sounds.len() {
         let n = d.sounds
         let _ = k.chores.try_send(.Sound { name: s.bank.names[n].clone(), sound: Sound { pcm: s.bank.sounds[n].pcm.clone(), original: s.bank.sounds[n].original.clone() } })
-        let _ = k.plays.try_send(.Sound { name: s.bank.names[n].clone(), sound: Sound { pcm: s.bank.sounds[n].pcm.clone() } })
+        let _ = k.crew.plays.try_send(.Sound { name: s.bank.names[n].clone(), sound: Sound { pcm: s.bank.sounds[n].pcm.clone() } })
         d.sounds += 1
     }
 }
@@ -228,7 +225,7 @@ fn App.collect(mut s: App, mut d: Desk, k: Desks, move done: Done) {
 }
 
 /// Does what only the main loop can: dialogs, devices, and orders for the helpers.
-fn App.work(mut s: App, mut d: Desk, k: Desks, move job: Job) needs { std.sys.Fs, desk.Win, desk.Mac, desk.WinLaunch, desk.MacLaunch, std.Unsafe } {
+fn App.work(mut s: App, mut d: Desk, k: Desks, move job: Job) needs { std.sys.Fs, jacks.Win, jacks.Mac, desk.Win, desk.Mac, desk.WinLaunch, desk.MacLaunch, std.Unsafe } {
     match move job {
         .Save { choose, next } => {
             let path = s.path.clone()
@@ -269,24 +266,43 @@ fn App.work(mut s: App, mut d: Desk, k: Desks, move job: Job) needs { std.sys.Fs
         .UsePreset { path } => s.wait_for(mut d, k, "Opening ${stem(path)}", .Preset { path: path.clone(), pack: false })
         .LoadPack { path } => s.wait_for(mut d, k, "Opening ${stem(path)}", .Preset { path: path.clone(), pack: true })
         .Discard { path } => { let _ = k.chores.try_send(.Forget { path, quietly: false }) }
-        .Look => { if d.sim { s.deck.pretend() }; let _ = k.chores.try_send(.Look) }
-        .Journal => { s.supply(mut d, k); let _ = k.chores.try_send(.Journal { song: s.doc.song.clone() }) }
-        .Play => { s.feed(mut d, k); let _ = k.plays.try_send(.Go { round: s.deck.round, at: samples(s.deck.beat, s.doc.song.spb()), count: s.deck.count }) }
-        .Halt => { s.deck.levels.clear(); let _ = k.plays.try_send(.Halt { round: s.deck.round }) }
-        .Seek => if s.deck.playing { s.deck.round += 1; let _ = k.plays.try_send(.Go { round: s.deck.round, at: samples(s.deck.beat, s.doc.song.spb()), count: 0 }) }
+        .Look => { let _ = k.chores.try_send(.Look) }
+        .Ports => { let _ = k.crew.plays.try_send(.Ports) }
+        .Journal { tags } => { s.supply(mut d, k); let _ = k.chores.try_send(.Journal { song: s.doc.song.clone(), tags: move tags }) }
+        .Play | .Seek => {
+            s.feed(mut d, k)
+            if s.deck.recording { s.name_tracks(k) }
+            let _ = k.crew.plays.try_send(.Pass { order: .Go { round: s.deck.round, at: samples(s.deck.beat, s.doc.song.spb()), count: s.deck.count, record: s.deck.recording } })
+        }
+        .Record { on } => if on {
+            s.feed(mut d, k)
+            s.name_tracks(k)
+            let _ = k.crew.plays.try_send(.Pass { order: .Record { round: s.deck.round, on } })
+        } else { let _ = k.crew.x.orders.try_send(.Record { round: s.deck.round, on }) }
+        // Stopping overtakes everything that is still being prepared.
+        .Halt => { s.deck.levels.clear(); let _ = k.crew.x.orders.try_send(.Halt { round: s.deck.round }) }
+        .Silence => { let _ = k.crew.x.orders.try_send(.Silence) }
     }
 }
 
-/// Gives the player the song as it should sound now, if that is news.
-priv fn App.feed(mut s: App, mut d: Desk, k: Desks) {
-    s.supply(mut d, k)
-    let song = s.sounding()
-    if d.sent_once && !s.deck.touched && song == d.sent { return }
-    let alone: Vec<str> = [id.clone() for id in s.deck.phones if s.deck.live.contains(id)]
-    let _ = k.plays.try_send(.Song { song: song.clone(), cue: Cue { custom: s.deck.custom, alone: move alone }, trial: s.deck.trial, live: s.deck.live.clone() })
-    d.sent = move song
-    d.sent_once = true
-    s.deck.touched = false
+/// Gives the helpers the recordings and everything else that changed.
+priv fn App.feed(mut s: App, mut d: Desk, k: Desks) needs { jacks.Win, jacks.Mac } {
+    if s.deck.outputs.len() > 0 || s.deck.playing { s.supply(mut d, k) }
+    s.tend(mut d.told, k.crew)
+}
+
+/// Tells the recorder what the tracks are called and how many will record.
+priv fn App.name_tracks(s: App, k: Desks) { let _ = k.crew.names.try_send((s.deck.armed.len(), s.deck.keys.clone())) }
+
+/// Keeps the listening choices once they have stood for a moment.
+fn App.keep_listening(s: App, mut d: Desk, k: Desks, now: bool) {
+    let text = s.deck.listening()
+    if text == d.told.listening { d.told.listening_at = 0; return }
+    if d.told.listening_at == 0 { d.told.listening_at = s.now }
+    if !now && s.now < d.told.listening_at + 700_000_000 { return }
+    d.told.listening = text.clone()
+    d.told.listening_at = 0
+    let _ = k.chores.try_send(.Write { path: "${d.home}Listening.json", text: move text, why: "Could not save listening preferences" })
 }
 
 /// The rows of the Mac's menu bar, in the same order as their messages.
@@ -319,9 +335,12 @@ fn same_rows(a: Vec<desk.MenuRow>, b: Vec<desk.MenuRow>) -> bool {
 fn say(s: str) needs { std.sys.Stdio } { std.sys.Stdio.write_out("${s}\n") ?? () }
 fn App.caption(s: App) -> str { "${s.doc.song.title}${if s.ready() && s.dirty() { " *" } else { "" }}  ·  Starling" }
 
-fn run(k: Desks, o: Launch, home: str) needs { std.Unsafe, std.tasks.Tasks, desk.Win, desk.Mac, desk.WinLaunch, desk.MacLaunch, ui.WindowHost, std.sys.Env, std.sys.Fs, std.sys.Stdio, std.sys.Process, std.sys.Clock, std.sys.Random } {
+fn run(k: Desks, o: Launch, home: str) needs { jacks.Win, jacks.Mac, std.Unsafe, std.tasks.Tasks, desk.Win, desk.Mac, desk.WinLaunch, desk.MacLaunch, ui.WindowHost, std.sys.Env, std.sys.Fs, std.sys.Stdio, std.sys.Process, std.sys.Clock, std.sys.Random } {
     let d = Desk { folder: desk.home(), home: home.clone(), sim: o.sim }
     let s = App { info: ui.WindowInfo { w: o.w, h: o.h }, ids: Ids.open() }
+    try { s.deck.recall(read_file("${home}Listening.json")?) } catch { Trouble { .. } => () }
+    d.told.listening = s.deck.listening()
+    if o.sim { s.deck.pretend() }
     let documents = desk.watch_documents()
     let r = ui.app.Runner<ui.app.Main, Msg>.open()
     defer r.close()
@@ -370,7 +389,7 @@ fn run(k: Desks, o: Launch, home: str) needs { std.Unsafe, std.tasks.Tasks, desk
             // Short work never shows its card.
             if !s.slow && s.now - d.busy_at > 300_000_000 { s.slow = true; changed = true }
         }
-        loop { if k.news.try_recv() is .Ok(n) { d.blocks += 1; d.took += n.took; d.worst = std.num.max(d.worst, n.took); if n.round == s.deck.round { s.hear(n); changed = true } } else { break } }
+        if s.attend(mut d.told, k.crew) { changed = true }
         while s.jobs.len() > 0 {
             let job = std.mem.replace(mut s.jobs[0], Job.Look)
             let _ = s.jobs.try_remove(0)
@@ -379,9 +398,8 @@ fn run(k: Desks, o: Launch, home: str) needs { std.Unsafe, std.tasks.Tasks, desk
         }
         let i: u64 = 0
         while i < s.taps.len() { if s.now < s.taps[i].0 { i += 1; continue }; let t = s.taps.try_remove(i) ?? (0, "", 0); s.sound_note(t.1, t.2, false) }
-        // Live notes reach real devices in the next stage.
-        s.deck.notes.clear()
-        if s.deck.playing { s.feed(mut d, k) }
+        s.feed(mut d, k)
+        s.keep_listening(mut d, k, false)
         let size = (s.info.w, s.info.h, s.info.scale)
         if size != sized { sized = size; sized_at = s.now }
         let settled = s.now - sized_at > 120_000_000
@@ -389,7 +407,7 @@ fn run(k: Desks, o: Launch, home: str) needs { std.Unsafe, std.tasks.Tasks, desk
         if d.stale_at != 0 && !s.deck.recording && s.now - d.stale_at > 1_000_000_000 {
             d.stale_at = 0
             s.stale = false
-            if s.dirty() { s.supply(mut d, k); let _ = k.chores.try_send(.Journal { song: s.doc.song.clone() }) } else { let _ = k.chores.try_send(.Settle) }
+            if s.dirty() { s.supply(mut d, k); let _ = k.chores.try_send(.Journal { song: s.doc.song.clone(), tags: [] }) } else { let _ = k.chores.try_send(.Settle) }
         }
         if std.os.target() is .MacOs && d.handle != 0 {
             let (rows, msgs) = native_rows(s.menus())
@@ -412,12 +430,12 @@ fn run(k: Desks, o: Launch, home: str) needs { std.Unsafe, std.tasks.Tasks, desk
         }
         let _ = r.with_window(id) { mut sh => if s.sync(mut sh, d.folder, settled) { changed = true } }
         if changed { r.invalidate(id) }
-        r.set_idle_wait_ms(if d.timing.left > 0 { 0 } else if s.deck.playing { 4 } else if s.busy is .Some(_) || !settled { 8 } else { 40 })
+        r.set_idle_wait_ms(if d.timing.left > 0 { 0 } else if s.deck.playing || s.deck.settling { 4 } else if s.deck.live.len() > 0 || s.held.len() > 0 || s.taps.len() > 0 { 12 } else if s.busy is .Some(_) || !settled { 8 } else { 40 })
         if d.leaving && s.busy is .None { r.request_quit() }
         // Checks wait until everything asked for has finished and been drawn.
         if hold > 0 { if s.now < hold { continue }; hold = 0 }
         if d.timing.left > 0 { continue }
-        let still = !changed || s.deck.playing
+        let still = !changed || s.deck.playing || s.deck.inputs.len() > 0
         calm = if !begun || !still || !settled || s.busy is .Some(_) { 0 } else { calm + 1 }
         if (o.shot == "" && o.steps.len() == 0) || calm < 6 || d.leaving { continue }
         calm = 0
@@ -438,7 +456,7 @@ fn run(k: Desks, o: Launch, home: str) needs { std.Unsafe, std.tasks.Tasks, desk
                 d.timing = Timing { left: 400, drag: .Some((x, y)) }
                 continue
             }
-            if name == "Blocks" { say("${d.blocks} blocks, ${fixed(d.took.to_f64() / 1.0e6 / std.num.max(1, d.blocks).to_f64(), 2)} ms each, ${fixed(d.worst.to_f64() / 1.0e6, 2)} ms at worst, at ${starling.bar(s.deck.beat)}"); continue }
+            if name == "Blocks" { say("${d.told.blocks} blocks, ${fixed(d.told.took.to_f64() / 1.0e6 / std.num.max(1, d.told.blocks).to_f64(), 2)} ms each, ${fixed(d.told.worst.to_f64() / 1.0e6, 2)} ms at worst, at ${starling.bar(s.deck.beat)}"); continue }
             let msgs = s.named_step(name)
             if msgs.len() == 0 { say("No step called ${name}"); d.leaving = true }
             for m in msgs { s.act(m.clone()) }
@@ -448,6 +466,7 @@ fn run(k: Desks, o: Launch, home: str) needs { std.Unsafe, std.tasks.Tasks, desk
         if o.shot != "" && step == o.steps.len() + 2 { let _ = r.with_window(id) { mut sh => let _ = sh.screenshot(o.shot) } }
         r.request_quit()
     }
+    s.keep_listening(mut d, k, true)
     // Saved work needs no recovery copy. Discarded work was given up on purpose.
     let _ = k.chores.try_send(.Settle)
 }
@@ -487,23 +506,33 @@ fn App.named_step(s: App, name: str) -> Vec<Msg> {
     []
 }
 
-fn work_and_run(o: Launch) needs { std.Unsafe, std.tasks.Tasks, reel.Win, reel.Mac, desk.Win, desk.Mac, desk.WinLaunch, desk.MacLaunch, ui.WindowHost, std.sys.Env, std.sys.Fs, std.sys.Stdio, std.sys.Process, std.sys.Clock, std.sys.Random } {
-    let k = Desks { chores: std.sync.Channel.unbounded<Chore>(), done: std.sync.Channel.unbounded<Done>(), progress: Progress.new(), plays: std.sync.Channel.unbounded<Play>(), news: std.sync.Channel.new<News>(8) }
+fn work_and_run(o: Launch) needs { jacks.Win, jacks.Mac, std.Unsafe, std.tasks.Tasks, reel.Win, reel.Mac, desk.Win, desk.Mac, desk.WinLaunch, desk.MacLaunch, ui.WindowHost, std.sys.Env, std.sys.Fs, std.sys.Stdio, std.sys.Process, std.sys.Clock, std.sys.Random } {
+    let k = Desks { chores: std.sync.Channel.unbounded<Chore>(), done: std.sync.Channel.unbounded<Done>(), progress: Progress.new(), crew: Crew.new() }
     let home = data_home(o.home)
     scope {
-        let a = fork { clerk(k.chores, k.done, k.progress, home) }
-        let b = fork { perform(k.plays, k.news) }
+        let folder = session_folder(home)
+        let a = fork { clerk(k.chores, k.done, k.progress, home, folder) }
+        let b = fork { prepare(k.crew.plays, k.crew.back, k.crew.x, o.sim) }
+        let e = fork { perform(k.crew.x) }
+        let m = fork { carry(k.crew.x, k.crew.plugs, k.crew.back, o.sim) }
+        let t = fork { keep(k.crew.x, k.crew.back, k.crew.names, folder) }
         run(k, o, home)
         k.progress.stop.store(true, .Relaxed)
-        k.chores.close()
-        k.plays.close()
-        a.join_ok()
+        // The devices close first. The recorder ends once the engine can't bring any more.
+        k.crew.plays.close()
         b.join_ok()
+        e.join_ok()
+        k.crew.plugs.close()
+        m.join_ok()
+        k.crew.x.tape.close()
+        t.join_ok()
+        k.chores.close()
+        a.join_ok()
     }
-    k.chores.release()
-    k.done.release()
-    k.plays.release()
-    k.news.release()
+    let Desks { chores, done, crew, .. } = move k
+    chores.release()
+    done.release()
+    crew.release()
 }
 
 pub fn main() -> u8 {
@@ -516,6 +545,6 @@ pub fn main() -> u8 {
             }
         } } }
     }
-    provide { std.sys.Host } { provide { std.tasks.PoolTasks } { provide { std.Unsafe } { provide { reel.Win, reel.Mac, desk.Win, desk.Mac, desk.WinLaunch, desk.MacLaunch, ui.WindowHost } { work_and_run(o) } } } }
+    provide { std.sys.Host } { provide { std.tasks.PoolTasks } { provide { std.Unsafe } { provide { reel.Win, reel.Mac, jacks.Win, jacks.Mac, desk.Win, desk.Mac, desk.WinLaunch, desk.MacLaunch, ui.WindowHost } { work_and_run(o) } } } }
     0u8
 }

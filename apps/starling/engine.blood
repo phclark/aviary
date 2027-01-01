@@ -1,0 +1,438 @@
+/// What makes the sound while the app runs. One thread of its own owns everything here: the song as it
+/// plays, every open device, the keys that are down and what is being recorded. It asks for no memory,
+/// waits for no lock and touches no file. What it needs is made elsewhere and handed over, and what it
+/// no longer needs goes back to be cleared away.
+namespace starling
+
+/// Passages between two states are smoothed over this many samples: 5 ms.
+priv const EASE: i64 = 240
+/// A recorded stretch is handed on in pieces of this many samples.
+const REEL: u64 = 2048
+/// The keys a track can hold at once.
+const KEYS: u64 = 64
+/// After a take ends, this long is allowed for its last samples to arrive.
+priv const LINGER: i64 = 28800
+/// Where the sound of a song goes, by place. Inputs follow.
+const MAIN: u64 = 0
+const PHONES: u64 = 1
+/// Keys and pads on the screen count as a MIDI port.
+const SCREEN: u64 = 2
+/// How many samples are worked out at once while no device asks: 10 ms.
+const BLOCK: u64 = 480
+
+/// A song ready to play. Tracks, inputs and MIDI ports go by numbers that stay theirs.
+struct Rack {
+    score: Score, graph: Graph, kin: Kin = Kin {}, ears: Vec<Ear> = [], routes: Vec<Route> = []
+    loop_in: i64 = 0, loop_out: i64 = 0, looping: bool = false, trial: Option<Trial> = .None
+    /// MIDI ports that follow the song's clock.
+    clocks: Vec<u64> = []
+}
+
+/// What a track listens to, and what it plays besides its clips.
+struct Ear {
+    key: u64, live: bool = false, armed: bool = false
+    /// The input it takes sound from and the channel, or 0 for both of the first two.
+    source: u64 = NOWHERE, channel: u64 = 0
+    /// The MIDI port it is played from, or any, and the channel, or 0 for all.
+    port: u64 = NOWHERE, midi: u64 = 0
+    /// Where an external track's notes go.
+    out: u64 = NOWHERE, sends: Vec<Sent> = [], mute: bool = false
+    voices: Vec<Voice> = []
+    /// What a kit has recorded in earlier rounds of the loop, and in this one.
+    laps: Vec<Hit> = [], lap: Vec<Hit> = []
+    pass: u64 = 0, passing: bool = false
+    /// Its input is part of this take.
+    taped: bool = false
+    /// The stretch of input being filled, where it belongs in the recording, and how full it is.
+    reel: Vec<f32> = [], reel_from: i64 = 0, reel_n: u64 = 0, reel_next: i64 = NEVER
+}
+priv const NEVER: i64 = -0x4000000000000000
+
+/// A note or message that an external track sends at some place in the song.
+@derive(Copy) struct Sent { at: i64, bytes: [u8; 3] }
+/// A key that is down or still sounds. `held` is how long it was down, or -1 while it is.
+@derive(Copy) struct Voice { pitch: i64, level: f64, from: u64, channel: u8, age: i64 = 0, held: i64 = -1, pedal: bool = false }
+/// A key that is down on a track that records.
+@derive(Copy) struct Press { track: u64, from: u64, channel: u8, pitch: i64, pedal: bool = false }
+/// A key, pad or knob that does something else than play. `kind` is the message's first half byte.
+@derive(Copy) struct Route { from: u64, channel: u8, kind: u8, number: u8, does: u64, track: u64 }
+/// What a route can do besides turning the control of that number.
+const RECORD: u64 = 100
+const PLAY: u64 = 101
+const STOP: u64 = 102
+const LOOPS: u64 = 103
+const LEVEL: u64 = 104
+
+/// A MIDI message that came in. One from the screen is meant for a track.
+@derive(Copy) struct Strike { from: u64, bytes: [u8; 3], at: u64 = 0, track: u64 = NOWHERE }
+/// A MIDI message to send at a moment, or at once when `at` is 0.
+@derive(Copy) struct Post { to: u64, bytes: [u8; 3], at: i64 = 0 }
+
+/// How the outputs are heard, which no song keeps. Levels are factors, and `offset` is in samples.
+@derive(Copy, Eq) struct Hearing {
+    main_level: f32 = 0.5, head_level: f32 = 0.5, tick: f32 = 0.18, click: bool = false, main_click: bool = false, head_click: bool = true
+    main_off: bool = false, head_off: bool = false, offset: i64 = 0, learn: bool = false
+    punching: bool = false, punch_in: i64 = 0, punch_out: i64 = 0
+}
+
+/// An open input with what it brought for this block.
+struct Inlet { key: u64, link: jacks.Link, pcm: Vec<f32>, lag: i64 = 0, drops: u64 = 0 }
+
+enum Order {
+    Rack { rack: Rack }
+    Sound { sound: Sound }
+    /// Forgets the song and its recordings.
+    Clear
+    Hearing { h: Hearing }
+    /// Starts from a place, or goes on from there. `count` samples of count-in come first.
+    Go { round: u64, at: i64, count: i64, record: bool }
+    /// Starts or ends a take while the song goes on.
+    Record { round: u64, on: bool }
+    /// A key on the screen.
+    Key { strike: Strike }
+    Halt { round: u64 }
+    /// An output, by its place.
+    Output { place: u64, link: jacks.Link }
+    Input { inlet: Inlet }
+    Unplug { place: u64 }
+    /// Lets go of every key that came from a port.
+    Release { from: u64 }
+    Silence
+    /// Lets go of everything and ends.
+    Leave
+}
+
+/// What goes back to be cleared away.
+enum Old { Rack { rack: Rack }, Link { link: jacks.Link }, Sound { sound: Sound }, Inlet { inlet: Inlet }, Left }
+
+/// Something the window should know at once.
+@derive(Copy) enum Word {
+    Lost { place: u64 }
+    Learned { from: u64, channel: u8, kind: u8, number: u8 }
+    Pressed { does: u64 }
+    Turned { track: u64, control: u64, v: f64 }
+    /// A device had nothing to play or brought nothing in time.
+    Gap { place: u64 }
+}
+
+/// What is recorded, for the thread that keeps it. Places count samples since the engine began, whatever
+/// the song does.
+enum Tape {
+    Begin { pass: u64, track: u64, at: i64, origin: i64, spb: f64 }
+    End { pass: u64, length: i64, full: bool, cut: bool }
+    Down { track: u64, pitch: i64, velocity: u8, from: u64, channel: u8, at: i64 }
+    Up { track: u64, pitch: i64, from: u64, channel: u8, at: i64 }
+    Raw { track: u64, bytes: [u8; 3], at: i64 }
+    Turn { track: u64, control: u64, v: f64, at: i64 }
+    Sound { track: u64, from: i64, n: u64, pcm: Vec<f32> }
+    /// Nothing more comes for this take.
+    Done
+}
+
+/// What was played so far. The window sends each one back, so that none has to be made.
+struct News {
+    round: u64 = 0, at: i64 = 0, count: i64 = 0, played: i64 = 0, elapsed: i64 = 0, playing: bool = false, recording: bool = false
+    /// By a track's number times two, and one more for how far its detector turns it down. Places of
+    /// outputs and inputs follow from PORTS on.
+    levels: Vec<(u64, f32)> = []
+    /// How long the last blocks took at most, and how many there have been, in nanoseconds.
+    blocks: u64 = 0, took: u64 = 0, worst: u64 = 0, time: u64 = 0
+}
+const ROOM_LEVEL: u64 = 0x1_0000_0000
+const MAIN_LEVEL: u64 = 0x1_0000_0001
+const PORTS: u64 = 0x2_0000_0000
+
+/// Everything the engine exchanges with others. None of it waits.
+struct Exchange {
+    orders: std.sync.Channel<Order>, old: std.sync.Channel<Old>, touches: std.sync.Channel<Strike>, posts: std.sync.Channel<Post>
+    words: std.sync.Channel<Word>, news: std.sync.Channel<News>, slips: std.sync.Channel<News>
+    tape: std.sync.Channel<Tape>, reels: std.sync.Channel<Vec<f32>>
+}
+
+struct Engine {
+    racks: Vec<Rack>, bank: Bank = Bank {}, h: Hearing = Hearing {}
+    outs: Vec<jacks.Link>, out_places: [u64; 2] = [NOWHERE; 2], ins: Vec<Inlet>
+    round: u64 = 0, at: i64 = 0, count: i64 = 0, played: i64 = 0, elapsed: i64 = 0, running: bool = false
+    /// Samples since the beginning, which only ever goes on.
+    clock: i64 = 0
+    recording: bool = false, passing: bool = false, pass_at: i64 = 0, origin: i64 = 0, passes: u64 = 0
+    /// A take that is over and waits for its last samples.
+    ending: bool = false, ended: i64 = 0
+    presses: Vec<Press>, pedals: Vec<(u64, u64, u8)>, turned: Vec<(u64, u8)>, learned: bool = false
+    main: Vec<f32>, cue: Vec<f32>, side: Vec<f32>
+    /// The last two samples of each side of both outputs, how far the next ones would jump, and for how
+    /// long that is still evened out.
+    last: [f32; 4] = [0.0f32; 4], before: [f32; 4] = [0.0f32; 4], rough: [f32; 4] = [0.0f32; 4], jump: [f32; 4] = [0.0f32; 4], easing: i64 = 0, eased: bool = false
+    levels: [f32; 2] = [0.5f32; 2]
+    /// When the next block is due while no output sets the pace.
+    due: u64 = 0, lead: u64 = NOWHERE
+    /// Samples that nothing has been heard for.
+    silent: i64 = 0, resting: bool = false
+    slips: Vec<News>, blocks: u64 = 0, took: u64 = 0, worst: u64 = 0, peaks: [f32; 2] = [0.0f32; 2], drops: [u64; 2] = [0u64; 2]
+    /// Samples that were lost because nobody fetched them.
+    lost: u64 = 0
+    told: i64 = 0, left: bool = false
+    /// Keys on the screen, until the next block.
+    strikes: Vec<Strike>
+    /// Where the block being worked out began, which the inputs were fetched for.
+    block_from: i64 = 0
+}
+
+/// The most frames worked out at once.
+const MOST: u64 = jacks.MOST
+
+fn Engine.new() -> Engine {
+    let e = Engine {
+        racks: Vec.with_capacity<Rack>(2), outs: Vec.with_capacity<jacks.Link>(3), ins: Vec.with_capacity<Inlet>(16)
+        presses: Vec.with_capacity<Press>(1024), pedals: Vec.with_capacity<(u64, u64, u8)>(256), turned: Vec.with_capacity<(u64, u8)>(256), strikes: Vec.with_capacity<Strike>(256)
+        main: Vec.filled<f32>(MOST * 2, 0.0), cue: Vec.filled<f32>(MOST * 2, 0.0), side: Vec.filled<f32>(MOST * 2, 0.0), slips: Vec.with_capacity<News>(16)
+    }
+    // Far more recordings than memory would hold.
+    e.bank.sounds = Vec.with_capacity<Sound>(8192)
+    e.bank.lengths = Vec.with_capacity<u64>(8192)
+    for _ in 0..3u64 { e.slips.push(News { levels: Vec.with_capacity<(u64, f32)>(2048) }) }
+    move e
+}
+
+/// Up to 4096 places, always a power of two, a channel is a ring that asks for no memory later on.
+fn Exchange.new() -> Exchange {
+    Exchange {
+        orders: std.sync.Channel.new<Order>(1024), old: std.sync.Channel.new<Old>(1024), touches: std.sync.Channel.new<Strike>(1024), posts: std.sync.Channel.new<Post>(4096)
+        words: std.sync.Channel.new<Word>(1024), news: std.sync.Channel.new<News>(16), slips: std.sync.Channel.new<News>(16)
+        tape: std.sync.Channel.new<Tape>(4096), reels: std.sync.Channel.new<Vec<f32>>(4096)
+    }
+}
+
+fn Exchange.release(move x: Exchange) {
+    let Exchange { orders, old, touches, posts, words, news, slips, tape, reels } = move x
+    orders.release(); old.release(); touches.release(); posts.release(); words.release(); news.release(); slips.release(); tape.release(); reels.release()
+}
+
+/// Smooths the passage to what comes next.
+fn Engine.ease(mut e: Engine) { e.eased = true }
+
+fn Engine.obey(mut e: Engine, x: Exchange, move order: Order) needs { jacks.Win, jacks.Mac, std.Unsafe } {
+    match move order {
+        .Rack { rack } => e.replace(x, move rack)
+        .Sound { sound } => if e.bank.sounds.len() < e.bank.sounds.cap() { e.bank.lengths.push(sound.frames()); e.bank.sounds.push(move sound) } else { let _ = x.old.try_send(.Sound { sound: move sound }) }
+        .Clear => {
+            e.end_take(x)
+            e.finish_take(x)
+            while e.racks.len() > 0 { if e.racks.try_remove(0) is .Some(r) { let _ = x.old.try_send(.Rack { rack: move r }) } }
+            while e.bank.sounds.len() > 0 { if e.bank.sounds.try_remove(e.bank.sounds.len() - 1) is .Some(s) { let _ = x.old.try_send(.Sound { sound: move s }) } }
+            e.bank.lengths.clear()
+            e.ease()
+        }
+        .Hearing { h } => { e.h = h; if !h.learn { e.learned = false } }
+        .Go { round, at, count, record } => {
+            // It was stopped again before it began.
+            if round < e.round { return }
+            e.finish_take(x)
+            e.hush(x)
+            e.round = round
+            e.at = at
+            e.count = count
+            e.played = 0
+            if !e.running { e.tell_clocks(x, 0xFAu8) }
+            e.running = true
+            if record { e.begin_take() }
+            e.ease()
+        }
+        .Record { round, on } => if round >= e.round { e.round = round; if on { e.finish_take(x); e.begin_take() } else { e.close_take(x); e.count = 0 } }
+        .Key { strike } => if e.strikes.len() < e.strikes.cap() { e.strikes.push(strike) }
+        .Halt { round } => {
+            e.close_take(x)
+            e.round = round
+            if e.running { e.hush(x); e.tell_clocks(x, 0xFCu8) }
+            e.running = false
+            e.count = 0
+            e.ease()
+        }
+        .Output { place, link } => { e.unplug(x, place); let at = if e.outs.len() == 0 { 0u64 } else { 1u64 }; e.out_places[at] = place; e.drops[at] = 0; e.outs.push(move link) }
+        .Input { inlet } => { let i = move inlet; e.unplug(x, i.key); if e.ins.len() < 16 { e.ins.push(move i) } else { let _ = x.old.try_send(.Inlet { inlet: move i }) } }
+        .Unplug { place } => e.unplug(x, place)
+        .Release { from } => e.let_go(x, from)
+        .Silence => {
+            e.end_take(x)
+            if e.running { e.tell_clocks(x, 0xFCu8) }
+            e.hush(x)
+            e.running = false
+            e.count = 0
+            for r in mut e.racks { for a in mut r.ears { a.voices.clear() } }
+            e.pedals.clear()
+            e.ease()
+        }
+        .Leave => {
+            e.end_take(x)
+            e.finish_take(x)
+            e.hush(x)
+            while e.outs.len() > 0 { let p = e.out_places[0]; e.unplug(x, p) }
+            while e.ins.len() > 0 { let p = e.ins[0].key; e.unplug(x, p) }
+            e.left = true
+        }
+    }
+}
+
+/// Puts another version of the song in place of the one that plays. Echoes, rooms and keys go on.
+priv fn Engine.replace(mut e: Engine, x: Exchange, move rack: Rack) {
+    let r = move rack
+    if e.racks.len() > 0 {
+        if e.racks.try_remove(0) is .Some(was) {
+            let old = move was
+            // The tempo may have changed, and the beat should stay.
+            if r.score.spb != old.score.spb { e.at = (e.at.to_f64() / old.score.spb * r.score.spb).round_ties_even().to_i64() }
+            r.graph.carry_on(mut old.graph, r.kin)
+            for i in 0..r.ears.len() {
+                let j = if i < r.kin.lines.len() { r.kin.lines[i] } else { NOWHERE }
+                if j == NOWHERE { continue }
+                let (was_live, was_out) = (old.ears[j].live, old.ears[j].out)
+                r.ears[i].voices = std.mem.replace(mut old.ears[j].voices, std.mem.take(mut r.ears[i].voices))
+                // Live was turned off: its keys stop here, and on an instrument outside.
+                if was_live && !r.ears[i].live { r.ears[i].voices.clear(); if was_out != NOWHERE { let _ = x.posts.try_send(Post { to: was_out, bytes: [0xB0u8 | channel_byte(r.ears[i].midi), 123u8, 0u8] }) } }
+                if e.recording || e.ending {
+                    r.ears[i].laps = std.mem.replace(mut old.ears[j].laps, std.mem.take(mut r.ears[i].laps))
+                    r.ears[i].lap = std.mem.replace(mut old.ears[j].lap, std.mem.take(mut r.ears[i].lap))
+                    r.ears[i].reel = std.mem.replace(mut old.ears[j].reel, std.mem.take(mut r.ears[i].reel))
+                    r.ears[i].reel_from = old.ears[j].reel_from
+                    r.ears[i].reel_n = old.ears[j].reel_n
+                    r.ears[i].reel_next = old.ears[j].reel_next
+                    r.ears[i].taped = old.ears[j].taped
+                    r.ears[i].pass = old.ears[j].pass
+                    r.ears[i].passing = old.ears[j].passing
+                    // What is armed can't change during a take.
+                    if e.recording { r.ears[i].armed = old.ears[j].armed }
+                }
+            }
+            if e.passing { for i in 0..old.ears.len() { if old.ears[i].passing && !(r.ears.any { a => a.key == old.ears[i].key }) { let _ = x.tape.try_send(.End { pass: old.ears[i].pass, length: e.clock - e.origin, full: false, cut: true }) } } }
+            let _ = x.old.try_send(.Rack { rack: move old })
+        }
+    }
+    e.racks.push(move r)
+    e.resting = false
+    e.ease()
+}
+
+fn channel_byte(channel: u64) -> u8 { if channel == 0 { 0u8 } else { (channel - 1).to_u8() & 15u8 } }
+
+fn Engine.unplug(mut e: Engine, x: Exchange, place: u64) {
+    for i in 0..e.outs.len() { if e.out_places[i] == place {
+        if e.outs.try_remove(i) is .Some(l) { let _ = x.old.try_send(.Link { link: move l }) }
+        if i == 0 { e.out_places[0] = e.out_places[1] }
+        e.out_places[1] = NOWHERE
+        return
+    } }
+    for i in 0..e.ins.len() { if e.ins[i].key == place { if e.ins.try_remove(i) is .Some(l) { let _ = x.old.try_send(.Inlet { inlet: move l }) }; return } }
+}
+
+/// Has everything outside let go of its keys.
+fn Engine.hush(e: Engine, x: Exchange, at: i64 = 0) { for r in e.racks { for a in r.ears { if a.out != NOWHERE { let _ = x.posts.try_send(Post { to: a.out, bytes: [0xB0u8 | channel_byte(a.midi), 123u8, 0u8], at }) } } } }
+priv fn Engine.tell_clocks(e: Engine, x: Exchange, what: u8) { for r in e.racks { for c in r.clocks { let _ = x.posts.try_send(Post { to: c, bytes: [what, 0u8, 0u8] }) } } }
+
+// Takes.
+
+fn Engine.inside(e: Engine) -> bool { !e.h.punching || (e.at >= e.h.punch_in && e.at < e.h.punch_out) }
+
+fn Engine.begin_pass(mut e: Engine, x: Exchange) {
+    e.passing = true
+    e.pass_at = e.at
+    e.origin = e.clock
+    for r in mut e.racks {
+        let spb = r.score.spb
+        for a in mut r.ears {
+            if !a.armed { continue }
+            e.passes += 1
+            a.pass = e.passes
+            a.passing = true
+            let _ = x.tape.try_send(.Begin { pass: a.pass, track: a.key, at: e.at, origin: e.clock, spb })
+            // Keys held since before sound in this round too.
+            for v in a.voices { if v.held < 0 { let _ = x.tape.try_send(.Down { track: a.key, pitch: v.pitch, velocity: (v.level * 127.0).round_ties_even().to_u8(), from: v.from, channel: v.channel, at: e.clock }); if e.presses.len() < 1000 { e.presses.push(Press { track: a.key, from: v.from, channel: v.channel, pitch: v.pitch, pedal: v.pedal }) } } }
+        }
+    }
+}
+
+fn Engine.end_pass(mut e: Engine, x: Exchange, full: bool) {
+    if !e.passing { return }
+    for p in e.presses { let _ = x.tape.try_send(.Up { track: p.track, pitch: p.pitch, from: p.from, channel: p.channel, at: e.clock }) }
+    e.presses.clear()
+    for r in mut e.racks { for a in mut r.ears {
+        if !a.passing { continue }
+        let _ = x.tape.try_send(.End { pass: a.pass, length: e.clock - e.origin, full, cut: false })
+        a.passing = false
+        // A kit plays along with what it recorded, from the next round on.
+        for k in 0..a.lap.len() { let h = a.lap[k]; if a.laps.len() < a.laps.cap() { a.laps.push(h) } }
+        a.lap.clear()
+    } }
+    e.passing = false
+    e.ended = e.clock
+}
+
+fn Engine.begin_take(mut e: Engine) {
+    e.recording = true
+    e.elapsed = 0
+    for r in mut e.racks { for a in mut r.ears { a.taped = a.armed; a.reel_n = 0; a.reel_next = NEVER; a.laps.clear(); a.lap.clear() } }
+}
+
+/// Ends the take. What was heard last is still on its way from the inputs.
+fn Engine.end_take(mut e: Engine, x: Exchange) {
+    if !e.recording { return }
+    e.end_pass(x, false)
+    e.recording = false
+    e.ending = true
+    e.ended = e.clock
+}
+
+/// The same when someone waits for the end: a take that never began is over as well.
+priv fn Engine.close_take(mut e: Engine, x: Exchange) { if e.recording { e.end_take(x) } else if !e.ending { let _ = x.tape.try_send(.Done) } }
+
+/// Says that nothing more comes.
+fn Engine.finish_take(mut e: Engine, x: Exchange) {
+    if !e.ending { return }
+    e.ending = false
+    if e.racks.len() > 0 { for i in 0..e.racks[0].ears.len() { if e.racks[0].ears[i].taped { e.flush(x, i); e.racks[0].ears[i].taped = false } } }
+    let _ = x.tape.try_send(.Done)
+}
+
+/// An input went away. What it brought stays, and its tracks no longer listen.
+fn Engine.deafen(mut e: Engine, x: Exchange, source: u64) {
+    let armed = false
+    for k in 0..e.racks.len() { for i in 0..e.racks[k].ears.len() {
+        if e.racks[k].ears[i].source != source { armed = armed || e.racks[k].ears[i].armed; continue }
+        e.flush(x, i)
+        if e.racks[k].ears[i].passing { let _ = x.tape.try_send(.End { pass: e.racks[k].ears[i].pass, length: e.clock - e.origin, full: false, cut: true }) }
+        e.racks[k].ears[i].passing = false
+        e.racks[k].ears[i].taped = false
+        e.racks[k].ears[i].live = false
+        e.racks[k].ears[i].armed = false
+    } }
+    if !armed { e.end_take(x) }
+}
+
+fn Engine.flush(mut e: Engine, x: Exchange, i: u64) {
+    if e.racks[0].ears[i].reel_n == 0 { return }
+    let n = e.racks[0].ears[i].reel_n
+    e.racks[0].ears[i].reel_n = 0
+    match x.reels.try_recv() {
+        .Ok(next) => {
+            let pcm = std.mem.replace(mut e.racks[0].ears[i].reel, move next)
+            let _ = x.tape.try_send(.Sound { track: e.racks[0].ears[i].key, from: e.racks[0].ears[i].reel_from, n, pcm: move pcm })
+        }
+        .Err(_) => e.lost += n
+    }
+}
+
+/// Keeps what an input brought. `from` is the moment it was played at.
+fn Engine.capture(mut e: Engine, x: Exchange, i: u64, pcm: [f32], from: i64) {
+    let at = e.racks[0].ears[i].reel_next
+    // It wavers by a few samples, which are no gap.
+    if (from - at).abs() > 96 { e.flush(x, i); at = from }
+    e.racks[0].ears[i].reel_next = at + (pcm.len / 2).to_i64()
+    for k in 0..pcm.len / 2 {
+        let n = e.racks[0].ears[i].reel_n
+        if n == 0 { e.racks[0].ears[i].reel_from = at + k.to_i64() }
+        if e.racks[0].ears[i].reel.len() < REEL * 2 { if x.reels.try_recv() is .Ok(r) { e.racks[0].ears[i].reel = move r } else { e.lost += pcm.len / 2; return } }
+        e.racks[0].ears[i].reel[n * 2] = pcm[k * 2]
+        e.racks[0].ears[i].reel[n * 2 + 1] = pcm[k * 2 + 1]
+        e.racks[0].ears[i].reel_n = n + 1
+        if n + 1 == REEL { e.flush(x, i) }
+    }
+}

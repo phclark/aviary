@@ -110,7 +110,7 @@ fn resample(pcm: [f32], rate: u64) -> Vec<f32> {
     move out
 }
 
-priv fn header(mut out: std.bytes.Bytes, float: bool, pairs: u64) {
+fn header(mut out: std.bytes.Bytes, float: bool, pairs: u64) {
     let wide: u64 = if float { 8 } else { 6 }
     let extra: u64 = if float { 12 } else { 0 }
     out.push_str("RIFF")

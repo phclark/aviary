@@ -32,9 +32,7 @@ fn App.on_effect(mut s: App, change: |mut Effect| -> ()) {
 fn App.seek(mut s: App, beat: f64) {
     if s.deck.recording { return }
     s.deck.beat = std.num.max(0.0, beat)
-    if s.deck.playing { s.deck.from = .Some(s.deck.beat) }
-    s.deck.round += 1
-    s.jobs.push(.Seek)
+    if s.deck.playing { s.deck.from = .Some(s.deck.beat); s.deck.round += 1; s.jobs.push(.Seek) }
 }
 
 fn App.set_loop(mut s: App, from: f64, to: f64) {
@@ -265,20 +263,18 @@ fn App.try_sound(mut s: App, name: str) {
     let i = match s.at() { .Some(i) => i, .None => { return } }
     if s.trying is .None { s.trying = .Some(s.doc.song.tracks[i].clone()) }
     s.doc.song.tracks[i].preset(name)
-    s.deck.round += 1
     s.tap(if s.kind() == "Kit" { 36 } else { 60 })
 }
 
 /// Gives the track its own sound back.
 fn App.stop_trying(mut s: App) {
     s.study = .None
-    s.deck.trial = .None
+    if s.deck.trial is .Some(_) { s.deck.trial = .None; s.deck.touched = true }
     s.comparing = false
     let old = match std.mem.replace(mut s.trying, Option<Track>.None) { .Some(t) => move t, .None => { return } }
     if s.doc.song.find(old.id) is .Some(i) {
         s.doc.song.tracks[i].sound = old.sound.clone()
         s.doc.song.tracks[i].params = old.params.clone()
-        s.deck.round += 1
     }
 }
 
@@ -305,14 +301,13 @@ fn App.keep_master(mut s: App) {
 fn App.compare(mut s: App, on: bool) {
     s.hush_take()
     s.comparing = on
-    if s.panel == .Some(.Mastering) { s.hear_master(); return }
-    s.deck.round += 1
+    if s.panel == .Some(.Mastering) { s.hear_master() }
 }
 
 /// Sends the mastering being tried to the player.
 fn App.hear_master(mut s: App) {
     s.deck.trial = .Some(match s.study { .Some(m) => m.compare(s.finish, s.comparing, s.makeup), .None => if s.comparing { Trial { amount: 0.0, gain: 0.0, trim: 1.0 } } else { Trial { amount: s.finish, gain: s.makeup, trim: 1.0 } } })
-    s.deck.round += 1
+    s.deck.touched = true
 }
 
 fn App.clear_lane(mut s: App) {

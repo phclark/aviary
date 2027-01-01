@@ -64,8 +64,8 @@ enum Msg {
 /// Work for the main loop: everything that asks the system or takes long.
 enum Job {
     Save { choose: bool, next: Option<Next> }, Browse, Open { path: str }, Recover { path: str }, Sample, Export { midi: bool }, CheckPeak, WriteLoud, Analyze, ShowFolder, Quit
-    SavePreset { name: str }, SavePack { name: str }, UsePreset { path: str }, LoadPack { path: str }, Discard { path: str }, Look, Journal
-    Play, Halt, Seek
+    SavePreset { name: str }, SavePack { name: str }, UsePreset { path: str }, LoadPack { path: str }, Discard { path: str }, Look, Journal { tags: Vec<str> }
+    Play, Halt, Seek, Record { on: bool }, Ports, Silence
 }
 
 /// A project left behind by a run that ended badly.
@@ -116,6 +116,8 @@ struct App {
     sure: bool = false
     /// What goes on once an output is chosen.
     resume: Option<Msg> = .None
+    /// Leaving the song, which waits for the end of a take.
+    after: Option<Next> = .None
     /// A note to let go of at a time, for taps on pads and keys.
     taps: Vec<(u64, str, i64)> = []
     jobs: Vec<Job> = [], busy: Option<(str, f64)> = .None, slow: bool = false, stop_work: bool = false, stale: bool = false, snap: bool = false
@@ -193,8 +195,8 @@ fn App.act(mut s: App, move m: Msg) {
         .Solo { id } => if s.begin_on(id) is .Some(i) { s.doc.song.tracks[i].solo = !s.doc.song.tracks[i].solo; s.end() }
         .Live { id } => s.live(id)
         .Arm { id } => s.arm(id)
-        .Disarm => if !s.deck.recording { s.deck.armed.clear() }
-        .LiveOff => s.deck.live.clear()
+        .Disarm => if !s.deck.recording { s.deck.armed.clear(); s.deck.touched = true }
+        .LiveOff => { s.deck.live.clear(); s.deck.touched = true }
         .Undo => s.history(true)
         .Redo => s.history(false)
         .Say { text } => s.tell(text)
@@ -208,7 +210,7 @@ fn App.act(mut s: App, move m: Msg) {
         .ClearPunch => s.deck.punch = .None
         .SetLoop { from, to } => s.set_loop(from, to)
         .Seek { beat } => s.seek(beat)
-        .Silence => { s.halt(); s.deck.live.clear(); s.taps.clear() }
+        .Silence => { s.halt(); s.deck.live.clear(); s.taps.clear(); s.deck.touched = true; s.jobs.push(.Silence) }
         .Split => s.split()
         .NewClip => s.new_clip(s.deck.beat)
         .NewClipAt { beat } => s.new_clip(beat)
@@ -236,9 +238,9 @@ fn App.act(mut s: App, move m: Msg) {
         .Bus { id } => s.wire { mut t => t.bus = id.clone() }
         .Detector { id } => s.wire { mut t => t.detector = id.clone() }
         .MidiSource { name } => s.wire { mut t => t.midi_source = name.clone() }
-        .MidiOut { name } => s.wire { mut t => t.midi_out = name.clone() }
+        .MidiOut { name } => { s.wire { mut t => t.midi_out = name.clone() }; if !s.deck.midi_out.contains(name) { s.deck.midi_out.push(name.clone()) } }
         .Channel { n, midi } => s.wire { mut t => if !midi && t.kind == "External" { t.return_channel = n } else { t.channel = n } }
-        .Clock => if s.at() is .Some(i) { flip(mut s.deck.clocks, s.doc.song.tracks[i].midi_out) }
+        .Clock => if s.at() is .Some(i) { flip(mut s.deck.clocks, s.doc.song.tracks[i].midi_out); s.deck.touched = true }
         .Return => s.add_return()
         .AddEffect { name } => s.add_effect(name)
         .AddPack { name } => s.add_pack(name)
@@ -258,14 +260,14 @@ fn App.act(mut s: App, move m: Msg) {
         .KeyUp { ch } => s.key_up(ch)
         .KeysOff => s.let_go()
         .Assign { slot, id } => s.assign(slot, id)
-        .Unassign { slot } => s.deck.detach(slot)
-        .Refresh { slot } => { s.jobs.push(.Look); s.open_pop(.Device { slot, all: false }, s.info.w / 2.0 - 120.0, s.info.h / 3.0) }
-        .Midi { name } => flip(mut s.deck.midi_in, name)
+        .Unassign { slot } => s.unassign(slot)
+        .Refresh { slot } => { s.jobs.push(.Ports); s.open_pop(.Device { slot, all: false }, s.info.w / 2.0 - 120.0, s.info.h / 3.0) }
+        .Midi { name } => s.use_midi(name)
         .Phones { id, on } => s.phones(id, on)
         .PhonesOnly => s.phones_only()
         .MuteSlot { slot } => s.mute_slot(slot)
         .ClickSlot { slot } => if slot == "Main" { s.deck.main_click = !s.deck.main_click } else { s.deck.head_click = !s.deck.head_click }
-        .Custom { on } => s.deck.custom = on
+        .Custom { on } => { s.deck.custom = on; s.deck.touched = true }
         .Resume => s.deck.paused = false
         .PlayThrough { id } => s.play_through(id)
         .Learn { name } => { s.show(.Learn); s.learning = name }

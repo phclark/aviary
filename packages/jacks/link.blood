@@ -9,6 +9,8 @@ pub const RATE: u64 = 48000
 /// The most frames in one go.
 pub const MOST: u64 = 2048
 priv const HZ: f64 = 48000.0
+/// A change of distance is smoothed over 5 ms.
+priv const EASE: u64 = 240
 
 /// Frames in waiting, a stretch for each channel. `at` is the first, and may lie between two of them.
 /// Every frame is kept twice, `size` apart, so that any run of frames is in one piece.
@@ -129,6 +131,8 @@ pub struct Link {
     peak: f32 = 0.0
     /// When the device last moved on.
     alive: u64 = 0
+    /// While this is set an input keeps its distance, even if it has learned of a better one.
+    steady: bool = false
     priv queue: Queue, priv sieve: Sieve, priv base: f64, priv keeper: Keeper = Keeper {}
     /// The distance to keep, in seconds. None until the first sound has gone through. `slack` is added to
     /// it, and grows when sound comes later than the device promised.
@@ -269,8 +273,18 @@ pub fn Link.pull(mut l: Link, mut to: [f32], n: u64, heard: i64, now: u64) -> i6
     l.ahead = std.num.max(l.ahead, (heard - now.to_i64()).to_f64() / 1.0e9)
     // Which of a block's frames arrives just in time changes slowly when two clocks differ.
     let wait = std.num.max(l.stale, l.brisk + l.jack.block.to_f64() / rate + 0.002) + (n + 96 + l.sieve.reach).to_f64() / HZ + l.slack
-    // After two seconds the device's habits are known, and the distance glides to what they need.
-    if !l.known && l.keeper.age > 2.0 { l.known = true; l.goal = .Some(l.ahead + wait) }
+    // After two seconds the device's habits are known, and the distance changes to what they need. What
+    // was to come fades into what comes now.
+    let blend = !l.known && l.keeper.age > 2.0 && !l.steady && l.goal is .Some(_)
+    if blend {
+        l.known = true
+        let left = l.queue.left()
+        l.sieve.read(mut l.queue, l.base, mut l.work, std.num.min(EASE, std.num.min(n, l.sieve.ready(l.queue, l.base))))
+        l.goal = .Some(l.ahead + wait)
+        l.queue.at = std.num.max(l.queue.end.to_f64() - left + (apart - l.ahead - wait) * rate, l.sieve.reach.to_f64())
+        apart = l.ahead + wait
+        l.keeper = Keeper { sum: l.keeper.sum, age: l.keeper.age }
+    }
     let fresh = match l.goal { .None => true, .Some(g) => (apart - g).abs() > 0.02 }
     if fresh {
         if l.goal is .Some(_) { l.drops += 1 } else {
@@ -288,6 +302,7 @@ pub fn Link.pull(mut l: Link, mut to: [f32], n: u64, heard: i64, now: u64) -> i6
     let step = l.base * (1.0 + l.keeper.look(apart - (l.goal ?? 0.0), dt))
     let m = std.num.min(n, l.sieve.ready(l.queue, step))
     l.sieve.read(mut l.queue, step, mut to, m)
+    if blend { let k = std.num.min(EASE, std.num.min(n, m)); for i in 0..k { let g = i.to_f32() / k.to_f32(); for j in i * c..(i + 1) * c { to[j] = l.work[j] * (1.0 - g) + to[j] * g } } }
     if m < n {
         for i in m * c..n * c { to[i] = 0.0 }
         l.queue.at += (n - m).to_f64() * step

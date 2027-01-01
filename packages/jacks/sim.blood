@@ -17,7 +17,7 @@ pub struct Sim {
     gone: u64 = 0xffffffffffffffff, stuck_from: u64 = 0, stuck_to: u64 = 0
     /// Frames that were due when there was nothing to play.
     starved: u64 = 0, done: u64 = 0
-    priv ring: Vec<f32> = []
+    ring: Vec<f32> = []
 }
 
 /// Frames the device has got through at `now`, as its own exact clock has it.

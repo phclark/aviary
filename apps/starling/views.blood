@@ -129,7 +129,8 @@ fn App.show(mut s: App, p: Panel) {
     }
     if p == .Library && !s.ready() { s.show(.Add); return }
     if p == .Mastering { s.finish = s.doc.song.finish; s.makeup = s.doc.song.finish_gain }
-    if p == .Recover || p == .Library || p == .Devices || p == .Outputs { s.jobs.push(.Look) }
+    if p == .Recover || p == .Library { s.jobs.push(.Look) }
+    if p == .Devices || p == .Outputs { s.jobs.push(.Ports) }
     s.quiet = false
     s.panel = .Some(p)
     s.page = 0
@@ -214,7 +215,6 @@ fn App.can_step(s: App, undo: bool) -> bool {
 /// The song is not what it was: play it as it is now, and keep a copy for a bad day.
 fn App.changed(mut s: App) {
     s.stale = true
-    s.deck.round += 1
     let song = s.doc.song
     s.deck.live.retain { id => song.find(id) is .Some(_) }
     s.deck.armed.retain { id => song.find(id) is .Some(_) }
@@ -268,6 +268,8 @@ fn App.take(mut s: App, move song: Song, move bank: Bank, path: str) {
     s.listening = .None
     s.resume = .None
     s.taps.clear()
+    s.after = .None
+    s.jobs.push(.Halt)
     s.changed()
     s.stale = false
 }
@@ -307,6 +309,8 @@ fn App.loudest(s: App, sound: u64, from: i64, to: i64) -> f32 {
 /// Asks about unsaved work first, and then goes on.
 fn App.leave(mut s: App, move next: Next) {
     if s.deck.recording { s.halt() }
+    // The take belongs to what may have to be saved.
+    if s.deck.settling { s.after = .Some(next); return }
     s.stop_trying()
     s.finish()
     if s.dirty() { s.ask = .Some(.Save { next }) } else { s.go_on(next) }

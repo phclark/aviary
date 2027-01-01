@@ -57,11 +57,12 @@ pub fn Jack.close(move j: Jack) needs { Win, Mac, std.Unsafe } {
     if std.os.target() is .MacOs { mac_close(move j); return }
 }
 
-/// Waits until the device wants more, or `ms` have gone by.
-pub fn Jack.rest(j: Jack, ms: u64) needs { Win, Mac } {
-    if j.kind is .Sim { return }
-    if std.os.target() is .Windows { let _ = Win.wait(j.event, ms.to_u32()); return }
-    if std.os.target() is .MacOs { mac_wait(j, ms); return }
+/// Waits until the device wants more, or `ms` have gone by. False if it can't say, as in a test.
+pub fn Jack.rest(j: Jack, ms: u64) -> bool needs { Win, Mac } {
+    if j.kind is .Sim { return false }
+    if std.os.target() is .Windows { let _ = Win.wait(j.event, ms.to_u32()); return true }
+    if std.os.target() is .MacOs { mac_wait(j, ms); return true }
+    false
 }
 
 /// Frames that an output can take now, or an input has ready. None once the device is gone.

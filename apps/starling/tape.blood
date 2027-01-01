@@ -1,0 +1,187 @@
+/// Keeps what is recorded. This thread cuts the engine's stream into takes, one for each round of the loop
+/// or pass through the punch, and writes the sound to the recovery folder while it comes in. A full disk
+/// costs the copy there, never the take itself.
+namespace starling
+
+/// One finished pass. Its clip still needs names for itself and its sound.
+struct Take { track: u64, clip: Clip, pcm: Vec<f32> = [], full: bool = false, kit: bool = false }
+
+/// What others tell the window.
+enum Back {
+    /// Everything a recording brought, and the recovery files that hold it until the song is safe.
+    Takes { takes: Vec<Take>, tags: Vec<str> }
+    /// An input is open, or a device could not be.
+    Opened { place: u64 }, Refused { place: u64, why: str }
+    Ports { speakers: Vec<Port>, microphones: Vec<Port>, keyboards: Vec<str>, synths: Vec<str> }
+    /// A MIDI port went away.
+    Gone { name: str }
+    Trouble { why: str }
+}
+
+priv struct Roll {
+    track: u64, pass: u64, start: f64, origin: i64, spb: f64, length: i64 = -1, full: bool = false
+    pcm: Vec<f32> = [], notes: Vec<Note> = [], turns: Vec<Lane> = [], glow: Vec<Point> = [], raw: Vec<Played> = []
+    down: Vec<Ringing> = []
+    tag: str = "", file: Option<std.os.Fd> = .None, written: u64 = 0
+}
+priv struct Ringing { pitch: i64, velocity: i64, from: u64, channel: u8, at: f64 }
+/// Sound that was played before its take was known to have begun.
+priv struct Scrap { track: u64, from: i64, pcm: Vec<f32> }
+
+/// The recovery copy of the sound, which a crash leaves behind.
+priv struct Reels { folder: str, names: Vec<str> = [], ids: Ids, broken: bool = false, tags: Vec<str> = [] }
+
+priv fn Roll.beat(r: Roll, at: i64) -> f64 { std.num.max(0, at - r.origin).to_f64() / r.spb }
+
+/// Adds the part of a piece of sound that belongs to this pass.
+priv fn Roll.add(mut r: Roll, from: i64, pcm: [f32]) {
+    let n = (pcm.len / 2).to_i64()
+    let has = (r.pcm.len() / 2).to_i64()
+    let next = r.origin + has
+    let end = if r.length < 0 { from + n } else { std.num.min(from + n, r.origin + r.length) }
+    if end <= next { return }
+    // What never arrived is silence, so that the rest stays in its place.
+    for _ in next..from { r.pcm.push(0.0); r.pcm.push(0.0) }
+    for i in (std.num.max(next, from) - from).to_u64() * 2..(end - from).to_u64() * 2 { r.pcm.push(pcm[i]) }
+}
+
+/// Writes what is new to the recovery folder.
+priv fn Roll.journal(mut r: Roll, mut j: Reels, back: std.sync.Channel<Back>) needs { std.sys.Fs } {
+    if j.broken || j.folder == "" || r.pcm.len() / 2 <= r.written { return }
+    try {
+        if r.tag == "" {
+            r.tag = j.ids.next()
+            j.tags.push(r.tag.clone())
+            std.sys.Fs.make_dir_all(j.folder)?
+            let id = if r.track < j.names.len() { j.names[r.track].clone() } else { "" }
+            std.sys.Fs.write("${j.folder}/${r.tag}.json", std.bytes.of_str("[\"${id}\", ${r.start}]"))?
+            let fd = std.sys.Fs.open("${j.folder}/${r.tag}.wav", .ReadWriteCreateTrunc)?
+            if std.mem.replace(mut r.file, .Some(move fd)) is .Some(old) { std.sys.Fs.close_quiet(move old) }
+        }
+        let now = r.pcm.len() / 2
+        let b = std.bytes.Bytes.with_capacity((now - r.written) * 8 + 64)
+        for i in r.written * 2..now * 2 { b.push_u32_le(r.pcm[i].to_bits()) }
+        let h = std.bytes.Bytes.with_capacity(64)
+        header(mut h, true, now)
+        if r.file is .Some(fd) {
+            put_bytes(fd, h.len() + r.written * 8, b.into_vec())?
+            put_bytes(fd, 0, h.into_vec())?
+        }
+        r.written = now
+    } catch { std.sys.IoError { kind, .. } => {
+        j.broken = true
+        let _ = back.try_send(.Trouble { why: "The recovery copy stopped: ${kind.message()} · Keep recording or stop and save" })
+    } }
+}
+
+priv fn put_bytes(fd: std.os.Fd, at: u64, b: Vec<u8>) needs { std.sys.Fs } fails { std.sys.IoError } {
+    let done: u64 = 0
+    while done < b.len() { done += std.sys.Fs.write_at(fd, at + done, std.buf.slice(b.items, done, b.len()))? }
+}
+
+/// Turns a pass into a clip, or nothing if it holds nothing.
+priv fn Roll.take(mut r: Roll) -> Option<Take> {
+    let length = std.num.max(0, r.length).to_f64() / r.spb
+    let c = Clip { start: r.start, length, notes: std.mem.take(mut r.notes), expression: std.mem.take(mut r.glow), controls: std.mem.take(mut r.turns), midi: std.mem.take(mut r.raw) }
+    c.notes.sort_by { (a: Note, b: Note) -> Ordering => by_number(a.start, b.start) }
+    if r.pcm.len() > 0 { c.length = (r.pcm.len() / 2).to_f64() / r.spb }
+    if c.length <= 0.0 || (r.pcm.len() == 0 && c.notes.len() == 0 && c.expression.len() == 0 && c.controls.len() == 0 && c.midi.len() == 0) { return .None }
+    .Some(Take { track: r.track, clip: move c, pcm: std.mem.take(mut r.pcm), full: r.full })
+}
+
+/// How many pieces of sound the engine should have at hand: four seconds for each track.
+priv const REELS: u64 = 96
+
+/// Everything that is being recorded.
+struct Recorder { rolls: Vec<Roll> = [], scraps: Vec<Scrap> = [], reels: Reels, want: u64 = REELS }
+fn Recorder.new(folder: str, move ids: Ids) -> Recorder { Recorder { reels: Reels { folder: folder.clone(), ids: move ids } } }
+
+/// Keeps the engine supplied with empty reels.
+fn Recorder.supply(r: Recorder, x: Exchange) { while x.reels.len() < r.want { if x.reels.try_send(Vec.filled<f32>(REEL * 2, 0.0)) is .Err(_) { return } } }
+
+/// The pass that a track records into now.
+priv fn Recorder.open(r: Recorder, track: u64) -> Option<u64> { let out: Option<u64> = .None; for i in 0..r.rolls.len() { if r.rolls[i].track == track && r.rolls[i].length < 0 { out = .Some(i) } }; out }
+
+fn Recorder.hear(mut r: Recorder, x: Exchange, back: std.sync.Channel<Back>, move t: Tape) needs { std.sys.Fs } {
+    match move t {
+        .Begin { pass, track, at, origin, spb } => {
+            let roll = Roll { track, pass, start: at.to_f64() / spb, origin, spb }
+            for s in r.scraps { if s.track == track { roll.add(s.from, s.pcm) } }
+            r.rolls.push(move roll)
+        }
+        .End { pass, length, full, cut } => for p in mut r.rolls { if p.pass == pass && p.length < 0 {
+            let has = (p.pcm.len() / 2).to_i64()
+            p.length = if cut { std.num.min(length, if has > 0 { has } else { length }) } else { length }
+            p.full = full
+            if has > p.length { p.pcm.truncate(p.length.to_u64() * 2) }
+            // Keys still down end with the pass.
+            for d in std.mem.take(mut p.down) { p.notes.push(Note { start: d.at, pitch: d.pitch, length: std.num.max(0.01, p.length.to_f64() / p.spb - d.at), velocity: d.velocity }) }
+        } }
+        .Down { track, pitch, velocity, from, channel, at } => if r.open(track) is .Some(i) { let b = r.rolls[i].beat(at); r.rolls[i].down.push(Ringing { pitch, velocity: velocity.to_i64(), from, channel, at: b }) }
+        .Up { track, pitch, from, channel, at } => if r.open(track) is .Some(i) {
+            let b = r.rolls[i].beat(at)
+            let k: u64 = 0
+            while k < r.rolls[i].down.len() {
+                let d = r.rolls[i].down[k]
+                if d.pitch != pitch || d.from != from || d.channel != channel { k += 1; continue }
+                let n = Note { start: d.at, pitch, length: std.num.max(0.01, b - d.at), velocity: d.velocity }
+                r.rolls[i].notes.push(n)
+                let _ = r.rolls[i].down.try_remove(k)
+            }
+        }
+        .Raw { track, bytes, at } => if r.open(track) is .Some(i) { let b = r.rolls[i].beat(at); r.rolls[i].raw.push(Played { at: b, bytes: [bytes[k] for k in 0..jacks.bytes_of(bytes[0])] }) }
+        .Turn { track, control, v, at } => if r.open(track) is .Some(i) {
+            let p = Point { at: r.rolls[i].beat(at), v }
+            if control == BRIGHTNESS { r.rolls[i].glow.push(p) } else {
+                let found = false
+                for l in mut r.rolls[i].turns { if l.name == CONTROLS[control] { l.points.push(p); found = true } }
+                if !found { r.rolls[i].turns.push(Lane { name: CONTROLS[control].clone(), points: [p] }) }
+            }
+        }
+        .Sound { track, from, n, pcm } => {
+            let data = move pcm
+            for p in mut r.rolls { if p.track == track { p.add(from, std.buf.slice(data.items, 0, n * 2)); p.journal(mut r.reels, back) } }
+            // Kept for a pass that began a moment ago, as far as this thread knows.
+            let part = Vec.with_capacity<f32>(n * 2)
+            for i in 0..n * 2 { part.push(data[i]) }
+            r.scraps.push(Scrap { track, from, pcm: move part })
+            r.scraps.retain { s => s.track != track || s.from + RATE.to_i64() > from }
+            let _ = x.reels.try_send(move data)
+        }
+        .Done => {
+            let takes: Vec<Take> = []
+            let list = std.mem.take(mut r.rolls)
+            for roll in move list {
+                let p = move roll
+                p.journal(mut r.reels, back)
+                if p.length < 0 { p.length = (p.pcm.len() / 2).to_i64() }
+                if p.take() is .Some(t) { takes.push(move t) }
+                let Roll { file, .. } = move p
+                if move file is .Some(fd) { std.sys.Fs.close_quiet(move fd) }
+            }
+            r.scraps.clear()
+            r.reels.broken = false
+            let _ = back.try_send(.Takes { takes: move takes, tags: std.mem.take(mut r.reels.tags) })
+        }
+    }
+}
+
+/// Works until the engine has nothing more to record. `names` brings the tracks' names and how many record.
+fn keep(x: Exchange, back: std.sync.Channel<Back>, names: std.sync.Channel<(u64, Vec<str>)>, folder: str) needs { std.sys.Fs, std.sys.Clock, std.sys.Random } {
+    let r = Recorder.new(folder, Ids.open())
+    loop {
+        if names.try_recv() is .Ok(n) { r.want = std.num.clamp(n.0 * REELS, REELS * 2, 4000); r.reels.names = n.1.clone() }
+        r.supply(x)
+        // The engine never waits for this thread, so this one looks again and again.
+        match x.tape.try_recv() {
+            .Ok(t) => r.hear(x, back, move t)
+            .Err(_) => { if x.tape.is_closed() { break }; std.sys.Clock.sleep(std.time.nanos(4_000_000)) }
+        }
+    }
+    r.release()
+}
+
+fn Recorder.release(move r: Recorder) needs { std.sys.Fs } {
+    let Recorder { rolls, .. } = move r
+    for roll in move rolls { let Roll { file, .. } = move roll; if move file is .Some(fd) { std.sys.Fs.close_quiet(move fd) } }
+}

@@ -1,0 +1,180 @@
+/// Gets everything ready that the engine plays: works songs out, opens and closes devices, and clears
+/// away what the engine no longer needs. All of that may take a while, so it happens on this thread.
+namespace starling
+
+/// What the window asks for. All of it happens in this order.
+enum Play {
+    Fresh
+    Sound { name: str, sound: Sound }
+    Song { song: Song, cue: Cue, trial: Option<Trial>, lines: Vec<Listener>, routes: Vec<Route>, clocks: Vec<u64> }
+    /// An order for the engine that has to follow a song or a device.
+    Pass { order: Order }
+    /// Opens a device for a place. `slot` is its name in the window.
+    Connect { place: u64, port: Port, input: bool }
+    Ports
+}
+
+/// What a track listens to. Names have become numbers that stay theirs.
+struct Listener { id: str, key: u64, live: bool, armed: bool, source: u64, port: u64, out: u64 }
+
+const NO_LEAVE: str = "Microphone access is unavailable. In System Settings → Privacy & Security → Microphone, allow Starling and select the input again. If access is restricted, contact your administrator."
+const CHANGED: str = "Device changed or disconnected. Refresh devices and choose again."
+
+/// The notes and controllers of an external track, in the order they are sent.
+fn posts_of(t: Track, spb: f64) -> Vec<Sent> {
+    let out: Vec<Sent> = []
+    let c = channel_byte(t.channel.to_u64())
+    for k in t.clips {
+        if k.muted { continue }
+        for m in k.midi {
+            if m.at < 0.0 || m.at >= k.length || m.bytes.len() == 0 || m.bytes[0] >= 0xF0u8 { continue }
+            let b = [(m.bytes[0] & 0xF0u8) | c, 0u8, 0u8]
+            for i in 1..std.num.min(3, m.bytes.len()) { b[i] = m.bytes[i] }
+            out.push(Sent { at: samples(k.start + m.at, spb), bytes: b })
+        }
+        for n in k.notes {
+            if n.start < 0.0 || n.start >= k.length { continue }
+            out.push(Sent { at: samples(k.start + n.start, spb), bytes: [0x90u8 | c, n.pitch.to_u8(), n.velocity.to_u8()] })
+            out.push(Sent { at: samples(std.num.min(k.end(), k.start + n.start + n.length), spb), bytes: [0x80u8 | c, n.pitch.to_u8(), n.velocity.to_u8()] })
+        }
+    }
+    // A key that is struck again is let go first.
+    out.sort_by { (a: Sent, b: Sent) -> Ordering => if a.at == b.at { starts(a).cmp(starts(b)) } else { a.at.cmp(b.at) } }
+    move out
+}
+
+priv fn starts(s: Sent) -> u8 { if (s.bytes[0] & 0xF0u8) == 0x90u8 { 1u8 } else { 0u8 } }
+
+/// Works a song out. `before` is what the engine has now.
+fn Rack.new(song: Song, cue: Cue, trial: Option<Trial>, lines: Vec<Listener>, routes: Vec<Route>, clocks: Vec<u64>, bank: Bank, before: Shape) -> Rack fails { Trouble } {
+    let score = Score.new(song, bank, cue)?
+    let (graph, kin) = Graph.after(score, before)
+    let spb = song.spb()
+    let (a, b) = (samples(song.loop_in, spb), samples(song.loop_out, spb))
+    let r = Rack { score: move score, graph: move graph, kin: move kin, routes: routes.clone(), loop_in: a, loop_out: b, looping: song.looping && b > a, trial, clocks: clocks.clone() }
+    for p in r.score.parts {
+        let e = Ear { key: NOWHERE, voices: Vec.with_capacity<Voice>(if p.kind is .Synth | .Kit | .Sampler { KEYS } else { 0 }) }
+        if p.kind is .Kit { e.laps = Vec.with_capacity<Hit>(2048); e.lap = Vec.with_capacity<Hit>(1024) }
+        for l in lines { if l.id == p.id { e.key = l.key; e.live = l.live; e.armed = l.armed; e.source = l.source; e.port = l.port; e.out = l.out } }
+        if song.find(p.id) is .Some(i) {
+            let t = song.tracks[i]
+            e.channel = t.audio_channel().to_u64()
+            e.midi = t.channel.to_u64()
+            e.mute = t.mute
+            if e.out != NOWHERE { e.sends = posts_of(t, spb) }
+        }
+        r.ears.push(move e)
+    }
+    move r
+}
+
+/// A device that doesn't exist, in the place of a real one.
+priv fn stand_in(input: bool, channels: u64, now: u64) -> jacks.Jack {
+    let s = jacks.Sim { from: now, outside: 5_000_000 }
+    // A soft tone, so that a take can be seen.
+    if input { for i in 0..RATE { let v = ((i.to_f64() * std.f64.TAU * 220.0 / HZ).sin() * 0.25 * (i.to_f64() * std.f64.PI / HZ).sin()).to_f32(); for _ in 0..channels { s.hears.push(v) } } }
+    jacks.simulate(input, RATE, channels, 480, move s)
+}
+
+priv struct Wish { place: u64, port: Port }
+
+/// Opens a device and hands it to the engine.
+priv fn connect(x: Exchange, back: std.sync.Channel<Back>, place: u64, port: Port, input: bool, sim: bool) needs { jacks.Win, jacks.Mac, std.Unsafe } {
+    try {
+        if !sim && !(jacks.devices().any { d => d.id == port.id && (if input { d.inputs } else { d.outputs }) > 0 }) { fail jacks.Fault { why: CHANGED } }
+        let jack = if sim { stand_in(input, if input { port.channels.to_u64() } else { 2 }, jacks.now()) } else { jacks.Jack.open(port.id, input)? }
+        let wide = jack.channels
+        let link = jacks.Link.new(move jack, jacks.now())
+        if input { let _ = x.orders.try_send(.Input { inlet: Inlet { key: place, link: move link, pcm: Vec.filled<f32>(MOST * wide, 0.0) } }) }
+        else { let _ = x.orders.try_send(.Output { place, link: move link }) }
+        let _ = back.try_send(.Opened { place })
+    } catch { jacks.Fault { why } => { let _ = back.try_send(.Refused { place, why }) } }
+}
+
+/// What the computer offers.
+priv fn look_around(back: std.sync.Channel<Back>, sim: bool) needs { jacks.Win, jacks.Mac, std.Unsafe } {
+    if sim { let d = Deck {}; d.pretend(); let _ = back.try_send(.Ports { speakers: d.speakers.clone(), microphones: d.microphones.clone(), keyboards: d.keyboards.clone(), synths: d.synths.clone() }); return }
+    let (speakers, microphones): (Vec<Port>, Vec<Port>) = ([], [])
+    for d in jacks.devices() {
+        if d.outputs > 0 { speakers.push(Port { id: d.id.clone(), name: d.name.clone(), host: d.host.clone(), channels: d.outputs.to_i64(), usual: d.usual, inputs: d.inputs.to_i64() }) }
+        if d.inputs > 0 { microphones.push(Port { id: d.id.clone(), name: d.name.clone(), host: d.host.clone(), channels: std.num.min(8, d.inputs).to_i64(), usual: d.usual, inputs: d.inputs.to_i64() }) }
+    }
+    let _ = back.try_send(.Ports { speakers: move speakers, microphones: move microphones, keyboards: jacks.keyboards(), synths: jacks.synths() })
+}
+
+/// Clears away what the engine gave back. True once the engine has let go of everything.
+priv fn sweep(x: Exchange) -> bool needs { jacks.Win, jacks.Mac, std.Unsafe } {
+    loop {
+        match x.old.try_recv() {
+            .Err(_) => { return false }
+            .Ok(o) => match move o {
+                .Link { link } => jacks.Link.close(move link)
+                .Inlet { inlet } => { let Inlet { link, .. } = move inlet; jacks.Link.close(move link) }
+                .Left => { return true }
+                _ => ()
+            }
+        }
+    }
+}
+
+/// Works until its inbox closes, and then has the engine stop.
+fn prepare(inbox: std.sync.Channel<Play>, back: std.sync.Channel<Back>, x: Exchange, sim: bool) needs { jacks.Win, jacks.Mac, std.Unsafe, std.sys.Clock } {
+    // Only names and lengths: the engine has the sound itself.
+    let bank = Bank {}
+    let shape = Shape {}
+    let queue: Vec<Play> = []
+    // Inputs that wait for the person to allow the microphone.
+    let wishes: Vec<Wish> = []
+    loop {
+        loop { if inbox.try_recv() is .Ok(p) { queue.push(move p) } else { break } }
+        if queue.len() == 0 {
+            let _ = sweep(x)
+            if wishes.len() > 0 { match jacks.microphone() {
+                .Open => ()
+                .Given => { for w in std.mem.take(mut wishes) { connect(x, back, w.place, w.port, true, sim) } }
+                .Refused => { for w in std.mem.take(mut wishes) { let _ = back.try_send(.Refused { place: w.place, why: NO_LEAVE }) } }
+            } }
+            if inbox.is_closed() { break }
+            if inbox.recv_timeout(20_000_000) is .Ok(p) { queue.push(move p) }
+            continue
+        }
+        let next = match queue.try_remove(0) { .Some(p) => move p, .None => continue }
+        // A dial sends many songs. Only the last of a row matters.
+        if next is .Song { .. } && queue.len() > 0 { if queue[0] is .Song { .. } { continue } }
+        match move next {
+            .Fresh => { bank = Bank {}; shape = Shape {}; let _ = x.orders.try_send(.Clear) }
+            .Sound { name, sound } => { bank.know(name, sound.frames()); let _ = x.orders.try_send(.Sound { sound: move sound }) }
+            .Song { song, cue, trial, lines, routes, clocks } => try {
+                let r = Rack.new(song, cue, trial, lines, routes, clocks, bank, shape)?
+                shape = r.graph.shape(r.score)
+                let _ = x.orders.try_send(.Rack { rack: move r })
+            } catch { Trouble { why } => { let _ = back.try_send(.Trouble { why }) } }
+            .Pass { order } => { let _ = x.orders.try_send(move order) }
+            .Connect { place, port, input } => {
+                let leave = if input && !sim { jacks.microphone() } else { jacks.Leave.Given }
+                match leave {
+                    .Given => connect(x, back, place, port, input, sim)
+                    .Refused => { let _ = back.try_send(.Refused { place, why: NO_LEAVE }) }
+                    .Open => { if wishes.len() == 0 { jacks.ask_microphone() }; wishes.clear(); wishes.push(Wish { place, port: port.clone() }) }
+                }
+            }
+            .Ports => look_around(back, sim)
+        }
+    }
+    let _ = x.orders.try_send(.Leave)
+    for _ in 0..1000u64 { if sweep(x) { break }; std.sys.Clock.sleep(std.time.nanos(2_000_000)) }
+}
+
+/// Makes the sound until it is told to leave.
+fn perform(x: Exchange) needs { jacks.Win, jacks.Mac, std.Unsafe, std.sys.Clock } {
+    jacks.hurry()
+    let e = Engine.new()
+    while !e.left {
+        if e.turn(x, jacks.now()) > 0 { continue }
+        // A device says when it wants more. Without one the clock does.
+        let waited = false
+        for i in 0..e.outs.len() { if e.out_places[i] == e.lead { waited = e.outs[i].jack.rest(10) } }
+        if !waited { std.sys.Clock.sleep(std.time.nanos(1_000_000)) }
+    }
+    let _ = x.old.try_send(.Left)
+}

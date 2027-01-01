@@ -1,0 +1,291 @@
+/// The window's side of playing: it tells the engine's helpers what has changed, and takes in what they
+/// say. Nothing here waits for them.
+namespace starling
+
+/// Everything that runs beside the window.
+struct Crew {
+    plays: std.sync.Channel<Play>, back: std.sync.Channel<Back>, plugs: std.sync.Channel<Plug>, names: std.sync.Channel<(u64, Vec<str>)>, x: Exchange
+}
+fn Crew.new() -> Crew { Crew { plays: std.sync.Channel.unbounded<Play>(), back: std.sync.Channel.unbounded<Back>(), plugs: std.sync.Channel.unbounded<Plug>(), names: std.sync.Channel.unbounded<(u64, Vec<str>)>(), x: Exchange.new() } }
+fn Crew.release(move c: Crew) { let Crew { plays, back, plugs, names, x } = move c; plays.release(); back.release(); plugs.release(); names.release(); x.release() }
+
+/// What the helpers were told last.
+struct Told {
+    /// How long the blocks took, for checks.
+    blocks: u64 = 0, took: u64 = 0, worst: u64 = 0, listening: str = "", listening_at: u64 = 0
+    song: Song = Song {}, once: bool = false, hearing: Option<Hearing> = .None
+    /// Open devices by place, and the ports in use.
+    /// Who was live, armed and in the headphones only.
+    live: Vec<str> = [], armed: Vec<str> = [], phones: Vec<str> = []
+    wired: Vec<(u64, str)> = [], keyboards: Vec<str> = [], synths: Vec<str> = []
+}
+
+/// The number that stands for a track, a source or a MIDI port. It stays the same while the app runs.
+fn Deck.key(mut d: Deck, name: str) -> u64 {
+    if d.keys.len() == 0 { d.keys = ["Main", "Headphones", "Computer"] }
+    for i in 0..d.keys.len() { if d.keys[i] == name { return i } }
+    d.keys.push(name.clone())
+    d.keys.len() - 1
+}
+fn Deck.named(d: Deck, key: u64) -> str { if key < d.keys.len() { d.keys[key].clone() } else { "" } }
+/// A MIDI port may have the same name as an interface, so its number has a name of its own.
+fn midi_key(name: str) -> str { "midi ${name}" }
+
+fn App.hearing(s: App) -> Hearing {
+    let d = s.deck
+    let spb = s.doc.song.spb()
+    let p = d.punch ?? (0.0, 0.0)
+    Hearing {
+        main_level: db(d.main_level).to_f32(), head_level: db(d.head_level).to_f32(), tick: db(d.click_gain).to_f32(), click: d.click, main_click: d.main_click, head_click: d.head_click
+        main_off: d.phones_only || d.muted.contains("Main"), head_off: d.paused || d.muted.contains("Headphones"), offset: (d.offset * 48.0).round_ties_even().to_i64()
+        learn: s.learning != "" && s.panel == .Some(.Learn), punching: d.punch is .Some(_), punch_in: samples(p.0, spb), punch_out: samples(p.1, spb)
+    }
+}
+
+/// What a message of a mapping looks like when it arrives.
+priv fn route(mut d: Deck, m: Mapping) -> Option<Route> {
+    let kind = match m.kind { "note_on" => 0x90u8, "note_off" => 0x80u8, "control_change" => 0xB0u8, "polytouch" => 0xA0u8, "aftertouch" => 0xD0u8, "pitchwheel" => 0xE0u8, _ => 0u8 }
+    let does = match m.control { "Record" => RECORD, "Play" => PLAY, "Stop" => STOP, "Loop" => LOOPS, "Level" => LEVEL, _ => control(m.control) ?? NOWHERE }
+    if kind == 0u8 || does == NOWHERE { return .None }
+    .Some(Route { from: d.key(midi_key(m.port)), channel: m.channel.to_u8(), kind, number: if m.number < 0 { 255u8 } else { m.number.to_u8() }, does, track: d.key(m.target) })
+}
+
+/// The song as the engine should have it now.
+priv fn App.as_played(mut s: App, move song: Song) -> Play {
+    let lines: Vec<Listener> = []
+    for t in song.tracks {
+        let source = if (t.kind == "Audio" || t.kind == "External") && t.source != "" { s.deck.key(t.source) } else { NOWHERE }
+        lines.push(Listener {
+            id: t.id.clone(), key: s.deck.key(t.id), live: s.deck.live.contains(t.id), armed: s.deck.armed.contains(t.id), source
+            port: if t.midi_source == "" { NOWHERE } else { s.deck.key(midi_key(t.midi_source)) }, out: if t.kind == "External" && t.midi_out != "" { s.deck.key(midi_key(t.midi_out)) } else { NOWHERE }
+        })
+    }
+    let routes: Vec<Route> = []
+    for m in song.mappings { if route(mut s.deck, m) is .Some(r) { routes.push(r) } }
+    let clocks: Vec<u64> = []
+    for n in s.deck.clocks { if n != "" { clocks.push(s.deck.key(midi_key(n))) } }
+    let alone: Vec<str> = [id.clone() for id in s.deck.phones if s.deck.live.contains(id)]
+    .Song { song: move song, cue: Cue { custom: s.deck.custom, alone: move alone }, trial: s.deck.trial, lines: move lines, routes: move routes, clocks: move clocks }
+}
+
+/// Tells the helpers everything that changed since the last time.
+fn App.tend(mut s: App, mut t: Told, c: Crew) needs { jacks.Win, jacks.Mac } {
+    // Devices.
+    let want: Vec<(u64, Port, bool)> = []
+    for w in s.deck.outputs { want.push((if w.slot == "Main" { MAIN } else { PHONES }, w.port.clone(), false)) }
+    for w in s.deck.inputs { want.push((s.deck.key(w.slot), w.port.clone(), true)) }
+    if s.deck.asking is .Some(a) { want.push((s.deck.key(a.name), a.port.clone(), true)) }
+    let i: u64 = 0
+    while i < t.wired.len() {
+        let (place, id) = (t.wired[i].0, t.wired[i].1.clone())
+        if want.any({ w => w.0 == place && w.1.id == id }) { i += 1; continue }
+        let _ = c.plays.try_send(.Pass { order: .Unplug { place } })
+        let _ = t.wired.try_remove(i)
+    }
+    for w in want { if !(t.wired.any { o => o.0 == w.0 }) { t.wired.push((w.0, w.1.id.clone())); let _ = c.plays.try_send(.Connect { place: w.0, port: w.1.clone(), input: w.2 }) } }
+    for n in s.deck.midi_in { if !t.keyboards.contains(n) { let _ = c.plugs.try_send(.Open { name: n.clone(), key: s.deck.key(midi_key(n)), input: true }) } }
+    for n in t.keyboards { if !s.deck.midi_in.contains(n) { let _ = c.plugs.try_send(.Close { name: n.clone(), input: true }) } }
+    t.keyboards = s.deck.midi_in.clone()
+    for n in s.deck.midi_out { if !t.synths.contains(n) { let _ = c.plugs.try_send(.Open { name: n.clone(), key: s.deck.key(midi_key(n)), input: false }) } }
+    for n in t.synths { if !s.deck.midi_out.contains(n) { let _ = c.plugs.try_send(.Close { name: n.clone(), input: false }) } }
+    t.synths = s.deck.midi_out.clone()
+    let h = s.hearing()
+    if t.hearing != .Some(h) { t.hearing = .Some(h); let _ = c.x.orders.try_send(.Hearing { h }) }
+    // The song, once anything can be heard of it.
+    if s.deck.outputs.len() > 0 || s.deck.playing || s.deck.notes.len() > 0 {
+        let song = s.sounding()
+        if !t.once || s.deck.touched || t.live != s.deck.live || t.armed != s.deck.armed || t.phones != s.deck.phones || song != t.song {
+            t.live = s.deck.live.clone()
+            t.armed = s.deck.armed.clone()
+            t.phones = s.deck.phones.clone()
+            t.song = song.clone()
+            t.once = true
+            s.deck.touched = false
+            let _ = c.plays.try_send(s.as_played(move song))
+        }
+    }
+    let now = jacks.now()
+    for n in std.mem.take(mut s.deck.notes) {
+        let b: [u8; 3] = [if n.2 { 0x90u8 } else { 0x80u8 }, std.num.clamp(n.1, 0, 127).to_u8(), 99u8]
+        let _ = c.plays.try_send(.Pass { order: .Key { strike: Strike { from: SCREEN, bytes: b, at: now, track: s.deck.key(n.0) } } })
+    }
+}
+
+/// Takes in everything the helpers have said. True if something on the window may look different.
+fn App.attend(mut s: App, mut t: Told, c: Crew) -> bool {
+    let changed = false
+    loop { if c.x.words.try_recv() is .Ok(w) { s.word(mut t, w); changed = true } else { break } }
+    loop { if c.back.try_recv() is .Ok(b) { s.answer_back(mut t, move b); changed = true } else { break } }
+    // Nothing may wait forever, whatever went wrong.
+    if s.deck.settling && s.now > s.deck.settling_since + 10_000_000_000 { s.keep_takes([], []) }
+    // A knob that has come to rest ends its step.
+    if s.deck.turned_at != 0 && s.now > s.deck.turned_at + 350_000_000 { s.deck.turned_at = 0; s.finish(); changed = true }
+    // Of several reports only the last is shown, but no peak is missed.
+    loop { if c.x.news.try_recv() is .Ok(n) { t.blocks = n.blocks; t.took = n.took; t.worst = n.worst; if s.hear(n) { changed = true }; let _ = c.x.slips.try_send(move n) } else { break } }
+    changed
+}
+
+priv fn App.answer_back(mut s: App, mut t: Told, move b: Back) {
+    match move b {
+        .Opened { place } => if s.deck.asking is .Some(a) {
+            if s.deck.key(a.name) != place { return }
+            let (name, track, port) = (a.name.clone(), a.track.clone(), a.port.clone())
+            s.deck.asking = .None
+            if s.selected != track || s.deck.recording { return }
+            s.deck.live.retain { k => k != track }
+            s.deck.inputs.push(Wire { slot: name.clone(), port: move port })
+            s.deck.touched = true
+            if s.begin_on(track) is .Some(i) { s.doc.song.tracks[i].source = name; s.end() }
+        }
+        .Refused { place, why } => {
+            let name = s.deck.named(place)
+            t.wired.retain { w => w.0 != place }
+            s.deck.asking = .None
+            s.deck.detach(name)
+            s.fault(why)
+        }
+        .Takes { takes, tags } => s.keep_takes(move takes, move tags)
+        .Ports { speakers, microphones, keyboards, synths } => {
+            s.deck.speakers = move speakers
+            s.deck.microphones = move microphones
+            s.deck.keyboards = move keyboards
+            s.deck.synths = move synths
+            s.ports_came()
+        }
+        .Gone { name } => {
+            if s.deck.midi_in.contains(name) || s.deck.midi_out.contains(name) { s.tell("${name} disconnected. Check Devices.") }
+            s.deck.midi_in.retain { n => n != name }
+            s.deck.midi_out.retain { n => n != name }
+            t.keyboards.retain { n => n != name }
+            t.synths.retain { n => n != name }
+        }
+        .Trouble { why } => s.tell(why)
+    }
+}
+
+priv fn App.word(mut s: App, mut t: Told, w: Word) {
+    match w {
+        .Lost { place } => {
+            let name = s.deck.named(place)
+            t.wired.retain { w => w.0 != place }
+            if place == PHONES { s.deck.paused = true }
+            if place > PHONES {
+                for k in s.doc.song.tracks { if k.source == name && (k.kind == "Audio" || k.kind == "External") { s.deck.live.retain { id => id != k.id }; s.deck.armed.retain { id => id != k.id } } }
+                // With nothing left to record the engine has ended the take. What came in stays.
+                if s.deck.recording && s.deck.armed.len() == 0 { s.end_capture() }
+            }
+            s.deck.detach(name)
+            s.tell("${name.split("  ·  ")[0]} disconnected. Check Devices.")
+        }
+        .Gap { place } => {
+            let name = s.deck.named(place)
+            for o in mut s.deck.outputs { if o.slot == name { o.drops += 1 } }
+            for o in mut s.deck.inputs { if o.slot == name { o.drops += 1 } }
+            let input = place > PHONES
+            if input && (s.deck.recording || s.deck.settling) && s.doc.song.tracks.any({ k => k.source == name && s.deck.armed.contains(k.id) }) { s.deck.warning = "Input dropout · Check this take" }
+            if s.now >= s.deck.warned_until { s.deck.warned_until = s.now + 5_000_000_000; s.tell("${if input { "Input" } else { "Output" }} dropout · ${shell.short(name.split("  ·  ")[0], 32)} · Check Devices") }
+        }
+        .Learned { from, channel, kind, number } => {
+            let port = s.deck.named(from)
+            s.learned(port.replace("midi ", ""), channel.to_i64(), if kind == 0x90u8 { "note_on" } else { "control_change" }, number.to_i64())
+        }
+        .Pressed { does } => s.act(match does { RECORD => Msg.Record, PLAY => Msg.Play, STOP => Msg.Stop, _ => Msg.Loop })
+        .Turned { track, control: which, v } => {
+            let id = s.deck.named(track)
+            let i = match s.doc.song.find(id) { .Some(i) => i, .None => { return } }
+            s.begin()
+            let name = if which == LEVEL { "Level" } else { CONTROLS[which].clone() }
+            if which == LEVEL { s.doc.song.tracks[i].gain = v } else { set_knob(mut s.doc.song.tracks[i].params, name, v) }
+            if s.deck.playing && (s.write || which == LEVEL && s.deck.recording && s.deck.armed.contains(id)) { s.doc.song.tracks[i].automate(name, Point { at: s.deck.beat, v }) }
+            s.deck.turned_at = s.now
+        }
+    }
+}
+
+/// Adds a corner to a track's curve, in its place in time.
+fn Track.automate(mut t: Track, name: str, p: Point) {
+    for l in mut t.automation { if l.name == name {
+        let i = l.points.len()
+        while i > 0 && l.points[i - 1].at > p.at { i -= 1 }
+        l.points.insert(i, p) ?? ()
+        return
+    } }
+    t.automation.push(Lane { name: name.clone(), points: [p] })
+}
+
+/// Puts finished takes into the song, as one step that can be undone. A round of the loop that was cut
+/// short never replaces a whole one.
+fn App.keep_takes(mut s: App, move takes: Vec<Take>, move tags: Vec<str>) {
+    s.deck.settling = false
+    let list = move takes
+    if list.len() > 0 {
+        s.begin()
+        let whole: Vec<u64> = []
+        for one in move list {
+            let t = move one
+            let i = match s.doc.song.find(s.deck.named(t.track)) { .Some(i) => i, .None => continue }
+            let c = t.clip.clone()
+            c.id = s.ids.next()
+            if t.pcm.len() > 0 { c.audio = s.ids.next(); s.bank.add(c.audio, Sound { pcm: std.mem.take(mut t.pcm) }) }
+            if s.doc.song.tracks[i].kind == "Kit" { s.doc.song.tracks[i].clips.push(move c); continue }
+            if s.doc.song.tracks[i].takes.len() == 0 { s.doc.song.tracks[i].takes = s.doc.song.tracks[i].clips.clone() }
+            s.doc.song.tracks[i].takes.push(c.clone())
+            if t.full || !whole.contains(t.track) { s.doc.song.tracks[i].paste_take(c, c.start, c.end(), mut s.ids) }
+            if t.full { whole.push(t.track) }
+        }
+        s.end()
+        s.know_sounds()
+        s.settle(false)
+        s.stale = false
+        s.tell(if s.deck.warning != "" { s.deck.warning } else { "Take kept · Undo restores the previous performance" })
+        s.jobs.push(.Journal { tags: move tags })
+    }
+    s.deck.warning = ""
+    // Leaving waited for the last of it.
+    if std.mem.replace(mut s.after, Option<Next>.None) is .Some(n) { s.leave(n.clone()) }
+}
+
+/// Devices that don't exist, for trying and photographing everything that needs one.
+fn Deck.pretend(mut d: Deck) {
+    d.speakers = [Port { id: "s1", name: "Studio speakers", host: "WASAPI", usual: true }, Port { id: "s2", name: "Closed headphones", host: "WASAPI" }, Port { id: "s3", name: "Studio speakers", host: "WDM-KS" }]
+    d.microphones = [Port { id: "m1", name: "Two-input interface", host: "WASAPI", usual: true }, Port { id: "m2", name: "Eight-input interface", host: "WASAPI", channels: 8 }]
+    d.keyboards = ["Small keyboard", "Pad controller"]
+    d.synths = ["Desktop synth"]
+}
+
+/// Takes in what was played. Places of an old round are about something that has since been stopped.
+/// True if it shows.
+fn App.hear(mut s: App, n: News) -> bool {
+    let loud = false
+    // Levels rise at once and sink slowly, so that they can be read.
+    let now: Vec<(str, f32)> = []
+    for l in n.levels {
+        let name = if l.0 == ROOM_LEVEL { "room" } else if l.0 == MAIN_LEVEL { "main" } else if l.0 >= PORTS { s.deck.named(l.0 - PORTS) } else if l.0 % 2 == 1 { "duck ${s.deck.named(l.0 / 2)}" } else { s.deck.named(l.0 / 2) }
+        if name == "" || name == "duck " { continue }
+        let was = s.deck.level(name)
+        let v = if l.0 < PORTS && l.0 % 2 == 1 && l.0 != MAIN_LEVEL { l.1 } else { std.num.max(l.1, was * 0.86) }
+        if v < 0.0003 { v = 0.0 }
+        if v != was { loud = true }
+        now.push((name, v))
+    }
+    s.deck.levels = move now
+    if n.round != s.deck.round || !s.deck.playing { return loud }
+    let spb = s.doc.song.spb()
+    s.deck.count = n.count
+    if n.count > 0 { return true }
+    s.deck.beat = n.at.to_f64() / spb
+    if s.deck.recording { s.grow_takes(n.elapsed) }
+    true
+}
+
+/// Shows the take as it grows. Each round of the loop or the punch is a take of its own.
+priv fn App.grow_takes(mut s: App, elapsed: i64) {
+    s.deck.elapsed = elapsed
+    let long = elapsed.to_f64() / s.doc.song.spb()
+    let (first, to) = (if s.doc.song.looping { s.doc.song.loop_in } else { 0.0 }, s.deck.beat)
+    if s.deck.punch is .Some(p) { first = std.num.max(first, p.0); to = std.num.min(to, p.1) }
+    let from = std.num.max(first, to - long)
+    s.deck.takes.clear()
+    if to > from { for id in s.deck.armed { s.deck.takes.push((id.clone(), from, to - from)) } }
+    if s.deck.punch is .Some(p) { if !s.doc.song.looping && s.deck.beat >= p.1 { s.record() } }
+}

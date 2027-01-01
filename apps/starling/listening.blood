@@ -1,0 +1,105 @@
+/// How this computer plays and listens. It is kept in a file of its own, never in a song, and read by
+/// every version. Microphones and Live are never in it.
+namespace starling
+
+/// An output as it was chosen: its name and system, and its channels. `id` tells apart two with one name.
+@derive(Eq) struct Kept { slot: str, name: str, host: str, inputs: i64, outputs: i64, id: str = "" }
+
+priv fn quoted(s: str) -> str { let b = std.bytes.Bytes.with_capacity(s.len() + 8); std.json.push_str_with(mut b, s, std.json.PutStrOptions {}); std.text.from_utf8(b.into_vec()) ?? "\"\"" }
+priv fn listed(all: Vec<str>) -> str { std.text.join([quoted(s) for s in all], ", ") }
+
+fn Deck.listening(d: Deck) -> str {
+    let muted = d.muted.clone()
+    muted.sort_by { (a: str, b: str) -> Ordering => a.cmp(b) }
+    let out = "{\"offset_ms\": ${d.offset}, \"main_level\": ${d.main_level}, \"head_level\": ${d.head_level}, \"count_bars\": ${d.count_bars}, \"click_gain\": ${d.click_gain}"
+    for k in d.kept { out = "${out}, ${quoted(k.slot)}: [${quoted(k.name)}, ${quoted(k.host)}, ${k.inputs}, ${k.outputs}]" }
+    let ids = std.text.join(["${quoted(k.slot)}: ${quoted(k.id)}" for k in d.kept if k.id != ""], ", ")
+    "${out}, \"midi\": [${listed(d.kept_midi)}], \"private_only\": ${d.phones_only}, \"muted\": [${listed(muted)}], \"ids\": {${ids}}}"
+}
+
+/// Reads the file. What is missing or makes no sense stays as it was.
+fn Deck.recall(mut d: Deck, text: [u8]) {
+    try {
+        let c = std.json.Cursor.new(text)
+        let ids: Vec<(str, str)> = []
+        while c.next_field()? is .Some(f) {
+            let name = f.key_str()?
+            let v = f.value
+            try { match name {
+                "offset_ms" => d.offset = within(v.as_f64()?, -250.0, 250.0, d.offset)
+                "main_level" => d.main_level = within(v.as_f64()?, -60.0, 0.0, d.main_level)
+                "head_level" => d.head_level = within(v.as_f64()?, -60.0, 0.0, d.head_level)
+                "click_gain" => d.click_gain = within(v.as_f64()?, -60.0, 0.0, d.click_gain)
+                "count_bars" => d.count_bars = within(v.as_f64()?, 0.0, 2.0, 1.0).to_u64()
+                "private_only" => d.phones_only = v.as_bool()?
+                "Main" | "Headphones" => {
+                    let k = Kept { slot: name.clone(), name: "", host: "", inputs: 0, outputs: 0 }
+                    if v.next_elem()? is .Some(e) { k.name = e.as_str()? }
+                    if v.next_elem()? is .Some(e) { k.host = e.as_str()? }
+                    if v.next_elem()? is .Some(e) { k.inputs = e.as_f64()?.to_i64() }
+                    if v.next_elem()? is .Some(e) { k.outputs = e.as_f64()?.to_i64() }
+                    d.kept.push(move k)
+                }
+                "midi" => while v.next_elem()? is .Some(e) { let n = e.as_str()?; if n != "" { d.kept_midi.push(move n) } }
+                "muted" => while v.next_elem()? is .Some(e) { let n = e.as_str()?; if (n == "Main" || n == "Headphones") && !d.muted.contains(n) { d.muted.push(move n) } }
+                "ids" => while v.next_field()? is .Some(g) { ids.push((g.key_str()?, g.value.as_str()?)) }
+                _ => ()
+            } } catch { _ => () }
+        }
+        for k in mut d.kept { for i in ids { if i.0 == k.slot { k.id = i.1.clone() } } }
+    } catch { _ => () }
+    d.restored = d.kept.len() == 0 && d.kept_midi.len() == 0
+}
+priv fn within(v: f64, low: f64, high: f64, other: f64) -> f64 { if v >= low && v <= high { v } else { other } }
+
+/// The output that was meant, if it is certain. Systems that this version doesn't use are matched by
+/// name, and one of them cuts names off after 31 letters.
+fn Kept.find(k: Kept, all: Vec<Port>) -> Option<Port> {
+    for p in all { if k.id != "" && p.id == k.id { return .Some(p.clone()) } }
+    let same = [p.clone() for p in all if p.name == k.name && p.host == k.host && p.channels == k.outputs]
+    if same.len() == 1 { return .Some(same[0].clone()) }
+    if same.len() > 1 || (all.any { p => p.host == k.host }) { return .None }
+    let named = [p.clone() for p in all if p.name == k.name || k.name.len() == 31 && p.name.starts_with(k.name)]
+    if named.len() == 1 { .Some(named[0].clone()) } else { .None }
+}
+
+/// The computer has said what it offers.
+fn App.ports_came(mut s: App) {
+    if !s.deck.restored {
+        s.deck.restored = true
+        let missing: Vec<str> = []
+        for k in s.deck.kept.clone() {
+            if s.deck.out(k.slot) is .Some(_) { continue }
+            match k.find(s.deck.speakers) { .Some(p) => s.deck.outputs.push(Wire { slot: k.slot.clone(), port: p.clone() }), .None => missing.push(k.slot.clone()) }
+        }
+        for n in s.deck.kept_midi { if !s.deck.midi_in.contains(n) { if s.deck.keyboards.contains(n) { s.deck.midi_in.push(n.clone()) } else { missing.push(n.clone()) } } }
+        s.deck.touched = true
+        if missing.len() > 0 { s.tell("Unavailable · ${std.text.join(missing, ", ")} · Check Devices") }
+        if s.deck.waiting {
+            s.deck.waiting = false
+            if s.heard() { if std.mem.replace(mut s.resume, Option<Msg>.None) is .Some(m) { s.act(m.clone()) } }
+            else if s.resume is .Some(m) { let again = m.clone(); s.resume = .None; let _ = s.hear_through(move again) }
+            return
+        }
+    }
+    if s.pop is .Some(p) { if p is .Through { .. } { if s.deck.speakers.len() == 0 { s.dismiss(); s.show(.Devices); s.tell("No audio outputs found") } } }
+}
+
+test "listening choices survive a round trip, and the Python version's file is understood" {
+    let d = Deck { offset: -12.5, phones_only: true, muted: ["Main"], kept: [Kept { slot: "Main", name: "A \"big\" desk", host: "Windows WASAPI", inputs: 0, outputs: 2, id: "x1" }], kept_midi: ["Keys 1"] }
+    let e = Deck {}
+    e.recall(std.bytes.of_str(d.listening()))
+    assert e.offset == -12.5 && e.phones_only && e.muted == ["Main"] && e.kept == d.kept && e.kept_midi == ["Keys 1"] && !e.restored
+    let old = Deck {}
+    old.recall(std.bytes.of_str("{\"offset_ms\": 0, \"main_level\": -99, \"head_level\": -20.5, \"count_bars\": 2, \"click_gain\": -15, \"Headphones\": [\"Headphones (A very long name of\", \"MME\", 0, 2], \"midi\": [], \"private_only\": false, \"muted\": [], \"odd\": {\"a\": 1}}"))
+    assert old.main_level == -6.0 && old.head_level == -20.5 && old.count_bars == 2 && old.kept.len() == 1
+    let all: Vec<Port> = [Port { id: "1", name: "Headphones (A very long name of a device)", host: "Windows WASAPI" }, Port { id: "2", name: "Desk", host: "Windows WASAPI" }]
+    assert old.kept[0].find(all) is .Some(p) && p.id == "1"
+    // Two that can't be told apart are left alone.
+    let twins: Vec<Port> = [Port { id: "1", name: "USB", host: "W" }, Port { id: "2", name: "USB", host: "W" }]
+    assert Kept { slot: "Main", name: "USB", host: "W", inputs: 0, outputs: 2 }.find(twins) is .None
+    assert Kept { slot: "Main", name: "USB", host: "W", inputs: 0, outputs: 2, id: "2" }.find(twins) is .Some(p) && p.id == "2"
+    let bad = Deck {}
+    bad.recall(std.bytes.of_str("[1, 2"))
+    assert bad.restored && bad.main_level == -6.0
+}

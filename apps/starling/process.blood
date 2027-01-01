@@ -1,0 +1,424 @@
+/// How the engine turns what it was given into the next samples: one block at a time, cut where the
+/// count-in, the loop or the punch begins or ends.
+namespace starling
+
+priv fn sample_time(n: i64) -> i64 { n * 1_000_000_000 / RATE.to_i64() }
+
+/// Looks after everything once: takes in orders, and when a device wants more, works that out. Gives how
+/// many samples it made. `now` is the devices' time.
+fn Engine.turn(mut e: Engine, x: Exchange, now: u64) -> u64 needs { jacks.Win, jacks.Mac, std.Unsafe } {
+    loop { if x.orders.try_recv() is .Ok(o) { e.obey(x, move o) } else { break } }
+    loop { if x.slips.try_recv() is .Ok(s) { if e.slips.len() < e.slips.cap() { e.slips.push(move s) } } else { break } }
+    if e.left { return 0 }
+    let i: u64 = 0
+    while i < e.outs.len() { if e.outs[i].lives(now) { i += 1; continue }; let p = e.out_places[i]; let _ = x.words.try_send(.Lost { place: p }); e.unplug(x, p) }
+    i = 0
+    while i < e.ins.len() { if e.ins[i].link.lives(now) { i += 1; continue }; let p = e.ins[i].key; let _ = x.words.try_send(.Lost { place: p }); e.deafen(x, p); e.unplug(x, p) }
+    // Headphones set the pace when there are any.
+    let k: u64 = 0
+    if e.outs.len() > 1 && e.out_places[1] == PHONES { k = 1 }
+    let lead = if e.outs.len() == 0 { NOWHERE } else { e.out_places[k] }
+    if lead != e.lead { e.lead = lead; e.due = now; for l in mut e.outs { l.again() }; for p in mut e.ins { p.link.again() } }
+    let n: u64 = 0
+    let heard: i64 = now.to_i64()
+    if e.outs.len() > 0 { n = e.outs[k].wants(now); heard = e.outs[k].heard(now) }
+    else if now >= e.due { n = BLOCK; e.due = (if now - e.due > 200_000_000 { now } else { e.due }) + BLOCK * 1_000_000_000 / RATE }
+    if n == 0 { return 0 }
+    let begun = std.perf.now_ns()
+    for p in mut e.ins {
+        // Nothing may shift while it is being recorded.
+        p.link.steady = e.recording || e.ending
+        let pcm = std.mem.take(mut p.pcm)
+        p.lag = p.link.pull(mut pcm, n, heard, now)
+        p.pcm = move pcm
+        if p.link.drops > p.drops { p.drops = p.link.drops; let _ = x.words.try_send(.Gap { place: p.key }) }
+    }
+    for i in 0..e.strikes.len() { let t = e.strikes[i]; e.touch(x, t, heard) }
+    e.strikes.clear()
+    loop { if x.touches.try_recv() is .Ok(t) { e.touch(x, t, heard) } else { break } }
+    e.process(x, n, heard)
+    for j in 0..e.outs.len() {
+        let phones = e.out_places[j] == PHONES
+        if j == k { if phones { e.outs[j].lead(e.cue, n, now) } else { e.outs[j].lead(e.main, n, now) } }
+        else if phones { e.outs[j].follow(e.cue, n, heard, now) } else { e.outs[j].follow(e.main, n, heard, now) }
+        if e.outs[j].drops > e.drops[j] { e.drops[j] = e.outs[j].drops; let _ = x.words.try_send(.Gap { place: e.out_places[j] }) }
+    }
+    let took = std.perf.now_ns() - begun
+    e.blocks += 1
+    e.took += took
+    e.worst = std.num.max(e.worst, took)
+    if e.ending && e.arrived() { e.finish_take(x) }
+    if e.clock - e.told >= 480 { e.told = e.clock; e.report(x) }
+    n
+}
+
+/// Whether the inputs have brought everything up to the end of the take.
+priv fn Engine.arrived(e: Engine) -> bool {
+    if e.clock >= e.ended + LINGER { return true }
+    for r in e.racks { for a in r.ears { if a.taped { for p in e.ins { if p.key == a.source && e.clock - p.lag - e.h.offset < e.ended { return false } } } } }
+    true
+}
+
+priv fn Engine.report(mut e: Engine, x: Exchange) {
+    if e.slips.len() == 0 { return }
+    let s = match e.slips.try_remove(e.slips.len() - 1) { .Some(s) => move s, .None => { return } }
+    s.round = e.round
+    s.at = e.at
+    s.count = e.count
+    s.played = e.played
+    s.elapsed = e.elapsed
+    s.playing = e.running
+    s.recording = e.recording
+    s.blocks = e.blocks
+    s.took = e.took
+    s.worst = e.worst
+    s.levels.clear()
+    for r in mut e.racks {
+        for i in 0..r.ears.len() {
+            if s.levels.len() + 24 > s.levels.cap() { break }
+            s.levels.push((r.ears[i].key * 2, r.graph.lines[i].peak))
+            s.levels.push((r.ears[i].key * 2 + 1, r.graph.lines[i].down))
+            r.graph.lines[i].peak = 0.0
+        }
+        s.levels.push((ROOM_LEVEL, r.graph.room_peak))
+        s.levels.push((MAIN_LEVEL, r.graph.main_peak))
+        r.graph.room_peak = 0.0
+        r.graph.main_peak = 0.0
+    }
+    for p in 0..2u64 { s.levels.push((PORTS + p, e.peaks[p])); e.peaks[p] = 0.0 }
+    for p in mut e.ins { if s.levels.len() < s.levels.cap() { s.levels.push((PORTS + p.key, p.link.peak)); p.link.peak = 0.0 } }
+    if x.news.try_send(move s) is .Err(_) { () }
+}
+
+/// Works out `n` samples for both outputs. `heard` is when the first is heard.
+fn Engine.process(mut e: Engine, x: Exchange, n: u64, heard: i64) {
+    e.block_from = e.clock
+    let done: u64 = 0
+    while done < n {
+        let size = std.num.min(n - done, CHUNK)
+        if e.racks.len() == 0 {
+            for i in done * 2..(done + size) * 2 { e.main[i] = 0.0; e.cue[i] = 0.0 }
+            if e.running && e.count == 0 { e.at += size.to_i64(); e.played += size.to_i64() }
+            e.count = std.num.max(0, e.count - size.to_i64())
+            e.clock += size.to_i64()
+            e.smooth(done, size)
+            done += size
+            continue
+        }
+        let looping = e.racks[0].looping && e.running && e.count == 0
+        if e.count > 0 { size = std.num.min(size, e.count.to_u64()) }
+        else if e.running {
+            if looping {
+                if e.at >= e.racks[0].loop_out { e.at = e.racks[0].loop_in; e.ease() }
+                size = std.num.min(size, (e.racks[0].loop_out - e.at).to_u64())
+            }
+            if e.recording && e.h.punching { for edge in [e.h.punch_in, e.h.punch_out] { if edge > e.at { size = std.num.min(size, (edge - e.at).to_u64()) } } }
+            size = std.num.min(size, CHUNK - (e.at % CHUNK.to_i64()).to_u64())
+        }
+        e.step(x, done, size, heard + sample_time(done.to_i64()))
+        done += size
+        if looping && e.at >= e.racks[0].loop_out {
+            e.end_pass(x, true)
+            e.at = e.racks[0].loop_in
+            e.hush(x, heard + sample_time(done.to_i64()))
+            e.ease()
+        }
+    }
+}
+
+priv fn Engine.step(mut e: Engine, x: Exchange, from: u64, n: u64, heard: i64) {
+    let run = e.running && e.count == 0
+    let m = n * 2
+    if e.recording && run {
+        let inside = e.inside()
+        if inside && !e.passing { e.begin_pass(x) } else if !inside && e.passing { e.end_pass(x, true) }
+    }
+    let live = false
+    for i in 0..e.racks[0].ears.len() { if e.listen(x, i, n) { live = true } }
+    if run { e.send_out(x, n, heard) }
+    if run || live { e.silent = 0; e.resting = false }
+    if e.resting { for i in from * 2..(from + n) * 2 { e.main[i] = 0.0; e.cue[i] = 0.0 } }
+    else if e.racks.try_remove(0) is .Some(rack) {
+        let r = move rack
+        // While nothing plays the place stands still, and it may not cut the chunks short.
+        let at = if run { e.at } else { e.at - e.at % CHUNK.to_i64() }
+        r.graph.render(r.score, e.bank, at, run, r.trial, mut e.main.items.slice_mut(from * 2, from * 2 + m), mut e.cue.items.slice_mut(from * 2, from * 2 + m))
+        e.racks.push(move r)
+    }
+    let top = std.num.max(loudest(std.buf.slice(e.main.items, from * 2, from * 2 + m)), loudest(std.buf.slice(e.cue.items, from * 2, from * 2 + m)))
+    // Once every echo has faded there is nothing to work out.
+    if run || live || top > 0.00001 { e.silent = 0 } else { e.silent += n.to_i64(); if e.silent > RATE.to_i64() * 10 { e.resting = true } }
+    if e.count > 0 || (run && e.h.click) { e.tick(from, n) }
+    if e.count > 0 { e.count -= n.to_i64() } else if run { e.at += n.to_i64(); e.played += n.to_i64() }
+    if e.passing { e.elapsed += n.to_i64() }
+    e.clock += n.to_i64()
+    e.smooth(from, n)
+}
+
+/// Fills in what a track hears of its input or its keys. True if that sounds.
+priv fn Engine.listen(mut e: Engine, x: Exchange, i: u64, n: u64) -> bool {
+    let m = n * 2
+    let kind = e.racks[0].score.parts[i].kind
+    let on = e.racks[0].ears[i].live
+    e.racks[0].graph.lines[i].held = e.racks[0].ears[i].passing && on && !(kind is .Kit)
+    e.racks[0].graph.lines[i].live = false
+    if kind is .Bus { return false }
+    if kind is .Audio | .External {
+        let source = e.racks[0].ears[i].source
+        let c = e.racks[0].ears[i].channel
+        let found = false
+        for p in e.ins {
+            if p.key != source || c > p.link.jack.channels { continue }
+            let wide = p.link.jack.channels
+            let (a, b) = if c > 0 { (c - 1, c - 1) } else if wide > 1 { (0u64, 1u64) } else { (0u64, 0u64) }
+            // The block may be cut into several pieces, and each takes the next part.
+            let at = (e.clock - e.block_from).to_u64()
+            for k in 0..n { e.side[k * 2] = p.pcm[(at + k) * wide + a]; e.side[k * 2 + 1] = p.pcm[(at + k) * wide + b] }
+            found = true
+            if kind is .Audio && e.racks[0].ears[i].taped && (e.recording || e.ending) {
+                let pcm = std.mem.take(mut e.side)
+                e.capture(x, i, std.buf.slice(pcm.items, 0, m), e.clock - p.lag - e.h.offset)
+                e.side = move pcm
+            }
+            break
+        }
+        if !found { return false }
+        let top = loudest(std.buf.slice(e.side.items, 0, m))
+        e.racks[0].graph.lines[i].peak = std.num.max(e.racks[0].graph.lines[i].peak, top)
+        if on { for k in 0..m { e.racks[0].graph.lines[i].input[k] = e.side[k] }; e.racks[0].graph.lines[i].live = true }
+        return on
+    }
+    if e.racks[0].ears[i].voices.len() == 0 && e.racks[0].ears[i].laps.len() == 0 { return false }
+    if e.racks.try_remove(0) is .Some(rack) {
+        let r = move rack
+        for k in 0..m { e.side[k] = 0.0 }
+        let sounding = false
+        let k: u64 = 0
+        while k < r.ears[i].voices.len() {
+            let v = r.ears[i].voices[k]
+            let (after, most) = r.score.lasts(i, e.bank, v.pitch)
+            let hold = if v.held >= 0 { v.held } else { v.age + n.to_i64() }
+            r.score.sound(i, e.bank, Hit { at: -v.age, stop: 0, hold, pitch: v.pitch, level: v.level }, mut e.side.items.slice_mut(0, m))
+            sounding = true
+            r.ears[i].voices[k].age += n.to_i64()
+            let age = v.age + n.to_i64()
+            if age >= most || (v.held >= 0 && after < most && age >= v.held + after) { let _ = r.ears[i].voices.try_remove(k) } else { k += 1 }
+        }
+        if e.running && e.count == 0 {
+            for h in r.ears[i].laps {
+                if h.at >= e.at + n.to_i64() || h.stop <= e.at { continue }
+                let first = std.num.max(0, h.at - e.at).to_u64()
+                r.score.sound(i, e.bank, Hit { at: h.at - e.at - first.to_i64(), ..h }, mut e.side.items.slice_mut(first * 2, m))
+                sounding = true
+            }
+        }
+        if sounding { for j in 0..m { r.graph.lines[i].input[j] = e.side[j] }; r.graph.lines[i].live = true }
+        e.racks.push(move r)
+        return sounding
+    }
+    false
+}
+
+/// What external tracks and the clock send while this part of the song is heard.
+priv fn Engine.send_out(e: Engine, x: Exchange, n: u64, heard: i64) {
+    for r in e.racks {
+        for a in r.ears {
+            if a.out == NOWHERE || a.mute { continue }
+            let (lo, hi): (u64, u64) = (0, a.sends.len())
+            while lo < hi { let m = (lo + hi) / 2; if a.sends[m].at < e.at { lo = m + 1 } else { hi = m } }
+            while lo < a.sends.len() && a.sends[lo].at < e.at + n.to_i64() { let _ = x.posts.try_send(Post { to: a.out, bytes: a.sends[lo].bytes, at: heard + sample_time(a.sends[lo].at - e.at) }); lo += 1 }
+        }
+        if r.clocks.len() == 0 { continue }
+        let apart = r.score.spb / 24.0
+        let k = (e.at.to_f64() / apart).ceil()
+        while k * apart < (e.at + n.to_i64()).to_f64() { for c in r.clocks { let _ = x.posts.try_send(Post { to: c, bytes: [0xF8u8, 0u8, 0u8], at: heard + ((k * apart - e.at.to_f64()) / HZ * 1.0e9).to_i64() }) }; k += 1.0 }
+    }
+}
+
+priv fn Engine.tick(mut e: Engine, from: u64, n: u64) {
+    let spb = e.racks[0].score.spb
+    let first = if e.count > 0 { -e.count } else { e.at }
+    for i in 0..n {
+        let pos = (first + i.to_i64()).to_f64()
+        let beat = (pos / spb).floor()
+        let at = pos - beat * spb
+        if at > 5000.0 { continue }
+        let hz = if (beat / 4.0).floor() * 4.0 == beat { 1400.0 } else { 900.0 }
+        let v = (at * std.f64.TAU / HZ * hz).sin().to_f32() * (-at / 230.0).exp().to_f32() * e.h.tick
+        let k = (from + i) * 2
+        if e.h.main_click { e.main[k] = e.main[k] + v; e.main[k + 1] = e.main[k + 1] + v }
+        if e.h.head_click { e.cue[k] = e.cue[k] + v; e.cue[k + 1] = e.cue[k + 1] + v }
+    }
+}
+
+/// Sets the levels, rounds off any step between what was heard and what comes now, and keeps every sample
+/// within what a device takes.
+priv fn Engine.smooth(mut e: Engine, from: u64, n: u64) {
+    let goal = [if e.h.main_off { 0.0f32 } else { e.h.main_level }, if e.h.head_off { 0.0f32 } else { e.h.head_level }]
+    for p in 0..2u64 {
+        let g = e.levels[p]
+        let by = std.num.clamp(goal[p] - g, -0.0042f32, 0.0042f32)
+        for i in 0..n {
+            if g != goal[p] { g = if (goal[p] - g).abs() <= by.abs() { goal[p] } else { g + by } }
+            for c in 0..2u64 { let k = (from + i) * 2 + c; if p == 0 { e.main[k] = e.main[k] * g } else { e.cue[k] = e.cue[k] * g } }
+        }
+        e.levels[p] = g
+    }
+    if e.eased {
+        e.eased = false
+        let now = [0.0f32; 4]
+        let far = false
+        let left = e.easing.to_f32() / EASE.to_f32()
+        for s in 0..4u64 {
+            let v = if s < 2 { e.main[from * 2 + s] } else { e.cue[from * 2 + s - 2] }
+            now[s] = e.last[s] * 2.0 - e.before[s] - v
+            if (now[s] - e.jump[s] * left).abs() > e.rough[s] * 1.5 + 0.0001 { far = true }
+        }
+        if far { e.jump = now; e.easing = EASE }
+    }
+    let i: u64 = 0
+    while i < n && e.easing > 0 {
+        let g = e.easing.to_f32() / EASE.to_f32()
+        for s in 0..4u64 { let k = (from + i) * 2 + s % 2; if s < 2 { e.main[k] = e.main[k] + e.jump[s] * g } else { e.cue[k] = e.cue[k] + e.jump[s] * g } }
+        e.easing -= 1
+        i += 1
+    }
+    for s in 0..4u64 {
+        let (a, b, rough) = (e.before[s], e.last[s], e.rough[s] * (if n > 64 { 0.0f32 } else { 0.5f32 }))
+        let top: f32 = 0.0
+        for j in 0..n {
+            let k = (from + j) * 2 + s % 2
+            let v = if s < 2 { e.main[k] } else { e.cue[k] }
+            v = if v != v { 0.0 } else { std.num.clamp(v, -1.0f32, 1.0f32) }
+            if s < 2 { e.main[k] = v } else { e.cue[k] = v }
+            if n - j <= 64 { rough = std.num.max(rough, (v - b * 2.0 + a).abs()) }
+            top = std.num.max(top, v.abs())
+            a = b
+            b = v
+        }
+        e.before[s] = a
+        e.last[s] = b
+        e.rough[s] = rough
+        e.peaks[s / 2] = std.num.max(e.peaks[s / 2], top)
+    }
+}
+
+// Keys, pads and knobs.
+
+fn Engine.touch(mut e: Engine, x: Exchange, t: Strike, heard: i64) {
+    if t.bytes[0] >= 0xF0u8 || e.racks.len() == 0 { return }
+    let (kind, channel) = (t.bytes[0] & 0xF0u8, t.bytes[0] & 15u8)
+    if kind == 0x90u8 && t.bytes[2] == 0u8 { kind = 0x80u8 }
+    if kind == 0xC0u8 || kind < 0x80u8 { return }
+    // What was playing when the key went down tells where it belongs.
+    let at = if t.at == 0 { e.clock } else { std.num.min(e.clock, e.clock + (t.at.to_i64() - heard) * RATE.to_i64() / 1_000_000_000) }
+    let number = if kind == 0xE0u8 || kind == 0xD0u8 { 255u8 } else { t.bytes[1] }
+    let value = if kind == 0xD0u8 { t.bytes[1] } else { t.bytes[2] }
+    if t.track == NOWHERE {
+        if e.h.learn {
+            if !e.learned && (kind == 0x90u8 || kind == 0xB0u8) { e.learned = true; let _ = x.words.try_send(.Learned { from: t.from, channel, kind, number }) }
+            return
+        }
+        let routed = false
+        for k in 0..e.racks[0].routes.len() {
+            let r = e.racks[0].routes[k]
+            if r.from == t.from && r.channel == channel && r.kind == kind && r.number == number { routed = true; e.follow_route(x, r, t, value, at) }
+        }
+        if routed { return }
+    }
+    for i in 0..e.racks[0].ears.len() {
+        let what = e.racks[0].score.parts[i].kind
+        if what is .Audio | .Bus { continue }
+        let key = e.racks[0].ears[i].key
+        let (pitch, status) = (number.to_i64(), t.bytes[0])
+        if t.track != NOWHERE { if t.track != key { continue } }
+        else if (e.racks[0].ears[i].port != NOWHERE && e.racks[0].ears[i].port != t.from) || (e.racks[0].ears[i].midi != 0 && e.racks[0].ears[i].midi != channel.to_u64() + 1) {
+            if kind == 0x80u8 { e.off(x, i, t.from, channel, pitch, at) }
+            continue
+        }
+        let heard_now = e.racks[0].ears[i].live || t.track == key
+        let passing = e.racks[0].ears[i].passing
+        if passing && kind != 0x80u8 && kind != 0x90u8 { let _ = x.tape.try_send(.Raw { track: key, bytes: t.bytes, at }) }
+        if kind == 0x90u8 {
+            e.off(x, i, t.from, channel, pitch, at)
+            if heard_now && !(what is .External) {
+                if e.racks[0].ears[i].voices.len() >= KEYS { let _ = e.racks[0].ears[i].voices.try_remove(0) }
+                e.racks[0].ears[i].voices.push(Voice { pitch, level: value.to_f64() / 127.0, from: t.from, channel })
+            }
+            if passing && e.presses.len() < 1000 {
+                e.presses.push(Press { track: key, from: t.from, channel, pitch })
+                let _ = x.tape.try_send(.Down { track: key, pitch, velocity: value, from: t.from, channel, at })
+                if what is .Kit && e.racks[0].ears[i].lap.len() < e.racks[0].ears[i].lap.cap() {
+                    let place = e.pass_at + std.num.max(0, at - e.origin)
+                    e.racks[0].ears[i].lap.push(Hit { at: place, stop: place + RATE.to_i64(), hold: 1, pitch, level: value.to_f64() / 127.0 })
+                }
+            }
+        }
+        else if kind == 0x80u8 { if e.pedals.contains((key, t.from, channel)) { e.hold(key, i, t.from, channel, pitch) } else { e.off(x, i, t.from, channel, pitch, at) } }
+        else if kind == 0xB0u8 && number == 64u8 {
+            if value >= 64u8 { if !e.pedals.contains((key, t.from, channel)) && e.pedals.len() < 250 { e.pedals.push((key, t.from, channel)) } }
+            else { e.pedal_up(x, key, i, t.from, channel, at) }
+        }
+        if heard_now && what is .External && e.racks[0].ears[i].out != NOWHERE { let _ = x.posts.try_send(Post { to: e.racks[0].ears[i].out, bytes: [(status & 0xF0u8) | channel_byte(e.racks[0].ears[i].midi), t.bytes[1], t.bytes[2]] }) }
+    }
+}
+
+/// A key came up. Its sound fades and its note ends.
+priv fn Engine.off(mut e: Engine, x: Exchange, i: u64, from: u64, channel: u8, pitch: i64, at: i64) {
+    let key = e.racks[0].ears[i].key
+    for v in mut e.racks[0].ears[i].voices { if v.held < 0 && v.from == from && v.channel == channel && v.pitch == pitch { v.held = v.age; v.pedal = false } }
+    let k: u64 = 0
+    while k < e.presses.len() {
+        let p = e.presses[k]
+        if p.track == key && p.from == from && p.channel == channel && p.pitch == pitch { let _ = x.tape.try_send(.Up { track: key, pitch, from, channel, at }); let _ = e.presses.try_remove(k) } else { k += 1 }
+    }
+}
+
+/// A key came up while the pedal is down.
+priv fn Engine.hold(mut e: Engine, key: u64, i: u64, from: u64, channel: u8, pitch: i64) {
+    for v in mut e.racks[0].ears[i].voices { if v.held < 0 && v.from == from && v.channel == channel && v.pitch == pitch { v.pedal = true } }
+    for p in mut e.presses { if p.track == key && p.from == from && p.channel == channel && p.pitch == pitch { p.pedal = true } }
+}
+
+priv fn Engine.pedal_up(mut e: Engine, x: Exchange, key: u64, i: u64, from: u64, channel: u8, at: i64) {
+    e.pedals.retain { p => p != (key, from, channel) }
+    for v in mut e.racks[0].ears[i].voices { if v.pedal && v.from == from && v.channel == channel { v.pedal = false; if v.held < 0 { v.held = v.age } } }
+    let k: u64 = 0
+    while k < e.presses.len() {
+        let p = e.presses[k]
+        if p.pedal && p.track == key && p.from == from && p.channel == channel { let _ = x.tape.try_send(.Up { track: key, pitch: p.pitch, from, channel, at }); let _ = e.presses.try_remove(k) } else { k += 1 }
+    }
+}
+
+/// Lets go of every key of a port that went away.
+fn Engine.let_go(mut e: Engine, x: Exchange, from: u64) {
+    for r in mut e.racks { for a in mut r.ears { for v in mut a.voices { if v.from == from && v.held < 0 { v.held = v.age; v.pedal = false } } } }
+    let k: u64 = 0
+    while k < e.presses.len() { let p = e.presses[k]; if p.from == from { let _ = x.tape.try_send(.Up { track: p.track, pitch: p.pitch, from, channel: p.channel, at: e.clock }); let _ = e.presses.try_remove(k) } else { k += 1 } }
+    e.pedals.retain { p => p.1 != from }
+    e.hush(x)
+}
+
+/// A pad or knob with a job of its own.
+priv fn Engine.follow_route(mut e: Engine, x: Exchange, r: Route, t: Strike, value: u8, at: i64) {
+    if r.does >= RECORD && r.does != LEVEL {
+        let name = (r.from << 24) | (r.channel.to_u64() << 16) | (r.kind.to_u64() << 8) | r.number.to_u64()
+        let was = 0u8
+        let known = false
+        for v in mut e.turned { if v.0 == name { was = v.1; v.1 = value; known = true } }
+        if !known && e.turned.len() < e.turned.cap() { e.turned.push((name, value)) }
+        // A knob counts as pressed when it leaves zero.
+        if value > 0u8 && (r.kind == 0x90u8 || was == 0u8) { let _ = x.words.try_send(.Pressed { does: r.does }) }
+        return
+    }
+    let v = if r.does == ROOT { value.to_f64() } else { (value.to_f64() * 100.0 / 127.0).round_ties_even() }
+    for i in 0..e.racks[0].ears.len() {
+        if e.racks[0].ears[i].key != r.track { continue }
+        if e.racks[0].ears[i].passing {
+            if r.does != LEVEL { let _ = x.tape.try_send(.Turn { track: r.track, control: r.does, v, at }) }
+            if r.kind == 0xB0u8 { let _ = x.tape.try_send(.Raw { track: r.track, bytes: t.bytes, at }) }
+        }
+        if r.does == LEVEL { e.racks[0].score.turn_up(i, v * 0.6 - 54.0) } else { e.racks[0].score.turn(i, r.does, v) }
+        let _ = x.words.try_send(.Turned { track: r.track, control: r.does, v: if r.does == LEVEL { v * 0.6 - 54.0 } else { v } })
+    }
+}

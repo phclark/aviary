@@ -1,0 +1,77 @@
+/// The thread for everything MIDI. It reads keyboards for the engine, and sends to instruments and clocks
+/// at the moment the speakers reach the same place in the song.
+namespace starling
+
+/// Opens or closes a MIDI port. `key` is its number.
+enum Plug { Open { name: str, key: u64, input: bool }, Close { name: str, input: bool } }
+
+/// Messages in waiting, the next one last.
+struct Mail { posts: Vec<Post> = [], names: Vec<(u64, str)> = [] }
+
+fn Mail.add(mut m: Mail, p: Post) {
+    // Those of one moment leave in the order they came.
+    let (lo, hi): (u64, u64) = (0, m.posts.len())
+    while lo < hi { let k = (lo + hi) / 2; if m.posts[k].at > p.at { lo = k + 1 } else { hi = k } }
+    m.posts.insert(lo, p) ?? ()
+}
+
+/// What has to go out at once or by now. A stop also drops what was still to come.
+fn Mail.due(mut m: Mail, now: i64) -> Option<Post> { if m.posts.len() > 0 && m.posts[m.posts.len() - 1].at <= now { m.posts.try_pop() } else { .None } }
+
+/// Takes in one message from the engine. Letting go of every key also forgets the notes still to come.
+fn Mail.take(mut m: Mail, p: Post) {
+    if p.at == 0 && (p.bytes[0] & 0xF0u8) == 0xB0u8 && p.bytes[1] == 123u8 { m.posts.retain { o => o.to != p.to || o.at == 0 || o.bytes[0] >= 0xF0u8 } }
+    if p.at == 0 && p.bytes[0] == 0xFCu8 { m.posts.retain { o => o.to != p.to || o.at == 0 } }
+    m.add(p)
+}
+
+fn carry(x: Exchange, plugs: std.sync.Channel<Plug>, back: std.sync.Channel<Back>, sim: bool) needs { jacks.Win, jacks.Mac, std.Unsafe, std.sys.Clock } {
+    let w = jacks.Wires.new()
+    let mail = Mail {}
+    let looked: u64 = 0
+    let open: u64 = 0
+    loop {
+        loop {
+            match plugs.try_recv() {
+                .Err(_) => break
+                .Ok(p) => match p {
+                    .Open { name, key, input } => {
+                        mail.names.retain { n => n.0 != key }
+                        mail.names.push((key, name.clone()))
+                        open += 1
+                        if !sim { try { w.open(name, key, input)? } catch { jacks.Fault { why } => { let _ = back.try_send(.Gone { name: name.clone() }); let _ = back.try_send(.Trouble { why }) } } }
+                    }
+                    .Close { name, input } => {
+                        if !sim { w.close(name, input) }
+                        if input { for n in mail.names { if n.1 == name { let _ = x.orders.try_send(.Release { from: n.0 }) } } }
+                    }
+                }
+            }
+        }
+        if plugs.is_closed() && plugs.len() == 0 { break }
+        while w.next() is .Some(m) { let _ = x.touches.try_send(Strike { from: m.from, bytes: m.bytes, at: m.at }) }
+        loop { if x.posts.try_recv() is .Ok(p) { mail.take(p) } else { break } }
+        let now = jacks.now()
+        while mail.due(now.to_i64()) is .Some(p) {
+            for n in mail.names { if n.0 == p.to && !sim { if !w.send(n.1, p.bytes) { w.close(n.1, false); let _ = back.try_send(.Gone { name: n.1.clone() }) } } }
+        }
+        if now - looked > 1_000_000_000 && open > 0 && !sim { looked = now; for name in w.gone() { for n in mail.names { if n.1 == name { let _ = x.orders.try_send(.Release { from: n.0 }) } }; let _ = back.try_send(.Gone { name: name.clone() }) } }
+        // With a port open it looks every millisecond, because the engine can't wake it.
+        if sim || open == 0 { std.sys.Clock.sleep(std.time.nanos(10_000_000)) } else { w.rest(1) }
+    }
+    // Nothing may be left sounding.
+    loop { if x.posts.try_recv() is .Ok(p) { if p.at == 0 { for n in mail.names { if n.0 == p.to && !sim { let _ = w.send(n.1, p.bytes) } } } } else { break } }
+    w.close_all()
+}
+
+test "messages leave when they are due, and a stop drops what was to come" {
+    let m = Mail {}
+    for (at, b) in [(30i64, 1u8), (10i64, 2u8), (20i64, 3u8), (10i64, 4u8)] { m.take(Post { to: 1, bytes: [0x90u8, b, 9u8], at }) }
+    m.take(Post { to: 2, bytes: [0x90u8, 5u8, 9u8], at: 40 })
+    let seen: Vec<u8> = []
+    while m.due(20) is .Some(p) { seen.push(p.bytes[1]) }
+    assert seen == [2u8, 4u8, 3u8]
+    m.take(Post { to: 1, bytes: [0xB0u8, 123u8, 0u8] })
+    while m.due(100) is .Some(p) { seen.push(p.bytes[1]) }
+    assert seen == [2u8, 4u8, 3u8, 123u8, 5u8]
+}

@@ -7,7 +7,7 @@ priv fn through(home: str, move chores: Vec<Chore>) -> Vec<Done> needs { std.sys
     let out = std.sync.Channel.unbounded<Done>()
     for c in move chores { let _ = inbox.try_send(move c) }
     inbox.close()
-    clerk(inbox, out, Progress.new(), home)
+    clerk(inbox, out, Progress.new(), home, session_folder(home))
     let got: Vec<Done> = []
     loop { if out.try_recv() is .Ok(d) { got.push(move d) } else { break } }
     inbox.release()
@@ -23,7 +23,7 @@ test "a song is saved, kept for recovery, recovered and put away" {
         let t = std.r#test.TempDir.with_prefix("starling-clerk")?
         defer { let _ = try std.r#test.TempDir.close(move t) }
         let home = "${t.path().replace("\\", "/")}/"
-        let got = through(home, [.Sound { name: "a", sound: hum(4800) }, .Save { song: humming(), path: "${home}Hum.starling", next: .None }, .Open { path: "${home}Hum.starling" }, .Journal { song: humming() }, .Look])
+        let got = through(home, [.Sound { name: "a", sound: hum(4800) }, .Save { song: humming(), path: "${home}Hum.starling", next: .None }, .Open { path: "${home}Hum.starling" }, .Journal { song: humming(), tags: [] }, .Look])
         assert got.len() == 3 && got[0] is .Saved { .. } && got[1] is .Opened { .. }
         if got[1] is .Opened { song, bank, left, .. } { assert song.tracks[0].name == "Voice" && bank.sounds[0].frames() == 4800 && !left }
         // The helper's own copy is in use, so it isn't offered yet.
@@ -74,7 +74,7 @@ test "a mix that clips waits for a yes, and a stopped one leaves no file" {
         p.stop.store(true, .Relaxed)
         let _ = inbox.try_send(.Export { song: humming(), path: "${home}No.wav", looped: false, tail: 0.0 })
         inbox.close()
-        clerk(inbox, out, p, home)
+        clerk(inbox, out, p, home, session_folder(home))
         let stopped = if out.try_recv() is .Ok(d) { d is .Stopped { .. } } else { false }
         inbox.release()
         out.release()

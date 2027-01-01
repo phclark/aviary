@@ -13,7 +13,12 @@ enum Chore {
     /// Writes the mix that was held back because it clips.
     WriteLoud
     Analyze { song: Song }, Preset { path: str, pack: bool }, Store { song: Song, path: str, name: str }
-    Look, Journal { song: Song }, Settle, Forget { path: str, quietly: bool }
+    Look, Settle,
+    /// Keeps a copy for a bad day. `tags` are recordings that it now contains.
+    Journal { song: Song, tags: Vec<str> }
+    /// Writes a small file of settings.
+    Write { path: str, text: str, why: str }
+    Forget { path: str, quietly: bool }
 }
 
 enum Done {
@@ -166,20 +171,25 @@ priv fn mix_down(song: Song, bank: Bank, path: str, looped: bool, tail: f64, pro
     .Exported { path: path.clone() }
 }
 
+/// A recovery folder for this run.
+fn session_folder(home: str) -> str needs { std.sys.Clock, std.sys.Random } {
+    let now = std.sys.Clock.wall()
+    let stamp = std.time.format_civil(std.time.local(now) ?? std.time.utc(now), "%Y%m%d-%H%M%S")
+    let ids = Ids.open()
+    "${home}Recovery/${stamp}-${ids.next()[0..8]}"
+}
+
 /// Works until its inbox closes. `home` is where Starling keeps presets, packs and recovery copies.
-fn clerk(inbox: std.sync.Channel<Chore>, out: std.sync.Channel<Done>, progress: Progress, home: str) needs { std.sys.Fs, std.sys.Clock, std.sys.Random, std.Unsafe, reel.Win, reel.Mac } {
+fn clerk(inbox: std.sync.Channel<Chore>, out: std.sync.Channel<Done>, progress: Progress, home: str, folder: str) needs { std.sys.Fs, std.sys.Clock, std.sys.Random, std.Unsafe, reel.Win, reel.Mac } {
     let _ = reel.enter()
     let ids = Ids.open()
     let bank = Bank {}
     let held: Option<(str, Vec<f32>)> = .None
-    let now = std.sys.Clock.wall()
-    let stamp = std.time.format_civil(std.time.local(now) ?? std.time.utc(now), "%Y%m%d-%H%M%S")
-    let folder = "${home}Recovery/${stamp}-${ids.next()[0..8]}"
     std.sys.Fs.make_dir_all(folder) ?? ()
     let mine = lease(folder)
     loop {
         let chore = try { inbox.recv()? } catch { _ => break }
-        let aside = chore is .Journal { .. } | .Store { .. } | .Forget { .. } | .Look
+        let aside = chore is .Write { .. } | .Journal { .. } | .Store { .. } | .Forget { .. } | .Look
         let done = try { chore_done(move chore, mut bank, mut held, mut ids, progress, home, folder)? } catch { Trouble { why } => if aside { Done.Missed { why } } else { Done.Failed { why } } }
         if !(done is .Stopped { what } && what == "") { let _ = out.try_send(move done) }
     }
@@ -229,7 +239,12 @@ priv fn chore_done(move chore: Chore, mut bank: Bank, mut held: Option<(str, Vec
         }
         .Store { song, path, name } => { std.sys.Fs.make_dir_all(folder_of(path)) ?? (); save_project(path, song, bank)?; .Stored { name } }
         .Look => .Found { left: leftovers("${home}Recovery"), presets: songs_in("${home}Presets"), packs: songs_in("${home}Packs") }
-        .Journal { song } => { save_project("${folder}/Session.starling", song, bank)?; move quiet }
+        .Journal { song, tags } => {
+            save_project("${folder}/Session.starling", song, bank)?
+            for t in tags { std.sys.Fs.remove("${folder}/${t}.wav") ?? (); std.sys.Fs.remove("${folder}/${t}.json") ?? () }
+            move quiet
+        }
+        .Write { path, text, why } => { try { std.sys.Fs.make_dir_all(folder_of(path))?; std.sys.Fs.write_atomic(path, std.bytes.of_str(text))? } catch { std.sys.IoError { .. } => fail Trouble { why } }; move quiet }
         .Settle => { std.sys.Fs.remove("${folder}/Session.starling") ?? (); move quiet }
         .Forget { path, quietly } => {
             try { retire(path)? } catch { std.sys.IoError { kind, .. } => if !quietly { fail Trouble { why: "This recovery can't be deleted: ${kind.message()}" } } }

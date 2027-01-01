@@ -9,10 +9,12 @@ const CHUNK: u64 = 256
 /// A recording: left and right samples in turn, and the file it came from.
 pub struct Sound { pcm: Vec<f32> = [], original: Vec<u8> = [] }
 /// Every recording of a project. Sounds are only ever added, so a place in the list stays the same.
-pub struct Bank { names: Vec<str> = [], sounds: Vec<Sound> = [] }
+/// Whoever only works songs out needs just the names and lengths.
+pub struct Bank { names: Vec<str> = [], lengths: Vec<u64> = [], sounds: Vec<Sound> = [] }
 
 fn Bank.find(b: Bank, name: str) -> Option<u64> { for i in 0..b.names.len() { if b.names[i] == name { return .Some(i) } }; .None }
-fn Bank.add(mut b: Bank, name: str, move s: Sound) { b.names.push(name.clone()); b.sounds.push(move s) }
+fn Bank.add(mut b: Bank, name: str, move s: Sound) { b.know(name, s.frames()); b.sounds.push(move s) }
+fn Bank.know(mut b: Bank, name: str, frames: u64) { b.names.push(name.clone()); b.lengths.push(frames) }
 fn Sound.frames(s: Sound) -> u64 { s.pcm.len() / 2 }
 
 @derive(Copy, Eq) pub enum Kind { Synth, Kit, Sampler, Audio, Bus, External, Plugin }
@@ -28,7 +30,7 @@ priv struct Phrase {
 priv enum Branch { None, A, B }
 /// An effect in a chain. `unit` is its place among the graph's units.
 priv struct Insert { id: str, name: str, amount: f64, wet: f32, branch: Branch, unit: u64, cue: u64 = NOWHERE, alone: u64 = NOWHERE }
-priv const NOWHERE: u64 = 0xffffffffffffffff
+const NOWHERE: u64 = 0xffffffffffffffff
 
 pub struct Part {
     id: str, kind: Kind
@@ -143,7 +145,7 @@ priv fn phrase(c: Clip, t: Track, p: Part, bank: Bank, spb: f64) -> Option<Phras
         if !(0.0 <= n.start && n.start < c.length) { continue }
         let at = a + samples(n.start, spb)
         let hold = std.num.max(1, std.num.min(samples(n.length, spb), b - at))
-        let last = if p.whole { shot_length(bank.sounds[p.sound].frames(), p.tone, n.pitch) } else { hold + p.release }
+        let last = if p.whole { shot_length(bank.lengths[p.sound], p.tone, n.pitch) } else { hold + p.release }
         f.longest = std.num.max(f.longest, last)
         f.hits.push(Hit { at, stop: at + last, hold, pitch: n.pitch, level: n.velocity.to_f64() / 127.0 * f.level })
     }
@@ -162,27 +164,89 @@ pub struct Line {
 
 pub struct Graph {
     lines: Vec<Line> = [], room_peak: f32 = 0.0, main_peak: f32 = 0.0
-    priv units: Vec<Unit> = [], priv names: Vec<(str, str, u64)> = []
+    priv units: Vec<Unit> = [], names: Vec<UnitName> = []
     priv main: Vec<f32>, priv cue: Vec<f32>, priv room: Vec<f32>, priv a: Vec<f32>, priv b: Vec<f32>, priv wet: Vec<f32>, priv fader: Vec<f32>, priv curve: Vec<f64>
 }
 
 priv fn quiet(n: u64) -> Vec<f32> { Vec.filled<f32>(n, 0.0) }
 
+/// An effect's unit: its track, the effect, which of its copies, and what kind it is.
+@derive(Eq) struct UnitName { track: str, effect: str, copy: u64, name: str }
+
+/// What a graph is made of, which the next one needs to carry on from it.
+struct Shape { tracks: Vec<str> = [], units: Vec<UnitName> = [] }
+fn Graph.shape(g: Graph, s: Score) -> Shape { Shape { tracks: [p.id.clone() for p in s.parts], units: g.names.clone() } }
+/// Where each track and unit was in the graph before, or NOWHERE.
+struct Kin { lines: Vec<u64> = [], units: Vec<u64> = [] }
+
 /// Sets aside everything that playing `s` needs.
-fn Graph.new(s: Score) -> Graph {
+fn Graph.new(s: Score) -> Graph { let (g, _) = Graph.after(s, Shape {}); g }
+
+/// The same for a song that replaces one while it plays. What both have gets no memory of its own here:
+/// `carry_on` brings it over, still sounding.
+fn Graph.after(s: Score, before: Shape) -> (Graph, Kin) {
     let two = CHUNK * 2
     let g = Graph { main: quiet(two), cue: quiet(two), room: quiet(two), a: quiet(two), b: quiet(two), wet: quiet(two), fader: quiet(two), curve: Vec.filled<f64>(CHUNK, 0.0) }
     for _ in 0..s.parts.len() { g.lines.push(Line { input: quiet(two), dry: quiet(two), bus: quiet(two), cue: quiet(two), key: quiet(CHUNK) }) }
-    g.units.push(Unit.new("Reverb", 68.0))
-    g.names.push(("room", "", 0))
+    let kin = Kin {}
+    for p in s.parts { let was = NOWHERE; for j in 0..before.tracks.len() { if before.tracks[j] == p.id { was = j; break } }; kin.lines.push(was) }
+    g.unit(mut kin, before, UnitName { track: "room", effect: "", copy: 0, name: "Reverb" }, 68.0)
     for p in s.parts {
         for e in p.inserts {
             for (slot, at) in [(0u64, e.unit), (1u64, e.cue), (2u64, e.alone)] {
-                if at != NOWHERE { g.units.push(Unit.new(e.name, e.amount)); g.names.push((p.id.clone(), e.id.clone(), slot)) }
+                if at != NOWHERE { g.unit(mut kin, before, UnitName { track: p.id.clone(), effect: e.id.clone(), copy: slot, name: e.name.clone() }, e.amount) }
             }
         }
     }
-    move g
+    (move g, move kin)
+}
+
+priv fn Graph.unit(mut g: Graph, mut kin: Kin, before: Shape, move n: UnitName, amount: f64) {
+    // Unchanged songs keep their order, so the same place is the best guess.
+    let at = g.names.len()
+    let was = NOWHERE
+    if at < before.units.len() && before.units[at] == n { was = at } else { for j in 0..before.units.len() { if before.units[j] == n { was = j; break } } }
+    g.units.push(if was == NOWHERE { Unit.new(n.name, amount) } else { Unit {} })
+    g.names.push(move n)
+    kin.units.push(was)
+}
+
+/// Brings over what still sounds in the graph before. Asks for no memory.
+fn Graph.carry_on(mut g: Graph, mut old: Graph, kin: Kin) {
+    for i in 0..kin.units.len() { let j = kin.units[i]; if j != NOWHERE { g.units[i] = std.mem.replace(mut old.units[j], Unit {}) } }
+    for i in 0..kin.lines.len() {
+        let j = kin.lines[i]
+        if j == NOWHERE { continue }
+        g.lines[i].env = old.lines[j].env
+        g.lines[i].down = old.lines[j].down
+        g.lines[i].peak = old.lines[j].peak
+    }
+    g.room_peak = old.room_peak
+    g.main_peak = old.main_peak
+}
+
+/// A control turned while playing. The song itself learns of it a moment later.
+fn Score.turn(mut s: Score, i: u64, control: u64, v: f64) { s.parts[i].tone[control] = v; if control == RELEASE && !(s.parts[i].kind is .Kit) { s.parts[i].release = release_of("", v) } }
+fn Score.turn_up(mut s: Score, i: u64, gain: f64) { let (pan, _, send) = s.parts[i].flat; s.parts[i].flat = (pan, db(gain), send) }
+
+/// Adds what one key plays, the way a note of a clip would. The hit counts from the first sample of `out`.
+fn Score.sound(s: Score, i: u64, bank: Bank, h: Hit, mut out: [f32]) {
+    let p = s.parts[i]
+    let none: [f64; 0] = []
+    match p.kind {
+        .Synth => play_synth(h, p.tone, p.release, 0, none, mut out)
+        .Kit => play_drum(h, p.tone, 0, s.drums, mut out)
+        .Sampler => if p.sound != NOWHERE { play_sample(h, p.tone, p.release, p.whole, 0, bank.sounds[p.sound].pcm, mut out) }
+        _ => ()
+    }
+}
+/// How long a key sounds: after it was let go, and at most.
+fn Score.lasts(s: Score, i: u64, bank: Bank, pitch: i64) -> (i64, i64) {
+    let p = s.parts[i]
+    let ever: i64 = 0x7fffffffffffffff
+    if p.kind is .Kit { return (ever, RATE.to_i64()) }
+    if p.whole && p.sound != NOWHERE { return (ever, shot_length(bank.lengths[p.sound], p.tone, pitch)) }
+    (p.release, ever)
 }
 
 /// Reads a curve for each sample from `start` on.

@@ -1,0 +1,246 @@
+/// Recording, MIDI and lost devices, with pretended hardware in a time of its own.
+namespace starling
+
+/// A microphone that hears a soft click at every second of true time.
+priv fn clicks(rate: u64, ppm: f64, channels: u64) -> Vec<f32> {
+    let v = Vec.filled<f32>(rate * 40 * channels, 0.0)
+    for s in 1..40u64 {
+        let middle = s.to_f64() * rate.to_f64() * (1.0 + ppm / 1.0e6)
+        for i in (middle - 40.0).to_u64()..(middle + 41.0).to_u64() { let x = (i.to_f64() - middle) / 8.0; for c in 0..channels { v[i * channels + c] = (-x * x).exp().to_f32() } }
+    }
+    move v
+}
+/// The middles of the clicks in a take.
+priv fn middles(pcm: [f32]) -> Vec<f64> {
+    let out: Vec<f64> = []
+    let (sum, weight): (f64, f64) = (0.0, 0.0)
+    for i in 0..pcm.len / 2 { let v = pcm[i * 2].to_f64(); if v > 0.01 { sum += i.to_f64() * v; weight += v } else if weight > 0.0 { out.push(sum / weight); sum = 0.0; weight = 0.0 } }
+    move out
+}
+
+/// A song with a voice to record at 60 beats a minute, so a beat is a second.
+priv fn voice_song() -> Song { Song { bpm: 60.0, tracks: [Track { name: "Voice", kind: "Audio", id: "v", source: "5", gain: 0.0 }, Track { name: "Keys", id: "k", gain: 0.0 }, Track { name: "Drums", kind: "Kit", id: "d", gain: 0.0 }] } }
+
+test "takes lie where they were played: round a loop, with two clocks and a mono microphone at 44.1 kHz" { provide { std.sys.Host, std.Unsafe } { provide { jacks.Win, jacks.Mac } {
+    for (rate, channels, ppm, block) in [(48000u64, 2u64, 0.0f64, 480u64), (44100u64, 1u64, 200.0f64, 333u64)] {
+        let g = Rig.new()
+        let began = g.now
+        g.jitter = 2000
+        let s = voice_song()
+        s.looping = true
+        s.loop_in = 2.0
+        s.loop_out = 5.0
+        g.speaker(MAIN, block, 48000, 2, jacks.Sim { room: 48000 * 30, outside: 4_000_000 })
+        g.microphone(5, 441, rate, channels, jacks.Sim { hears: clicks(rate, ppm, channels), ppm, outside: 3_000_000, late: 1_000_000 })
+        g.song(s, [], ["v"], [])
+        g.run(3.0)
+        // The metronome tells when each beat was really heard.
+        g.order(.Hearing { h: Hearing { main_level: 1.0, head_level: 1.0, main_click: true, click: true, tick: 1.0 } })
+        g.go(96000, 48000, true)
+        g.run(8.3)
+        g.round += 1
+        g.order(.Halt { round: g.round })
+        g.run(0.7)
+        let list = g.takes()
+        // The count-in, two whole rounds and a bit of a third.
+        assert list.len() == 3
+        assert list[0].full && list[1].full && !list[2].full
+        for t in list { assert t.track == 10 && t.clip.start == 2.0 }
+        assert list[0].pcm.len() == 48000 * 3 * 2 && list[1].pcm.len() == 48000 * 3 * 2
+        // When the first beat of the loop was heard, in samples of true time since the start.
+        let heard = g.e.outs[0].jack.sim.played.clone()
+        let first: u64 = 0
+        for i in 48000 * 3..heard.len() / 2 { if heard[i * 2].abs() > 0.0001 { first = i; break } }
+        // The metronome's sine begins with a zero, and sound takes 4 ms more to be heard.
+        let start = (first - 1).to_f64() + 48000.0 + 192.0
+        let worst = 0.0
+        for k in 0..3u64 {
+            let at = start + k.to_f64() * 144000.0
+            // A microphone is 3 ms behind what it hears.
+            for m in middles(list[k].pcm) { let t = (at + m) / 48000.0 + 0.003; worst = std.num.max(worst, (t - t.round_ties_even()).abs()) }
+        }
+        std.sys.Stdio.eprintln("${rate} Hz, ${channels} channels: clicks within ${worst * 1000.0} ms of where they were played, lost ${g.e.lost}, asked for memory ${g.asked} times")
+        assert worst < 0.001 && g.asked == 0 && g.e.lost == 0
+        let _ = began
+        g.close()
+    }
+} } }
+
+test "a punch records only its bars, every time, and the song goes on after it" { provide { std.sys.Host, std.Unsafe } { provide { jacks.Win, jacks.Mac } {
+    let g = Rig.new()
+    let s = voice_song()
+    g.speaker(MAIN, 480, 48000, 2, jacks.Sim {})
+    g.microphone(5, 480, 48000, 2, jacks.Sim { hears: clicks(48000, 0.0, 2) })
+    g.song(s, [], ["v"], [])
+    g.order(.Hearing { h: Hearing { punching: true, punch_in: 72000, punch_out: 120000 } })
+    g.run(2.5)
+    g.go(48000, 0, true)
+    g.run(3.0)
+    assert g.e.at > 150000 && g.e.running
+    g.round += 1
+    g.order(.Record { round: g.round, on: false })
+    g.run(0.7)
+    let list = g.takes()
+    assert list.len() == 1 && list[0].full && list[0].clip.start == 1.5 && list[0].pcm.len() == 96000
+    assert g.e.running && !g.e.recording
+    g.close()
+} } }
+
+test "an unplugged microphone ends its own take, and the rest goes on" { provide { std.sys.Host, std.Unsafe } { provide { jacks.Win, jacks.Mac } {
+    let g = Rig.new()
+    let s = voice_song()
+    s.tracks.push(Track { name: "Second", kind: "Audio", id: "w", source: "6", gain: 0.0 })
+    g.speaker(MAIN, 480, 48000, 2, jacks.Sim {})
+    g.microphone(5, 480, 48000, 2, jacks.Sim { hears: clicks(48000, 0.0, 2), gone: g.now + 4_000_000_000 })
+    g.microphone(6, 480, 48000, 2, jacks.Sim { hears: clicks(48000, 0.0, 2), stuck_from: g.now + 5_000_000_000, stuck_to: 1 << 62 })
+    g.song(s, [], ["v", "w"], [])
+    g.run(2.5)
+    g.go(0, 0, true)
+    g.run(2.0)
+    assert g.words.len() > 0 && g.words[0] is .Lost { place } && place == 5
+    assert g.e.recording && g.e.ins.len() == 1
+    // The second one hangs for two seconds and counts as gone. Nothing is left to record then.
+    g.run(3.5)
+    assert !g.e.recording && g.e.running && g.e.ins.len() == 0
+    let list = g.takes()
+    assert list.len() == 2
+    let (a, b) = (list[0].pcm.len() / 2, list[1].pcm.len() / 2)
+    std.sys.Stdio.eprintln("kept ${a} and ${b} samples")
+    assert a > 65000 && a < 75000 && b > 110000
+    g.close()
+} } }
+
+priv fn strike(g: Rig, status: u8, a: u8, b: u8, ago: u64) { let _ = g.x.touches.try_send(Strike { from: 8, bytes: [status, a, b], at: g.now - ago }) }
+
+test "notes sound, hold with the pedal, and are recorded when they were played" { provide { std.sys.Host, std.Unsafe } { provide { jacks.Win, jacks.Mac } {
+    let g = Rig.new()
+    let s = voice_song()
+    s.looping = true
+    s.loop_out = 2.0
+    g.speaker(MAIN, 480, 48000, 2, jacks.Sim { room: 48000 * 20 })
+    g.song(s, ["k", "d"], ["k", "d"], [])
+    g.run(0.5)
+    g.go(0, 0, true)
+    g.run(0.5)
+    strike(g, 0x90u8, 60u8, 100u8, 0)
+    g.run(0.25)
+    strike(g, 0xB0u8, 64u8, 127u8, 0)
+    strike(g, 0x80u8, 60u8, 0u8, 0)
+    g.run(0.25)
+    assert g.e.racks[0].ears.any { e => e.voices.len() == 1 && e.voices[0].held < 0 }
+    strike(g, 0xB0u8, 64u8, 0u8, 0)
+    g.run(0.5)
+    // Seventy keys are more than one track holds.
+    for k in 0..70u8 { strike(g, 0x90u8, 20u8 + k, 50u8, 0) }
+    g.run(0.1)
+    for e in g.e.racks[0].ears { assert e.voices.len() <= 64 }
+    for k in 0..70u8 { strike(g, 0x80u8, 20u8 + k, 0u8, 0) }
+    // Into the next round, where the kit repeats what it recorded.
+    g.run(0.9)
+    for e in g.e.racks[0].ears { if e.key == 12 { assert e.laps.len() == 71 } }
+    assert g.asked == 0
+    g.round += 1
+    g.order(.Halt { round: g.round })
+    g.run(0.7)
+    let list = g.takes()
+    // The second round was empty.
+    assert list.len() == 2
+    for t in list { if t.track == 11 {
+        assert t.full && t.clip.notes.len() == 71
+        let n = t.clip.notes[0]
+        // It was struck half a second in, as it was heard: two blocks of 10 ms wait before the speaker.
+        assert n.pitch == 60 && n.velocity == 100 && (n.start - 0.48).abs() < 0.012 && (n.length - 0.5).abs() < 0.02
+        assert t.clip.midi.len() == 2
+    } }
+    g.close()
+} } }
+
+test "knobs turn controls while they are recorded, and pads start and stop the song" { provide { std.sys.Host, std.Unsafe } { provide { jacks.Win, jacks.Mac } {
+    let g = Rig.new()
+    let s = voice_song()
+    g.speaker(MAIN, 480, 48000, 2, jacks.Sim {})
+    g.song(s, ["k"], ["k"], [])
+    g.run(0.1)
+    g.e.racks[0].routes = [Route { from: 8, channel: 0u8, kind: 0xB0u8, number: 20u8, does: BRIGHTNESS, track: 11 }, Route { from: 8, channel: 0u8, kind: 0xB0u8, number: 21u8, does: LEVEL, track: 11 }, Route { from: 8, channel: 0u8, kind: 0x90u8, number: 36u8, does: RECORD, track: NOWHERE }]
+    g.go(0, 0, true)
+    g.run(0.5)
+    strike(g, 0xB0u8, 20u8, 127u8, 0)
+    strike(g, 0xB0u8, 21u8, 0u8, 0)
+    strike(g, 0x90u8, 36u8, 90u8, 0)
+    strike(g, 0x80u8, 36u8, 0u8, 0)
+    g.run(0.2)
+    assert g.words.len() == 3
+    assert g.words[0] is .Turned { track, control: c, v } && track == 11 && c == BRIGHTNESS && v == 100.0
+    assert g.words[1] is .Turned { v, .. } && v == -54.0
+    assert g.words[2] is .Pressed { does } && does == RECORD
+    // Learning takes the next one instead of playing it, and only the first.
+    g.order(.Hearing { h: Hearing { learn: true } })
+    strike(g, 0xB0u8, 30u8, 5u8, 0)
+    strike(g, 0xB0u8, 31u8, 5u8, 0)
+    g.run(0.1)
+    assert g.words.len() == 4 && g.words[3] is .Learned { from, number, .. } && from == 8 && number == 30u8
+    g.round += 1
+    g.order(.Record { round: g.round, on: false })
+    g.run(0.3)
+    let list = g.takes()
+    assert list.len() == 1 && list[0].clip.expression.len() == 1 && list[0].clip.midi.len() == 2
+    g.close()
+} } }
+
+test "an instrument outside gets its notes and the clock when they are heard" { provide { std.sys.Host, std.Unsafe } { provide { jacks.Win, jacks.Mac } {
+    let g = Rig.new()
+    let s = Song { bpm: 60.0, looping: true, loop_out: 1.0, tracks: [Track { name: "Box", kind: "External", id: "b", midi_out: "x", channel: 3, clips: [Clip { length: 1.0, notes: [Note { start: 0.0, pitch: 40, length: 0.5 }, Note { start: 0.5, pitch: 41, length: 0.5 }] }] }] }
+    g.speaker(MAIN, 480, 48000, 2, jacks.Sim { outside: 10_000_000 })
+    g.song(s, [], [], [7])
+    g.run(0.2)
+    let began = g.now
+    g.go(0, 0, false)
+    g.run(2.5)
+    let clocks = [p for p in g.posts if p.bytes[0] == 0xF8u8]
+    let notes = [p for p in g.posts if p.bytes[0] == 0x92u8]
+    assert g.posts[0].bytes[0] == 0xFAu8 || g.posts[1].bytes[0] == 0xFAu8
+    assert clocks.len() >= 58 && clocks.len() <= 62
+    assert notes.len() == 5 && notes[0].bytes[1] == 40u8 && notes[1].bytes[1] == 41u8
+    // Half a beat apart, and after everything that waits before the speaker.
+    for i in 1..notes.len() { assert ((notes[i].at - notes[i - 1].at) - 500_000_000).abs() < 100_000 }
+    for i in 1..clocks.len() { assert ((clocks[i].at - clocks[i - 1].at) - 41_666_667).abs() < 100_000 }
+    let wait = notes[0].at - began.to_i64()
+    std.sys.Stdio.eprintln("the first note leaves ${wait / 1000} us after the start")
+    assert wait > 20_000_000 && wait < 45_000_000
+    g.close()
+} } }
+
+test "a full disk costs the recovery copy, never the take" { provide { std.sys.Host, std.Unsafe } { provide { jacks.Win, jacks.Mac } {
+    let root = std.sys.Fs.resolve(".") ?? "."
+    let folder = "${root.replace("\\", "/")}/.work/tests/tape-${std.perf.now_ns()}"
+    std.sys.Fs.make_dir_all("${folder}/good") ?? ()
+    // A file where the folder should be stands for a disk that takes nothing more.
+    std.sys.Fs.write("${folder}/bad", [1u8]) ?? ()
+    for (name, works) in [("good", true), ("bad", false)] {
+        let g = Rig.new("${folder}/${name}")
+        g.r.reels.names = ["Main", "Headphones", "Computer", "", "", "", "", "", "", "", "voice-id"]
+        g.speaker(MAIN, 480, 48000, 2, jacks.Sim {})
+        g.microphone(5, 480, 48000, 2, jacks.Sim { hears: clicks(48000, 0.0, 2) })
+        g.song(voice_song(), [], ["v"], [])
+        g.run(2.5)
+        g.go(48000, 0, true)
+        g.run(1.5)
+        // In the middle of the take its copy can already be read.
+        let found = [e.name.clone() for e in std.sys.Fs.list("${folder}/${name}") ?? []]
+        if works {
+            assert found.len() == 2
+            for f in found {
+                let b = std.sys.Fs.read("${folder}/${name}/${f}") ?? []
+                if f.ends_with(".wav") { let n = try { read_wave(b)?.stereo()?.len() / 2 } catch { Trouble { .. } => 0 }; assert n > 60000 && n < 72000 } else { let t = std.text.from_utf8(b) ?? ""; assert t == "[\"voice-id\", 1]" || t == "[\"voice-id\", 1.0]" }
+            }
+        } else { assert found.len() == 0 }
+        g.round += 1
+        g.order(.Halt { round: g.round })
+        g.run(0.7)
+        let (takes, troubles, tags): (u64, u64, u64) = (0, 0, 0)
+        loop { if g.back.try_recv() is .Ok(b) { match b { .Takes { takes: l, tags: n } => { takes += l.len(); tags += n.len(); for t in l { assert t.pcm.len() > 130000 } }, .Trouble { .. } => troubles += 1, _ => () } } else { break } }
+        assert takes == 1 && troubles == (if works { 0u64 } else { 1u64 }) && tags == (if works { 1u64 } else { 1u64 })
+        g.close()
+    }
+    std.sys.Fs.remove_tree(folder) ?? ()
+} } }

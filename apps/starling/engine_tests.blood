@@ -1,0 +1,169 @@
+/// The engine against devices that don't exist, in a time of its own: nothing is heard, and minutes pass
+/// in a moment.
+namespace starling
+
+struct Rig { e: Engine, x: Exchange, r: Recorder, back: std.sync.Channel<Back>, now: u64 = 1_000_000_000, bank: Bank = Bank {}, shape: Shape = Shape {}, round: u64 = 0, words: Vec<Word> = [], asked: u64 = 0, posts: Vec<Post> = [], jitter: u64 = 0 }
+
+fn Rig.new(folder: str = "") -> Rig {
+    let g = Rig { e: Engine.new(), x: Exchange.new(), r: Recorder.new(folder, Ids.fixed(5)), back: std.sync.Channel.unbounded<Back>() }
+    g.r.supply(g.x)
+    g.order(.Hearing { h: Hearing { main_level: 1.0, head_level: 1.0, head_click: false } })
+    move g
+}
+fn Rig.close(move g: Rig) needs { std.sys.Fs } { let Rig { x, r, back, .. } = move g; x.release(); r.release(); back.release() }
+fn Rig.order(g: Rig, move o: Order) { let _ = g.x.orders.try_send(move o) }
+fn Rig.sound(mut g: Rig, name: str, move s: Sound) { g.bank.know(name, s.frames()); g.order(.Sound { sound: move s }) }
+fn Rig.speaker(g: Rig, place: u64, block: u64, rate: u64, channels: u64, move s: jacks.Sim) { s.from = g.now; g.order(.Output { place, link: jacks.Link.new(jacks.simulate(false, rate, channels, block, move s), g.now) }) }
+fn Rig.microphone(g: Rig, key: u64, block: u64, rate: u64, channels: u64, move s: jacks.Sim) { s.from = g.now; g.order(.Input { inlet: Inlet { key, link: jacks.Link.new(jacks.simulate(true, rate, channels, block, move s), g.now), pcm: Vec.filled<f32>(MOST * channels, 0.0) } }) }
+/// Tracks are numbered from 10 on, in the song's order.
+fn Rig.song(mut g: Rig, song: Song, live: Vec<str>, armed: Vec<str>, clocks: Vec<u64>) {
+    let lines: Vec<Listener> = []
+    for i in 0..song.tracks.len() {
+        let t = song.tracks[i]
+        lines.push(Listener { id: t.id.clone(), key: 10 + i, live: live.contains(t.id), armed: armed.contains(t.id), source: if t.source == "" { NOWHERE } else { t.source.parse_u64() ?? NOWHERE }, port: NOWHERE, out: if t.midi_out == "" { NOWHERE } else { 7 } })
+    }
+    let r = Rack.new(song, Cue {}, .None, lines, [], clocks, g.bank, g.shape) catch { _ => return }
+    g.shape = r.graph.shape(r.score)
+    g.order(.Rack { rack: move r })
+}
+fn Rig.go(mut g: Rig, at: i64, count: i64, record: bool) { g.round += 1; g.order(.Go { round: g.round, at, count, record }) }
+/// Lets time pass. The engine wakes up every millisecond or two.
+fn Rig.run(mut g: Rig, seconds: f64) needs { jacks.Win, jacks.Mac, std.Unsafe, std.sys.Fs, std.sys.Stdio } {
+    let end = g.now + (seconds * 1.0e9).to_u64()
+    let tick: u64 = 0
+    while g.now < end {
+        g.now += 1_000_000 + tick * 7919 % 1000 * g.jitter
+        tick += 1
+        let before = std.perf.heap_allocs()
+        while g.e.turn(g.x, g.now) > 0 { () }
+        if std.perf.heap_allocs() > before { std.sys.Stdio.eprintln("asked at ${g.now / 1000000} ms, clock ${g.e.clock}") }
+        g.asked += std.perf.heap_allocs() - before
+        loop { if g.x.tape.try_recv() is .Ok(t) { g.r.hear(g.x, g.back, move t) } else { break } }
+        g.r.supply(g.x)
+        loop { if g.x.old.try_recv() is .Ok(_) { () } else { break } }
+        loop { if g.x.words.try_recv() is .Ok(w) { g.words.push(w) } else { break } }
+        loop { if g.x.posts.try_recv() is .Ok(p) { g.posts.push(p) } else { break } }
+        loop { if g.x.news.try_recv() is .Ok(n) { let _ = g.x.slips.try_send(move n) } else { break } }
+    }
+}
+fn Rig.takes(g: Rig) -> Vec<Take> {
+    let out: Vec<Take> = []
+    loop { if g.back.try_recv() is .Ok(b) { if move b is .Takes { takes, .. } { for t in move takes { out.push(move t) } } } else { break } }
+    move out
+}
+
+/// The song as the engine plays it, without what came before it.
+priv fn part_of(g: Rig, from: u64, n: u64) -> Vec<f32> { [g.e.outs[0].jack.sim.played[i] for i in from * 2..(from + n) * 2] }
+/// Where `part` begins in `all`, found by a stretch of it that starts at `at`.
+priv fn place_of(all: [f32], part: [f32], at: u64) -> u64 {
+    for i in at..all.len / 2 - 64 {
+        let same = true
+        for k in 0..64u64 { if (all[(i + k) * 2] - part[(at + k) * 2]).abs() > 0.0001 { same = false; break } }
+        if same { return i - at }
+    }
+    0
+}
+
+/// A song that uses every kind of sound that needs no recording.
+priv fn busy() -> (Song, Bank) { example(0, Ids.fixed(3)) }
+priv fn fill(mut g: Rig, move bank: Bank) { let b = move bank; while b.sounds.len() > 0 { if b.sounds.try_remove(0) is .Some(s) { let n = b.names.try_remove(0) ?? ""; g.sound(n, move s) } } }
+
+test "the engine plays what an export writes, whatever the device asks for" { provide { std.sys.Host, std.Unsafe } { provide { jacks.Win, jacks.Mac } {
+    let (song, _) = busy()
+    let (_, score_bank) = busy()
+    let n: u64 = 48000 * 4
+    let (main, cue) = (Vec.filled<f32>(n * 2, 0.0), Vec.filled<f32>(n * 2, 0.0))
+    let at = samples(32.0, song.spb())
+    at -= at % CHUNK.to_i64()
+    try { let s = Score.new(song, score_bank, Cue {})?; let graph = Graph.new(s); graph.render(s, score_bank, at, true, .None, mut main, mut cue) } catch { _ => assert false }
+    for (block, late) in [(333u64, 0u64), (64u64, 300_000u64), (1024u64, 3_000_000u64)] {
+        let g = Rig.new()
+        { let (_, b) = busy(); fill(mut g, move b) }
+        g.jitter = if block == 64 { 200 } else { 2000 }
+        g.speaker(MAIN, block, 48000, 2, jacks.Sim { room: 48000 * 14, late })
+        g.song(song, [], [], [])
+        g.run(0.3)
+        g.go(at, 0, false)
+        g.run(4.5)
+        let out = g.e.outs[0].jack.sim.played.clone()
+        // Where the song begins in what was heard. The first 5 ms rise smoothly, so they are left out.
+        let first = place_of(out, main, 24000)
+        assert first > 9600 && first < 48000
+        let worst: f32 = 0.0
+        for i in 480..n * 2 - 4800 { worst = std.num.max(worst, (out[first * 2 + i] - std.num.clamp(main[i], -1.0f32, 1.0f32)).abs()) }
+        std.sys.Stdio.eprintln("blocks of ${block}: largest difference ${worst}, starved ${g.e.outs[0].jack.sim.starved}, asked for memory ${g.asked} times")
+        assert worst < 0.00001 && g.e.outs[0].jack.sim.starved == 0 && g.asked == 0
+        g.close()
+    }
+} } }
+
+test "another version of the same song takes over without a trace" { provide { std.sys.Host, std.Unsafe } { provide { jacks.Win, jacks.Mac } {
+    let (song, _) = busy()
+    let first: Vec<f32> = []
+    for swaps in [false, true] {
+        let g = Rig.new()
+        { let (_, b) = busy(); fill(mut g, move b) }
+        g.speaker(MAIN, 480, 48000, 2, jacks.Sim { room: 48000 * 10 })
+        g.song(song, [], [], [])
+        g.run(0.3)
+        g.go(samples(32.0, song.spb()), 0, false)
+        for _ in 0..40u64 { g.run(0.05); if swaps { g.song(song, [], [], []) } }
+        assert g.asked == 0
+        let now = g.e.outs[0].jack.sim.played.clone()
+        if swaps { let worst: f32 = 0.0; for i in 0..std.num.min(now.len(), first.len()) { worst = std.num.max(worst, (now[i] - first[i]).abs()) }; std.sys.Stdio.eprintln("swapped 40 times: largest difference ${worst}"); assert worst == 0.0 } else { first = move now }
+        g.close()
+    }
+} } }
+
+/// A steady tone as a recording.
+priv fn hum_of(seconds: u64) -> Sound { let s = Sound {}; for i in 0..seconds * RATE { let v = ((i.to_f64() * std.f64.TAU * 110.0 / HZ).sin() * 0.5).to_f32(); s.pcm.push(v); s.pcm.push(v) }; move s }
+priv fn tone_song() -> Song { Song { bpm: 60.0, tracks: [Track { name: "Tone", kind: "Audio", id: "t", gain: 0.0, clips: [Clip { length: 20.0, audio: "a", id: "c" }] }] } }
+/// The sharpest corner in a stretch of sound: what a click is heard by.
+priv fn corner(pcm: [f32], from: u64, to: u64) -> f32 { let m: f32 = 0.0; for i in from + 2..to { m = std.num.max(m, (pcm[i * 2] - pcm[i * 2 - 2] * 2.0 + pcm[i * 2 - 4]).abs()) }; m }
+
+test "stopping, moving, looping and changing a level make no click, and echoes go on" { provide { std.sys.Host, std.Unsafe } { provide { jacks.Win, jacks.Mac } {
+    let g = Rig.new()
+    g.sound("a", hum_of(20))
+    g.speaker(MAIN, 480, 48000, 2, jacks.Sim { room: 48000 * 30 })
+    let song = tone_song()
+    g.song(song, [], [], [])
+    g.run(0.2)
+    g.go(13, 0, false)
+    g.run(0.5)
+    g.go(48000 * 5 + 101, 0, false)
+    g.run(0.5)
+    song.tracks[0].gain = -12.0
+    g.song(song, [], [], [])
+    g.run(0.5)
+    song.looping = true
+    song.loop_in = 1.0001
+    song.loop_out = 1.2503
+    g.song(song, [], [], [])
+    g.run(1.0)
+    g.round += 1
+    g.order(.Halt { round: g.round })
+    g.run(0.5)
+    let out = g.e.outs[0].jack.sim.played.clone()
+    let plain: f32 = 0.5 * 0.0144 * 0.0144
+    let sharp = corner(out, 0, out.len() / 2)
+    std.sys.Stdio.eprintln("sharpest corner ${sharp}; the tone's own is ${plain}")
+    // A full step would be as large as the tone itself: 0.5. Turning from a rise to a fall gives 0.014.
+    assert sharp < 0.02
+    // The same with a room that has to ring on.
+    let wet = tone_song()
+    wet.tracks[0].effects = [Effect { name: "Reverb", amount: 80.0, wet: 50.0, id: "r" }]
+    g.song(wet, [], [], [])
+    g.go(0, 0, false)
+    g.run(1.0)
+    wet.tracks[0].clips[0].length = 0.5
+    wet.tracks[0].pan = 10.0
+    g.song(wet, [], [], [])
+    g.round += 1
+    g.order(.Halt { round: g.round })
+    g.run(0.15)
+    let all = g.e.outs[0].jack.sim.played
+    let top = loudest(std.buf.slice(all.items, all.len() - 2400, all.len()))
+    std.sys.Stdio.eprintln("the room 120 ms after the stop: ${top}")
+    assert top > 0.01 && g.asked == 0
+    g.close()
+} } }
