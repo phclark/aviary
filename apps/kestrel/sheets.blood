@@ -17,7 +17,12 @@ fn board(mut v: ui.View<Msg>, s: App, p: Plan) {
     let right = g.room.x + g.room.w
     shell.words(mut v, "board count", shell.Area { x: x + 2.0, y, w: 220.0, h: 30.0 }, if some > 0 { "${some} of ${n} selected" } else { "${n} ${if n == 1 { "photo" } else { "photos" }}" }, 15.0, .Semi, shell.ink(shell.TEXT), .Left)
     shell.chip(mut v, "board all", if some == n { "Select none" } else { "Select all" }, shell.Area { x: x + 160.0, y, w: 92.0, h: 28.0 }, false, ACCENT, if some == n { Msg.PickNone } else { .PickAll })
-    if g.room.w > 480.0 { shell.slider(mut v, "tile size", "Size of the photos", shell.Area { x: right - 130.0, y: y + 1.0, w: 126.0, h: 28.0 }, 14.0, shell.Range { low: 138, high: 380, value: s.tile }, ACCENT, |m| Msg.TileSize { slide: m }) }
+    if g.room.w > 480.0 {
+        // A small and a large picture at the ends say what the slider changes.
+        shell.tool(mut v, "tile smaller", "Smaller thumbnails", shell.Area { x: right - 180.0, y, w: 30.0, h: 30.0 }, s.art.get("image small"), 13.0, false, ACCENT, .Zoom { by: 0.8 }, "Zoom Out")
+        shell.slider(mut v, "tile size", "Thumbnail size", shell.Area { x: right - 146.0, y: y + 1.0, w: 110.0, h: 28.0 }, 14.0, shell.Range { low: 138, high: 380, value: s.tile }, ACCENT, |m| Msg.TileSize { slide: m })
+        shell.tool(mut v, "tile larger", "Larger thumbnails", shell.Area { x: right - 32.0, y, w: 30.0, h: 30.0 }, s.art.get("image"), 20.0, false, ACCENT, .Zoom { by: 1.25 }, "Zoom In")
+    }
     let clip = v.style(ui.Style { clip_children: true, bg: .Some(ui.Color.clear()) })
     v.stack("board", shell.at(g.room)) { mut v =>
         v.stack("room", ui.Box { w: shell.pt(g.room.w), h: shell.pt(g.room.h), style: clip }) { mut v =>

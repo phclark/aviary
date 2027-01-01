@@ -29,8 +29,9 @@ fn plan(w: f32, h: f32, pic: darkroom.Size, adjust: bool, tray: Tray, board: boo
     let compact = w < 930.0 || h < 520.0
     let header = if compact { 52.0 } else { 62.0 }
     let tools = TOOLS.len.to_f32()
-    let cell = std.num.min(if compact { 44.0 } else { 48.0 }, (h - 84.0) / tools)
-    let rail_h = cell * tools + 12.0
+    let breaks = TOOL_GROUPS.len.to_f32() * TOOL_GAP
+    let cell = std.num.min(if compact { 44.0 } else { 48.0 }, (h - 84.0 - breaks) / tools)
+    let rail_h = cell * tools + breaks + 12.0
     let rail_w = if compact { 48.0 } else { 56.0 }
     let rail = shell.Area { x: if compact { 10.0 } else { 18.0 }, y: std.num.max(header + 2.0, (h - rail_h) / 2.0).round(), w: rail_w, h: rail_h }
     let small = h < 720.0 || w < 930.0
@@ -38,7 +39,6 @@ fn plan(w: f32, h: f32, pic: darkroom.Size, adjust: bool, tray: Tray, board: boo
     let size: Option<(f32, f32)> = match tray {
         .None => .None
         .Looks => if h >= 625.0 || !adjust { .Some((if small { 664.0 } else { 862.0 }, if small { 116.0 } else { 162.0 })) } else { .None }
-        .Ruler { .. } => .Some((460.0, 64.0))
         .Crop => .Some((620.0, 96.0))
         .Size => .Some((640.0, if board { 96.0 } else { 58.0 }))
     }
@@ -73,6 +73,16 @@ fn plan(w: f32, h: f32, pic: darkroom.Size, adjust: bool, tray: Tray, board: boo
         w, h, compact, short, header, rail, cell, panel, group_h, row_h, chart_h, tray: bar, tray_small: small, media: m
         export: shell.Area { x: w - 132.0, y: header / 2.0 - 16.0, w: 114.0, h: 32.0 }
     }
+}
+
+/// The room a dividing line takes between two groups of tools.
+const TOOL_GAP: f32 = 11.0
+
+/// The top of a tool's cell in the rail.
+fn Plan.tool_top(p: Plan, i: u64) -> f32 {
+    let y = p.rail.y + 6.0 + p.cell * i.to_f32()
+    for g in TOOL_GROUPS { if i >= g { y += TOOL_GAP } }
+    y
 }
 
 /// The six thumbnails, in window points.
@@ -131,9 +141,10 @@ test "the board fills its width and shows only what fits" {
 test "the panels never overlap at any supported size" {
     for size in [(780.0f32, 500.0f32), (810.0, 565.0), (929.0, 640.0), (930.0, 625.0), (1376.0, 862.0), (2560.0, 1400.0)] {
         let (w, h) = size
-        for board in [false, true] { for tray in [Tray.None, .Looks, .Ruler { key: .Warmth }, .Crop, .Size] { for adjust in [false, true] { for group in 0..4u64 {
+        for board in [false, true] { for tray in [Tray.None, .Looks, .Crop, .Size] { for adjust in [false, true] { for group in 0..4u64 {
             let p = plan(w, h, darkroom.Size { w: 1500, h: 1000 }, adjust, tray, board, group, 1.0, 0.0, 0.0)
             assert p.rail.y >= p.header && p.rail.y + p.rail.h <= h && p.cell >= 40.0
+            assert (p.tool_top(TOOLS.len - 1) + p.cell + 6.0 - p.rail.y - p.rail.h).abs() < 0.5
             if p.panel is .Some(a) {
                 assert a.x > p.rail.x + p.rail.w && a.x + a.w < w && a.y > p.header / 2.0 + 18.0
                 let rows = if group < 3 { darkroom.GROUP_KEYS[group].1 - darkroom.GROUP_KEYS[group].0 } else { 0 }

@@ -26,16 +26,17 @@ fn Photo.dirty(p: Photo) -> bool {
 struct Change { id: u64, before: Recipe, after: Recipe }
 
 @derive(Copy, Eq)
-enum Tool { Crop, Adjust, Looks, Light, Color, Auto, Size }
+enum Tool { Crop, Size, Adjust, Looks, Auto }
 
-const TOOLS: [(Tool, str, str); 7] = [
-    (.Crop, "Crop", "crop"), (.Adjust, "Adjust", "sliders-horizontal"), (.Looks, "Looks", "copy"), (.Light, "Brightness", "sun")
-    (.Color, "Color", "droplets"), (.Auto, "Auto", "wand-sparkles"), (.Size, "Resize", "scaling")
+const TOOLS: [(Tool, str, str); 5] = [
+    (.Crop, "Crop", "crop"), (.Size, "Resize", "scaling"), (.Adjust, "Adjust", "sliders-horizontal"), (.Looks, "Styles", "copy"), (.Auto, "Auto", "wand-sparkles")
 ]
+/// The tools that start a new group: shape, then light and color, then what acts at once.
+const TOOL_GROUPS: [u64; 2] = [2, 4]
 
 /// The glass strip along the bottom.
 @derive(Copy, Eq)
-pub enum Tray { None, Looks, Ruler { key: darkroom.Key }, Crop, Size }
+pub enum Tray { None, Looks, Crop, Size }
 
 /// How Resize reads its numbers when several photos are selected.
 @derive(Copy, Eq)
@@ -63,7 +64,8 @@ pub enum Msg {
     /// The empty part of the header on a Mac.
     Grip { step: shell.GripStep }
     Use { tool: Tool }
-    Rule { key: darkroom.Key }
+    /// Opens Adjust at one of its groups, or closes it.
+    Section { i: u64 }
     Turn { key: darkroom.Key, slide: shell.Slide }
     Strength { slide: shell.Slide }
     Pick { look: darkroom.Look }
@@ -593,7 +595,7 @@ fn update(mut s: App, move msg: Msg, mut _cmds: ui.Cmds<Msg>) { s.tips.hush(); s
 priv fn Msg.edits(m: Msg) -> bool {
     match m {
         .Use { tool } => tool != .Adjust
-        .Rule { .. } | .Turn { .. } | .Strength { .. } | .Pick { .. } | .Shape { .. } | .Ratio { .. } | .Apply | .Export | .Reset | .ResetPhoto => true
+        .Section { .. } | .Turn { .. } | .Strength { .. } | .Pick { .. } | .Shape { .. } | .Ratio { .. } | .Apply | .Export | .Reset | .ResetPhoto => true
         _ => false
     }
 }
@@ -621,8 +623,6 @@ fn App.act(mut s: App, move msg: Msg) {
             match tool {
                 .Adjust => { s.leave_tray(); s.adjust = !s.adjust; if s.adjust && low { s.tray = .None } }
                 .Looks => { let on = s.tray != .Looks; s.leave_tray(); s.tray = if on { .Looks } else { .None }; if on && low { s.adjust = false } }
-                .Light => s.act(.Rule { key: .Brightness })
-                .Color => s.act(.Rule { key: .Saturation })
                 .Auto => {
                     if s.board { s.jobs.push(.Auto) } else { let a = darkroom.automatic(s.base); s.change(|p| Recipe { edit: darkroom.Edit { values: a, look: p.edit.look, strength: p.edit.strength }, shape: p.shape }) }
                 }
@@ -636,7 +636,7 @@ fn App.act(mut s: App, move msg: Msg) {
                 .Size => if s.tray == .Size { s.leave_tray() } else { s.leave_tray(); s.enter_size(); s.tray = .Size }
             }
         }
-        .Rule { key } => { s.quiet = false; s.leave_tray(); s.tray = if s.tray == (Tray.Ruler { key }) { .Looks } else { .Ruler { key } }; if s.info.h < 625.0 { s.adjust = false } }
+        .Section { i } => if s.adjust && s.group == i { s.adjust = false } else { s.quiet = false; s.leave_tray(); s.adjust = true; s.group = i; if s.info.h < 625.0 { s.tray = .None } }
         .Turn { key, slide } => s.slide(slide, shell.Range { low: key.low(), high: key.high(), value: s.edit().values.get(key) }, |e, n| darkroom.Edit { values: e.values.with(key, n), look: e.look, strength: e.strength }, 0)
         .Strength { slide } => s.slide(slide, shell.Range { low: 0, high: 100, value: s.edit().strength }, |e, n| darkroom.Edit { values: e.values, look: e.look, strength: n }, 100)
         .Pick { look } => s.change(|p| if p.edit.look == look { p } else { Recipe { edit: darkroom.Edit { values: p.edit.values, look, strength: 100 }, shape: p.shape } })
@@ -677,7 +677,7 @@ fn App.act(mut s: App, move msg: Msg) {
         .Percent { n } => { let z = s.recipe().shape.crop.size().scaled(n.to_f64() / 100.0); s.wide = "${z.w}"; s.high = "${z.h}"; s.linked = true }
         .Apply => s.apply()
         .Touch { touch, x, y } => s.touch(touch, x, y)
-        .Zoom { by } => if !s.board && s.tray != .Crop { s.zoom_to(s.zoom * by, 0.0, 0.0) }
+        .Zoom { by } => if s.board { s.act(.TileSize { slide: .Step { by: if by > 1.0 { 8 } else { -8 } } }) } else if s.tray != .Crop { s.zoom_to(s.zoom * by, 0.0, 0.0) }
         .ZoomFit => s.fit_view()
         .ZoomActual => if !s.board && s.tray != .Crop { s.zoom_to(s.actual(), 0.0, 0.0) }
         .Board => if s.board { if s.ready() { s.board = false; s.leave_tray(); s.tray = .Looks } } else { s.open_board() }
