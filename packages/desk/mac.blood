@@ -311,7 +311,8 @@ fn mac_take_drops(window: u64) -> Vec<str> needs { Mac } {
 }
 
 // The Mac's menu bar. Blood's window already has App, Edit, View and Window menus, so an app menu with
-// the same name joins the front of that one, and the others go between the App menu and Edit.
+// the same name joins the front of that one, and the others go between the App menu and Edit. The App
+// menu has the name of the window, so it is found by its place.
 
 priv fn picks(window: u64) -> Option<Cocoa> needs { Mac } { Mac.associated(window, Mac.selector(c"hobbyMenuPicks")) }
 
@@ -363,7 +364,7 @@ fn mac_set_menus(window: u64, rows: Vec<MenuRow>) needs { Mac } {
         if r.menu != name {
             name = r.menu.clone()
             at = 0
-            if menu_named(bar, name) is .Some(k) {
+            if if name == "App" { Option<i64>.Some(0) } else { menu_named(bar, name) } is .Some(k) {
                 menu = Mac.submenu(Mac.row(bar, k))
                 place = k + 1
                 // Undo, redo and select all belong to the app now. The rows for text fields remain.
@@ -380,7 +381,7 @@ fn mac_set_menus(window: u64, rows: Vec<MenuRow>) needs { Mac } {
                 place += 1
                 menu = .Some(fresh)
             }
-            if menu is .Some(m) { Mac.auto_enable(m, name == "Edit") }
+            if menu is .Some(m) { Mac.auto_enable(m, name == "Edit" || name == "App") }
         }
         if menu is .Some(m) {
             let item = if r.label.len() == 0 { Mac.line(Mac.item_class()) } else { Mac.later(Mac.fresh(Mac.item_class())) }

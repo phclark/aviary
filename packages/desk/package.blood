@@ -31,7 +31,7 @@ Package {
             "CGImageGetHeight", "CGColorSpaceCreateWithName", "CGBitmapContextCreate"
             "CGBitmapContextGetData", "CGBitmapContextCreateImage", "CGContextDrawImage"
             "CGImageDestinationCreateWithData", "CGImageDestinationAddImage", "CGImageDestinationFinalize"
-            "ShellExecuteW", "NSWorkspace", "sharedWorkspace", "fileURLWithPath:", "openURL:"
+            "ShellExecuteW", "NSWorkspace", "sharedWorkspace", "fileURLWithPath:", "openURL:", "URLWithString:"
             "@indirect"
         ]
         macos: Link { frameworks: ["AppKit", "Foundation", "UniformTypeIdentifiers", "ImageIO", "CoreGraphics", "CoreFoundation"] }
