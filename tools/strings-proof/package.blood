@@ -1,0 +1,7 @@
+/// Renders the string instruments to sound files and measures them. It never opens a device.
+Package {
+    name: "stringsproof"
+    version: "0.1.0"
+    entry: "stringsproof.main"
+    deps: [Dep { name: "strings" }, Dep { name: "tone" }]
+}

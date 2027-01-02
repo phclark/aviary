@@ -1,0 +1,7 @@
+/// A small program that renders the synthesizer to memory and files, and measures it. It never plays.
+Package {
+    name: "synthproof"
+    version: "0.1.0"
+    entry: "synthproof.main"
+    deps: [Dep { name: "synth" }, Dep { name: "tone" }]
+}

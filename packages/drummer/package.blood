@@ -1,0 +1,3 @@
+/// Starling's drummer: a modeled drum kit, and a player who turns a few settings into plain notes.
+/// Knows nothing about songs, windows or devices.
+Package { name: "drummer", version: "0.1.0", deps: [Dep { name: "tone" }, Dep { name: "effects" }] }

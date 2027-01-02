@@ -163,15 +163,15 @@ fn App.clip_peak(s: App, sound: u64, c: Clip, u: f32, v: f32) -> f32 {
 }
 
 @overflow(wrap)
-priv fn stamp(mut h: u64, v: u64) { h = (h ^ v) * 0x100000001b3; h = h ^ (h >> 29) }
-priv fn stamp_f(mut h: u64, v: f64) { stamp(mut h, v.to_bits()) }
-priv fn stamp_s(mut h: u64, s: str) { stamp(mut h, s.len()); for i in 0..s.len() { stamp(mut h, s.byte(i).to_u64()) } }
+fn stamp(mut h: u64, v: u64) { h = (h ^ v) * 0x100000001b3; h = h ^ (h >> 29) }
+fn stamp_f(mut h: u64, v: f64) { stamp(mut h, v.to_bits()) }
+fn stamp_s(mut h: u64, s: str) { stamp(mut h, s.len()); for i in 0..s.len() { stamp(mut h, s.byte(i).to_u64()) } }
 
 const SEED: u64 = 0xcbf29ce484222325
 
 /// Mixes in everything a track's row shows.
 priv fn stamp_track(mut h: u64, t: Track) {
-    stamp(mut h, (if t.mute { 1u64 } else { 0 }) + (if t.solo { 2 } else { 0 }) + (if t.kind == "Kit" { 4 } else { 0 }))
+    stamp(mut h, (if t.mute { 1u64 } else { 0 }) + (if t.solo { 2 } else { 0 }) + (if t.drums() { 4 } else { 0 }))
     for c in t.clips {
         stamp_f(mut h, c.start); stamp_f(mut h, c.length); stamp_f(mut h, c.offset)
         stamp(mut h, if c.muted { 1 } else { 0 })
@@ -230,7 +230,7 @@ fn App.band_key(s: App, g: Grid, a: shell.Area) -> str {
         // Points at the very top or bottom reach into the rows beside theirs.
         stamp_s(mut h, s.lane)
         for p in s.lane_points() { stamp_f(mut h, p.at); stamp_f(mut h, p.v) }
-        stamp(mut h, i); stamp_f(mut h, resting(song.tracks[i], s.lane))
+        stamp(mut h, i); stamp_f(mut h, s.resting(song.tracks[i], s.lane))
     } } }
     "${h}"
 }
@@ -316,7 +316,8 @@ priv fn App.paint_clip(s: App, mut b: Board, g: Grid, i: u64, k: u64, cy: f32, q
     for n in c.notes {
         let px = x + (n.start * g.scale).to_f32()
         if px > g.end || px < x || px >= x + w { continue }
-        if t.kind == "Kit" { b.fill(area(px - 0.5, cy - 6.0, 1.0, 12.0), 0.0, rgb, 1.0); continue }
+        if t.instrument == KIT && g.row >= 24.0 { let (high, tall): (f32, f32) = match piece_of(n.pitch) { "kick" => (0.24f32, 4.0f32), "snare" => (0.06, 4.0), "toms" => (-0.06, 4.0), "crashes" => (-0.27, 4.0), "extra" => (-0.26, 2.0), _ => (-0.17, 2.0) }; b.fill(area(px - 0.5, cy + g.row * high - tall / 2.0, 1.5, tall), 0.0, rgb, std.num.clamp(0.45 + n.velocity.to_f32() / 180.0, 0.5, 1.0)); continue }
+        if t.drums() { b.fill(area(px - 0.5, cy - 6.0, 1.0, 12.0), 0.0, rgb, 1.0); continue }
         let level = cy + g.row * 0.27 * std.num.clamp((60 - n.pitch).to_f32() / 18.0, -1.0, 1.0)
         // Round ends reach a little past the note, so short ones stay visible.
         b.fill(area(px - 1.0, level - 1.0, std.num.min(x + w, px + std.num.max(1.0, (n.length * g.scale).to_f32())) - px + 2.0, 2.0), 1.0, rgb, 1.0)
@@ -324,12 +325,12 @@ priv fn App.paint_clip(s: App, mut b: Board, g: Grid, i: u64, k: u64, cy: f32, q
 }
 
 /// How high a value of the curve on show sits in its row.
-fn App.lane_y(s: App, g: Grid, middle: f32, v: f64) -> f32 { middle + g.row * (0.42 - 0.84 * lane_share(s.lane, v)).to_f32() }
+fn App.lane_y(s: App, g: Grid, middle: f32, v: f64) -> f32 { middle + g.row * (0.42 - 0.84 * (if s.at() is .Some(i) { s.lane_share(s.doc.song.tracks[i], s.lane, v) } else { 0.0 })).to_f32() }
 
 priv fn App.paint_lane(s: App, mut b: Board, g: Grid, i: u64, cy: f32) {
     b.fill(area(g.start, cy - g.row / 2.0, g.end - g.start, g.row), 0.0, 0x17161f, 0.76)
     let points = s.lane_points()
-    if points.len() == 0 { let y = s.lane_y(g, cy, resting(s.doc.song.tracks[i], s.lane)); b.fill(area(g.start, y - 1.0, g.end - g.start, 2.0), 0.0, VIOLET, 1.0); return }
+    if points.len() == 0 { let y = s.lane_y(g, cy, s.resting(s.doc.song.tracks[i], s.lane)); b.fill(area(g.start, y - 1.0, g.end - g.start, 2.0), 0.0, VIOLET, 1.0); return }
     for k in 1..points.len() { b.line(g.x(points[k - 1].at), s.lane_y(g, cy, points[k - 1].v), g.x(points[k].at), s.lane_y(g, cy, points[k].v), 2.0, TEXT) }
     for p in points { let a = area(g.x(p.at) - 4.0, s.lane_y(g, cy, p.v) - 4.0, 8.0, 8.0); b.fill(a, 4.0, VIOLET, 1.0); b.ring(a, 4.0, TEXT) }
 }
@@ -413,7 +414,7 @@ fn App.inner_picture(s: App, a: shell.Area) -> shell.Pixels {
 }
 
 /// Turns violet painted over black into violet over nothing.
-priv fn Board.clear(mut b: Board) {
+fn Board.clear(mut b: Board) {
     let c = parts(VIOLET)
     for i in 0..b.p.w * b.p.h {
         let a = std.num.min(255u32, b.p.rgba[i * 4 + 2].to_u32())
@@ -423,10 +424,13 @@ priv fn Board.clear(mut b: Board) {
 }
 
 /// Loudness of each example in 48 steps of two bars, so that nothing has to be made to show them.
-const PREVIEWS: [(u32, u32, str); 3] = [
+const PREVIEWS: [(u32, u32, str); 6] = [
     (0xbf9aff, 0x49316d, "e99886e87675d87996d86884fa7997d87873d99886e75895")
     (0xffba86, 0x62373d, "faa877a32997d98879b78832ca9878a34987c98878a78766")
     (0x75d6dd, 0x1b4759, "deecceaa9972789f99985a75fbcba9989a87888da9985222")
+    (0xe6c76a, 0x5a4420, "55688cbdcdedddeecbdba8ccbbabc36737bcdcefdedfe610")
+    (0xff8fd0, 0x3b2370, "555599a9a9aaaacdcdbdcdca889adfdfdedeeeeefcfbea60")
+    (0x8fb4ff, 0x1f2c57, "44788bbabcb9cbcc9cdbdababa8add9bbfdcceeedec89710")
 ]
 
 /// The picture beside an example song's name.

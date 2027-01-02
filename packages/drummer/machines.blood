@@ -1,0 +1,176 @@
+/// Three electronic kits, made the way old drum machines and synth drums made their sounds, but added up
+/// from partials: a tuned tone that falls, noise through filters, and clusters of square waves for metal.
+namespace drummer
+
+/// The square waves behind electronic hats, cymbals and cowbells. None is in tune with another.
+const SQUARES: [f64; 6] = [211.0, 307.0, 367.0, 523.0, 541.0, 797.0]
+
+/// The partials of those square waves between two frequencies, as a filter would leave them.
+fn Plan.squares(mut p: Plan, low: f64, high: f64, loud: f64, seconds: f64, side: f64) {
+    for s in 0..6u64 {
+        let k: u64 = 1
+        while SQUARES[s] * k.to_f64() < high {
+            let f = SQUARES[s] * k.to_f64()
+            if f >= low { p.ring(f, loud * 7.0 / k.to_f64(), seconds, side * effects.chance(300 + s * 64 + k), 0.0) }
+            k += 2
+        }
+    }
+}
+
+/// Low and round, with a kick that can ring for seconds.
+fn Plan.deep(mut p: Plan, a: Ask) {
+    let v = a.v
+    p.soft = (1.0 - v) * (1.0 - v) / 9000.0
+    match a.piece {
+        .Kick => {
+            p.bend = 1.1
+            p.bend_ms = 6.5
+            p.ring(49.0, 1.0, 1.5, 0.0, 0.0)
+            p.ring(98.0, 0.07, 0.25, 0.0, 0.0)
+            p.noise(Noise { pass: .Low, hz: 1800.0, loud: 0.11 * v, seconds: 0.012, rise: 0.15 })
+        }
+        .Snare => {
+            if a.key == 37 || a.key == 31 {
+                for (f, g) in [(455.0f64, 0.3f64), (1667.0, 0.42), (2510.0, 0.16)] { p.ring(f, g, 0.045, 0.0, 0.0) }
+                return
+            }
+            p.ring(176.0, 0.5, 0.2, 0.0, 0.0)
+            p.ring(331.0, 0.34, 0.12, 0.0, 0.0)
+            p.noise(Noise { pass: .High, hz: 1900.0, loud: 0.17, seconds: if a.key == 40 { 0.32 } else { 0.2 }, rise: 0.3, wide: 0.2 })
+        }
+        .LowTom | .MiddleTom | .HighTom => {
+            let (hz, s): (f64, f64) = match a.piece { .LowTom => (86.0, 0.6), .MiddleTom => (126.0, 0.5), _ => (172.0, 0.42) }
+            p.bend = 0.35
+            p.bend_ms = 28.0
+            p.ring(hz, 0.75, s, 0.0, 0.0)
+            p.noise(Noise { pass: .Low, hz: 900.0, loud: 0.05, seconds: 0.09, rise: 1.0 })
+        }
+        .Hats => {
+            let s = if a.key == 44 { 0.05 } else { 0.065 * (a.open * 2.1).exp() }
+            p.squares(6800.0, 17000.0, 0.018, s, 0.0)
+            p.noise(Noise { pass: .High, hz: 9000.0, loud: 0.03, seconds: s, rise: 0.2 })
+        }
+        .Ride | .Crash | .Crash2 => {
+            let ride = a.piece == .Ride
+            p.squares(if a.key == 53 { 1500.0 } else { 2600.0 }, 9500.0, if ride { 0.008 } else { 0.012 }, if ride { 0.9 } else { 1.9 }, 0.4)
+            p.squares(9500.0, 16000.0, if ride { 0.008 } else { 0.012 }, if ride { 0.35 } else { 0.8 }, 0.4)
+            p.noise(Noise { pass: .High, hz: 6500.0, loud: 0.03, seconds: if ride { 0.3 } else { 0.9 }, rise: 2.0, wide: 1.0 })
+        }
+        .Clap => {
+            p.noise(Noise { pass: .Band, hz: 1000.0, q: 1.6, loud: 0.3, seconds: 0.03, rise: 0.1, again: [10.0, 20.0, 0.0, 0.0] })
+            p.noise(Noise { pass: .Band, hz: 1050.0, q: 1.1, loud: 0.17, seconds: 0.26, rise: 20.0, wide: 0.8 })
+        }
+        .Cowbell => { for k in [1.0f64, 3.0, 5.0, 7.0, 9.0] { p.ring(541.0 * k, 0.24 / std.f64.pow(k, 1.1), 0.28, 0.0, 0.0); p.ring(807.0 * k, 0.28 / std.f64.pow(k, 1.1), 0.24, 0.0, 0.0) } }
+        .Conga => {
+            let hz = match a.key { 64 => 182.0, 62 => 394.0, _ => 271.0 }
+            p.ring(hz, 0.55, if a.key == 62 { 0.12 } else { 0.26 }, 0.0, 0.0)
+        }
+        _ => p.hand(a)
+    }
+}
+
+/// Hard and bright, for a dance floor.
+fn Plan.club(mut p: Plan, a: Ask) {
+    let v = a.v
+    p.soft = (1.0 - v) * (1.0 - v) / 9000.0
+    match a.piece {
+        .Kick => {
+            p.bend = 3.6
+            p.bend_ms = 17.0
+            // A driven sine has odd overtones, and they follow its fall.
+            p.ring(50.0, 1.0, 0.5, 0.0, 0.0)
+            p.ring(150.0, 0.13, 0.2, 0.0, 0.0)
+            p.ring(250.0, 0.045, 0.12, 0.0, 0.0)
+            for i in 0..4u64 { p.tick(2100.0 + 1130.0 * i.to_f64(), 0.09 * v, 0.012, 0.0) }
+            p.noise(Noise { pass: .Low, hz: 5200.0, loud: 0.17 * v, seconds: 0.012, rise: 0.1 })
+        }
+        .Snare => {
+            if a.key == 37 || a.key == 31 {
+                for (f, g) in [(221.0f64, 0.3f64), (497.0, 0.4), (1120.0, 0.3), (2630.0, 0.12)] { p.ring(f, g, 0.035, 0.0, 0.0) }
+                return
+            }
+            p.bend = 0.55
+            p.bend_ms = 9.0
+            p.ring(182.0, 0.5, 0.17, 0.0, 0.0)
+            p.ring(236.0, 0.35, 0.13, 0.0, 0.0)
+            p.noise(Noise { pass: .Low, hz: 7000.0, loud: 0.11, seconds: 0.11, rise: 0.2 })
+            p.noise(Noise { pass: .High, hz: 2800.0, loud: 0.17, seconds: if a.key == 40 { 0.42 } else { 0.28 }, rise: 0.3, wide: 0.3 })
+        }
+        .LowTom | .MiddleTom | .HighTom => {
+            let (hz, s): (f64, f64) = match a.piece { .LowTom => (92.0, 0.5), .MiddleTom => (139.0, 0.42), _ => (196.0, 0.36) }
+            p.bend = 0.7
+            p.bend_ms = 30.0
+            p.ring(hz, 0.7, s, 0.0, 0.0)
+            p.ring(hz * 1.52, 0.2, s * 0.5, 0.0, 0.0)
+            p.ring(hz * 3.0, 0.05, s * 0.3, 0.0, 0.0)
+            p.noise(Noise { pass: .Low, hz: 2400.0, loud: 0.08, seconds: 0.05, rise: 0.3 })
+        }
+        .Hats => {
+            let s = if a.key == 44 { 0.045 } else { 0.06 * (a.open * 2.3).exp() }
+            p.plate(21, 96, 3200.0, 18000.0, 0.26, 0.5, s * 1.2, s, 0.0)
+            p.noise(Noise { pass: .High, hz: 8200.0, loud: 0.095, seconds: s * 1.1, rise: 0.15, wide: 0.3 })
+        }
+        .Ride | .Crash | .Crash2 => {
+            let ride = a.piece == .Ride
+            p.plate(if ride { 23 } else if a.piece == .Crash { 25 } else { 27 }, 112, if ride { 900.0 } else { 700.0 }, 17500.0, if ride { 0.2 } else { 0.38 }, 0.2, if ride { 1.3 } else { 2.0 }, if ride { 0.6 } else { 0.9 }, 3.0)
+            if a.key == 53 { p.ring(808.0, 0.1, 1.0, 0.0, 0.0); p.ring(1213.0, 0.08, 0.8, 0.0, 0.0) }
+            p.noise(Noise { pass: .High, hz: 7000.0, loud: if ride { 0.03 } else { 0.09 }, seconds: if ride { 0.3 } else { 0.8 }, rise: 1.0, wide: 0.9 })
+        }
+        .Clap => {
+            p.noise(Noise { pass: .Band, hz: 1250.0, q: 1.1, loud: 0.3, seconds: 0.03, rise: 0.1, again: [10.5, 21.0, 0.0, 0.0] })
+            p.noise(Noise { pass: .Band, hz: 1500.0, q: 0.7, loud: 0.16, seconds: 0.16, rise: 20.0, wide: 0.9 })
+        }
+        _ => p.deep_or_hand(a)
+    }
+}
+fn Plan.deep_or_hand(mut p: Plan, a: Ask) { if a.piece == .Cowbell || a.piece == .Conga { p.deep(a) } else { p.hand(a) } }
+
+/// Drums that fall a long way, for anything that should sound like a screen from back then.
+fn Plan.synth(mut p: Plan, a: Ask) {
+    let v = a.v
+    p.soft = (1.0 - v) * (1.0 - v) / 9000.0
+    match a.piece {
+        .Kick => {
+            p.bend = 1.9
+            p.bend_ms = 32.0
+            p.ring(56.0, 1.0, 0.36, 0.0, 0.0)
+            p.ring(112.0, 0.16, 0.2, 0.0, 0.0)
+            p.noise(Noise { pass: .Band, hz: 3200.0, q: 0.7, loud: 0.2 * v, seconds: 0.016, rise: 0.1 })
+        }
+        .Snare => {
+            if a.key == 37 || a.key == 31 { p.ring(980.0, 0.4, 0.04, 0.0, 0.0); p.ring(2210.0, 0.25, 0.03, 0.0, 0.0); return }
+            p.bend = 0.9
+            p.bend_ms = 60.0
+            p.ring(158.0, 0.6, 0.26, 0.0, 0.0)
+            p.ring(316.0, 0.16, 0.18, 0.0, 0.0)
+            p.ring(474.0, 0.08, 0.12, 0.0, 0.0)
+            p.noise(Noise { pass: .Band, hz: 2600.0, q: 0.5, loud: 0.26, seconds: if a.key == 40 { 0.45 } else { 0.3 }, rise: 0.3, wide: 0.5 })
+            p.noise(Noise { pass: .High, hz: 6000.0, loud: 0.09, seconds: 0.2, rise: 0.3, wide: 0.8 })
+        }
+        .LowTom | .MiddleTom | .HighTom => {
+            let (hz, s): (f64, f64) = match a.piece { .LowTom => (72.0, 0.8), .MiddleTom => (106.0, 0.7), _ => (150.0, 0.6) }
+            p.bend = 1.7
+            p.bend_ms = 110.0
+            p.ring(hz, 0.75, s, 0.0, 0.0)
+            p.ring(hz * 2.0, 0.1, s * 0.6, 0.0, 0.0)
+            p.ring(hz * 3.0, 0.05, s * 0.4, 0.0, 0.0)
+            p.noise(Noise { pass: .Band, hz: 1800.0, q: 0.6, loud: 0.1, seconds: 0.06, rise: 0.2 })
+        }
+        .Hats => {
+            let s = if a.key == 44 { 0.04 } else { 0.05 * (a.open * 2.2).exp() }
+            // One bright tone rings on another, with sidebands on both sides.
+            for i in 0..16u64 { let f = 5230.0 + (i.to_f64() - 3.0) * 823.0; p.ring(f, 0.055 / (1.0 + 0.2 * (i.to_f64() - 6.0).abs()), s, 0.3 * effects.chance(400 + i), 0.0) }
+            p.noise(Noise { pass: .High, hz: 7000.0, loud: 0.07, seconds: s, rise: 0.2, wide: 0.4 })
+        }
+        .Ride | .Crash | .Crash2 => {
+            let ride = a.piece == .Ride
+            for i in 0..40u64 { let f = 1730.0 + i.to_f64() * 389.0 + 41.0 * effects.chance(440 + i); p.ring(f, (if ride { 0.022 } else { 0.032 }) * (if a.key == 53 && i < 6 { 2.5 } else { 1.0 }), (if ride { 0.9 } else { 1.7 }) / (1.0 + i.to_f64() * 0.03), 0.8 * effects.chance(500 + i), 0.0) }
+            p.noise(Noise { pass: .Band, hz: 6000.0, q: 0.4, loud: if ride { 0.04 } else { 0.15 }, seconds: if ride { 0.25 } else { 0.9 }, rise: 1.0, wide: 1.0 })
+        }
+        .Clap => {
+            p.noise(Noise { pass: .Band, hz: 1600.0, q: 0.9, loud: 0.3, seconds: 0.028, rise: 0.1, again: [8.0, 17.0, 27.0, 0.0] })
+            p.noise(Noise { pass: .Band, hz: 1900.0, q: 0.6, loud: 0.2, seconds: 0.2, rise: 24.0, wide: 1.0 })
+        }
+        _ => p.deep_or_hand(a)
+    }
+}

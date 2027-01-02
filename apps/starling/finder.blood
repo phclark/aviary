@@ -1,0 +1,258 @@
+/// The browser for sounds and effects: shelves on the left, groups beside them, and everything that fits
+/// what was asked for, with a search over all of it.
+namespace starling
+
+/// Something to choose. `key` tells it from the others. `also` marks one that stands on a second shelf too,
+/// so that All and the search show it once. The search also knows what was `said` about it.
+struct Found { key: str, shelf: str, group: str, name: str, hint: str = "", also: bool = false, said: str = "" }
+
+/// What a browser shows. `top` is the first row on show, and `low` the first group.
+struct Finder { find: str = "", shelf: str = "All", group: str = "", top: u64 = 0, low: u64 = 0, at: str = "", rest: f64 = 0.0 }
+
+enum Look_ { Find { text: str }, Shelf { name: str }, Group { name: str }, Roll { by: f64, groups: bool }, Pick { key: str, clicks: u32 = 0u32 }, Renew, Chains, Star { key: str }, Next { by: i64 }, Use, Phrase }
+
+const STARS: str = "Favorites"
+const MINE: str = "My sounds"
+const SHELVES: [str; 12] = ["All", "Favorites", "Synth", "Keys", "Guitars", "Basses", "Strings", "Banjo and mandolin", "Drums", "Sampler", "My sounds", "Plug-ins"]
+
+/// The shelf of a group of the synth besides its own, or nothing.
+priv fn second_shelf(group: str) -> (str, str) { match group { "Keys" | "Organ" | "Bells" => ("Keys", group.clone()), "Bass" => ("Basses", "Synth bass"), "Strings" => ("Strings", "Synth strings"), _ => ("", "") } }
+priv fn shelf_of(family: str) -> str { match family { "Guitars" => "Guitars", "Basses" => "Basses", "Folk" => "Banjo and mandolin", "Bowed" => "Strings", "Drums" => "Drums", _ => "Synth" } }
+
+/// A sound as `<instrument>|<preset>`. The instruments of 0.1.0 are `old Synth` and so on.
+fn sound_key(of: str, preset: str) -> str { "$of|$preset" }
+fn key_parts(key: str) -> (str, str) { let p = key.split("|"); if p.len() == 2 { (p[0].clone(), p[1].clone()) } else { (key.clone(), "") } }
+/// The key of what a track plays now.
+fn Track.sound_at(t: Track) -> str { sound_key(if t.kind == "Instrument" { t.instrument } else { "old ${t.kind}" }, t.sound) }
+
+/// Every sound there is to choose, in order.
+fn App.all_sounds(s: App) -> Vec<Found> {
+    let out: Vec<Found> = []
+    let more: Vec<Found> = []
+    for a in instruments() {
+        let b = match s.atlas.find(a.id) { .Some(b) => b, .None => { continue } }
+        let shelf = shelf_of(a.group)
+        for i in 0..b.presets.len() {
+            let p = b.presets[i]
+            let key = sound_key(a.id, p.name)
+            if a.id == SYNTH {
+                let (two, group) = second_shelf(p.group)
+                if two != "" { more.push(Found { key: key.clone(), shelf: two, group, name: p.name.clone(), hint: a.name.clone(), also: true }) }
+                out.push(Found { key, shelf: shelf.clone(), group: p.group.clone(), name: p.name.clone(), hint: p.group.clone(), said: b.said[i].clone() })
+            } else if a.id == KIT { out.push(Found { key, shelf: shelf.clone(), group: p.group.clone(), name: p.name.clone(), hint: "Drum kit  ·  ${p.group}" }) }
+            else { out.push(Found { key, shelf: shelf.clone(), group: a.name.clone(), name: p.name.clone(), hint: if p.group != "" && p.group != a.name { "${a.name}  ·  ${p.group}" } else { a.name.clone() } }) }
+        }
+    }
+    for f in more { out.push(f.clone()) }
+    for (kind, shelf) in [("Synth", "Synth"), ("Kit", "Drums")] { for n in presets_of(kind) { out.push(Found { key: sound_key("old $kind", n), shelf: shelf.clone(), group: "From Starling 0.1", name: n.clone(), hint: "As in Starling 0.1" }) } }
+    if s.kind() == "Sampler" { for n in presets_of("Sampler") { out.push(Found { key: sound_key("old Sampler", n), shelf: "Sampler", group: "This sampler", name: n.clone(), hint: "How the recording plays" }) } }
+    out.push(Found { key: "sampler", shelf: "Sampler", group: "New", name: "Sampler from a recording…", hint: "Plays an audio file across the keys" })
+    for p in s.presets { out.push(Found { key: "mine|$p", shelf: MINE, group: MINE, name: stem(p), hint: "Adds a track" }) }
+    out.push(Found { key: "plugin", shelf: "Plug-ins", group: "VST3", name: "Choose a plug-in…", hint: "An instrument installed on this computer" })
+    move out
+}
+
+/// How many of the words it goes with.
+priv fn Found.fits(f: Found, words: Vec<str>) -> u64 { let all = "${f.name} ${f.hint} ${f.group} ${f.said}".lower(); let n: u64 = 0; for w in words { if all.contains(w) { n += 1 } }; n }
+
+/// What a browser shows of `all`. A search looks everywhere. When nothing has all the words, it shows what
+/// has the most.
+fn Finder.pick(d: Finder, all: Vec<Found>, stars: Vec<str>) -> Vec<Found> {
+    if d.find.trim() != "" { let words = [w.clone() for w in d.find.lower().split(" ") if w != ""]; let hits = [if f.also { 0u64 } else { f.fits(words) } for f in all]; let most: u64 = 1; for n in hits { most = std.num.max(most, n) }; return [all[i].clone() for i in 0..all.len() if hits[i] == most] }
+    if d.shelf == STARS { return [f.clone() for f in all if !f.also && stars.contains(f.key)] }
+    [f.clone() for f in all if (if d.shelf == "All" { !f.also } else { f.shelf == d.shelf }) && (d.group == "" || f.group == d.group)]
+}
+/// The groups of the chosen shelf, in order.
+fn Finder.groups(d: Finder, all: Vec<Found>) -> Vec<str> {
+    let out: Vec<str> = []
+    if d.shelf == "All" || d.shelf == STARS || d.find.trim() != "" { return out }
+    for f in all { if f.shelf == d.shelf && !out.contains(f.group) { out.push(f.group.clone()) } }
+    if out.len() == 1 { out.clear() }
+    move out
+}
+
+/// Where the parts of a browser are inside `a`.
+@derive(Copy) struct Shelving { find: shell.Area, shelves: shell.Area, groups: shell.Area, list: shell.Area, row: f32, foot: f32 }
+fn shelving(a: shell.Area, groups: bool) -> Shelving {
+    let w = std.num.min(160.0, a.w * 0.22)
+    let g: f32 = if groups { std.num.min(160.0, a.w * 0.21) } else { 0.0 }
+    let (top, bottom) = (a.y + 42.0, a.y + a.h - 42.0)
+    let x = a.x + w + 10.0 + (if groups { g + 10.0 } else { 0.0 })
+    Shelving { find: area(a.x, a.y + 2.0, a.w, 30.0), shelves: area(a.x, top, w, bottom - top), groups: area(a.x + w + 10.0, top, g, bottom - top), list: area(x, top, a.x + a.w - x, bottom - top), row: 27.0, foot: a.y + a.h - 16.0 }
+}
+fn Shelving.rows(q: Shelving) -> u64 { std.num.max(1, (q.list.h / q.row).to_i64()).to_u64() }
+
+/// The browser of sounds or of effects that is open, if any.
+fn App.finds(s: App) -> Option<(Finder, Vec<Found>, Vec<str>)> {
+    match s.panel {
+        .Some(.Library) => .Some((s.sounds.clone(), s.all_sounds(), [n.clone() for n in SHELVES]))
+        .Some(.Effects) => .Some((s.fx.clone(), s.all_effects(), [n.clone() for n in FX_SHELVES]))
+        _ => .None
+    }
+}
+
+fn finder_view(mut v: ui.View<Msg>, s: App, a: shell.Area) {
+    let (d, all, shelves) = match s.finds() { .Some(x) => x, .None => { return } }
+    let sounds = s.panel == .Some(.Library)
+    let groups = d.groups(all)
+    let q = shelving(a, groups.len() > 0)
+    let list = d.pick(all, s.deck.stars)
+    shell.input(mut v, "find", if sounds { "Search all sounds" } else { "Search all effects" }, if sounds { "Search all sounds, such as warm pad or banjo" } else { "Search all effects, such as echo or warm" }, d.find, q.find, |move text| Msg.Look { step: .Find { text: move text } })
+    let high = std.num.min(27.0, q.shelves.h / shelves.len().to_f32())
+    for i in 0..shelves.len() {
+        let n = shelves[i]
+        let on = n == d.shelf && d.find.trim() == ""
+        button(mut v, s, "Shelf $n", q.shelves.x, q.shelves.y + (i.to_f32() + 0.5) * high, q.shelves.w, n, "", Look { on, line: .Some(on), left: true, h: high - 2.0, size: 12.5 }, .Look { step: .Shelf { name: n.clone() } })
+    }
+    if groups.len() > 0 {
+        let fit = (q.groups.h / q.row).to_u64()
+        let from = std.num.min(d.low, if groups.len() + 1 > fit { groups.len() + 1 - fit } else { 0 })
+        rolled(mut v, "group list", q.groups, true) { mut v =>
+            for i in from..std.num.min(groups.len() + 1, from + fit) {
+                let n = if i == 0 { "" } else { groups[i - 1].clone() }
+                let on = n == d.group
+                button(mut v, s, "Group $n", 0.0, ((i - from).to_f32() + 0.5) * q.row, q.groups.w - 6.0, if i == 0 { "All" } else { n.clone() }, "", Look { on, line: .Some(on), left: true, h: q.row - 2.0, size: 12.5 }, .Look { step: .Group { name: n } })
+            }
+        }
+        roller(mut v, "roll groups", q.groups, groups.len() + 1, from, fit)
+        vline(mut v, "finder line 2", q.groups.x + q.groups.w + 5.0, q.groups.y, q.groups.y + q.groups.h, LINE)
+    }
+    vline(mut v, "finder line 1", q.shelves.x + q.shelves.w + 5.0, q.shelves.y, q.shelves.y + q.shelves.h, LINE)
+    let fit = q.rows()
+    let from = std.num.min(d.top, if list.len() > fit { list.len() - fit } else { 0 })
+    if list.len() == 0 { text(mut v, "nothing found", q.list.x + 12.0, q.list.y + 18.0, if d.shelf == STARS && d.find.trim() == "" { "Press the star of something you like to keep it here." } else if d.shelf == MINE && d.find.trim() == "" { "Save a sound with Options, Save preset." } else { "Nothing found." }, 13.0, DIM, .Left, q.list.w - 20.0) }
+    rolled(mut v, "sound list", q.list, false) { mut v =>
+        for i in from..std.num.min(list.len(), from + fit) {
+            let f = list[i]
+            let r = area(0.0, (i - from).to_f32() * q.row, q.list.w - 8.0, q.row - 1.0)
+            let on = f.key == d.at
+            let style = v.style(ui.Style { radius: 7.0, bg: .Some(if on { shell.veil(VIOLET, 0.2) } else { ui.Color.clear() }), hover_bg: .Some(shell.veil(0xffffff, 0.1)) })
+            let key = f.key.clone()
+            v.stack("found $i", shell.at(area(r.x, r.y, r.w - 30.0, r.h))) { mut v =>
+                let (own, twice) = (v.scope_id().child("press"), s.doubles)
+                v.button_box("press", "", shell.pt(r.w - 30.0), shell.pt(r.h), style, .Look { step: .Pick { key: key.clone() } })
+                v.describe_label("${f.name}, ${f.hint}${if on { ", on" } else { "" }}")
+                v.on_input_masked(ui.InputMask.of(.Down), |move ev| if ev.kind is .Down { clicks: n, .. } { ui.Reply<Msg>.Send(Msg.Look { step: .Pick { key: key.clone(), clicks: twice.clicks(own, ev, n) } }) } else { ui.Reply<Msg>.Pass })
+            }
+            let y = r.y + r.h / 2.0
+            let name_w = std.num.min(v.measure_text(f.name, shell.type_face(13.0, .Semi)) + 14.0, if sounds { r.w * 0.55 } else { 150.0 })
+            text(mut v, "found name $i", r.x + 10.0, y, f.name, 13.0, if on { VIOLET } else { TEXT }, .Left, name_w)
+            text(mut v, "found hint $i", if sounds { r.x + r.w - 38.0 } else { r.x + std.num.max(name_w + 10.0, 132.0) }, y, f.hint, 12.0, DIM, if sounds { .Right } else { .Left }, if sounds { r.w - name_w - 56.0 } else { r.w - std.num.max(name_w + 10.0, 132.0) - 40.0 })
+            if f.key.contains("|") {
+                let star = s.deck.stars.contains(f.key)
+                button(mut v, s, "Star $i", r.x + r.w - 28.0, y, 26.0, "", if star { "starred" } else { "star" }, Look { h: 24.0, on: star, line: .Some(false), tip: if star { "Take out of Favorites" } else { "Add to Favorites" } }, .Look { step: .Star { key: f.key.clone() } })
+            }
+        }
+    }
+    roller(mut v, "roll list", q.list, list.len(), from, fit)
+    if sounds { sounds_foot(mut v, s, a, q.foot) } else { effects_foot(mut v, s, a, q.foot) }
+}
+
+/// The wheel over a list. Everything in `content` is placed from the list's corner.
+priv fn rolled(mut v: ui.View<Msg>, key: str, a: shell.Area, groups: bool, content: |mut ui.View<Msg>| -> ()) {
+    let clear = v.style(ui.Style { bg: .Some(ui.Color.clear()) })
+    v.stack(key, shell.at(a)) { mut v =>
+        v.col("area", ui.Box { w: shell.pt(a.w), h: shell.pt(a.h), style: clear }) { mut _v => }
+        v.stack("rows", ui.Box { w: shell.pt(a.w), h: shell.pt(a.h) }) { mut v => content(mut v) }
+        v.on_input_masked(ui.InputMask.of(.Wheel), |move ev| if ev.kind is .Wheel { dy, precise, .. } { ui.Reply<Msg>.Send(Msg.Look { step: .Roll { by: -(dy / (if precise { 24.0 } else { 40.0 })).to_f64() * (if precise { 1.0 } else { 3.0 }), groups } }) } else { ui.Reply<Msg>.Pass })
+    }
+}
+/// A bar that shows where a list is.
+priv fn roller(mut v: ui.View<Msg>, key: str, a: shell.Area, n: u64, from: u64, fit: u64) {
+    if n > fit { box(mut v, "$key bar", area(a.x + a.w - 4.0, a.y + a.h * from.to_f32() / n.to_f32(), 3.0, a.h * fit.to_f32() / n.to_f32()), DIM, 1.5, .None, 0.6) }
+}
+
+priv fn sounds_foot(mut v: ui.View<Msg>, s: App, a: shell.Area, y: f32) {
+    let trying = s.trying is .Some(_)
+    let end = a.x + a.w
+    button(mut v, s, "Play a phrase", a.x, y, 118.0, if s.playing_phrase() { "Stop" } else { "Play a phrase" }, "", Look { on: s.playing_phrase(), h: 30.0, tip: "Hear the sound with a few notes" }, .Look { step: .Phrase })
+    button(mut v, s, "Browser keys", a.x + 126.0, y, 106.0, if s.keys { "Keys on" } else { "Play keys" }, "", Look { on: s.keys, h: 30.0, tip: "Play with A W S E D F T G Y H U J K, or with a MIDI keyboard" }, .Keys)
+    if a.w > 560.0 { compare_button(mut v, s, "Compare sound", end - 296.0, y, 86.0, "Compare", trying) }
+    button(mut v, s, "Cancel sound", end - 202.0, y, 84.0, "Cancel", "", Look { h: 30.0 }, .Dismiss)
+    button(mut v, s, "Keep sound", end - 110.0, y, 110.0, "Use sound", "", Look { go: true, h: 30.0, off: !trying, tip: "Use this sound" }, .Look { step: .Use })
+}
+
+/// Every step in a browser.
+fn App.look_around(mut s: App, step: Look_) {
+    let sounds = s.panel == .Some(.Library)
+    if s.panel is .None { match step {
+        .Next { by } => { s.next_sound(by); return }
+        .Chains => { s.show(.Effects); s.fx.shelf = "Ready-made chains"; s.fx.group = ""; s.fx.top = 0; s.fx.low = 0; return }
+        .Star { key: k } => { flip(mut s.deck.stars, k); s.deck.touched = true; return }
+        .Renew => { let shelf = if s.kind() == "Kit" { "Drums" } else { "Synth" }; s.show(.Library); s.sounds.shelf = shelf; s.sounds.group = ""; s.sounds.top = 0; s.sounds.low = 0; return }
+        _ => ()
+    } }
+    let (d, all, _) = match s.finds() { .Some(x) => x, .None => { return } }
+    match step {
+        .Find { text } => { d.find = text.clone(); d.top = 0 }
+        .Shelf { name } => { d.shelf = name.clone(); d.group = ""; d.top = 0; d.low = 0; d.find = "" }
+        .Group { name } => { d.group = name.clone(); d.top = 0 }
+        .Roll { by, groups } => {
+            let n = if groups { d.groups(all).len() + 1 } else { d.pick(all, s.deck.stars).len() }
+            let fit = if s.panel_box() is .Some(a) { shelving(panel_inside(a), true).rows() } else { 1 }
+            let most = std.num.max(0, n.to_i64() - fit.to_i64())
+            d.rest += by
+            let whole = d.rest.trunc()
+            d.rest -= whole
+            let to = std.num.clamp(std.num.min((if groups { d.low } else { d.top }).to_i64(), most) + whole.to_i64(), 0, most).to_u64()
+            if groups { d.low = to } else { d.top = to }
+        }
+        .Renew | .Chains => ()
+        .Star { key } => { flip(mut s.deck.stars, key); s.deck.touched = true }
+        .Next { by } => {
+            let list = d.pick(all, s.deck.stars)
+            if list.len() == 0 { return }
+            let now: i64 = if by > 0 { -1 } else { list.len().to_i64() }
+            for i in 0..list.len() { if list[i].key == d.at { now = i.to_i64(); break } }
+            let to = std.num.clamp(now + by, 0, list.len().to_i64() - 1).to_u64()
+            d.at = list[to].key.clone()
+            let fit = if s.panel_box() is .Some(a) { shelving(panel_inside(a), true).rows() } else { 1 }
+            if to < d.top { d.top = to } else if to >= d.top + fit { d.top = to + 1 - fit }
+            if sounds { s.sounds = d.clone(); s.try_entry(d.at) } else { s.fx = d.clone() }
+            return
+        }
+        .Pick { key, clicks } => {
+            // A press comes first as the pointer going down, and again when it is let go.
+            if clicks == 0u32 && d.at == key { return }
+            let double = clicks == 2u32 && d.at == key
+            d.at = key.clone()
+            if sounds { s.sounds = move d; if double { s.use_entry(key) } else { s.try_entry(key) } } else { s.fx = move d; if double { s.use_effect(key) } }
+            return
+        }
+        .Use => { let key = d.at.clone(); if sounds { s.use_entry(key) } else { s.use_effect(key) }; return }
+        .Phrase => { s.toggle_phrase(); return }
+    }
+    if sounds { s.sounds = move d } else { s.fx = move d }
+}
+
+/// The inside of a panel, under its title.
+fn panel_inside(a: shell.Area) -> shell.Area { area(a.x + 23.0, a.y + 56.0, a.w - 46.0, a.h - 72.0) }
+
+test "every shelf has something, the search finds it, and All shows each once" {
+    let s = App {}
+    for i in instruments() { s.atlas.learn(i.id) }
+    for g in gears() { s.atlas.learn(g.id) }
+    for (all, shelves) in [(s.all_sounds(), [n.clone() for n in SHELVES]), (s.all_effects(), [n.clone() for n in FX_SHELVES])] {
+        for n in shelves { if n != STARS && n != MINE && n != "My chains" { assert Finder { shelf: n.clone() }.pick(all, []).len() > 0 } }
+        for f in all { assert shelves.contains(f.shelf) }
+        let once = Finder {}.pick(all, [])
+        for i in 0..once.len() { for k in 0..i { if once[i].key == once[k].key { assert once[i].key == "" } } }
+    }
+    let all = s.all_sounds()
+    assert all.len() > 280
+    assert Finder { find: "  BANJO " }.pick(all, []).len() == 8 && Finder { find: "zzz" }.pick(all, []).len() == 0
+    assert Finder { shelf: "Basses", group: "Upright bass" }.pick(all, []).len() == 8
+    assert Finder { shelf: STARS }.pick(all, [sound_key(SYNTH, all[0].name)]).len() == 1
+}
+
+test "a search by what a sound is like finds it, and a word that fits nothing doesn't empty the list" {
+    let s = App {}
+    for a in instruments() { s.atlas.learn(a.id) }
+    let all = s.all_sounds()
+    let warm = Finder { find: "warm pad" }.pick(all, [])
+    assert warm.len() > 3 && !(warm.any { f => !f.group.starts_with("Pad") })
+    assert Finder { find: "banjo" }.pick(all, []).len() > 4
+    let near = Finder { find: "dusty pad" }.pick(all, [])
+    assert near.len() >= warm.len()
+    assert Finder { find: "zzz" }.pick(all, []).len() == 0
+}

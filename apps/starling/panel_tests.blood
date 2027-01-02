@@ -1,0 +1,353 @@
+/// Real pointer and key input on the panel of an instrument and in the browser of sounds.
+namespace starling
+
+priv fn with_synth(w: f32, h: f32) -> App {
+    let s = night(w, h)
+    s.add_sound(sound_key(SYNTH, synth.presets()[0].name))
+    move s
+}
+priv fn cell_of(s: App, id: str) -> shell.Area {
+    if s.panel_table() is .Some(b) { for c in s.face().cells { if b.controls[c.control].id == id { return c.area } } }
+    area(0.0, 0.0, 0.0, 0.0)
+}
+priv fn value_of(s: App, id: str) -> f64 { s.dial_value(s.dial_of(id)) }
+
+test "a control of the synth turns under the pointer, and each turn is one step back" {
+    for (w, hh) in [(780.0f32, 500.0f32), (1376.0, 862.0)] {
+        let s = with_synth(w, hh)
+        let h = Hand.new(s)
+        let steps = s.doc.past.len()
+        let a = cell_of(s, "f1_cutoff")
+        assert a.w > 80.0
+        let was = value_of(s, "f1_cutoff")
+        h.drag(mut s, a.x + a.w * 0.5, a.y + a.h * 0.6, a.x + a.w * 0.9, a.y + a.h * 0.6)
+        assert value_of(s, "f1_cutoff") > was * 1.2 && s.doc.past.len() == steps + 1
+        h.do(mut s, .Undo)
+        assert value_of(s, "f1_cutoff") == was && s.doc.past.len() == steps
+        // A choice opens its list.
+        let a = cell_of(s, "f1_type")
+        h.click(mut s, a.x + a.w / 2.0, a.y + a.h / 2.0)
+        assert s.pop is .Some(.Choice { .. })
+        h.do(mut s, .Choice { dial: .Ctl { id: "f1_type" }, v: 3.0 })
+        assert value_of(s, "f1_type") == 3.0 && s.pop is .None
+        // The other button says what can be done with a control.
+        let a = cell_of(s, "macro_2")
+        h.press(mut s, a.x + 10.0, a.y + 8.0, .Right)
+        assert s.pop is .Some(.Dial { .. })
+        h.do(mut s, .EditLane { id: s.selected.clone(), name: "macro_2" })
+        assert s.lane == "macro_2" && s.edit == .None && s.lanes().contains("macro_2")
+    }
+}
+
+test "a source dragged onto a control moves it, in the smallest window too" {
+    let s = with_synth(780.0, 500.0)
+    let h = Hand.new(s)
+    let before = moves_of(s.doc.song.tracks[s.at() ?? 0]).len()
+    let steps = s.doc.past.len()
+    let from = shell.Area { x: 0.0, y: 0.0, w: 0.0, h: 0.0 }
+    for f in s.face().from { if f.0 == 5 { from = f.1 } }
+    let a = cell_of(s, "f1_resonance")
+    h.hold(mut s, from.x + 20.0, from.y + 10.0, a.x + 30.0, a.y + 20.0)
+    assert s.holding()
+    h.send(mut s, .Up { x: a.x + 30.0, y: a.y + 20.0 })
+    let all = moves_of(s.doc.song.tracks[s.at() ?? 0])
+    assert all.len() == before + 1 && all[all.len() - 1].from == 5 && s.doc.past.len() == steps + 1
+    assert s.synth_table() is .Some(b) && b.aims[all[all.len() - 1].to].control == (place_of_control(b.controls, "f1_resonance") ?? 0)
+    // Let go beside every control, it does nothing. Escape gives up a drag.
+    h.drag(mut s, from.x + 20.0, from.y + 10.0, from.x + 24.0, from.y - 9.0)
+    h.hold(mut s, from.x + 20.0, from.y + 10.0, a.x + 30.0, a.y + 20.0)
+    h.send(mut s, .Key { key: .Escape })
+    h.send(mut s, .Up { x: a.x + 30.0, y: a.y + 20.0 })
+    assert s.doc.past.len() == steps + 1
+    h.do(mut s, .Undo)
+    assert moves_of(s.doc.song.tracks[s.at() ?? 0]).len() == before
+}
+
+test "a tab opens its page, and the steps are drawn by hand" {
+    let s = with_synth(780.0, 500.0)
+    let h = Hand.new(s)
+    for t in s.face().tabs { if t.0 == "Steps" { h.click(mut s, t.1.x + t.1.w / 2.0 - 2.0, t.1.y + 12.0); break } }
+    assert s.tab == "Steps"
+    let a = s.face().pics[0].1
+    let steps = s.doc.past.len()
+    h.drag(mut s, a.x + 4.0, a.y + 8.0, a.x + a.w - 4.0, a.y + a.h - 8.0)
+    assert value_of(s, "step_1") > 80.0 && value_of(s, "step_16") < -80.0 && s.doc.past.len() == steps + 1
+    h.do(mut s, .Undo)
+    assert s.doc.past.len() == steps
+}
+
+/// Where a row of the browser's list is.
+priv fn place_in_list(s: App, row: u64) -> (f32, f32) {
+    let (d, all, _) = match s.finds() { .Some(x) => x, .None => { return (0.0, 0.0) } }
+    let q = shelving(panel_inside(s.panel_box() ?? area(0.0, 0.0, 0.0, 0.0)), d.groups(all).len() > 0)
+    (q.list.x + 30.0, q.list.y + (row.to_f32() + 0.5) * q.row)
+}
+
+test "the browser finds, tries and takes a sound, which is one step back" {
+    let s = with_synth(780.0, 500.0)
+    let h = Hand.new(s)
+    let was = s.doc.song.clone()
+    h.do(mut s, .Panel { panel: .Library })
+    let q = shelving(panel_inside(s.panel_box() ?? area(0.0, 0.0, 0.0, 0.0)), false)
+    h.click(mut s, q.find.x + 60.0, q.find.y + 15.0)
+    for c in std.bytes.of_str("banjo") { h.key(mut s, c) }
+    assert s.sounds.find == "banjo"
+    let (x, y) = place_in_list(s, 1)
+    h.click(mut s, x, y)
+    let i = s.at() ?? 0
+    assert s.trying is .Some(_) && s.doc.song.tracks[i].instrument == "strings/banjo" && s.doc.past.len() == 1
+    let tried = s.doc.song.tracks[i].sound.clone()
+    // Arrow keys go on from there.
+    h.send(mut s, .Key { key: .Down })
+    assert s.doc.song.tracks[i].sound != tried && s.doc.song.tracks[i].instrument == "strings/banjo"
+    h.send(mut s, .Key { key: .Escape })
+    assert s.doc.song == was && s.panel is .None
+    h.do(mut s, .Panel { panel: .Library })
+    h.do(mut s, .Look { step: .Shelf { name: "Strings" } })
+    let (x, y) = place_in_list(s, 2)
+    let steps = s.doc.past.len()
+    h.click(mut s, x, y)
+    h.press(mut s, x, y)
+    assert s.panel is .None && s.doc.song.tracks[i].instrument == "strings/violin" && s.doc.past.len() == steps + 1
+    h.do(mut s, .Undo)
+    assert s.doc.song == was
+}
+
+test "the wheel rolls the list, a star keeps a sound, and a letter in the search is no shortcut" {
+    let s = with_synth(1376.0, 862.0)
+    let h = Hand.new(s)
+    h.do(mut s, .Panel { panel: .Library })
+    h.do(mut s, .Look { step: .Shelf { name: "Synth" } })
+    let (x, y) = place_in_list(s, 3)
+    h.send(mut s, .Wheel { x, y, dy: -40.0 })
+    assert s.sounds.top == 3
+    let (d, all, _) = match s.finds() { .Some(x) => x, .None => { return } }
+    let q = shelving(panel_inside(s.panel_box() ?? area(0.0, 0.0, 0.0, 0.0)), true)
+    h.click(mut s, q.list.x + q.list.w - 8.0 - 15.0, y)
+    assert s.deck.stars == [d.pick(all, [])[6].key.clone()]
+    h.do(mut s, .Look { step: .Shelf { name: STARS } })
+    assert match s.finds() { .Some(f) => f.0.pick(f.1, s.deck.stars).len() == 1, .None => false }
+    h.click(mut s, q.find.x + 60.0, q.find.y + 15.0)
+    for c in std.bytes.of_str("air bag") { h.key(mut s, c) }
+    assert s.sounds.find == "air bag" && !s.deck.playing && !(s.jobs.any { j => j is .Play })
+}
+
+test "a knob that was learned turns a control of a new instrument on its own scale" {
+    let s = with_synth(1376.0, 862.0)
+    let id = s.selected.clone()
+    s.act(.Learn { name: "f1_cutoff" })
+    s.learned("Small keyboard", 0, "control_change", 20)
+    assert s.ask is .Some(.Sure { text, .. }) && text.contains("Cutoff")
+    s.act(.Answer { reply: .Yes })
+    assert s.doc.song.mappings.len() == 1 && s.doc.song.mappings[0].control == "f1_cutoff" && s.doc.song.mappings[0].target == id
+    let t = Told {}
+    let track = s.deck.key(id)
+    s.word(mut t, .Turned { track, control: OTHERS, v: 100.0 })
+    assert value_of(s, "f1_cutoff") == (if s.control_of(.Ctl { id: "f1_cutoff" }) is .Some(c) { c.high } else { 0.0 })
+    s.word(mut t, .Turned { track, control: OTHERS, v: 0.0 })
+    assert value_of(s, "f1_cutoff") == (if s.control_of(.Ctl { id: "f1_cutoff" }) is .Some(c) { c.low } else { 0.0 })
+}
+
+priv fn with_chain(w: f32, h: f32) -> App {
+    let s = night(w, h)
+    s.add_sound(sound_key("strings/electric", strings.presets("electric")[0].name))
+    s.open(.Chain)
+    let i = s.at() ?? 0
+    s.doc.song.tracks[i].effects.clear()
+    for id in ["equalizer", "compressor", "delay", "hall"] { s.show(.Effects); s.use_effect(sound_key("fx", id)) }
+    move s
+}
+priv fn order_of(s: App) -> str { std.text.join([e.gear.clone() for e in s.doc.song.tracks[s.at() ?? 0].effects], " ") }
+
+test "B opens the sounds ready for typing, and so do the effects" {
+    let s = with_synth(1376.0, 862.0)
+    let h = Hand.new(s)
+    h.key(mut s, 98u8)
+    h.lift(mut s, 98u8)
+    assert s.panel == .Some(.Library) && s.sounds.find == ""
+    for c in std.bytes.of_str("warm pad") { h.key(mut s, c); h.lift(mut s, c) }
+    assert s.sounds.find == "warm pad" && !s.deck.playing && !(s.jobs.any { j => j is .Play })
+    h.do(mut s, .Panel { panel: .Library })
+    h.do(mut s, .Panel { panel: .Effects })
+    h.key(mut s, 101u8)
+    assert s.panel == .Some(.Effects) && match s.finds() { .Some(f) => f.0.find == "e", .None => false }
+}
+
+test "an effect is carried to the front of the row, and back with one step" {
+    let s = with_chain(1376.0, 862.0)
+    let h = Hand.new(s)
+    while s.rack()[0].at > 0 { h.send(mut s, .Wheel { x: s.rack()[0].area.x + 50.0, y: s.rack()[0].area.y + 19.0, dy: 40.0 }) }
+    let row = s.rack()
+    h.drag(mut s, row[1].area.x + 80.0, row[1].area.y + 19.0, row[0].area.x + 20.0, row[0].area.y + 30.0)
+    assert order_of(s) == "compressor equalizer delay hall"
+    h.do(mut s, .Undo)
+    assert order_of(s) == "equalizer compressor delay hall"
+}
+
+test "a card turns, switches and carries its effect, and the row rolls" {
+    for (w, hh) in [(780.0f32, 500.0f32), (1376.0, 862.0)] {
+        let s = with_chain(w, hh)
+        let h = Hand.new(s)
+        assert order_of(s) == "equalizer compressor delay hall" && s.edit == .Chain
+        let all = s.rack()
+        assert all[all.len() - 1].at == 3
+        for c in all { let bottom = c.area.y + c.area.h; assert bottom <= (if s.drawer() is .Some(d) { d.y + d.h } else { 0.0 }); for k in c.cells { assert k.area.y + k.area.h <= bottom - 30.0 && k.area.h >= 30.0 } }
+        let i = s.at() ?? 0
+        let c = all[all.len() - 1]
+        let steps = s.doc.past.len()
+        // The switch of the card.
+        h.click(mut s, c.area.x + 19.0, c.area.y + 19.0)
+        assert s.doc.song.tracks[i].effects[3].bypass && s.step == 3
+        h.do(mut s, .Undo)
+        // A control of a card that isn't the chosen one.
+        let d = all[all.len() - 2]
+        let free = if s.atlas.find("delay") is .Some(b) { [n for n in 0..d.cells.len() if b.controls[d.cells[n].control].choices.len() == 0] } else { [] }
+        let k = d.cells[free[0]].area
+        h.drag(mut s, k.x + 4.0, k.y + k.h * 0.6, k.x + k.w * 0.8, k.y + k.h * 0.6)
+        assert s.doc.past.len() == steps + 1 && s.doc.song.tracks[i].effects[2].params.len() == 1
+        h.do(mut s, .Undo)
+        // Two slow presses give back the usual value.
+        h.drag(mut s, k.x + 4.0, k.y + k.h * 0.6, k.x + k.w * 0.8, k.y + k.h * 0.6)
+        let moved = s.doc.song.tracks[i].effects[2].params.clone()
+        h.click(mut s, k.x + k.w * 0.8, k.y + k.h * 0.6)
+        h.time += 420_000_000
+        h.press(mut s, k.x + k.w * 0.8 + 2.0, k.y + k.h * 0.6)
+        assert moved.len() == 1 && s.doc.song.tracks[i].effects[2].params != moved
+        while s.doc.past.len() > steps { h.do(mut s, .Undo) }
+        // By its name it is carried in front of the one before it, and back with one step.
+        h.drag(mut s, c.area.x + 80.0, c.area.y + 19.0, d.area.x + 20.0, c.area.y + 30.0)
+        assert order_of(s) == "equalizer compressor hall delay" && s.step == 2 && s.doc.past.len() == steps + 1
+        h.do(mut s, .Undo)
+        assert order_of(s) == "equalizer compressor delay hall"
+        // A short pull changes nothing.
+        h.drag(mut s, c.area.x + 80.0, c.area.y + 19.0, c.area.x + 86.0, c.area.y + 19.0)
+        assert s.doc.past.len() == steps
+        let first = all[0].at
+        h.send(mut s, .Wheel { x: c.area.x + 50.0, y: c.area.y + 19.0, dy: 40.0 })
+        assert s.rack()[0].at == (if first > 0 { first - 1 } else { 0 })
+    }
+}
+
+test "a double click opens everything an effect has, with its presets and what it follows" {
+    let s = with_chain(780.0, 500.0)
+    let h = Hand.new(s)
+    h.do(mut s, .Card { at: 1, step: .Choose })
+    let c = s.rack()[0]
+    assert c.at == 1
+    h.click(mut s, c.area.x + 50.0, c.area.y + c.area.h - 17.0)
+    assert s.whole && s.step == 1
+    h.do(mut s, .Card { at: 1, step: .All { on: false } })
+    h.click(mut s, c.area.x + 90.0, c.area.y + 19.0)
+    h.press(mut s, c.area.x + 90.0, c.area.y + 19.0)
+    assert s.whole && s.step == 1 && s.rack().len() == 0
+    let i = s.at() ?? 0
+    assert s.face().cells.len() == (if s.panel_table() is .Some(b) { b.controls.len() } else { 0 })
+    let name = gear_presets("compressor")[1].name.clone()
+    h.do(mut s, .Card { at: 1, step: .Preset { name: name.clone() } })
+    assert s.gear_preset(s.doc.song.tracks[i].effects[1]) == name
+    h.do(mut s, .Card { at: 1, step: .Key { id: s.doc.song.tracks[0].id.clone() } })
+    assert s.doc.song.tracks[i].effects[1].key == s.doc.song.tracks[0].id
+    let d = inner(s.drawer() ?? area(0.0, 0.0, 0.0, 0.0))
+    h.click(mut s, d.x + 40.0, d.y + 11.0)
+    assert !s.whole && s.rack().len() > 0
+    // Every effect fits the smallest window.
+    for a in gears() {
+        h.do(mut s, .Panel { panel: .Effects })
+        h.do(mut s, .Look { step: .Pick { key: "fx|${a.id}" } })
+        h.do(mut s, .Look { step: .Use })
+        let at = s.step
+        h.do(mut s, .Card { at, step: .All { on: true } })
+        assert s.whole && s.face().cells.len() > 0
+        h.do(mut s, .RemoveEffect)
+    }
+}
+
+test "an old effect keeps its sound until the person takes the new one" {
+    let s = night(1376.0, 862.0)
+    s.open(.Chain)
+    s.add_effect("Reverb")
+    let i = s.at() ?? 0
+    let at = s.step
+    let was = s.doc.song.clone()
+    s.act(.Card { at, step: .Renew })
+    assert s.doc.song.tracks[i].effects[at].gear == effects.heir("Reverb") && s.doc.song.tracks[i].effects[at].wet == was.tracks[i].effects[at].wet
+    s.act(.Undo)
+    assert s.doc.song == was
+}
+
+test "a drummer is added, led from its panel and turned into notes, each as one step" {
+    for (w, hh) in [(780.0f32, 500.0f32), (1376.0, 862.0)] {
+        let s = night(w, hh)
+        let h = Hand.new(s)
+        let steps = s.doc.past.len()
+        h.do(mut s, .Add { kind: "Drummer" })
+        let i = s.at() ?? 0
+        assert s.doc.past.len() == steps + 1 && s.edit == .Beat && s.doc.song.tracks[i].name == "Drummer" && s.doc.song.tracks[i].clips[0].notes.len() > 60
+        let f = match s.beat_panel() { .Some(f) => f, .None => { assert false; return } }
+        // A player by its button.
+        let n = s.doc.song.tracks[i].clips[0].notes.clone()
+        h.click(mut s, f.players[2].x + 60.0, f.players[2].y + 12.0)
+        assert (if s.groove() is .Some(g) { g.player == 2 } else { false }) && s.doc.song.tracks[i].clips[0].notes != n && s.doc.past.len() == steps + 2
+        // The dot on the pad: busier and louder on the way, one step in the end.
+        let n = s.doc.song.tracks[i].clips[0].notes.clone()
+        h.hold(mut s, f.pad.x + f.pad.w / 2.0, f.pad.y + f.pad.h / 2.0, f.pad.x + f.pad.w - 9.0, f.pad.y + 9.0)
+        let now = s.doc.song.tracks[i].clips[0].notes.clone()
+        assert now.len() > n.len() && s.doc.past.len() == steps + 2
+        h.send(mut s, .Up { x: f.pad.x + f.pad.w - 9.0, y: f.pad.y + 9.0 })
+        assert s.doc.past.len() == steps + 3 && s.doc.song.tracks[i].clips[0].notes == now && s.dial_value(.Beat { id: "complexity" }) > 95.0 && s.dial_value(.Beat { id: "loudness" }) > 95.0
+        h.click(mut s, f.pad.x + 30.0, f.pad.y + 60.0)
+        h.press(mut s, f.pad.x + 30.0, f.pad.y + 60.0)
+        assert s.dial_value(.Beat { id: "complexity" }) == 50.0
+        // A piece that is left out, and one of the settings beside the pad.
+        h.click(mut s, f.pieces[2].x + 20.0, f.pieces[2].y + 14.0)
+        assert !s.doc.song.tracks[i].clips[0].notes.any { n => piece_of(n.pitch) == "hats" }
+        h.do(mut s, .Undo)
+        let c = f.cells[4].area
+        h.drag(mut s, c.x + 4.0, c.y + c.h * 0.7, c.x + c.w - 2.0, c.y + c.h * 0.7)
+        assert s.dial_value(.Beat { id: "fills" }) > 95.0
+        // The style brings its kit. A kit changed by hand stays.
+        h.do(mut s, .Beat { step: .Style { id: "jazz" } })
+        assert s.doc.song.tracks[i].sound == "Jazz club" && s.dial_value(.Beat { id: "fills" }) < 95.0
+        h.do(mut s, .Undo)
+        assert s.doc.song.tracks[i].sound == drummer.kit_for("rock") && s.dial_value(.Beat { id: "fills" }) > 95.0
+        // The next clip goes on with these settings as another take.
+        h.do(mut s, .NewClipAt { beat: 40.0 })
+        let (a, b) = (s.doc.song.tracks[i].clips[0].groove.clone(), s.doc.song.tracks[i].clips[1].groove.clone())
+        if a is .Some(a) && b is .Some(b) { assert b.knobs == a.knobs && b.player == a.player && b.seed == a.seed + 1 } else { assert false }
+        // Turned into notes it sounds the same, and the steps open.
+        let n = s.doc.song.tracks[i].clips[1].notes.clone()
+        h.do(mut s, .Beat { step: .Notes })
+        assert s.edit == .Steps && s.doc.song.tracks[i].clips[1].notes == n && s.doc.song.tracks[i].clips[1].groove is .None
+        h.do(mut s, .Undo)
+        assert s.groove() is .Some(_)
+    }
+}
+
+test "a drummer's clip is made longer by its edge, and its tempo and leader are offered" {
+    let s = night(1376.0, 862.0)
+    s.act(.Add { kind: "Drummer" })
+    s.act(.Open { edit: .None })
+    let h = Hand.new(s)
+    let i = s.at() ?? 0
+    s.reveal()
+    h.frame(s)
+    let g = match s.grid() { .Some(g) => g, .None => { return } }
+    let was = s.doc.song.tracks[i].clips[0].notes.clone()
+    let y = g.middle(i)
+    h.drag(mut s, g.x(32.0) - 2.0, y, g.x(64.0) - 2.0, y)
+    assert s.doc.song.tracks[i].clips[0].length == 64.0 && s.doc.song.tracks[i].clips[0].notes.len() > was.len() * 3 / 2
+    h.do(mut s, .Undo)
+    assert s.doc.song.tracks[i].clips[0].notes == was
+    s.act(.Open { edit: .Clip })
+    h.do(mut s, .Beat { step: .Tempo })
+    assert s.doc.song.bpm == drummer.tempo_for("rock")
+    let bass = s.doc.song.tracks[2].id.clone()
+    h.do(mut s, .Beat { step: .More { on: true } })
+    h.do(mut s, .Beat { step: .Follow { id: bass } })
+    assert s.whole && s.dial_value(.Beat { id: "follow" }) == 70.0
+    // Ordinary drums can be handed over, and a file keeps it all.
+    s.select(s.doc.song.tracks[0].id.clone(), .Some(0))
+    h.do(mut s, .Beat { step: .Hand })
+    assert s.edit == .Beat && s.doc.song.edition() == 2
+    try { assert decode(encode(s.doc.song).view_of())? == s.doc.song } catch { _ => assert false }
+}

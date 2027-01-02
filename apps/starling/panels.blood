@@ -31,9 +31,9 @@ fn panel_view(mut v: ui.View<Msg>, s: App, p: Plan) {
         .Outputs => outputs(mut v, s, f)
         .Tracks | .LiveInputs => track_list(mut v, s, f, which == .Tracks)
         .Record => record_panel(mut v, s, f)
-        .Library => library(mut v, s, f)
+        .Library | .Effects => finder_view(mut v, s, f)
         .Learn => {
-            text(mut v, "learn", f.x, f.y + 32.0, "Waiting for a control   ·   ${s.learning}", 15.0, VIOLET, .Left)
+            text(mut v, "learn", f.x, f.y + 32.0, "Waiting for a control   ·   ${s.learning_title()}", 15.0, VIOLET, .Left)
             text(mut v, "learn hint", f.x, f.y + 68.0, "Move a knob or press a key on an enabled controller.", 13.0, TEXT, .Left)
             button(mut v, s, "Cancel learn", f.x + f.w - 102.0, f.y + f.h - 20.0, 102.0, "Cancel", "", Look {}, .Dismiss)
         }
@@ -65,20 +65,19 @@ priv fn shortcuts(mut v: ui.View<Msg>, f: shell.Area) {
 }
 
 priv fn add_panel(mut v: ui.View<Msg>, s: App, f: shell.Area) {
-    let rows: [(str, str, str); 8] = [
-        ("Synth", "Synthesizer", "Play keys and shape a sound"), ("Kit", "Drum kit", "Tap pads or draw steps"), ("Sampler", "Sampler", "Play a recording across keys"), ("Audio", "Audio input", "Guitar, voice or line")
-        ("File", "Import", "Audio file or MIDI"), ("Plugin", "Plug-in", "Installed instrument"), ("External", "External MIDI", "Send notes and listen to a return"), ("Bus", "Bus", "Group tracks and effects")
+    let rows: [(str, str, str); 9] = [
+        ("Instrument", "Instrument", "Synth, guitar, strings…"), ("Drummer", "Drummer", "Plays along in any style"), ("New kit", "Drum kit", "Tap pads or draw steps"), ("Audio", "Audio input", "Guitar, voice or line"), ("Sampler", "Sampler", "A recording across keys")
+        ("File", "Import", "Audio file or MIDI"), ("Plugin", "Plug-in", "Installed instrument"), ("External", "External MIDI", "Notes out, sound back in"), ("Bus", "Bus", "Group tracks and effects")
     ]
     let style = v.style(ui.Style { radius: 11.0, bg: .Some(shell.veil(0xffffff, 0.07)), hover_bg: .Some(shell.veil(0xffffff, 0.14)), pressed_bg: .Some(shell.veil(0xffffff, 0.2)) })
     for i in 0..rows.len {
         let (kind, title, detail) = rows[i]
-        let b = area(f.x + (i % 2).to_f32() * (f.w / 2.0 + 4.0), f.y + 10.0 + (i / 2).to_f32() * f.h / 4.0, f.w / 2.0 - 8.0, f.h / 4.0 - 12.0)
+        let b = area(f.x + (i % 3).to_f32() * (f.w + 12.0) / 3.0, f.y + 8.0 + (i / 3).to_f32() * (f.h + 4.0) / 3.0, (f.w - 24.0) / 3.0, f.h / 3.0 - 12.0)
         let msg = match kind { "File" => Msg.Browse, _ => Msg.Add { kind: kind.clone() } }
         v.stack("add ${kind}", shell.at(b)) { mut v => v.button_box("press", "", shell.pt(b.w), shell.pt(b.h), style, move msg); v.describe_label("Add ${title}. ${detail}") }
-        let y = b.y + b.h / 2.0
-        icon(mut v, s, "add icon ${kind}", if kind == "File" { "folder-open" } else { kind }, b.x + 23.0, y, 20.0, VIOLET)
-        text(mut v, "add title ${kind}", b.x + 46.0, y - 10.0, title, 14.0, TEXT, .Left)
-        text(mut v, "add detail ${kind}", b.x + 46.0, y + 11.0, detail, 12.0, DIM, .Left, b.w - 52.0)
+        icon(mut v, s, "add icon ${kind}", match kind { "File" => "folder-open", "Instrument" => "Synth", "New kit" => "Kit", "Drummer" => "sticks", _ => kind }, b.x + 22.0, b.y + 24.0, 20.0, VIOLET)
+        text(mut v, "add title ${kind}", b.x + 42.0, b.y + 24.0, title, 14.0, TEXT, .Left, b.w - 48.0)
+        text(mut v, "add detail ${kind}", b.x + 13.0, b.y + b.h - 20.0, detail, 12.0, DIM, .Left, b.w - 20.0)
     }
 }
 
@@ -101,7 +100,7 @@ priv fn track_list(mut v: ui.View<Msg>, s: App, f: shell.Area, all: bool) {
     for i in from..to {
         let t = rows[i]
         let y = f.y + 26.0 + (i - from).to_f32() * 47.0
-        icon(mut v, s, "row icon ${t.id}", t.kind, f.x + 10.0, y, 16.0, TEXT)
+        icon(mut v, s, "row icon ${t.id}", t.face(), f.x + 10.0, y, 16.0, TEXT)
         button(mut v, s, "Choose ${t.id}", f.x + 31.0, y, 136.0, t.name, "", Look { left: true, on: t.id == s.selected, tip: "Select ${t.name}" }, .Choose { id: t.id.clone() })
         if all { mute_solo(mut v, s, t, "list", f.x + 189.0, y, 122.0) }
         else {
@@ -137,7 +136,7 @@ priv fn record_panel(mut v: ui.View<Msg>, s: App, f: shell.Area) {
     meter(mut v, s, "record meter", end - 173.0, f.y + 23.0, 164.0, s.deck.level(t.id))
     if audio { button(mut v, s, "Recording input", f.x, f.y + 56.0, f.w, if missing { "Choose input" } else { t.source.clone() }, "", Look { menu: true }, .Pop { pop: .Device { slot: "Input", all: false }, x: f.x, y: f.y + 74.0 }) }
     else { text(mut v, "record source", f.x, f.y + 56.0, if t.midi_source != "" { t.midi_source.clone() } else { "Playing keys and MIDI" }, 13.0, DIM, .Left, f.w) }
-    text(mut v, "record kind", f.x, f.y + 86.0, "${if t.kind == "Kit" { "Add hits" } else { "New take · ${if audio { "Dry input" } else { "Notes and expression" }}" }}   ·   Earlier takes kept", 13.0, VIOLET, .Left)
+    text(mut v, "record kind", f.x, f.y + 86.0, "${if t.drums() { "Add hits" } else { "New take · ${if audio { "Dry input" } else { "Notes and expression" }}" }}   ·   Earlier takes kept", 13.0, VIOLET, .Left)
     button(mut v, s, "Cancel", end - 244.0, b - 20.0, 89.0, "Cancel", "", Look { h: 34.0, size: 14.0 }, .Dismiss)
     button(mut v, s, "Arm and record", end - 146.0, b - 20.0, 146.0, "Arm & record", "", Look { go: true, h: 34.0, size: 14.0, off: missing, tip: if missing { "Choose an input first" } else { "Start recording" } }, .Record)
 }
@@ -152,29 +151,6 @@ fn stem(path: str) -> str {
     move name
 }
 test "a file is called by its stem" { assert stem("C:\\Songs\\Night.Relay.starling") == "Night.Relay" && stem("/a/b") == "b" && stem(".x") == ".x" }
-
-priv fn library(mut v: ui.View<Msg>, s: App, f: shell.Area) {
-    let t = match s.at() { .Some(i) => s.doc.song.tracks[i].clone(), .None => { return } }
-    let (end, b) = (f.x + f.w, f.y + f.h)
-    let sounds = presets_of(t.kind)
-    let rows: Vec<(str, str, Msg)> = [("Instruments", n.clone(), Msg.Try { name: n.clone() }) for n in sounds]
-    for k in PACKS { rows.push(("Effect packs", k.0.clone(), Msg.AddPack { name: k.0.clone() })) }
-    for p in s.presets { rows.push(("My presets", stem(p), Msg.Preset { path: p.clone() })) }
-    let (from, to) = paged(mut v, s, f, rows.len())
-    for i in from..to {
-        let (group, name, msg) = rows[i]
-        let y = f.y + 25.0 + (i - from).to_f32() * 47.0
-        let sound = group == "Instruments"
-        if i == from || rows[i - 1].0 != group { text(mut v, "group ${i}", f.x, y, group, 12.0, DIM, .Left) }
-        button(mut v, s, "sound ${i}", f.x + 125.0, y, f.w - 127.0, if sound { name.clone() } else { "${name}   ·   ${if group == "Effect packs" { "Insert" } else { "New track" }}" }, "", Look { on: sound && t.sound == name, tip: "${if sound { "Preview" } else { "Add" }} ${name}" }, msg.clone())
-    }
-    let plays = sounds.len() > 0
-    text(mut v, "library hint", f.x, b - 54.0, if plays { "Preview on ${t.name}  ·  Keep to apply" } else { "Insert a pack on ${t.name} or add a saved track." }, 12.0, DIM, .Left, f.w - 90.0)
-    if !plays { return }
-    let trying = s.trying is .Some(_)
-    compare_button(mut v, s, "Compare sound", end - 235.0, b - 18.0, 108.0, "Compare", trying)
-    button(mut v, s, "Keep sound", end - 115.0, b - 18.0, 115.0, "Keep", "", Look { go: true, off: !trying, tip: "Keep this sound" }, .Keep)
-}
 
 priv fn recover(mut v: ui.View<Msg>, s: App, f: shell.Area) {
     let (end, b) = (f.x + f.w, f.y + f.h)

@@ -1,0 +1,143 @@
+/// Effects that remember: that everything stays together, that playback equals an export, and that edits
+/// and curves make no clicks.
+namespace starling
+
+/// One loud sample each half second, as a recording.
+priv fn ticks_of() -> Sound { let s = Sound { pcm: Vec.filled<f32>(RATE * 2 * 4, 0.0) }; for k in 0..8u64 { s.pcm[k * 48000] = 0.5; s.pcm[k * 48000 + 1] = 0.5 }; move s }
+priv fn recorded(id: str) -> Track { Track { name: id.clone(), kind: "Audio", id: id.clone(), gain: 0.0, clips: [Clip { length: 8.0, audio: "a", id: "c ${id}" }] } }
+priv fn press(id: str, amount: f64, key: str) -> Effect { Effect { name: "Press", id: id.clone(), gear: "tiny press", params: [Knob { name: "amount", v: amount }], key: key.clone() } }
+priv fn mixed(song: Song, n: u64) -> (Vec<f32>, u64) needs { guests.Mem, guests.WinRoom, guests.MacRoom } {
+    let (main, cue) = (Vec.filled<f32>(n * 2, 0.0), Vec.filled<f32>(n * 2, 0.0))
+    let bank = Bank {}
+    bank.add("a", ticks_of())
+    let late: u64 = 0
+    try { let s = Score.new(song, bank, Cue {})?; late = s.late; let g = Graph.new(s); g.render(s, bank, 0, true, .None, mut main, mut cue) } catch { _ => () }
+    (move main, late)
+}
+/// Where sound is, in samples.
+priv fn spots(pcm: [f32]) -> Vec<(u64, f32)> { let out: Vec<(u64, f32)> = []; for i in 0..pcm.len / 2 { if pcm[i * 2].abs() > 0.0005 { out.push((i, pcm[i * 2])) } }; move out }
+
+test "slow effects anywhere leave all tracks together: beside each other, in buses, in splits and with keys" { provide { std.sys.Host } { provide { guests.Mem, guests.WinRoom, guests.MacRoom } {
+    // Each track alone is one tick of 0.5 each half second. Together they have to fall on the same sample.
+    let cases: Vec<(str, Song)> = []
+    let plain = recorded("p")
+    { let t = recorded("t"); t.effects = [press("1", 0.0, "")]; cases.push(("beside each other", Song { bpm: 120.0, room: -60.0, tracks: [plain.clone(), move t] })) }
+    { let t = recorded("t"); t.effects = [press("1", 0.0, ""), press("2", 0.0, "")]; t.bus = "b"; let p = plain.clone(); p.bus = "b"; cases.push(("into a bus", Song { bpm: 120.0, room: -60.0, tracks: [move t, move p, Track { name: "b", id: "b", kind: "Bus", gain: 0.0, effects: [press("3", 0.0, "")] }] })) }
+    { let t = recorded("t"); t.effects = [Effect { name: "", branch: "A", ..press("1", 0.0, "") }, Effect { name: "", branch: "A", ..press("2", 0.0, "") }, Effect { name: "", branch: "B", ..press("3", 0.0, "") }]; t.blend = 50.0; cases.push(("in a split", Song { bpm: 120.0, room: -60.0, tracks: [move t, plain.clone()] })) }
+    { let t = recorded("t"); t.effects = [press("1", 0.0, "k")]; let k = recorded("k"); k.effects = [press("2", 0.0, ""), press("3", 0.0, "")]; cases.push(("with a slow key", Song { bpm: 120.0, room: -60.0, tracks: [move t, move k] })) }
+    { let t = recorded("t"); t.effects = [Effect { wet: 50.0, ..press("1", 0.0, "") }]; cases.push(("half of it dry", Song { bpm: 120.0, room: -60.0, tracks: [move t, plain.clone()] })) }
+    for (name, song) in cases {
+        let (out, late) = mixed(song, 48000)
+        let found = spots(out)
+        std.sys.Stdio.eprintln("${name}: ${late} samples late, heard at ${found.len()} places")
+        assert late >= 64 && late % 64 == 0 && found.len() == 2
+        for k in 0..2u64 { assert found[k].0 == late + k * 24000 && (found[k].1 - 1.0).abs() < 0.0001 }
+    }
+} } }
+
+test "what an effect listens to arrives with its own sound, and a track's level is read where it is heard" { provide { std.sys.Host } { provide { guests.Mem, guests.WinRoom, guests.MacRoom } {
+    // The key is silent but for one tick, which turns the other track down in the same sample.
+    let t = recorded("t")
+    t.effects = [press("1", 100.0, "k")]
+    let k = recorded("k")
+    k.mute = true
+    k.effects = [press("2", 0.0, "")]
+    k.clips[0].offset = 0.5
+    k.clips[0].length = 1.25
+    let (out, late) = mixed(Song { bpm: 120.0, room: -60.0, tracks: [move t, move k] }, 48000)
+    // The key's only tick is at 0.25 s, between two ticks of the track, so it is heard whole.
+    assert late == 128 && spots(out).len() == 2 && (spots(out)[0].1 - 0.5).abs() < 0.0001
+    let both = recorded("t")
+    both.effects = [press("1", 100.0, "k")]
+    let key = recorded("k")
+    key.mute = true
+    key.clips[0].start = 1.0
+    key.clips[0].length = 1.0
+    let (out, late) = mixed(Song { bpm: 120.0, room: -60.0, tracks: [move both, move key] }, 48000)
+    assert late == 64 && spots(out).len() == 2 && (spots(out)[0].1 - 0.5).abs() < 0.0001 && spots(out)[1].1 < 0.3
+    // A level that jumps just before the second tick.
+    let t = recorded("t")
+    t.effects = [press("1", 0.0, "")]
+    t.automation = [Lane { name: "Level", points: [Point { at: 0.0, v: -60.0 }, Point { at: 0.999, v: -60.0 }, Point { at: 1.0, v: 0.0 }, Point { at: 4.0, v: 0.0 }] }]
+    let (out, _) = mixed(Song { bpm: 120.0, room: -60.0, tracks: [move t] }, 48000)
+    let found = spots(out)
+    assert found.len() == 1 && found[0].0 == 24064 && (found[0].1 - 0.5).abs() < 0.0001
+} } }
+
+/// Songs with everything: an echo, a slow effect with a key, a split, a bus, and curves for their controls.
+priv fn geared_song() -> Song {
+    let (song, _) = example(0, Ids.fixed(3))
+    let (a, b) = (song.tracks[0].id.clone(), song.tracks[1].id.clone())
+    let first = song.tracks[song.tracks.len() - 1].id.clone()
+    for t in mut song.tracks { if t.id == a { t.effects.push(Effect { name: "Echo", id: "e1", gear: "tiny echo", wet: 30.0 }); t.automation.push(Lane { name: "e1/amount", points: [Point { at: 32.0, v: 0.0 }, Point { at: 36.0, v: 100.0 }] }); t.automation.push(Lane { name: "e1/mix", points: [Point { at: 32.0, v: 0.0 }, Point { at: 34.0, v: 60.0 }] }) } }
+    for t in mut song.tracks { if t.id == b { t.effects.push(press("e2", 60.0, a)); t.effects.push(Effect { branch: "A", ..press("e3", 20.0, "") }); t.effects.push(Effect { name: "Echo", id: "e4", gear: "tiny echo", branch: "B" }) } }
+    for t in mut song.tracks { if t.id == first { t.effects.push(press("e5", 30.0, "")) } }
+    move song
+}
+
+test "playback with slow effects and curves equals an export, and an edit in the middle leaves no trace" { provide { std.sys.Host, std.Unsafe } { provide { guests.Mem, guests.WinRoom, guests.MacRoom, jacks.Win, jacks.Mac } {
+    let song = geared_song()
+    let (_, bank) = example(0, Ids.fixed(3))
+    let at = samples(32.0, song.spb())
+    at -= at % CHUNK.to_i64()
+    let n: u64 = 48000 * 3
+    let (main, none) = (Vec.filled<f32>(n * 2, 0.0), Vec.filled<f32>(0, 0.0))
+    let late: u64 = 0
+    try { let s = Score.new(song, bank, Cue {})?; late = s.late; let g = Graph.new(s); g.render(s, bank, at, true, .None, mut main, mut none) } catch { _ => assert false }
+    assert late == 128
+    for swaps in [false, true] {
+        let g = Rig.new()
+        { let (_, b) = example(0, Ids.fixed(3)); let b = move b; while b.sounds.len() > 0 { if b.sounds.try_remove(0) is .Some(s) { let n = b.names.try_remove(0) ?? ""; g.sound(n, move s) } } }
+        g.jitter = 1500
+        g.speaker(MAIN, if swaps { 480 } else { 333 }, 48000, 2, jacks.Sim { room: 48000 * 10 })
+        g.song(song, [], [], [])
+        g.run(0.3)
+        g.go(at, 0, false)
+        for _ in 0..34u64 { g.run(0.1); if swaps { g.song(song, [], [], []) } }
+        let out = g.e.outs[0].jack.sim.played.clone()
+        let first = NOWHERE
+        for i in 0..out.len() / 2 - 24000 { let same = true; for k in 0..256u64 { if (out[(i + 12000 + k) * 2] - main[(12000 + k) * 2]).abs() > 0.0001 { same = false; break } }; if same { first = i; break } }
+        assert first != NOWHERE
+        let worst: f32 = 0.0
+        for i in 480..std.num.min(n, out.len() / 2 - first) * 2 { worst = std.num.max(worst, (out[first * 2 + i] - std.num.clamp(main[i], -1.0f32, 1.0f32)).abs()) }
+        std.sys.Stdio.eprintln("edited ${swaps}: largest difference ${worst}, asked for memory ${g.asked} times")
+        assert worst < 0.00001 && g.asked == 0
+        g.close()
+    }
+} } }
+
+test "an export leaves out what slow effects hold back, and lets echoes ring" { provide { std.sys.Host } { provide { guests.Mem, guests.WinRoom, guests.MacRoom } {
+    let bank = Bank {}
+    bank.add("a", ticks_of())
+    let t = recorded("t")
+    t.effects = [press("1", 0.0, "")]
+    let song = Song { bpm: 120.0, room: -60.0, loop_in: 1.0, loop_out: 3.0, tracks: [move t] }
+    for (range, tail, size, places) in [(Range.Whole, 1.0f64, 48000 * 5u64, 8u64), (Range.Loop, 0.0f64, 48000u64, 2u64)] {
+        let r = Render.new(song, bank, range, Cue {}, mut Ids.fixed(1), tail)?
+        while r.step(bank)? { () }
+        let found = spots(r.pcm)
+        assert r.pcm.len() == size * 2 && found.len() == places
+        for k in 0..places { assert found[k].0 == k * 24000 && (found[k].1 - 0.5).abs() < 0.0001 }
+    }
+    // An echo that goes on for longer than the second that was asked for.
+    let echo = song.clone()
+    echo.tracks[0].effects = [Effect { name: "Echo", id: "e", gear: "tiny echo", params: [Knob { name: "amount", v: 90.0 }] }]
+    let r = Render.new(echo, bank, .Whole, Cue {}, mut Ids.fixed(1), 1.0)?
+    while r.step(bank)? { () }
+    let n = r.pcm.len()
+    std.sys.Stdio.eprintln("the echo rings until ${n * 500 / 48000} ms")
+    assert n > 48000 * 2 * 6 && loudest(r.pcm.view_of()[n - 4800..n]) < 0.0002
+} } }
+
+test "a song that waits for itself is refused, and a removed track is no key any more" {
+    let (t, k) = (recorded("t"), recorded("k"))
+    t.effects = [press("1", 0.0, "k")]
+    let song = Song { tracks: [move t, move k] }
+    assert song.order()? == [1u64, 0]
+    song.tracks[1].effects = [press("2", 0.0, "t")]
+    assert (try song.order()) is .Err(_)
+    song.tracks[1].effects.clear()
+    song.remove(1)
+    assert song.tracks[0].effects[0].key == "" && song.edition() == 2
+    assert decode(encode(song))? == song
+}

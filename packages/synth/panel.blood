@@ -1,0 +1,125 @@
+/// The controls as the engine uses them: in handy units, gliding to where they were set, with a plan of
+/// what is in use, so that silent parts cost nothing.
+namespace synth
+
+/// How long a control takes to its new value, in ticks: about 10 ms.
+const GLIDES: u64 = 30
+const NEVER: f64 = -200.0
+
+/// How a control's value is kept: as it is, as a part of one, as a key number, as octaves, as a length in
+/// samples, as a whole number, or as a factor.
+@derive(Copy, Eq) enum Keep { Plain, Part, Key, Octaves, Long, Whole, Gain }
+
+/// One row of the matrix that does something.
+@derive(Copy) struct Slot { from: u64 = 0, to: u64 = 0, amount: f64 = 0.0, via: u64 = 0, whole: bool = false }
+
+struct Panel {
+    v: Vec<f64>, goal: Vec<f64>, hop: Vec<f64>, left: Vec<u64>, keep: Vec<Keep>
+    /// Controls that would click: the sound dips for a moment while they change.
+    abrupt: Vec<bool>, moving: u64 = 0, changed: bool = true, waiting: bool = false
+    slots: [Slot; 16] = [Slot {}; 16], used: u64 = 0
+    osc: [bool; 3] = [false; 3], sub: bool = false, noise: bool = false, feeds: [bool; 4] = [false; 4], lfo: [bool; 3] = [false; 3]
+    ladders: bool = false, comb: [bool; 2] = [false; 2]
+}
+
+fn Panel.new(table: [tone.Control]) -> Panel {
+    let p = Panel { v: Vec.filled<f64>(COUNT, 0.0), goal: Vec.filled<f64>(COUNT, 0.0), hop: Vec.filled<f64>(COUNT, 0.0), left: Vec.filled<u64>(COUNT, 0), keep: [], abrupt: [] }
+    for i in 0..COUNT {
+        let c = table[i]
+        let counted = i == VOICES || i == OCTAVE || i == STEPS + 1 || i == ARP + 3 || i == SUB + 1 || (i >= OSC && i < OSC + OSC_N * 3 && among((i - OSC) % OSC_N, [UNISON, OCT, SEMI]))
+        let how: Keep = if c.choices.len() > 0 || counted { .Whole } else if i == OUT + 4 { .Gain } else if c.unit == "%" { .Part } else if c.unit == "Hz" && i < LFO { .Key } else if c.unit == "Hz" { .Octaves } else if c.unit == "ms" { .Long } else { .Plain }
+        p.keep.push(how)
+        let calm = i == VOICES || i == PLAY || i == GLIDE_WHEN || i == STEPS + 1 || i == STEPS + 3 || i == OCTAVE || i == SUB + 1 || (i >= ARP && i < MATRIX)
+        p.abrupt.push((c.choices.len() > 0 && !calm) || (i >= OSC && i < OSC + OSC_N * 3 && (i - OSC) % OSC_N == UNISON))
+        p.put(i, c.usual)
+        p.v[i] = p.goal[i]
+    }
+    move p
+}
+priv fn among(x: u64, all: [u64]) -> bool { for a in all { if a == x { return true } }; false }
+
+/// Gives a control a new goal.
+fn Panel.put(mut p: Panel, i: u64, v: f64) {
+    p.goal[i] = match p.keep[i] {
+        .Plain => v
+        .Part => v / 100.0
+        .Key => 69.0 + 12.0 * std.f64.log2(v / 440.0)
+        .Octaves => std.f64.log2(v)
+        .Long => v * 48.0
+        .Whole => v.round()
+        .Gain => if v <= -60.0 { 0.0 } else { std.f64.pow(10.0, v / 20.0) }
+    }
+}
+
+/// Takes the new goal: at once, over some ticks, or when the sound has dipped.
+fn Panel.head(mut p: Panel, i: u64, silent: bool) {
+    if p.goal[i] == p.v[i] && p.left[i] == 0 { return }
+    if silent || (p.keep[i] == .Whole && !p.abrupt[i] && i != OCTAVE && i != SUB + 1 && !(i >= OSC && i < OSC + OSC_N * 3)) { p.arrive(i); p.changed = true; return }
+    if p.abrupt[i] { p.waiting = true; return }
+    if p.left[i] == 0 { p.moving += 1 }
+    p.left[i] = GLIDES
+    p.hop[i] = (p.goal[i] - p.v[i]) / GLIDES.to_f64()
+    // A level that leaves 0 wakes up its oscillator.
+    p.changed = true
+}
+priv fn Panel.arrive(mut p: Panel, i: u64) { if p.left[i] > 0 { p.left[i] = 0; p.moving -= 1 }; p.v[i] = p.goal[i] }
+
+/// Everything reaches its goal now.
+fn Panel.land(mut p: Panel) { for i in 0..COUNT { p.arrive(i) }; p.waiting = false; p.changed = true }
+
+fn Panel.step(mut p: Panel) {
+    if p.moving > 0 {
+        for i in 0..COUNT {
+            if p.left[i] == 0 { continue }
+            p.left[i] -= 1
+            if p.left[i] == 0 { p.v[i] = p.goal[i]; p.moving -= 1; p.changed = true } else { p.v[i] += p.hop[i] }
+        }
+        // An amount of the matrix that glides has to reach its slot.
+        p.changed = true
+    }
+    if p.changed { p.plan() }
+}
+
+fn Panel.whole(p: Panel, i: u64) -> u64 { std.num.max(p.v[i], 0.0).to_u64() }
+fn Panel.times(p: Panel, i: u64) -> Times {
+    let at = ENV + i * ENV_N
+    Times { delay: p.v[at + DELAY], attack: p.v[at + ATTACK], hold: p.v[at + HOLD], decay: p.v[at + DECAY], sustain: p.v[at + SUSTAIN], release: p.v[at + RELEASE], rise: p.v[at + RISE], fall: p.v[at + FALL] }
+}
+
+/// Which of B, C, sub, noise (0 to 3) or itself (4) pushes the phase of an oscillator.
+fn Panel.feed(p: Panel, osc: u64) -> u64 { p.whole(OSC + osc * OSC_N + FM_FROM) + osc }
+
+/// Finds out what is in use.
+fn Panel.plan(mut p: Panel) {
+    p.changed = false
+    p.used = 0
+    let aimed: [bool; 56] = [false; 56]
+    p.lfo = [false; 3]
+    for i in 0..SLOTS {
+        let at = MATRIX + i * 4
+        let (from, to, amount, via) = (p.whole(at), p.whole(at + 1), p.v[at + 2], p.whole(at + 3))
+        if from == 0 || to == 0 || amount == 0.0 { continue }
+        let pitch = to == 1 || (to >= AIM_OSC && to < AIM_SUB && (to - AIM_OSC) % AIM_OSC_N == 0)
+        p.slots[p.used] = Slot { from, to, amount: if pitch { bent(amount) } else { amount }, via, whole: pitch && from == 7 }
+        p.used += 1
+        aimed[to] = true
+        for s in [from, via] { if s >= 4 && s <= 6 { p.lfo[s - 4] = true } }
+    }
+    p.feeds = [false; 4]
+    p.sub = p.v[SUB + 2] > 0.0 || p.goal[SUB + 2] > 0.0 || aimed[AIM_SUB]
+    p.noise = p.v[NOISE + 1] > 0.0 || p.goal[NOISE + 1] > 0.0 || aimed[AIM_NOISE]
+    for o in 0..3u64 {
+        let at = OSC + o * OSC_N
+        p.osc[o] = p.v[at + LEVEL] > 0.0 || p.goal[at + LEVEL] > 0.0 || aimed[AIM_OSC + o * AIM_OSC_N + 2] || (o > 0 && p.feeds[o - 1])
+        if !p.osc[o] { continue }
+        let feed = p.feed(o)
+        if feed < 4 && (p.v[at + FM] > 0.0 || p.goal[at + FM] > 0.0 || aimed[AIM_OSC + o * AIM_OSC_N + 6]) { p.feeds[feed] = true }
+        if p.v[at + RING] > 0.0 || p.goal[at + RING] > 0.0 || aimed[AIM_OSC + o * AIM_OSC_N + 7] { p.feeds[o] = true }
+    }
+    if p.feeds[2] { p.sub = true }
+    if p.feeds[3] { p.noise = true }
+    for i in 0..2u64 { let k = p.whole(FILTER + i * FILTER_N); p.comb[i] = k == COMB || k == HOLLOW }
+}
+
+/// An amount of pitch in keys: fine near the middle, two octaves at the end.
+fn bent(amount: f64) -> f64 { 24.0 * amount * amount.abs() }

@@ -80,6 +80,10 @@ fn App.named(s: App, step: str) -> Option<Msg> {
     for k in KINDS { if step == "Kind ${k.name()}" { return .Some(.Kind { kind: k }) } }
     for t in FITS { if step == "Fit ${t.1}" { return .Some(.Fit { fit: t.0 }) } }
     if step.starts_with("Tile ") { return .Some(.Tile { i: number(step[5..step.len()]), clicks: 1u32, extend: false }) }
+    if step.starts_with("Number ") {
+        for k in darkroom.KEYS { if step == "Number ${k.name()}" { return .Some(.Number { dial: .Tune { key: k }, step: .Open }) } }
+        return match step { "Number Strength" => .Some(.Number { dial: .Strength, step: .Open }), "Number Straighten" => .Some(.Number { dial: .Level, step: .Open }), "Number Quality" => .Some(.Number { dial: .Quality, step: .Open }), _ => .None }
+    }
     if step.starts_with("Straighten ") { return .Some(.Level { slide: .Step { by: ((std.num.parse_f64(step[11..step.len()]) ?? 0.0) * 10.0).round().to_i64() - s.recipe().shape.tilt } }) }
     match step {
         "Apply" => .Some(.Apply), "Enter" => .Some(.Enter), "Escape" => .Some(.Escape), "Actual" => .Some(.Actual), "Plain" => .Some(.Plain)
@@ -429,11 +433,11 @@ fn run(d: Desks, mut u: update.Updater, mut bad: bool) -> (bool, Vec<str>) needs
         // The note beside the button under the pointer.
         if r.find_slot(id) is .Some(at) {
             let leased = r.take_slot(at)
-            if move leased is .Some(w) { s.taps.watch(w.session.scene); let (t, drawn) = s.tips.watch(w.session.scene, s.now, || s.menus()); s.tips = move t; if drawn { changed = true }; r.restore_slot(at, move w) }
+            if move leased is .Some(w) { s.taps.watch(w.session.scene); let (t, drawn) = s.tips.watch(w.session.scene, s.now, || s.menus()); s.tips = move t; if drawn { changed = true }; match s.number.watch(mut w.session.scene) { .Same => (), .Drawn => changed = true, .Done => { s.keep_number(); changed = true } }; r.restore_slot(at, move w) }
         }
         if changed { r.invalidate(id) }
         let waiting = s.busy > 0 || s.saving > 0
-        r.set_idle_wait_ms(if waiting { 8 } else { 40 })
+        r.set_idle_wait_ms(if waiting || s.number.on is .Some(_) { 8 } else { 40 })
         if leaving && s.saving == 0 { r.request_quit() }
         if s.snap && !changed {
             s.snap = false

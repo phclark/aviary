@@ -45,11 +45,12 @@ priv fn bessel(x: f64) -> f64 {
     sum
 }
 
-/// `step` is how many samples of the source make one of the result.
-fn Sieve.new(step: f64) -> Sieve {
+/// `step` is how many samples of the source make one of the result. `width` is how far the filter looks to
+/// each side. Tests that only ask about time take a narrow one, which is quicker.
+fn Sieve.new(step: f64, width: f64 = 24.0) -> Sieve {
     let edge = std.num.min(1.0, 1.0 / step)
-    let reach = (24.0 / edge / 4.0).ceil().to_u64() * 4
-    let width = reach.to_f64()
+    let reach = (width / edge / 4.0).ceil().to_u64() * 4
+    let wide = reach.to_f64()
     let s = Sieve { table: Vec.filled<f32>((PLACES + 1) * reach * 2, 0.0), reach, plain: step == 1.0 }
     let low = edge * (if step > 1.0 { 0.91 } else { 0.95 })
     let most = bessel(9.0)
@@ -60,7 +61,7 @@ fn Sieve.new(step: f64) -> Sieve {
             let x = k.to_f64() - (reach - 1).to_f64() - part
             let y = std.f64.PI * x * low
             let sinc = if y.abs() < 1.0e-9 { 1.0 } else { y.sin() / y }
-            let edge_ = 1.0 - (x / width) * (x / width)
+            let edge_ = 1.0 - (x / wide) * (x / wide)
             let v = if edge_ <= 0.0 { 0.0 } else { sinc * bessel(9.0 * edge_.sqrt()) / most }
             sum += v
             s.table[p * reach * 2 + k] = v.to_f32()

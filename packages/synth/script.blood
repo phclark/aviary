@@ -1,0 +1,97 @@
+/// How the library writes a sound down: short words that stand for values of controls.
+///
+/// | Written | Means |
+/// | --- | --- |
+/// | `f1_drive=30`, `a_warp=Sync` | One control. `_` in a choice stands for a space |
+/// | `a=Saw/70` | Wave and level of an oscillator |
+/// | `f1=Ladder/800/30` | Type, cutoff and resonance of a filter |
+/// | `amp=5/300/70/200` | Attack, decay, sustain and release. Also `fil` and `free` |
+/// | `lfo1=Sine/5.2`, `lfo1=Square/1/8` | Shape and rate, in Hz or in time |
+/// | `lfo1*wheel>pitch:0.3st` | A row of the matrix: source, what scales it, target, amount |
+/// | `steps=100,-40,0`, `notes=0,7,12` | The steps, in percent or in keys |
+namespace synth
+
+const SHORTS: [str; 19] = ["none", "amp", "fil", "free", "lfo1", "lfo2", "lfo3", "steps", "vel", "key", "wheel", "bend", "chance", "every", "m1", "m2", "m3", "m4", "always"]
+
+priv fn number(s: str) -> Option<f64> { let t = if s.starts_with("+") { s[1..s.len()].clone() } else { s.clone() }; try { .Some(std.num.parse_f64(t)?) } catch { _ => .None } }
+
+/// The values that a text stands for, and the words that stand for nothing.
+pub fn read(text: str, table: [tone.Control], aims: [Aim]) -> (Vec<(str, f64)>, Vec<str>) {
+    let (out, wrong): (Vec<(str, f64)>, Vec<str>) = ([], [])
+    let row: u64 = 1
+    for line in text.lines() { for word in line.split(" ") {
+        if word == "" { continue }
+        if !one_word(word, table, aims, mut row, mut out) { wrong.push(word.clone()) }
+    } }
+    (move out, move wrong)
+}
+
+priv fn cut(s: str, by: str) -> Option<(str, str)> { try { let i = s.find(by)?; .Some((s[0..i].clone(), s[i + by.len()..s.len()].clone())) } catch { _ => .None } }
+
+/// The value for a control, from a number or the name of a choice.
+priv fn worth(c: tone.Control, s: str) -> Option<f64> {
+    if number(s) is .Some(v) { return if v >= c.low && v <= c.high { .Some(v) } else { .None } }
+    let name = s.replace("_", " ")
+    for i in 0..c.choices.len() { if c.choices[i] == name { return .Some(i.to_f64()) } }
+    .None
+}
+priv fn put(id: str, s: str, table: [tone.Control], mut out: Vec<(str, f64)>) -> bool {
+    let .Some(i) = find(table, id) else { return false }
+    let .Some(v) = worth(table[i], s) else { return false }
+    out.push((id.clone(), v))
+    true
+}
+priv fn place_of(list: [str], s: str) -> Option<u64> { for i in 0..list.len { if list[i] == s { return .Some(i) } }; .None }
+
+priv fn one_word(word: str, table: [tone.Control], aims: [Aim], mut row: u64, mut out: Vec<(str, f64)>) -> bool {
+    if cut(word, ">") is .Some((left, right)) {
+        let .Some((target, amount)) = cut(right, ":") else { return false }
+        let (from, via) = if cut(left, "*") is .Some((a, b)) { (a.clone(), b.clone()) } else { (left.clone(), "none") }
+        let (.Some(f), .Some(v)) = (place_of(SHORTS, from), place_of(SHORTS, via)) else { return false }
+        let to: Option<u64> = .None
+        for i in 0..aims.len { if aims[i].short == target { to = .Some(i) } }
+        let .Some(t) = to else { return false }
+        let keys = amount.ends_with("st")
+        let .Some(n) = number(if keys { amount[0..amount.len() - 2].clone() } else { amount.clone() }) else { return false }
+        let pitch = target.ends_with("pitch")
+        let x = if keys && pitch { 100.0 * std.f64.copysign(std.f64.sqrt(n.abs() / 24.0), n) } else if keys { n / 0.96 } else { n }
+        if x.abs() > 100.0 || row > SLOTS { return false }
+        for (what, value) in [("from", f.to_f64()), ("to", t.to_f64()), ("amount", x), ("via", v.to_f64())] { out.push(("m${row}_$what", value)) }
+        row += 1
+        return true
+    }
+    let .Some((id, value)) = cut(word, "=") else { return false }
+    let parts = value.split("/")
+    match id {
+        "a" | "b" | "c" => parts.len() == 2 && put("${id}_wave", parts[0], table, mut out) && put("${id}_level", parts[1], table, mut out)
+        "f1" | "f2" => parts.len() == 3 && put("${id}_type", parts[0], table, mut out) && put("${id}_cutoff", parts[1], table, mut out) && put("${id}_resonance", parts[2], table, mut out)
+        "amp" | "fil" | "free" => {
+            let n = if id == "fil" { "filter" } else { id.clone() }
+            parts.len() == 4 && put("${n}_attack", parts[0], table, mut out) && put("${n}_decay", parts[1], table, mut out) && put("${n}_sustain", parts[2], table, mut out) && put("${n}_release", parts[3], table, mut out)
+        }
+        "lfo1" | "lfo2" | "lfo3" => {
+            if parts.len() < 2 || !put("${id}_shape", parts[0], table, mut out) { return false }
+            let rest = value[parts[0].len() + 1..value.len()].clone()
+            if parts.len() == 2 && number(rest) is .Some(_) { put("${id}_rate", rest, table, mut out) } else { put("${id}_beat", rest, table, mut out) }
+        }
+        "steps" | "notes" => {
+            let all = value.split(",")
+            if all.len() > 16 { return false }
+            out.push(("steps_count", all.len().to_f64()))
+            for i in 0..all.len() { let .Some(v) = number(all[i]) else { return false }; out.push(("step_${i + 1}", if id == "notes" { v / 0.24 } else { v })) }
+            true
+        }
+        _ => put(id, value, table, mut out)
+    }
+}
+
+test "a written sound becomes values, and mistakes are found" {
+    let (c, a) = (controls(), aims())
+    let (v, wrong) = read("a=Saw/70 f1=Low_24/800/30 amp=5/300/70/200\nlfo1=Sine/5.2 lfo2=Square/1/8 lfo1*wheel>pitch:0.24st fil>f1.cut:48st notes=0,12 a_warp=Sync x=1 a_wave=Nothing a>b f1_cutoff=5", c.view_of(), a.view_of())
+    assert wrong.len() == 4 && wrong[0] == "x=1"
+    for (id, want) in [("a_wave", 2.0f64), ("f1_type", 2.0), ("f1_cutoff", 800.0), ("amp_sustain", 70.0), ("lfo1_rate", 5.2), ("lfo2_beat", 10.0), ("m1_from", 4.0), ("m1_via", 10.0), ("m1_to", 1.0), ("m1_amount", 10.0), ("m2_amount", 50.0), ("step_2", 50.0), ("steps_count", 2.0), ("a_warp", 1.0)] {
+        let hit = false
+        for (k, x) in v { if k == id { assert (x - want).abs() < 1.0e-9; hit = true } }
+        assert hit
+    }
+}

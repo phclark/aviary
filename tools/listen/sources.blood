@@ -1,0 +1,131 @@
+/// Small pieces of music to put through the effects, made here, and the files they end up in.
+namespace listen
+
+const TAU: f64 = 6.283185307179586
+
+fn chance(n: u64) -> f64 { effects.chance(n) }
+
+/// A plucked string: Karplus and Strong, "Digital synthesis of plucked-string and drum timbres" (1983).
+fn pluck(mut out: Vec<f32>, at: f64, hz: f64, loud: f64, seconds: f64, dull: f64, pan: f64) {
+    let size = 48000.0 / hz - 0.5
+    let n = size.to_u64()
+    let part = size - n.to_f64()
+    let line = Vec.with_capacity<f64>(n + 2)
+    let last = 0.0f64
+    for i in 0..n + 2 { let x = chance(i + (at * 1000.0).to_u64() * 31 + n); last += (x - last) * dull; line.push(last) }
+    let first = (at * 48000.0).to_u64()
+    let keep = std.f64.pow(10.0, -3.0 / (hz * seconds))
+    let (k, old) = (0u64, 0.0f64)
+    for i in 0..(seconds * 48000.0).to_u64() {
+        let (a, b) = (line[k], line[(k + 1) % (n + 1)])
+        let x = a + (b - a) * (1.0 - part)
+        line[k] = (x + old) * 0.5 * keep
+        old = x
+        k = (k + 1) % (n + 1)
+        let j = (first + i) * 2
+        if j + 1 >= out.len() { return }
+        out[j] = out[j] + (x * loud * (1.0 - pan)).to_f32()
+        out[j + 1] = out[j + 1] + (x * loud * (1.0 + pan)).to_f32()
+    }
+}
+
+const ROOTS: [i64; 4] = [45, 41, 48, 43]
+fn hz_of(key: i64) -> f64 { 440.0 * std.f64.pow(2.0, (key - 69).to_f64() / 12.0) }
+fn empty(bars: u64, bpm: f64) -> Vec<f32> { Vec.filled<f32>((bars.to_f64() * 240.0 / bpm * 48000.0).to_u64() * 2, 0.0) }
+
+fn guitar(bars: u64, bpm: f64) -> Vec<f32> {
+    let out = empty(bars, bpm)
+    let beat = 60.0 / bpm
+    for b in 0..bars {
+        let root = ROOTS[b % 4]
+        let third = if b % 4 == 0 { 3i64 } else { 4 }
+        for (when, loud) in [(0.0f64, 1.0f64), (1.5, 0.7), (2.5, 0.85), (3.0, 0.6)] { for (s, up) in [(0u64, 0i64), (1, 7), (2, 12), (3, 12 + third), (4, 19)] { pluck(mut out, (b.to_f64() * 4.0 + when) * beat + s.to_f64() * 0.011, hz_of(root + up), 0.2 * loud, 2.2, 0.3, (s.to_f64() - 2.0) * 0.05) } }
+    }
+    move out
+}
+fn bass(bars: u64, bpm: f64) -> Vec<f32> {
+    let out = empty(bars, bpm)
+    for b in 0..bars { for (when, up, loud) in [(0.0f64, 0i64, 1.0f64), (1.0, 0, 0.6), (1.5, 7, 0.8), (2.5, 12, 0.9), (3.0, 7, 0.7), (3.5, 5, 0.8)] { pluck(mut out, (b.to_f64() * 4.0 + when) * 60.0 / bpm, hz_of(ROOTS[b % 4] - 12 + up), 0.4 * loud, 1.1, 0.25, 0.0) } }
+    move out
+}
+/// A soft chord of many overtones that swells.
+fn pad(bars: u64, bpm: f64) -> Vec<f32> {
+    let out = empty(bars, bpm)
+    let bar = 240.0 / bpm * 48000.0
+    for i in 0..out.len() / 2 {
+        let b = (i.to_f64() / bar).to_u64()
+        let x = i.to_f64() / bar - b.to_f64()
+        let env = std.num.min(1.0, x * 6.0) * std.num.min(1.0, (1.0 - x) * 12.0)
+        let t = i.to_f64() / 48000.0
+        for (k, up) in [(0u64, 12i64), (1, 19), (2, 24 + (if b % 4 == 0 { 3i64 } else { 4 }))] {
+            let hz = hz_of(ROOTS[b % 4] + up)
+            for h in 1..7u64 { let v = (t * hz * h.to_f64() * TAU).sin() * env * 0.05 / h.to_f64(); for c in 0..2u64 { out[i * 2 + c] = out[i * 2 + c] + (v * (if (k + h + c) % 2 == 0 { 1.0 } else { 0.7 })).to_f32() } }
+        }
+    }
+    move out
+}
+/// Something like a voice: pulses through the three resonances of a vowel, and a sharp S now and then. The
+/// resonances follow Peterson and Barney, "Control methods used in a study of the vowels" (1952).
+fn voice(bars: u64, bpm: f64) -> Vec<f32> {
+    let out = empty(bars, bpm)
+    let beat = 60.0 / bpm * 48000.0
+    let tune: [i64; 8] = [57, 60, 62, 60, 57, 55, 57, 52]
+    let vowels: [[f64; 3]; 3] = [[730.0, 1090.0, 2440.0], [530.0, 1840.0, 2480.0], [300.0, 870.0, 2240.0]]
+    let (phase, pitch) = (0.0f64, 200.0f64)
+    let y1: [f64; 3] = [0.0f64; 3]
+    let y2: [f64; 3] = [0.0f64; 3]
+    let (past, past2) = (0.0f64, 0.0f64)
+    for i in 0..out.len() / 2 {
+        let at = i.to_f64() / beat
+        let n = at.to_u64()
+        let x = at - n.to_f64()
+        let t = i.to_f64() / 48000.0
+        pitch += (hz_of(tune[n % 8]) * (1.0 + 0.007 * (t * 5.4 * TAU).sin()) - pitch) * 0.0006
+        phase += pitch / 48000.0
+        if phase >= 1.0 { phase -= 1.0 }
+        let pulse = if phase < 0.6 { (phase / 0.6 * std.f64.PI).sin() } else { 0.0 }
+        let air = pulse - past
+        past = pulse
+        let env = std.num.clamp((x - 0.14) * 9.0, 0.0, 1.0) * std.num.clamp((1.0 - x) * 9.0, 0.0, 1.0)
+        let sum = 0.0f64
+        for f in 0..3u64 {
+            let hz = vowels[n % 3][f]
+            let r = (-std.f64.PI * (60.0 + hz * 0.04) / 48000.0).exp()
+            let v = air * (1.0 - r) * 14.0 + 2.0 * r * (hz * TAU / 48000.0).cos() * y1[f] - r * r * y2[f]
+            y2[f] = y1[f]
+            y1[f] = v
+            sum += v / (1.0 + f.to_f64() * 0.7)
+        }
+        let noise = chance(i)
+        let hiss = noise - past2
+        past2 = noise
+        let s = if n % 2 == 0 { std.num.clamp(x * 30.0, 0.0, 1.0) * std.num.clamp((0.16 - x) * 30.0, 0.0, 1.0) } else { 0.0 }
+        let v = (sum * env * 0.22 * (if n % 4 == 3 { 0.35 } else { 1.0 }) + hiss * s * 0.05).to_f32()
+        out[i * 2] = v
+        out[i * 2 + 1] = v
+    }
+    move out
+}
+
+/// 16-bit sound with two channels. The loudest sample ends up at most at -1 dB.
+fn save(path: str, pcm: [f32]) needs { std.sys.Fs, std.sys.Stdio } fails { std.sys.IoError } {
+    let most: f32 = 0.0
+    for x in pcm { most = std.num.max(most, x.abs()) }
+    let g = if most > 0.89 { 0.89 / most } else { 1.0 }
+    let b = std.bytes.Bytes.with_capacity(pcm.len * 2 + 44)
+    b.push_str("RIFF")
+    b.push_u32_le((pcm.len * 2 + 36).to_u32())
+    b.push_str("WAVEfmt ")
+    b.push_u32_le(16u32)
+    b.push_u16_le(1u16)
+    b.push_u16_le(2u16)
+    b.push_u32_le(48000u32)
+    b.push_u32_le(192000u32)
+    b.push_u16_le(4u16)
+    b.push_u16_le(16u16)
+    b.push_str("data")
+    b.push_u32_le((pcm.len * 2).to_u32())
+    for x in pcm { b.push_u16_le(((x * g * 32767.0).round().to_i64() & 0xffff).to_u16()) }
+    std.sys.Fs.write(path, std.bytes.Bytes.into_vec(move b))?
+    say("${path}  ${short(pcm.len.to_f64() / 96000.0, 1)} s, level ${short(loud(pcm).0, 1)} dB, peak ${short(loud(pcm).1, 1)} dB${if g < 1.0 { ", turned down" } else { "" }}")
+}

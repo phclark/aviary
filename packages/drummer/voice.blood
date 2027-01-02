@@ -1,0 +1,386 @@
+/// One sounding hit: up to 128 partials that ring and fade, and up to four kinds of noise, each with its
+/// own filter. Everything is added up from sines below the top of hearing, so nothing folds back.
+namespace drummer
+
+const HZ: f64 = 48000.0
+/// Everything that moves slower than a sample moves once in this many.
+const STEP: u64 = 16
+const GROUPS: u64 = 16
+/// The highest partial.
+const TOP: f64 = 19000.0
+
+@inline(always) fn eight(x: f64) -> simd<f32, 8> { std.simd.f32x8.splat(x.to_f32()) }
+
+/// A hit while it is being made. There is one for the whole kit. Each partial is written down as
+/// logarithms, and `finish` works all of them out eight at a time.
+struct Plan {
+    n: u64 = 0
+    /// Logarithms of the pitch and the time, the level, left to right, the ms to speak, and 1 if it bends.
+    pitch: Vec<f32>, time: Vec<f32>, loudness: Vec<f32>, side: Vec<f32>, slow: Vec<f32>, bends: Vec<f32>
+    w: [simd<f32, 8>; 16] = [std.simd.f32x8.splat(0.0); 16], re: [simd<f32, 8>; 16] = [std.simd.f32x8.splat(0.0); 16]
+    cr: [simd<f32, 8>; 16] = [std.simd.f32x8.splat(0.0); 16], sr: [simd<f32, 8>; 16] = [std.simd.f32x8.splat(0.0); 16]
+    left: [simd<f32, 8>; 16] = [std.simd.f32x8.splat(0.0); 16], right: [simd<f32, 8>; 16] = [std.simd.f32x8.splat(0.0); 16], rise: [simd<f32, 8>; 16] = [std.simd.f32x8.splat(0.0); 16]
+    /// Tilt of the partials around 700 Hz, in powers of the frequency, and how fast a soft stick loses the top.
+    tilt: f64 = 0.0, soft: f64 = 0.0
+    tune: f64 = 1.0, long: f64 = 1.0, loud: f64 = 1.0
+    hisses: u64 = 0
+    hiss: [Noise; 4] = [Noise {}; 4]
+    bend: f64 = 0.0, bend_ms: f64 = 10.0
+    dice: u64 = 0
+    /// How much one hit differs from the next, from 0 to 1, and how much of the stick is heard.
+    differ: f64 = 0.0, snap: f64 = 1.0
+}
+fn Plan.new() -> Plan {
+    let z = Vec.filled<f32>(GROUPS * 8, 0.0)
+    Plan { pitch: z.clone(), time: z.clone(), loudness: z.clone(), side: z.clone(), slow: z.clone(), bends: z }
+}
+fn Plan.clear(mut p: Plan) {
+    p.n = 0
+    p.hisses = 0
+    p.hiss = [Noise {}; 4]
+    p.bend = 0.0
+    p.bend_ms = 10.0
+    p.soft = 0.0
+}
+/// Chance from -1 to 1.
+fn Plan.any(mut p: Plan) -> f64 { p.dice += 1; effects.chance(p.dice) }
+
+/// One partial, by the logarithms of its pitch and of the seconds until it is 60 dB down. `side` goes from
+/// -1 to 1, and `rise` is how many ms it takes to speak, for cymbals, whose top builds up.
+fn Plan.add(mut p: Plan, pitch: f64, loud: f64, time: f64, side: f64, rise: f64, bends: f64) {
+    let i = p.n
+    if i >= GROUPS * 8 { return }
+    p.pitch[i] = pitch.to_f32()
+    p.time[i] = time.to_f32()
+    // Half of them start the other way, or all would meet in one sharp point.
+    let sign: f64 = if effects.chance(9000 + i * 5) < 0.0 && i > 0 { -1.0 } else { 1.0 }
+    p.loudness[i] = (loud * sign * (1.0 + 0.4 * p.differ * p.any())).to_f32()
+    p.side[i] = side.to_f32()
+    p.slow[i] = rise.to_f32()
+    p.bends[i] = bends.to_f32()
+    p.n += 1
+}
+fn Plan.ring(mut p: Plan, hz: f64, loud: f64, seconds: f64, side: f64, rise: f64) { p.add(hz.ln(), loud, seconds.ln(), side, rise, 1.0) }
+/// The same, but it keeps its pitch while the drum bends: for what the stick and the shell do.
+fn Plan.tick(mut p: Plan, hz: f64, loud: f64, seconds: f64, side: f64) { p.add(hz.ln(), loud * p.snap, seconds.ln(), side, 0.0, 0.0) }
+
+/// A short series for a 256th of the exponent, squared eight times. Right to 5 digits, and the same everywhere.
+@inline(always) fn exp8(x: simd<f32, 8>) -> simd<f32, 8> {
+    let t = std.simd.f32x8.clamp(x, -40.0, 20.0) * eight(1.0 / 256.0)
+    let y = eight(1.0) + t * (eight(1.0) + t * (eight(0.5) + t * (eight(1.0 / 6.0) + t * (eight(1.0 / 24.0) + t * eight(1.0 / 120.0)))))
+    for _ in 0..8u64 { y = y * y }
+    y
+}
+/// Sine and cosine up to half a turn, by doubling a small angle twice.
+@inline(always) fn turn8(w: simd<f32, 8>) -> (simd<f32, 8>, simd<f32, 8>) {
+    let t = w * eight(0.25)
+    let q = t * t
+    let s = t * (eight(1.0) + q * (eight(-1.0 / 6.0) + q * (eight(1.0 / 120.0) + q * (eight(-1.0 / 5040.0) + q * eight(1.0 / 362880.0)))))
+    let c = eight(1.0) + q * (eight(-0.5) + q * (eight(1.0 / 24.0) + q * (eight(-1.0 / 720.0) + q * eight(1.0 / 40320.0))))
+    for _ in 0..2u64 { let d = s * c; c = eight(1.0) - (s * s + s * s); s = d + d }
+    (s, c)
+}
+
+fn Plan.finish(mut p: Plan) {
+    while p.n % 8 > 0 { let i = p.n; p.pitch[i] = 5.0; p.time[i] = 0.0; p.loudness[i] = 0.0; p.side[i] = 0.0; p.slow[i] = 0.0; p.bends[i] = 0.0; p.n += 1 }
+    let (one, zero) = (eight(1.0), eight(0.0))
+    let (tune, long) = (eight(p.tune.ln()), eight(-p.long.ln()))
+    for g in 0..p.n / 8 {
+        let pitch = eighth(p.pitch, g) + tune
+        let f = exp8(pitch)
+        let w = f * eight(std.f64.TAU / HZ)
+        let (s, c) = turn8(std.simd.f32x8.min(w, eight(3.0)))
+        let x = std.simd.f32x8.min(exp8(long - eighth(p.time, g)) * eight(6.907755 / HZ), eight(0.07))
+        let r = one - x + x * x * eight(0.5) - x * x * x * eight(1.0 / 6.0)
+        p.cr[g] = c * r
+        p.sr[g] = s * r
+        p.w[g] = w * eighth(p.bends, g)
+        let much = eighth(p.loudness, g) * eight(p.loud) * exp8((pitch - eight(6.551080335)) * eight(p.tilt) - f * eight(p.soft))
+        // Nothing above the top of hearing, and nothing that only shakes the speaker.
+        let heard = std.simd.f32x8.clamp((eight(TOP) - f) * eight(0.01), 0.0, 1.0)
+        p.re[g] = much * heard
+        let side = eighth(p.side, g)
+        p.left[g] = one - std.simd.f32x8.max(side, zero)
+        p.right[g] = one + std.simd.f32x8.min(side, zero)
+        p.rise[g] = one - exp8(zero - eight(16000.0 / HZ) / std.simd.f32x8.max(eighth(p.slow, g), eight(0.001)))
+    }
+}
+
+@derive(Copy, Eq) enum Pass { Low, Band, High }
+
+/// A burst of noise through one filter. `again` are the ms at which it starts afresh, as hands do that
+/// clap together but not quite.
+@derive(Copy) struct Noise { pass: Pass = .Band, hz: f64 = 1000.0, q: f64 = 0.7, loud: f64 = 0.0, seconds: f64 = 0.1, rise: f64 = 0.0, wide: f64 = 0.0, again: [f64; 4] = [0.0f64; 4], until: f64 = 0.0 }
+
+fn Plan.noise(mut p: Plan, n: Noise) {
+    if p.hisses >= 4 { return }
+    let m = n
+    m.hz = std.num.clamp(n.hz * p.tune.sqrt(), 30.0, 20000.0)
+    m.seconds = std.num.max(n.seconds * p.long, 0.002)
+    m.loud = n.loud * p.loud * (p.tilt * (m.hz / 700.0).ln() * 0.8 - m.hz * p.soft * 0.8).exp()
+    p.hiss[p.hisses] = m
+    p.hisses += 1
+}
+
+/// Noise eight numbers at a time: Bob Jenkins's small generator.
+@derive(Copy) struct Grain { a: simd<u32, 8> = std.simd.u32x8.splat(0xf1ea5eed), b: simd<u32, 8> = std.simd.u32x8.splat(1), c: simd<u32, 8> = std.simd.u32x8.splat(1), d: simd<u32, 8> = std.simd.u32x8.splat(1) }
+@overflow(wrap) fn Grain.seed(mut g: Grain, n: u64) {
+    let s = [0u32; 8]
+    for i in 0..8u64 { s[i] = (((n + i * 7919) * 0x9e3779b97f4a7c15u64) >> 32).to_u32() }
+    let v = std.simd.u32x8.from_array(s)
+    g = Grain { a: std.simd.u32x8.splat(0xf1ea5eed), b: v, c: v, d: v }
+    for _ in 0..12u64 { let _ = g.next() }
+}
+@inline(always) fn Grain.next(mut g: Grain) -> simd<f32, 8> {
+    let e = std.simd.u32x8.wrapping_sub(g.a, std.simd.u32x8.rotate_left(g.b, 27))
+    g.a = g.b ^ std.simd.u32x8.rotate_left(g.c, 17)
+    g.b = std.simd.u32x8.wrapping_add(g.c, g.d)
+    g.c = std.simd.u32x8.wrapping_add(g.d, e)
+    g.d = std.simd.u32x8.wrapping_add(e, g.a)
+    std.simd.u32x8.to_f32(g.d) * std.simd.f32x8.splat(4.656612873077393e-10) - std.simd.f32x8.splat(1.0)
+}
+
+/// Four filtered noises in stereo: two lanes for each.
+struct Hiss {
+    on: bool = false
+    grain: Grain = Grain {}
+    ic1: simd<f32, 8> = std.simd.f32x8.splat(0.0), ic2: simd<f32, 8> = std.simd.f32x8.splat(0.0)
+    a1: simd<f32, 8> = std.simd.f32x8.splat(0.0), a2: simd<f32, 8> = std.simd.f32x8.splat(0.0), a3: simd<f32, 8> = std.simd.f32x8.splat(0.0)
+    m0: simd<f32, 8> = std.simd.f32x8.splat(0.0), m1: simd<f32, 8> = std.simd.f32x8.splat(0.0), m2: simd<f32, 8> = std.simd.f32x8.splat(0.0)
+    /// The level is a slow fall minus a quick one, which makes the rise.
+    slow: simd<f32, 8> = std.simd.f32x8.splat(0.0), quick: simd<f32, 8> = std.simd.f32x8.splat(0.0), fall: simd<f32, 8> = std.simd.f32x8.splat(0.0), fade: simd<f32, 8> = std.simd.f32x8.splat(0.0)
+    /// What the left and the right ear hear of each lane.
+    one: simd<f32, 8> = std.simd.f32x8.splat(0.0), two: simd<f32, 8> = std.simd.f32x8.splat(0.0)
+    parts: [Noise; 4] = [Noise {}; 4]
+    next: [u64; 4] = [0u64; 4]
+    count: u64 = 0
+}
+
+/// Simper's state variable filter for each of them, as in `effects`.
+fn Hiss.start(mut h: Hiss, parts: [Noise; 4], n: u64, seed: u64) {
+    h.on = n > 0
+    h.count = n
+    if n == 0 { return }
+    h.grain.seed(seed)
+    h.parts = parts
+    h.next = [0u64; 4]
+    let z = [0.0f32; 8]
+    let (a1, a2, a3, m0, m1, m2, fall, fade, one, two) = (z, z, z, z, z, z, z, z, z, z)
+    for k in 0..n {
+        let p = parts[k]
+        let g = (std.f64.PI * std.num.min(p.hz, 22000.0) / HZ).tan()
+        let q = 1.0 / p.q
+        let x = 1.0 / (1.0 + g * (g + q))
+        // Noise through a narrow band is quieter, so all kinds come out about as loud as they say.
+        let much = p.loud * (match p.pass { .Low => (9000.0 / (p.hz + 400.0)).sqrt(), .Band => (9000.0 * p.q / (p.hz + 400.0)).sqrt(), .High => 1.4 })
+        for c in 0..2u64 {
+            let i = k * 2 + c
+            a1[i] = x.to_f32()
+            a2[i] = (g * x).to_f32()
+            a3[i] = (g * g * x).to_f32()
+            m0[i] = (if p.pass == .High { much } else { 0.0 }).to_f32()
+            m1[i] = (match p.pass { .Low => 0.0, .Band => q * much, .High => -q * much }).to_f32()
+            m2[i] = (match p.pass { .Low => much, .Band => 0.0, .High => -much }).to_f32()
+            fall[i] = (-6.907755 / (p.seconds * HZ)).exp().to_f32()
+            fade[i] = (if p.rise <= 0.0 { 0.0 } else { (-2200.0 / (p.rise * HZ)).exp() }).to_f32()
+            one[i] = if c == 0 { 1.0 } else { 0.0 }
+            two[i] = (if c == 0 { 1.0 - p.wide } else { p.wide }).to_f32()
+        }
+    }
+    h.a1 = std.simd.f32x8.from_array(a1)
+    h.a2 = std.simd.f32x8.from_array(a2)
+    h.a3 = std.simd.f32x8.from_array(a3)
+    h.m0 = std.simd.f32x8.from_array(m0)
+    h.m1 = std.simd.f32x8.from_array(m1)
+    h.m2 = std.simd.f32x8.from_array(m2)
+    h.fall = std.simd.f32x8.from_array(fall)
+    h.fade = std.simd.f32x8.from_array(fade)
+    h.one = std.simd.f32x8.from_array(one)
+    h.two = std.simd.f32x8.from_array(two)
+    h.ic1 = std.simd.f32x8.splat(0.0)
+    h.ic2 = h.ic1
+    let s = [0.0f32; 8]
+    for k in 0..n { s[k * 2] = 1.0; s[k * 2 + 1] = 1.0 }
+    h.slow = std.simd.f32x8.from_array(s)
+    h.quick = h.slow
+}
+/// Starts the bursts that are due, and stops when nothing is left.
+fn Hiss.step(mut h: Hiss, age: u64) {
+    let (slow, quick) = (std.simd.f32x8.to_array(h.slow), std.simd.f32x8.to_array(h.quick))
+    let changed = false
+    let (most, waiting) = (0.0f32, false)
+    for k in 0..h.count {
+        let p = h.parts[k]
+        while h.next[k] < 4 && p.again[h.next[k]] > 0.0 && age.to_f64() >= p.again[h.next[k]] * HZ / 1000.0 {
+            // A new burst comes on top of what is left of the last one.
+            slow[k * 2] = 1.0
+            slow[k * 2 + 1] = 1.0
+            quick[k * 2] = 1.0 - (slow[k * 2] - quick[k * 2])
+            quick[k * 2] = std.num.min(1.0, quick[k * 2])
+            quick[k * 2 + 1] = quick[k * 2]
+            h.next[k] = h.next[k] + 1
+            changed = true
+        }
+        if h.next[k] < 4 && p.again[h.next[k]] > 0.0 { waiting = true }
+        most = std.num.max(most, slow[k * 2] * p.loud.to_f32())
+    }
+    if changed { h.slow = std.simd.f32x8.from_array(slow); h.quick = std.simd.f32x8.from_array(quick) }
+    if most < 2.0e-6 && !waiting { h.on = false }
+}
+
+/// One hit.
+struct Voice {
+    on: bool = false
+    piece: u64 = 0, key: i64 = 0
+    /// Counts all hits, so the oldest is known, and the samples of this one.
+    born: u64 = 0, age: u64 = 0
+    n: u64 = 0
+    cr: [simd<f32, 8>; 16] = [std.simd.f32x8.splat(0.0); 16], sr: [simd<f32, 8>; 16] = [std.simd.f32x8.splat(0.0); 16], w: [simd<f32, 8>; 16] = [std.simd.f32x8.splat(0.0); 16]
+    c: [simd<f32, 8>; 16] = [std.simd.f32x8.splat(0.0); 16], s: [simd<f32, 8>; 16] = [std.simd.f32x8.splat(0.0); 16]
+    re: [simd<f32, 8>; 16] = [std.simd.f32x8.splat(0.0); 16], im: [simd<f32, 8>; 16] = [std.simd.f32x8.splat(0.0); 16]
+    left: [simd<f32, 8>; 16] = [std.simd.f32x8.splat(0.0); 16], right: [simd<f32, 8>; 16] = [std.simd.f32x8.splat(0.0); 16]
+    up: [simd<f32, 8>; 16] = [std.simd.f32x8.splat(1.0); 16], climb: [simd<f32, 8>; 16] = [std.simd.f32x8.splat(0.0); 16], rise: [simd<f32, 8>; 16] = [std.simd.f32x8.splat(0.0); 16], rises: [bool; 16] = [false; 16]
+    bend: f64 = 0.0, bend_keep: f64 = 0.0
+    hiss: Hiss = Hiss {}
+    /// Its own level, and how fast a hand takes it away.
+    g: f32 = 1.0, keep: f32 = 1.0
+    level: f32 = 1.0
+}
+
+@inline(always) fn eighth(a: [f32], g: u64) -> simd<f32, 8> { std.simd.f32x8.load_slice(a, g * 8) }
+
+fn Voice.start(mut v: Voice, p: Plan, seed: u64) {
+    v.on = true
+    v.age = 0
+    v.g = 1.0
+    v.keep = 1.0
+    v.n = p.n / 8
+    let zero = std.simd.f32x8.splat(0.0)
+    for g in 0..v.n {
+        v.w[g] = p.w[g]
+        v.cr[g] = p.cr[g]
+        v.sr[g] = p.sr[g]
+        v.c[g] = v.cr[g]
+        v.s[g] = v.sr[g]
+        v.re[g] = p.re[g]
+        v.im[g] = zero
+        v.left[g] = p.left[g]
+        v.right[g] = p.right[g]
+        v.rise[g] = p.rise[g]
+        v.rises[g] = std.simd.f32x8.reduce_min(v.rise[g]) < 0.99
+        v.up[g] = if v.rises[g] { zero } else { std.simd.f32x8.splat(1.0) }
+    }
+    v.bend = p.bend
+    v.bend_keep = (-16000.0 / (HZ * std.num.max(p.bend_ms, 0.5))).exp()
+    v.hiss.start(p.hiss, p.hisses, seed)
+}
+
+/// The same hit, taken away within about this many ms.
+fn Voice.choke(mut v: Voice, ms: f64) { v.keep = std.num.min(v.keep, (-4605.0 / (HZ * ms)).exp().to_f32()) }
+
+fn Voice.step(mut v: Voice) {
+    if v.bend.abs() > 1.0e-4 {
+        // All partials bend together. The turn is small, so a short series is exact enough.
+        let b = eight(v.bend)
+        let (half, sixth, last, tiny) = (eight(-0.5), eight(-1.0 / 6.0), eight(1.0 / 24.0), eight(1.0 / 120.0))
+        for g in 0..v.n {
+            let d = v.w[g] * b
+            let q = d * d
+            let cd = eight(1.0) + q * (half + q * last)
+            let sd = d * (eight(1.0) + q * (sixth + q * tiny))
+            v.c[g] = v.cr[g] * cd - v.sr[g] * sd
+            v.s[g] = v.sr[g] * cd + v.cr[g] * sd
+        }
+        v.bend = v.bend * v.bend_keep
+        if v.bend.abs() <= 1.0e-4 { for g in 0..v.n { v.c[g] = v.cr[g]; v.s[g] = v.sr[g] } }
+    }
+    if v.age % 64 < STEP {
+        // Partials that have died leave, which keeps long tails cheap.
+        let g: u64 = 0
+        let most: f32 = 0.0
+        while g < v.n {
+            let m = std.simd.f32x8.reduce_max(std.simd.f32x8.max(std.simd.f32x8.abs(v.re[g]), std.simd.f32x8.abs(v.im[g])))
+            most = std.num.max(most, m)
+            if m * v.g * v.level > 1.5e-6 { g += 1; continue }
+            v.n -= 1
+            let l = v.n
+            v.w[g] = v.w[l]
+            v.cr[g] = v.cr[l]
+            v.sr[g] = v.sr[l]
+            v.c[g] = v.c[l]
+            v.s[g] = v.s[l]
+            v.re[g] = v.re[l]
+            v.im[g] = v.im[l]
+            v.left[g] = v.left[l]
+            v.right[g] = v.right[l]
+            v.rise[g] = v.rise[l]
+            v.rises[g] = v.rises[l]
+            v.up[g] = v.up[l]
+        }
+    }
+    for g in 0..v.n { if v.rises[g] { v.climb[g] = (eight(1.0) - v.up[g]) * v.rise[g] * eight(0.0625) } }
+    if v.hiss.on { v.hiss.step(v.age) }
+    if (v.n == 0 && !v.hiss.on) || v.g < 1.0e-6 { v.on = false }
+}
+
+@inline(always) fn sum_of(v: simd<f32, 8>) -> f32 { let a = std.simd.f32x8.to_array(v); ((a[0] + a[4]) + (a[2] + a[6])) + ((a[1] + a[5]) + (a[3] + a[7])) }
+
+/// Adds at most one step to `al` and `ar`, still in eight parts, so that all voices can be added up at once.
+fn Voice.run(mut v: Voice, mut al: [simd<f32, 8>; 16], mut ar: [simd<f32, 8>; 16], m: u64) {
+    for g in 0..v.n {
+        let (re, im) = (v.re[g], v.im[g])
+        let (c, s) = (v.c[g], v.s[g])
+        let (gl, gr) = (v.left[g], v.right[g])
+        if v.rises[g] {
+            let u = v.up[g]
+            let d = v.climb[g]
+            for j in 0..m {
+                let t = re * c - im * s
+                im = re * s + im * c
+                re = t
+                u = u + d
+                let y = im * u
+                al[j] = al[j] + y * gl
+                ar[j] = ar[j] + y * gr
+            }
+            v.up[g] = u
+        } else {
+            for j in 0..m {
+                let t = re * c - im * s
+                im = re * s + im * c
+                re = t
+                al[j] = al[j] + im * gl
+                ar[j] = ar[j] + im * gr
+            }
+        }
+        v.re[g] = re
+        v.im[g] = im
+    }
+    if v.hiss.on {
+        let (ic1, ic2, slow, quick) = (v.hiss.ic1, v.hiss.ic2, v.hiss.slow, v.hiss.quick)
+        let (a1, a2, a3) = (v.hiss.a1, v.hiss.a2, v.hiss.a3)
+        let (m0, m1, m2) = (v.hiss.m0, v.hiss.m1, v.hiss.m2)
+        let (fall, fade) = (v.hiss.fall, v.hiss.fade)
+        let (one, two) = (v.hiss.one, v.hiss.two)
+        let grain = v.hiss.grain
+        for j in 0..m {
+            let x = grain.next()
+            let v3 = x - ic2
+            let v1 = a1 * ic1 + a2 * v3
+            let v2 = ic2 + a2 * ic1 + a3 * v3
+            ic1 = v1 + v1 - ic1
+            ic2 = v2 + v2 - ic2
+            let o = (m0 * x + m1 * v1 + m2 * v2) * (slow - quick)
+            slow = slow * fall
+            quick = quick * fade
+            al[j] = al[j] + o * one
+            ar[j] = ar[j] + o * two
+        }
+        v.hiss.ic1 = ic1
+        v.hiss.ic2 = ic2
+        v.hiss.slow = slow
+        v.hiss.quick = quick
+        v.hiss.grain = grain
+    }
+    v.age += m
+}

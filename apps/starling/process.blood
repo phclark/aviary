@@ -57,7 +57,7 @@ fn Engine.turn(mut e: Engine, x: Exchange, now: u64) -> u64 needs { guests.Mem, 
 /// Whether the inputs have brought everything up to the end of the take.
 priv fn Engine.arrived(e: Engine) -> bool {
     if e.clock >= e.ended + LINGER { return true }
-    for r in e.racks { for a in r.ears { if a.taped { for p in e.ins { if p.key == a.source && e.clock - p.lag - e.h.offset < e.ended { return false } } } } }
+    for r in e.racks { for a in r.ears { if a.taped { for p in e.ins { if p.key == a.source && e.clock - p.lag - e.h.offset - e.late() < e.ended { return false } } } } }
     true
 }
 
@@ -65,7 +65,9 @@ priv fn Engine.report(mut e: Engine, x: Exchange) {
     if e.slips.len() == 0 { return }
     let s = match e.slips.try_remove(e.slips.len() - 1) { .Some(s) => move s, .None => { return } }
     s.round = e.round
-    s.at = e.at
+    // Slow effects hold everything back, and the playhead shows what is heard.
+    s.at = e.at - std.num.min(e.played, e.late())
+    if e.racks.len() > 0 && e.racks[0].looping && e.laps > 0 && s.at < e.racks[0].loop_in { s.at += e.racks[0].loop_out - e.racks[0].loop_in }
     s.count = e.count
     s.played = e.played
     s.elapsed = e.elapsed
@@ -82,6 +84,11 @@ priv fn Engine.report(mut e: Engine, x: Exchange) {
             s.levels.push((r.ears[i].key * 2 + 1, r.graph.lines[i].down))
             r.graph.lines[i].peak = 0.0
         }
+        for i in 0..r.ears.len() { if r.ears[i].key == e.h.watch { for k in 0..r.score.effects_of(i) { if r.score.metered(i, k) is .Some(c) && s.levels.len() + 24 < s.levels.cap() {
+            let (loud, less) = r.graph.take_levels(c.0)
+            s.levels.push((CARDS + c.1 * 2, loud))
+            s.levels.push((CARDS + c.1 * 2 + 1, less))
+        } } } }
         s.levels.push((ROOM_LEVEL, r.graph.room_peak))
         s.levels.push((MAIN_LEVEL, r.graph.main_peak))
         r.graph.room_peak = 0.0
@@ -122,7 +129,8 @@ fn Engine.process(mut e: Engine, x: Exchange, n: u64, heard: i64) needs { guests
         if looping && e.at >= e.racks[0].loop_out {
             e.end_pass(x, true)
             e.at = e.racks[0].loop_in
-            e.hush(x, heard + sample_time(done.to_i64()))
+            e.laps += 1
+            e.hush(x, heard + sample_time(done.to_i64() + e.late()))
             e.ease()
         }
     }
@@ -137,7 +145,7 @@ priv fn Engine.step(mut e: Engine, x: Exchange, from: u64, n: u64, heard: i64) n
     }
     let live = false
     for i in 0..e.racks[0].ears.len() { if e.listen(x, i, n) { live = true } }
-    if run { e.send_out(x, n, heard) }
+    if run { e.send_out(x, n, heard + sample_time(e.late())); e.collect(x, n) }
     if run || live || e.h.awake { e.silent = 0; e.resting = false }
     if e.resting { for i in from * 2..(from + n) * 2 { e.main[i] = 0.0; e.cue[i] = 0.0 } }
     else if e.racks.try_remove(0) is .Some(rack) {
@@ -156,6 +164,30 @@ priv fn Engine.step(mut e: Engine, x: Exchange, from: u64, n: u64, heard: i64) n
     if e.passing { e.elapsed += n.to_i64() }
     e.clock += n.to_i64()
     e.smooth(from, n)
+}
+
+/// Takes what the band has ready for this part of the song.
+priv fn Engine.collect(mut e: Engine, x: Exchange, n: u64) {
+    for i in 0..e.racks[0].score.parts.len() {
+        let slot = e.racks[0].score.parts[i].slot
+        if slot == NOWHERE { continue }
+        let said = e.holds[slot].take(x.band, slot, e.laps, e.at, mut e.racks[0].graph.lines[i].given.items.slice_mut(0, n * 2))
+        if said == 1 { let _ = x.words.try_send(.Behind { track: e.racks[0].ears[i].key }) }
+        if said == 2 { let at = e.at; e.again(x, slot, at) }
+    }
+}
+
+/// Plays the live keys of an instrument that remembers. True if that sounds.
+priv fn Engine.listen_hands(mut e: Engine, i: u64, n: u64) -> bool {
+    if e.racks[0].graph.lines[i].hands.len() == 0 { return false }
+    if e.racks.try_remove(0) is .Some(rack) {
+        let r = move rack
+        let sounding = play_hands(mut r.graph.lines[i].hands[0], r.score.parts[i].staff, mut r.ears[i].voices, e.at, e.running && e.count == 0, mut r.graph.lines[i].input.items.slice_mut(0, n * 2))
+        r.graph.lines[i].live = sounding
+        e.racks.push(move r)
+        return sounding
+    }
+    false
 }
 
 /// Fills in what a track hears of its input or its keys. True if that sounds.
@@ -180,7 +212,7 @@ priv fn Engine.listen(mut e: Engine, x: Exchange, i: u64, n: u64) -> bool {
             found = true
             if kind is .Audio && e.racks[0].ears[i].taped && (e.recording || e.ending) {
                 let pcm = std.mem.take(mut e.side)
-                e.capture(x, i, std.buf.slice(pcm.items, 0, m), e.clock - p.lag - e.h.offset)
+                e.capture(x, i, std.buf.slice(pcm.items, 0, m), e.clock - p.lag - e.h.offset - e.late())
                 e.side = move pcm
             }
             break
@@ -191,6 +223,7 @@ priv fn Engine.listen(mut e: Engine, x: Exchange, i: u64, n: u64) -> bool {
         if on { for k in 0..m { e.racks[0].graph.lines[i].input[k] = e.side[k] }; e.racks[0].graph.lines[i].live = true }
         return on
     }
+    if kind is .Instrument { return e.listen_hands(i, n) }
     if e.racks[0].ears[i].voices.len() == 0 && e.racks[0].ears[i].laps.len() == 0 { return false }
     if e.racks.try_remove(0) is .Some(rack) {
         let r = move rack
@@ -240,7 +273,7 @@ priv fn Engine.send_out(e: Engine, x: Exchange, n: u64, heard: i64) {
 
 priv fn Engine.tick(mut e: Engine, from: u64, n: u64) {
     let spb = e.racks[0].score.spb
-    let first = if e.count > 0 { -e.count } else { e.at }
+    let first = (if e.count > 0 { -e.count } else { e.at }) - e.late()
     for i in 0..n {
         let pos = (first + i.to_i64()).to_f64()
         let beat = (pos / spb).floor()
@@ -314,7 +347,7 @@ fn Engine.touch(mut e: Engine, x: Exchange, t: Strike, heard: i64) {
     if kind == 0x90u8 && t.bytes[2] == 0u8 { kind = 0x80u8 }
     if kind == 0xC0u8 || kind < 0x80u8 { return }
     // What was playing when the key went down tells where it belongs.
-    let at = if t.at == 0 { e.clock } else { std.num.min(e.clock, e.clock + (t.at.to_i64() - heard) * RATE.to_i64() / 1_000_000_000) }
+    let at = if t.at == 0 { e.clock } else { std.num.min(e.clock, e.clock + (t.at.to_i64() - heard) * RATE.to_i64() / 1_000_000_000) } - e.late()
     let number = if kind == 0xE0u8 || kind == 0xD0u8 { 255u8 } else { t.bytes[1] }
     let value = if kind == 0xD0u8 { t.bytes[1] } else { t.bytes[2] }
     if t.track == NOWHERE {
@@ -361,6 +394,9 @@ fn Engine.touch(mut e: Engine, x: Exchange, t: Strike, heard: i64) {
         else if kind == 0xB0u8 && number == 64u8 {
             if value >= 64u8 { if !e.pedals.contains((key, t.from, channel)) && e.pedals.len() < 250 { e.pedals.push((key, t.from, channel)) } }
             else { e.pedal_up(x, key, i, t.from, channel, at) }
+        }
+        if heard_now && what is .Instrument {
+            for h in mut e.racks[0].graph.lines[i].hands { if bend_by(t.bytes) is .Some(v) { h.pull = v } else if wheel_by(t.bytes) is .Some(v) { h.push = v } }
         }
         if heard_now && what is .Plugin { e.racks[0].graph.lines[i].tell([(status & 0xF0u8) | channel_byte(e.racks[0].ears[i].midi), t.bytes[1], t.bytes[2]]); e.silent = 0; e.resting = false }
         if heard_now && what is .External && e.racks[0].ears[i].out != NOWHERE { let _ = x.posts.try_send(Post { to: e.racks[0].ears[i].out, bytes: [(status & 0xF0u8) | channel_byte(e.racks[0].ears[i].midi), t.bytes[1], t.bytes[2]] }) }
@@ -419,10 +455,10 @@ priv fn Engine.follow_route(mut e: Engine, x: Exchange, r: Route, t: Strike, val
     for i in 0..e.racks[0].ears.len() {
         if e.racks[0].ears[i].key != r.track { continue }
         if e.racks[0].ears[i].passing {
-            if r.does != LEVEL { let _ = x.tape.try_send(.Turn { track: r.track, control: r.does, v, at }) }
+            if r.does != LEVEL && r.does < OTHERS { let _ = x.tape.try_send(.Turn { track: r.track, control: r.does, v, at }) }
             if r.kind == 0xB0u8 { let _ = x.tape.try_send(.Raw { track: r.track, bytes: t.bytes, at }) }
         }
-        if r.does == LEVEL { e.racks[0].score.turn_up(i, v * 0.6 - 54.0) } else { e.racks[0].score.turn(i, r.does, v) }
+        if r.does == LEVEL { e.racks[0].score.turn_up(i, v * 0.6 - 54.0) } else if r.does < OTHERS { e.racks[0].score.turn(i, r.does, v) }
         let _ = x.words.try_send(.Turned { track: r.track, control: r.does, v: if r.does == LEVEL { v * 0.6 - 54.0 } else { v } })
     }
 }

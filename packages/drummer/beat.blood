@@ -1,0 +1,495 @@
+/// The drummer: turns a style, a player and a few settings into plain notes. The same settings and seed
+/// always give the same notes. Every decision by chance has its own number, made from the seed, the bar,
+/// the place and what it is for, so one setting never disturbs what another one decided.
+namespace drummer
+
+/// One note: where it starts in the region and how long it is in quarter notes, and a velocity from 0 to 1.
+@derive(Copy) pub struct Stroke { beat: f64, key: i64, velocity: f64, length: f64 }
+
+/// A note of another track to play along with: where it starts in the region, and how much it counts, 0 to 1.
+@derive(Copy) pub struct Accent { beat: f64, strength: f64 }
+
+pub struct Settings {
+    style: str = "rock", player: u64 = 0
+    /// One value for each of `dials()`, in order.
+    values: Vec<f64> = []
+    bpm: f64 = 120.0
+    /// The meter, such as 4 and 4, or 6 and 8.
+    top: u64 = 4, bottom: u64 = 4
+    heard: Vec<Accent> = []
+}
+
+const PHRASES: [str; 3] = ["2 bars", "4 bars", "8 bars"]
+
+/// The settings of the drummer, described like the controls of an instrument.
+pub fn dials() -> Vec<tone.Control> {
+    [
+        dial("complexity", "Complexity", "Feel", 0.0, 100.0, 50.0, "%", true, "From the barest beat to the busiest. One side of the pad.")
+        dial("loudness", "Loudness", "Feel", 0.0, 100.0, 62.0, "%", true, "How hard the drummer plays. It never changes what is played. The other side of the pad.")
+        dial("variety", "Variety", "Feel", 0.0, 100.0, 40.0, "%", false, "How much the small notes change from bar to bar. At zero every bar is the same.")
+        dial("fills", "Fills", "Fills", 0.0, 100.0, 40.0, "%", true, "How many: first at the end of long phrases, then more often.")
+        dial("fill_size", "Fill size", "Fills", 0.0, 100.0, 50.0, "%", true, "From a beat to a whole bar.")
+        dial("swing", "Swing", "Feel", 0.0, 100.0, 0.0, "%", true, "Every second note comes later, up to long and short as in a shuffle.")
+        dial("push", "Push or drag", "Timing", -30.0, 30.0, 0.0, "ms", false, "Ahead of the beat to the left, behind it to the right.")
+        dial("looseness", "Looseness", "Timing", 0.0, 100.0, 35.0, "%", false, "How far from a machine: small differences in time and force.")
+        pick("time", "Time", "Feel", 1.0, ["Half time", "Normal", "Double time"], false, "Kick and snare at half or double speed, under the same cymbals.")
+        pick("pattern", "Kick and snare", "Parts", 0.0, ["The player's", "Pattern 1", "Pattern 2", "Pattern 3", "Pattern 4", "Pattern 5"], true, "The player's own, or what another player of this style would do.")
+        pick("cymbals", "Cymbals", "Parts", 0.0, ["The player's", "Closed hi-hat", "Open hi-hat", "Ride", "Ride bell", "None"], true, "What keeps the time.")
+        pick("toms", "Toms", "Parts", 0.0, ["The player's", "Only in fills", "None"], false, "Where the toms play.")
+        pick("percussion", "Percussion", "Parts", 0.0, ["The player's", "None", "Shaker", "Tambourine", "Clap", "Cowbell", "Conga"], true, "What a second player adds.")
+        dial("crashes", "Crashes", "Fills", 0.0, 100.0, 60.0, "%", false, "How often a crash marks a new part.")
+        pick("phrase", "Phrase", "Form", 1.0, PHRASES, false, "How many bars belong together. Fills come at their end.")
+        pick("intro", "Start", "Form", 0.0, ["At once", "Count-in", "Build up", "Pickup fill"], false, "How the region begins.")
+        pick("ending", "End", "Form", 0.0, ["Goes on", "Last hit", "Short stop", "Fade"], false, "How the region ends.")
+        dial("follow", "Follow", "Parts", 0.0, 100.0, 0.0, "%", false, "How closely the kick goes with another track.")
+    ]
+}
+
+@derive(Copy, Eq) enum Dial { Complexity, Loudness, Variety, Fills, FillSize, Swing, Push, Looseness, Time, Pattern, Cymbals, Toms, Percussion, Crashes, Phrase, Intro, Ending, Follow }
+const DIALS: [Dial; 18] = [.Complexity, .Loudness, .Variety, .Fills, .FillSize, .Swing, .Push, .Looseness, .Time, .Pattern, .Cymbals, .Toms, .Percussion, .Crashes, .Phrase, .Intro, .Ending, .Follow]
+fn Settings.at(s: Settings, d: Dial) -> f64 { for i in 0..DIALS.len { if DIALS[i] == d && i < s.values.len() { return s.values[i] } }; 0.0 }
+
+pub fn styles() -> Vec<tone.About> { [tone.About { id: s.id.clone(), name: s.name.clone(), group: s.group.clone(), hint: s.hint.clone() } for s in style_list()] }
+/// The players of a style: a name and a line about each.
+pub fn players(style: str) -> Vec<(str, str)> { let s = style_of(style); [(g.name.clone(), g.hint.clone()) for g in s.grooves] }
+/// The name of the kit that suits a style, from `presets()`.
+pub fn kit_for(style: str) -> str { style_of(style).kit.clone() }
+pub fn tempo_for(style: str) -> f64 { style_of(style).bpm }
+/// The settings that suit a style, one for each of `dials()`.
+pub fn usual(style: str) -> Vec<f64> {
+    let s = style_of(style)
+    let out: Vec<f64> = []
+    for c in dials() { out.push(match c.id { "loudness" => s.loud, "swing" => s.swing, "looseness" => s.loose, "crashes" => s.crashes, _ => c.usual }) }
+    move out
+}
+pub fn Settings.new(style: str, player: u64) -> Settings { Settings { style: style.clone(), player, values: usual(style), bpm: tempo_for(style) } }
+/// Changes one setting by its id.
+pub fn Settings.set(mut s: Settings, id: str, v: f64) { let list = dials(); for i in 0..list.len() { if list[i].id == id { s.values[i] = list[i].keep(v) } } }
+
+/// The first style stands in for a name that isn't there.
+fn style_of(id: str) -> Style { let list = style_list(); for s in list { if s.id == id { return s.clone() } }; list[0].clone() }
+
+// ---- chance and patterns ----
+
+/// A number from 0 to 1 that belongs to one decision.
+@overflow(wrap) fn luck(seed: u64, bar: u64, place: u64, what: u64) -> f64 {
+    effects.chance(((seed * 0x9e3779b97f4a7c15u64) ^ (bar * 0xc2b2ae3d27d4eb4fu64)) + place * 0x165667b19e3779f9u64 + what * 0x27d4eb2f165667c5u64) * 0.5 + 0.5
+}
+
+/// A row with its three ways to play, as numbers from 0 to 9.
+struct Row { ways: [Vec<f64>; 3] }
+fn row_of(text: str) -> Row {
+    let parts: Vec<Vec<f64>> = []
+    for p in text.split("/") {
+        let out: Vec<f64> = []
+        for c in p.chars() { if c == '.' { out.push(0.0) } else if c >= '0' && c <= '9' { out.push((c - 48).to_f64()) } }
+        parts.push(move out)
+    }
+    let last = parts.len() - 1
+    Row { ways: [parts[0].clone(), parts[std.num.min(1, last)].clone(), parts[last].clone()] }
+}
+fn Row.empty(r: Row) -> bool { r.ways[0].len() == 0 && r.ways[1].len() == 0 && r.ways[2].len() == 0 }
+/// What a way has at a place, counted from the start of the region's first groove bar.
+priv fn Row.one(r: Row, way: u64, bar: u64, place: u64, per_bar: u64) -> f64 {
+    let n = r.ways[way].len()
+    if n == 0 { return 0.0 }
+    r.ways[way][((bar * per_bar) % n + place) % n]
+}
+/// How hard to hit at a place, or 0. Between two ways, hits come and go one at a time as complexity moves:
+/// the strong ones first. `own` keeps the rows apart, and `vary`
+/// lets each bar decide a little differently.
+fn Row.play(r: Row, complexity: f64, vary: f64, bar: u64, place: u64, per_bar: u64, seed: u64, own: u64) -> f64 {
+    let c = std.num.clamp(complexity / 50.0, 0.0, 2.0)
+    let low: u64 = if c < 1.0 { 0 } else { 1 }
+    let t = c - low.to_f64()
+    let (a, b) = (r.one(low, bar, place, per_bar), r.one(low + 1, bar, place, per_bar))
+    if a == 0.0 && b == 0.0 { return 0.0 }
+    let when = 0.04 + (1.0 - std.num.max(a, b) / 9.0) * 0.5 + luck(seed, 0, place, own) * 0.42 + (luck(seed, bar + 1, place, own) - 0.5) * vary * 0.3
+    if a > 0.0 && b > 0.0 { a + (b - a) * t } else if b > 0.0 { if t >= when { b } else { 0.0 } } else if t < when { a } else { 0.0 }
+}
+
+// ---- meter ----
+
+/// One beat that people count: where it starts in the bar and how long it is, in quarter notes, and which
+/// beat of the written pattern it takes.
+@derive(Copy) struct Count { at: f64, long: f64, like: u64 }
+struct Meter { long: f64, counts: Vec<Count> = [], threes: bool = false }
+
+/// A meter that isn't four keeps the first beat, and a backbeat before the next bar.
+fn meter_of(top: u64, bottom: u64) -> Meter {
+    let (t, b) = (std.num.clamp(top, 1, 32), std.num.clamp(bottom, 1, 32))
+    let long = t.to_f64() * 4.0 / b.to_f64()
+    let threes = b >= 8 && t % 3 == 0 && t >= 6
+    let each = if threes { 12.0 / b.to_f64() } else { 1.0 }
+    let n = std.num.max(1, (long / each - 1.0e-9).ceil().to_u64())
+    let like: [u64; 8] = match n { 1 => [0, 1, 2, 3, 0, 1, 2, 3], 3 => [0, 2, 3, 0, 0, 2, 3, 0], 5 => [0, 1, 2, 2, 3, 0, 1, 2], 6 => [0, 1, 2, 3, 2, 3, 0, 1], 7 => [0, 1, 2, 3, 0, 2, 3, 0], _ => [0, 1, 2, 3, 0, 1, 2, 3] }
+    let m = Meter { long, threes }
+    for i in 0..n { let at = i.to_f64() * each; m.counts.push(Count { at, long: std.num.min(each, long - at), like: like[i % 8] }) }
+    move m
+}
+
+// ---- playing ----
+
+/// Who or what makes a sound: one pair of hands, one pair of feet, and a second player.
+@derive(Copy, Eq) enum Limb { Hand, Foot, Other }
+/// A note before the hands are counted and the timing is set.
+@derive(Copy) struct Mark { at: f64, key: i64, force: f64, limb: Limb, late: f64 = 0.0, grace: bool = false, own: u64 = 0 }
+
+fn rank_of(key: i64) -> u64 { match key { 49 | 52 | 55 | 57 => 9, 38 | 40 | 37 | 39 => 7, 41 | 43 | 45 | 47 | 48 | 50 => 6, 46 => 4, 63 | 64 | 62 => 5, 56 => 4, 54 => 3, _ => 2 } }
+
+/// Everything that stays the same through a region.
+struct Session { style: Style, groove: Groove, meter: Meter, seed: u64, kick: Row, snare: Row, ghost: Row, time: Row, open: Row, foot: Row, hand: Row, other: Row, back: i64, cymbal: i64, first: i64, second: i64, late: f64, toms: Vec<Vec<(i64, f64)>>, speed: f64, swing: f64 }
+
+fn tom_row(text: str) -> Vec<Vec<(i64, f64)>> {
+    let parts: Vec<Vec<(i64, f64)>> = []
+    for p in text.split("/") {
+        let out: Vec<(i64, f64)> = []
+        for c in p.chars() { if c != ' ' { out.push(letter(c)) } }
+        parts.push(move out)
+    }
+    while parts.len() < 3 { let l = parts[parts.len() - 1].clone(); parts.push(l) }
+    move parts
+}
+/// What a letter of a fill or a tom row plays, and how hard.
+fn letter(c: u32) -> (i64, f64) {
+    match c {
+        'S' => (38, 8.0), 's' => (38, 3.5), 'H' => (48, 8.0), 'h' => (48, 5.0), 'M' => (45, 8.0), 'm' => (45, 5.0), 'L' => (41, 8.5), 'l' => (41, 5.5), 'F' => (38, 9.0), 'R' => (37, 8.0), 'B' => (39, 8.0)
+        'O' => (46, 7.0), 'C' => (49, 9.0), 'U' => (38, 9.0), 'u' => (38, 5.0), 'K' => (36, 8.5), 'k' => (36, 4.5), _ => (0, 0.0)
+    }
+}
+
+fn session(s: Settings, seed: u64) -> Session {
+    let style = style_of(s.style)
+    let n = style.grooves.len()
+    let g = style.grooves[s.player % n].clone()
+    let k = s.at(.Pattern).to_u64()
+    let feet = style.grooves[if k == 0 { s.player % n } else { (k - 1) % n }].clone()
+    let threes = style.per == 3
+    // Patterns for percussion that a person asks for, in fours and in threes.
+    let asked = s.at(.Percussion).to_u64()
+    let extra: (i64, str) = match asked {
+        2 => (70i64, if threes { "5.4 6.4 5.4 6.4" } else { "5.4. 6.4. 5.4. 6.4./5.4. 6.4. 5.4. 6.4./5354 6354 5354 6354" })
+        3 => (54, if threes { "... 7.. ... 7../... 7.. ... 7../4.4 7.4 4.4 7.4" } else { ".... 7... .... 7.../..4. 7.4. ..4. 7.4./4343 7343 4343 7343" })
+        4 => (39, if threes { "... 7.. ... 7.." } else { ".... 7... .... 7.../.... 7... .... 7.../.... 7... .... 7..5" })
+        5 => (56, if threes { "7.. 5.. 7.. 5../7.5 5.. 7.5 5.." } else { "7... 5... 7... 5.../7... 5... 7... 5.../7.5. 5.5. 7.55 .55." })
+        6 => (63, if threes { "... ..5 ... 5.5" } else { ".... ..5. .... .5../4..4 ..6. 4..4 .66./4.46 .46. 4.46 .66." })
+        _ => (g.first, "")
+    }
+    let hand: str = if asked == 0 { g.hand.clone() } else { extra.1.clone() }
+    let cymbal: i64 = match s.at(.Cymbals).to_u64() { 1 => 42, 2 => 46, 3 => 51, 4 => 53, _ => g.cymbal }
+    let plain = s.at(.Cymbals) > 0.0
+    // A player without cymbals still has to play them when asked to.
+    let time: str = if s.at(.Cymbals) == 5.0 { "" } else if plain && (g.time == "" || g.cymbal == 40) { if threes { "7.. 7.. 7.. 7../7.5 7.5 7.5 7.5" } else { "7... 7... 7... 7.../7.5. 7.5. 7.5. 7.5./7.5. 7.5. 7.5. 7.55" } } else { g.time.clone() }
+    let speed: f64 = match s.at(.Time).to_u64() { 0 => 0.5, 2 => 2.0, _ => 1.0 }
+    Session {
+        style: style.clone(), groove: g.clone(), meter: meter_of(s.top, s.bottom), seed, kick: row_of(feet.kick), snare: row_of(feet.snare), ghost: row_of(feet.ghost)
+        time: row_of(time), open: row_of(if plain && s.at(.Cymbals) != 1.0 { "" } else { g.open.clone() }), foot: row_of(if s.at(.Cymbals) == 5.0 { "" } else { g.foot.clone() }), hand: row_of(hand), other: row_of(if asked == 0 { g.other.clone() } else { "" })
+        back: feet.back, cymbal, first: extra.0, second: g.second, late: feet.late, toms: if s.at(.Toms) == 0.0 { tom_row(g.toms) } else { [[], [], []] }, speed, swing: s.at(.Swing) / 100.0
+    }
+}
+
+/// Where a place in a beat is heard. Swing moves the middle of each pair towards two thirds.
+fn Session.bent(s: Session, x: f64) -> f64 {
+    if s.meter.threes { return x }
+    let half = 0.5 + s.swing / 6.0
+    if s.style.per == 3 {
+        // Written in threes, which is what full swing means. Without swing the last third falls on the half.
+        return if x < 2.0 / 3.0 { x * 1.5 * half } else { half + (x - 2.0 / 3.0) * 3.0 * (1.0 - half) }
+    }
+    if s.style.eighths { return if x < 0.5 { x * 2.0 * half } else { half + (x - 0.5) * 2.0 * (1.0 - half) } }
+    let (pair, y) = ((x * 2.0 + 1.0e-9).floor(), ((x * 2.0) % 1.0))
+    let z = if x * 2.0 - pair < 0.5 - 1.0e-9 { y * 2.0 * half } else { half + (y - 0.5) * 2.0 * (1.0 - half) }
+    (pair + z) * 0.5
+}
+
+/// A place of the written beat in one that has three parts: 6/8, 9/8 and 12/8.
+fn third_of(i: u64, per: u64) -> f64 { if per == 3 { i.to_f64() / 3.0 } else if i == 0 { 0.0 } else if i == 1 { 1.0 / 3.0 } else { 2.0 / 3.0 } }
+
+/// One bar of the groove, up to `until`. `bar` counts from the first bar of the main part.
+fn Session.bar(s: Session, set: Settings, bar: u64, start: f64, until: f64, complexity: f64, vary: f64, only_time: bool, no_snare: bool, mut out: Vec<Mark>) {
+    let (per, n) = (s.style.per, s.meter.counts.len())
+    let per_bar = per * 4
+    for i in 0..n {
+        let c = s.meter.counts[i]
+        for j in 0..per {
+            let x = if s.meter.threes { third_of(j, per) } else { s.bent(j.to_f64() / per.to_f64()) }
+            if x * (if s.meter.threes { c.long } else { 1.0 }) >= c.long - 1.0e-6 { continue }
+            let at = c.at + x * (if s.meter.threes { c.long } else { 1.0 })
+            if at >= until - 1.0e-6 { continue }
+            let place = c.like * per + j
+            // In three, two written places can fall on one. The softer one is left out.
+            let twin = s.meter.threes && per == 4 && j == 3
+            let here = start + at
+            // ---- hands that keep time, and the second player
+            let t = if s.meter.threes && !s.time.empty() && per == 4 { (if j == 3 { 0.0 } else if j == 0 { std.num.max(5.0, s.time.play(complexity, vary, bar, place, per_bar, s.seed, 1)) } else { 5.0 }) } else { s.time.play(complexity, vary, bar, place, per_bar, s.seed, 1) }
+            let o = if twin { 0.0 } else { s.open.play(complexity, vary, bar, place, per_bar, s.seed, 2) }
+            if o > 0.0 { out.push(Mark { at: here, key: 46, force: o, limb: .Hand, own: 2 }) }
+            else if t > 0.0 { out.push(Mark { at: here, key: s.cymbal, force: t, limb: .Hand, own: 1 }) }
+            if !twin {
+                let h = s.hand.play(complexity, vary, bar, place, per_bar, s.seed, 3)
+                if h > 0.0 && !only_time { out.push(Mark { at: here, key: high_or_low(s.first, h), force: h, limb: .Other, own: 3 }) }
+                let h2 = s.other.play(complexity, vary, bar, place, per_bar, s.seed, 4)
+                if h2 > 0.0 && !only_time { out.push(Mark { at: here, key: s.second, force: h2, limb: .Other, own: 4 }) }
+                let f = s.foot.play(complexity, vary, bar, place, per_bar, s.seed, 5)
+                if f > 0.0 { out.push(Mark { at: here, key: 44, force: f, limb: .Foot, own: 5 }) }
+            }
+            if only_time || twin { continue }
+            let toms = s.toms[if complexity < 25.0 { 0 } else if complexity < 75.0 { 1 } else { 2 }].clone()
+            if toms.len() > 0 && !no_snare { let (key, force) = toms[((bar * per_bar) % toms.len() + place) % toms.len()]; if key > 0 { out.push(Mark { at: here, key, force, limb: .Hand, own: 6 }) } }
+        }
+    }
+    if only_time { return }
+    // ---- kick and snare, which may go at half or double speed
+    let length = s.meter.long
+    let counted = n.to_f64()
+    for i in 0..n {
+        let c = s.meter.counts[i]
+        let steps = if s.speed == 2.0 { per * 2 } else { per }
+        for j in 0..steps {
+            let inside = j.to_f64() / steps.to_f64()
+            // Where this is in the written pattern, in counts.
+            let v = (if s.speed == 0.5 { (bar % 2).to_f64() * counted } else { 0.0 } + i.to_f64() + inside) * s.speed
+            let count = (v + 1.0e-9).floor()
+            let part = (v - count) * per.to_f64()
+            if (part - part.round()).abs() > 1.0e-6 { continue }
+            let like = s.meter.counts[count.to_u64() % n].like
+            let place = like * per + part.round().to_u64() % per
+            let j2 = part.round().to_u64() % per
+            if s.meter.threes && per == 4 && s.speed == 1.0 && j2 == 3 { continue }
+            let x = if s.meter.threes && s.speed == 1.0 { third_of(j2, per) } else if s.speed == 1.0 { s.bent(inside) } else { s.bent_any(inside) }
+            let at = c.at + x * (if s.meter.threes { c.long } else { 1.0 })
+            if x * (if s.meter.threes { c.long } else { 1.0 }) >= c.long - 1.0e-6 || at >= until - 1.0e-6 { continue }
+            let which = if s.speed == 0.5 { bar / 2 } else if s.speed == 2.0 { bar * 2 + count.to_u64() / n } else { bar }
+            let here = start + at
+            let k = s.kick.play(complexity, vary, which, place, per_bar, s.seed, 7)
+            // At double speed there is no room for the soft notes between.
+            let quick = s.speed == 2.0 && j2 % 2 == 1
+            if k > 0.0 && !(quick && k < 7.0) { out.push(Mark { at: here, key: 36, force: k, limb: .Foot, own: 7 }) }
+            if no_snare { continue }
+            let sn = s.snare.play(complexity, vary, which, place, per_bar, s.seed, 8)
+            let gh = if quick { 0.0 } else { s.ghost.play(complexity, vary, which, place, per_bar, s.seed, 9) }
+            let limb: Limb = if s.back == 39 { .Other } else { .Hand }
+            if sn > 0.0 { out.push(Mark { at: here, key: s.back, force: sn, limb, late: if sn >= 6.0 { s.late } else { 0.0 }, own: 8 }) }
+            else if gh > 0.0 { out.push(Mark { at: here, key: 38, force: gh, limb: .Hand, own: 9 }) }
+        }
+    }
+    if set.at(.Follow) > 0.0 { s.follow(set, bar, start, std.num.min(until, length), mut out) }
+}
+/// Swing for places that are not on the written grid, when kick and snare go at another speed.
+fn Session.bent_any(s: Session, x: f64) -> f64 {
+    if s.meter.threes { return x }
+    let half = 0.5 + s.swing / 6.0
+    if s.style.per == 3 { return s.bent(x) }
+    if s.style.eighths { return if x < 0.5 { x * 2.0 * half } else { half + (x - 0.5) * 2.0 * (1.0 - half) } }
+    let pair = (x * 2.0 + 1.0e-9).floor()
+    let y = x * 2.0 - pair
+    (pair + (if y < 0.5 { y * 2.0 * half } else { half + (y - 0.5) * 2.0 * (1.0 - half) })) * 0.5
+}
+/// The high conga, and now and then the low one for accents.
+fn high_or_low(key: i64, force: f64) -> i64 { if key == 63 && force < 4.5 { 62 } else if key == 63 && force > 6.5 { 64 } else if key == 70 && force >= 6.0 { 82 } else { key } }
+
+/// Moves the kick towards the notes of another track. The first beat stays, and the backbeat stays free.
+fn Session.follow(s: Session, set: Settings, bar: u64, start: f64, until: f64, mut out: Vec<Mark>) {
+    let much = set.at(.Follow) / 100.0
+    let grid = if s.meter.threes || s.style.per == 3 { 3.0 } else { 4.0 }
+    let kept: Vec<Mark> = []
+    for m in out {
+        if m.key != 36 || m.own != 7 || m.at < start || m.at - start < 1.0e-6 { kept.push(m); continue }
+        let near = false
+        for h in set.heard { if (h.beat - m.at).abs() < 0.13 { near = true } }
+        if near || luck(s.seed, bar, ((m.at - start) * 48.0).round().to_u64(), 20) >= much { kept.push(m) }
+    }
+    for h in set.heard {
+        if !(h.strength > 0.0) || h.beat < start - 0.1 || h.beat >= start + until - 1.0e-6 { continue }
+        // The strongest notes come first as the setting goes up.
+        if std.num.min(h.strength, 1.0) < 1.0 - much { continue }
+        let x = h.beat - start
+        let whole = (x + 0.02).floor()
+        let at = start + whole + s.bent_any(std.num.clamp(((x - whole) * grid).round() / grid, 0.0, 1.0))
+        if at >= start + until - 1.0e-6 { continue }
+        let taken = false
+        for k in kept { if (k.at - at).abs() < 0.1 && (k.key == 36 || (k.own == 8 && k.force >= 6.0)) { taken = true } }
+        if !taken { kept.push(Mark { at, key: 36, force: 5.0 + 4.0 * std.num.min(h.strength, 1.0), limb: .Foot, own: 7 }) }
+    }
+    out = move kept
+}
+
+/// A fill that ends with the bar. Returns how many beats it takes.
+fn Session.fill(s: Session, set: Settings, bar: u64, start: f64, size: f64, mut out: Vec<Mark>) -> f64 {
+    let most = s.meter.long
+    let unit = if s.meter.threes { 1.5 } else { 1.0 }
+    let want = std.num.clamp((size * most / unit).round(), 1.0, 4.0)
+    let complexity = set.at(.Complexity)
+    let (best, choice): (f64, Vec<Fill>) = (0.0, [])
+    for f in fills_of(s.style.fills) {
+        if f.beats > want || f.beats * unit > most + 1.0e-6 || f.from > complexity { continue }
+        if f.beats > best { best = f.beats; choice = [] }
+        if f.beats == best { choice.push(f.clone()) }
+    }
+    if choice.len() == 0 { return 0.0 }
+    let f = choice[std.num.min((luck(s.seed, bar, 0, 30) * choice.len().to_f64()).to_u64(), choice.len() - 1)].clone()
+    let long = f.beats * unit
+    let from = start + most - long
+    let no_toms = set.at(.Toms) == 2.0
+    for feet in [false, true] {
+        let words = (if feet { f.feet.clone() } else { f.hands.clone() }).split(" ")
+        let b: u64 = 0
+        for w in words {
+            let n = w.len()
+            let i: u64 = 0
+            for c in w.chars() {
+                let (key, force) = letter(c)
+                let x = i.to_f64() / n.to_f64()
+                i += 1
+                if key == 0 { continue }
+                // Fours swing like the groove. Threes and rolls are even.
+                let y = if n == 4 && s.style.per == 4 { s.bent(x) } else if n == 3 && s.style.per == 3 { s.bent(x) } else { x }
+                let at = (b.to_f64() + y) * unit
+                let grow = 0.84 + 0.16 * at / long
+                let k = if no_toms && (key == 48 || key == 45 || key == 41) { 38 } else { key }
+                out.push(Mark { at: from + at, key: k, force: force * grow, limb: if key == 36 { .Foot } else if key == 39 { .Other } else { .Hand }, own: 10 })
+                if c == 'F' { out.push(Mark { at: from + at, key: 38, force: 3.0, limb: .Hand, grace: true, own: 11 }) }
+                if c == 'U' && !no_toms { out.push(Mark { at: from + at, key: 41, force: force * grow, limb: .Hand, own: 10 }) }
+            }
+            b += 1
+        }
+    }
+    long
+}
+
+/// How many bars of a region belong to its beginning, and how many to its end.
+fn form_of(set: Settings, bars: u64) -> (u64, u64) {
+    let intro: u64 = match set.at(.Intro).to_u64() { 0 => 0, 2 => if bars >= 8 { 2 } else { 1 }, _ => 1 }
+    let ending: u64 = match set.at(.Ending).to_u64() { 0 => 0, 3 => std.num.min(4, bars / 2), _ => 1 }
+    (if bars < 3 { 0 } else { intro }, if bars < 2 { 0 } else { ending })
+}
+
+/// How willingly a fill comes at the end of a bar: 0 for the best place, 1 for the last resort.
+fn place_of(bar: u64, bars: u64, phrase: u64, closing: bool) -> f64 {
+    if bar + 1 == bars { return if closing { 0.02 } else { 0.18 } }
+    if (bar + 1) % (phrase * 2) == 0 { 0.06 } else if (bar + 1) % phrase == 0 { 0.3 } else if phrase > 2 && (bar + 1) % (phrase / 2) == 0 { 0.62 } else { 0.9 }
+}
+
+/// The notes of a region of this many bars.
+pub fn beat(set: Settings, bars: u64, seed: u64) -> Vec<Stroke> {
+    let s = session(set, seed)
+    let long = s.meter.long
+    let (intro, ending) = form_of(set, bars)
+    let closing = set.at(.Ending).to_u64()
+    let hits_end = closing == 1 || closing == 2
+    let main = bars - intro - (if hits_end { ending } else { 0 })
+    let phrase: u64 = [2u64, 4, 8][std.num.min(set.at(.Phrase).to_u64(), 2)]
+    let (complexity, crashes) = (set.at(.Complexity), set.at(.Crashes) / 100.0)
+    let marks: Vec<Mark> = []
+    // How much the part that came before asks for a crash on the next first beat.
+    let crash: f64 = if crashes > 0.6 { 0.5 } else { 2.0 }
+    for b in 0..intro {
+        let start = b.to_f64() * long
+        match set.at(.Intro).to_u64() {
+            1 => for c in s.meter.counts { if c.long >= 0.9 || c.at == 0.0 { marks.push(Mark { at: start + c.at, key: 31, force: if c.at == 0.0 { 8.0 } else { 7.0 }, limb: .Hand, own: 12 }) } }
+            2 => s.bar(set, b, start, long, std.num.min(complexity, 50.0), 0.0, b == 0 && intro > 1, true, mut marks)
+            _ => { let _ = s.fill(set, b, start, 0.5, mut marks) }
+        }
+        crash = if set.at(.Intro) == 1.0 { crash } else { 0.1 }
+    }
+    for b in 0..main {
+        let start = (intro + b).to_f64() * long
+        let place = place_of(b, main, phrase, hits_end && ending > 0)
+        let fading = closing == 3 && b + ending >= main
+        let before = marks.len()
+        let taken = 0.0f64
+        if set.at(.Fills) / 100.0 > place && !fading {
+            let size = std.num.clamp(set.at(.FillSize) / 100.0 * (1.2 - place * 0.8), 0.05, 1.0)
+            taken = s.fill(set, b, start, size, mut marks)
+        }
+        // The first bar of a phrase is played as written. The others wander a little, most of all the last.
+        let wander = set.at(.Variety) / 100.0 * (if b % phrase == 0 { 0.0 } else if (b + 1) % phrase == 0 { 14.0 + 22.0 * luck(seed, b, 0, 32) } else { 50.0 * (luck(seed, b, 0, 32) - 0.45) })
+        s.bar(set, b, start, long - taken, std.num.clamp(complexity + wander, 0.0, 100.0), if b % phrase == 0 { 0.0 } else { set.at(.Variety) / 100.0 }, false, false, mut marks)
+        if crash < 1.0 && crash <= crashes + 0.05 && crashes > 0.0 { s.mark_start(b, start, mut marks) }
+        crash = if taken > 0.0 { place * 0.9 } else { 2.0 }
+        if fading {
+            let far = (b + ending - main).to_f64() / ending.to_f64()
+            for i in before..marks.len() { let t = far + (marks[i].at - start) / long / ending.to_f64(); marks[i].force = marks[i].force * (1.0 - 0.85 * std.num.clamp(t, 0.0, 1.0)) }
+        }
+    }
+    if hits_end && ending > 0 {
+        let start = (bars - 1).to_f64() * long
+        let last: Vec<f64> = if closing == 1 { [0.0] } else { [0.0, s.bent_any(0.5), 1.0] }
+        for i in 0..last.len() {
+            if last[i] >= long { continue }
+            let at = start + last[i]
+            marks.push(Mark { at, key: 36, force: 9.0, limb: .Foot, own: 7 })
+            marks.push(Mark { at, key: if s.back == 37 { 38 } else { s.back }, force: 8.0, limb: if s.back == 39 { .Other } else { .Hand }, own: 8 })
+            if i + 1 == last.len() { marks.push(Mark { at, key: 49, force: 9.0, limb: .Hand, own: 13 }) }
+        }
+    }
+    s.finish(set, two_hands(move marks), bars.to_f64() * long)
+}
+
+/// A crash and a kick where a part begins, in place of the cymbal that keeps time.
+fn Session.mark_start(s: Session, bar: u64, start: f64, mut out: Vec<Mark>) {
+    let kick = false
+    for m in out { if m.key == 36 && (m.at - start).abs() < 1.0e-6 { kick = true } }
+    out.push(Mark { at: start, key: if luck(s.seed, bar, 0, 31) < 0.6 { 49 } else { 57 }, force: 8.5, limb: .Hand, own: 13 })
+    if !kick { out.push(Mark { at: start, key: 36, force: 8.5, limb: .Foot, own: 7 }) }
+}
+
+fn before(a: Mark, b: Mark) -> Ordering {
+    if a.at + 1.0e-6 < b.at { return .Less }
+    if b.at + 1.0e-6 < a.at { return .Greater }
+    let (x, y) = (rank_of(a.key), rank_of(b.key))
+    if x != y { return y.cmp(x) }
+    if a.key != b.key { return a.key.cmp(b.key) }
+    if a.force > b.force { .Less } else if a.force < b.force { .Greater } else { .Equal }
+}
+
+/// Nobody has three hands. At each moment the drummer keeps the two most important things, and so does the
+/// second player. Two notes of one drum become one.
+fn two_hands(move marks: Vec<Mark>) -> Vec<Mark> {
+    let sorted = move marks
+    sorted.sort_by { (a: Mark, b: Mark) -> Ordering => before(a, b) }
+    let out: Vec<Mark> = []
+    let at = -1.0f64
+    let (hands, others, cymbal): (u64, u64, bool) = (0, 0, false)
+    let keys: [i64; 12] = [0; 12]
+    let n: u64 = 0
+    for m in sorted {
+        if m.at > at + 1.0e-6 { at = m.at; hands = 0; others = 0; n = 0; cymbal = false }
+        let double = false
+        for i in 0..n { if keys[i] == m.key && !m.grace { double = true } }
+        if double { continue }
+        // The crash takes the hand that would have kept time.
+        if m.limb == .Hand && cymbal && rank_of(m.key) < 6 { continue }
+        if m.limb == .Hand { if hands >= 2 { continue }; hands += 1 }
+        if m.limb == .Other { if others >= 2 { continue }; others += 1 }
+        if rank_of(m.key) == 9 { cymbal = true }
+        if n < 12 && !m.grace { keys[n] = m.key; n += 1 }
+        out.push(m)
+    }
+    move out
+}
+
+/// Velocity and timing: how hard the drummer plays, then push, drag and looseness.
+fn Session.finish(s: Session, set: Settings, marks: [Mark], end: f64) -> Vec<Stroke> {
+    let ms = std.num.clamp(set.bpm, 20.0, 400.0) / 60000.0
+    let (loud, loose, push) = (set.at(.Loudness) / 100.0, set.at(.Looseness) / 100.0, set.at(.Push))
+    let out: Vec<Stroke> = []
+    for m in marks {
+        let place = (m.at * 96.0).round().to_u64()
+        let (a, b) = (luck(s.seed, place, m.own, 40) - luck(s.seed, place, m.own, 41), luck(s.seed, place, m.own, 42) * 2.0 - 1.0)
+        let written = std.f64.pow(std.num.clamp(m.force / 9.0, 0.0, 1.0), 1.15)
+        let velocity = std.num.clamp((0.07 + 0.93 * written) * (0.36 + 0.68 * loud) * (1.0 + 0.16 * loose * b), 0.03, 1.0)
+        // Feet hold the time more firmly than hands.
+        let late = push * (if m.limb == .Foot { 0.6 } else { 1.0 }) + m.late + a * 16.0 * loose * (if m.limb == .Foot { 0.6 } else { 1.0 }) - (if m.grace { 27.0 } else { 0.0 })
+        let at = std.num.clamp(m.at + late * ms, 0.0, end - 0.02)
+        let long = match m.key { 49 | 57 | 52 => 1.0, 46 | 51 | 53 => 0.45, 40 => if s.cymbal == 40 { 2.0 } else { 0.12 }, _ => 0.12 }
+        out.push(Stroke { beat: at, key: m.key, velocity, length: std.num.min(long, end - at) })
+    }
+    out.sort_by { (a: Stroke, b: Stroke) -> Ordering => if a.beat < b.beat { .Less } else if a.beat > b.beat { .Greater } else { a.key.cmp(b.key) } }
+    // A brush goes round until it begins the next circle.
+    for i in 0..out.len() {
+        if out[i].key != 40 || out[i].length < 0.2 { continue }
+        for j in i + 1..out.len() { if out[j].key == 40 { out[i].length = std.num.min(out[i].length, std.num.max(0.1, out[j].beat - out[i].beat - 0.04)); break } }
+    }
+    move out
+}

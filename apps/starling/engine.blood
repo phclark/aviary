@@ -74,6 +74,8 @@ const LEVEL: u64 = 104
     main_off: bool = false, head_off: bool = false, offset: i64 = 0, learn: bool = false
     /// A plug-in's window is open. It may sound at any time, so the engine never rests.
     awake: bool = false
+    /// The track whose effects are on show.
+    watch: u64 = NOWHERE
     punching: bool = false, punch_in: i64 = 0, punch_out: i64 = 0
 }
 
@@ -113,6 +115,8 @@ enum Old { Rack { rack: Rack }, Link { link: jacks.Link }, Sound { sound: Sound 
     Learned { from: u64, channel: u8, kind: u8, number: u8 }
     Pressed { does: u64 }
     Turned { track: u64, control: u64, v: f64 }
+    /// The band was too late with a track.
+    Behind { track: u64 }
     /// A device had nothing to play or brought nothing in time.
     Gap { place: u64 }
 }
@@ -143,12 +147,14 @@ struct News {
 const ROOM_LEVEL: u64 = 0x1_0000_0000
 const MAIN_LEVEL: u64 = 0x1_0000_0001
 const PORTS: u64 = 0x2_0000_0000
+/// The effects of the track being watched: what leaves each of them, and after it how far it turns down.
+const CARDS: u64 = 0x3_0000_0000
 
 /// Everything the engine exchanges with others. None of it waits.
 struct Exchange {
     orders: std.sync.Channel<Order>, old: std.sync.Channel<Old>, touches: std.sync.Channel<Strike>, posts: std.sync.Channel<Post>
     words: std.sync.Channel<Word>, news: std.sync.Channel<News>, slips: std.sync.Channel<News>
-    tape: std.sync.Channel<Tape>, reels: std.sync.Channel<Vec<f32>>
+    tape: std.sync.Channel<Tape>, reels: std.sync.Channel<Vec<f32>>, band: Band
 }
 
 struct Engine {
@@ -180,6 +186,8 @@ struct Engine {
     block_from: i64 = 0
     /// Until when plug-ins may take with this block, by `std.perf.now_ns`.
     until: u64 = 0
+    /// What came from the band, the last jump, and the rounds of the loop since the song began to play.
+    holds: Vec<Hold>, turns: u64 = 0, laps: u64 = 0
 }
 
 /// The most frames worked out at once.
@@ -190,6 +198,7 @@ fn Engine.new() -> Engine {
         racks: Vec.with_capacity<Rack>(2), outs: Vec.with_capacity<jacks.Link>(3), ins: Vec.with_capacity<Inlet>(16)
         presses: Vec.with_capacity<Press>(1024), pedals: Vec.with_capacity<(u64, u64, u8)>(256), turned: Vec.with_capacity<(u64, u8)>(256), strikes: Vec.with_capacity<Strike>(256)
         main: Vec.filled<f32>(MOST * 2, 0.0), cue: Vec.filled<f32>(MOST * 2, 0.0), side: Vec.filled<f32>(MOST * 2, 0.0), slips: Vec.with_capacity<News>(16)
+        holds: [Hold {} for _ in 0..SLOTS]
     }
     // Far more recordings than memory would hold.
     e.bank.sounds = Vec.with_capacity<Sound>(8192)
@@ -203,13 +212,13 @@ fn Exchange.new() -> Exchange {
     Exchange {
         orders: std.sync.Channel.new<Order>(1024), old: std.sync.Channel.new<Old>(1024), touches: std.sync.Channel.new<Strike>(1024), posts: std.sync.Channel.new<Post>(4096)
         words: std.sync.Channel.new<Word>(1024), news: std.sync.Channel.new<News>(16), slips: std.sync.Channel.new<News>(16)
-        tape: std.sync.Channel.new<Tape>(4096), reels: std.sync.Channel.new<Vec<f32>>(4096)
+        tape: std.sync.Channel.new<Tape>(4096), reels: std.sync.Channel.new<Vec<f32>>(4096), band: Band.new()
     }
 }
 
 fn Exchange.release(move x: Exchange) {
-    let Exchange { orders, old, touches, posts, words, news, slips, tape, reels } = move x
-    orders.release(); old.release(); touches.release(); posts.release(); words.release(); news.release(); slips.release(); tape.release(); reels.release()
+    let Exchange { orders, old, touches, posts, words, news, slips, tape, reels, band } = move x
+    orders.release(); old.release(); touches.release(); posts.release(); words.release(); news.release(); slips.release(); tape.release(); reels.release(); band.release()
 }
 
 /// Smooths the passage to what comes next.
@@ -237,6 +246,9 @@ fn Engine.obey(mut e: Engine, x: Exchange, move order: Order) needs { jacks.Win,
             e.at = at
             e.count = count
             e.played = 0
+            e.laps = 0
+            e.turns = turn_of(round)
+            for h in mut e.holds { h.jump(e.turns) }
             if !e.running { e.tell_clocks(x, 0xFAu8) }
             e.running = true
             if record { e.begin_take() }
@@ -262,7 +274,7 @@ fn Engine.obey(mut e: Engine, x: Exchange, move order: Order) needs { jacks.Win,
             e.hush(x)
             e.running = false
             e.count = 0
-            for r in mut e.racks { for a in mut r.ears { a.voices.clear() } }
+            for r in mut e.racks { for a in mut r.ears { a.voices.clear() }; for l in mut r.graph.lines { for h in mut l.hands { h.lift() } } }
             e.pedals.clear()
             e.ease()
         }
@@ -292,7 +304,7 @@ priv fn Engine.replace(mut e: Engine, x: Exchange, move rack: Rack) {
                 let (was_live, was_out) = (old.ears[j].live, old.ears[j].out)
                 r.ears[i].voices = std.mem.replace(mut old.ears[j].voices, std.mem.take(mut r.ears[i].voices))
                 // Live was turned off: its keys stop here, and on an instrument outside.
-                if was_live && !r.ears[i].live { r.ears[i].voices.clear(); r.graph.lines[i].tell([0xB0u8 | channel_byte(r.ears[i].midi), 64u8, 0u8]); r.graph.lines[i].tell([0xB0u8 | channel_byte(r.ears[i].midi), 123u8, 0u8]); if was_out != NOWHERE { let _ = x.posts.try_send(Post { to: was_out, bytes: [0xB0u8 | channel_byte(r.ears[i].midi), 123u8, 0u8] }) } }
+                if was_live && !r.ears[i].live { r.ears[i].voices.clear(); for h in mut r.graph.lines[i].hands { h.lift() }; r.graph.lines[i].tell([0xB0u8 | channel_byte(r.ears[i].midi), 64u8, 0u8]); r.graph.lines[i].tell([0xB0u8 | channel_byte(r.ears[i].midi), 123u8, 0u8]); if was_out != NOWHERE { let _ = x.posts.try_send(Post { to: was_out, bytes: [0xB0u8 | channel_byte(r.ears[i].midi), 123u8, 0u8] }) } }
                 if e.recording || e.ending {
                     r.ears[i].laps = std.mem.replace(mut old.ears[j].laps, std.mem.take(mut r.ears[i].laps))
                     r.ears[i].lap = std.mem.replace(mut old.ears[j].lap, std.mem.take(mut r.ears[i].lap))
@@ -308,6 +320,9 @@ priv fn Engine.replace(mut e: Engine, x: Exchange, move rack: Rack) {
                 }
             }
             if e.passing { for i in 0..old.ears.len() { if old.ears[i].passing && !(r.ears.any { a => a.key == old.ears[i].key }) { let _ = x.tape.try_send(.End { pass: old.ears[i].pass, length: e.clock - e.origin, full: false, cut: true }) } } }
+            // The band goes on with what stays. New tracks, and all of them at another tempo or in another loop, have to be told where.
+            let moved = r.score.spb != old.score.spb || r.looping != old.looping || r.looping && (r.loop_in != old.loop_in || r.loop_out != old.loop_out)
+            if e.running { for i in 0..r.score.parts.len() { let slot = r.score.parts[i].slot; if slot != NOWHERE && (moved || r.kin.lines[i] == NOWHERE || old.score.parts[r.kin.lines[i]].slot != slot) { e.again(x, slot, if r.looping && e.at >= r.loop_out { r.loop_in } else { e.at }) } } }
             let _ = x.old.try_send(.Rack { rack: move old })
         }
     }
@@ -315,6 +330,18 @@ priv fn Engine.replace(mut e: Engine, x: Exchange, move rack: Rack) {
     e.resting = false
     e.ease()
 }
+
+/// The jump that a round of playing begins with. The engine counts on from there.
+fn turn_of(round: u64) -> u64 { round << 20 }
+/// Has the band play a track from `at` on, because what it had prepared no longer fits.
+fn Engine.again(mut e: Engine, x: Exchange, slot: u64, at: i64) {
+    e.turns += 1
+    e.holds[slot].jump(e.turns)
+    x.band.bid(slot, .Again { slot, turn: e.turns, lap: e.laps, at })
+}
+
+/// How much later than the song everything is heard, for the slowest chain of effects.
+fn Engine.late(e: Engine) -> i64 { if e.racks.len() == 0 { 0 } else { e.racks[0].score.late.to_i64() } }
 
 fn channel_byte(channel: u64) -> u8 { if channel == 0 { 0u8 } else { (channel - 1).to_u8() & 15u8 } }
 

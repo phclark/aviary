@@ -1,0 +1,297 @@
+/// Three more example songs, played by the newer instruments, effects and the drummer. What the drummer
+/// plays is worked out when a song is opened, as for any other clip of his.
+namespace starling
+
+/// A track with an instrument, one of its sounds and the effects that come with it.
+priv fn Writer.player(mut w: Writer, name: str, instrument: str, sound: str, mix: (f64, f64, f64)) -> u64 {
+    let t = Track { name: name.clone(), kind: "Instrument", instrument: instrument.clone(), sound: sound.clone(), id: w.ids.next(), gain: mix.0, pan: mix.1, send: mix.2 }
+    for p in instrument_presets(instrument) { if p.name == sound { t.params = knobs_of(instrument_controls(instrument), p) } }
+    for s in suited(instrument, sound) { t.effects.push(geared(s, w.ids.next())) }
+    w.s.tracks.push(move t)
+    w.s.tracks.len() - 1
+}
+
+/// One more effect on a track, set by one of its presets.
+priv fn Writer.effect(mut w: Writer, i: u64, id: str, preset: str, wet: f64) -> str {
+    let e = geared(tone.Step { effect: id.clone(), wet }, w.ids.next())
+    for p in gear_presets(id) { if p.name == preset { e.params = knobs_of(gear_controls(id), p) } }
+    let out = e.id.clone()
+    w.s.tracks[i].effects.push(move e)
+    out
+}
+
+/// A drummer's track. `plan` holds each clip: its first bar, its bars, and what differs from the style.
+priv fn Writer.drummer(mut w: Writer, style: str, player: u64, off: [str], mix: (f64, f64, f64), plan: [(u64, u64, Vec<(str, f64)>)]) -> u64 {
+    let i = w.player("Drummer", KIT, drummer.kit_for(style), mix)
+    let g = Groove { style: style.clone(), player, off: off.to_vec() }
+    w.s.tracks[i].groove = .Some(g.clone())
+    for p in plan {
+        let own = g.clone()
+        own.seed = 3 + p.0
+        for k in p.2 { set_knob(mut own.knobs, k.0, k.1) }
+        let c = Clip { start: (p.0 * 4).to_f64(), length: (p.1 * 4).to_f64(), id: w.ids.next(), groove: .Some(move own) }
+        c.notes = w.s.drummed(c)
+        w.s.tracks[i].clips.push(move c)
+    }
+    i
+}
+
+/// Pitches struck together, each a little softer than the one before.
+priv fn struck(mut out: Vec<Step>, pitches: [i64], at: f64, hit: i64, length: f64) { for i in 0..pitches.len { out.push(step(at, pitches[i], hit - 2 * i.to_i64(), length)) } }
+priv fn sung(list: Vec<(f64, i64, f64)>, hit: i64, up: i64) -> Vec<Step> { [step(list[i].0, list[i].1 + up, if i % 3 == 0 { hit } else { hit - 9 }, list[i].2) for i in 0..list.len()] }
+
+/// A country tune for strings, in G.
+fn porch(mut w: Writer) {
+    w.s.key = 7
+    w.s.master = 2.0
+    w.s.finish = 45.0
+    w.s.finish_gain = 8.0
+    w.s.sections = sections([(0.0, "Pick up"), (16.0, "Fiddle"), (48.0, "Mandolin"), (80.0, "Breath"), (96.0, "Together")])
+    w.s.loop_in = 16.0
+    w.s.loop_out = 48.0
+    let guitar = w.player("Guitar", "strings/acoustic", "Campfire", (-9.0, -24.0, 6.0))
+    let banjo = w.player("Banjo", "strings/banjo", "Rolling on", (-10.0, 32.0, 6.0))
+    let mandolin = w.player("Mandolin", "strings/mandolin", "Bright reel", (-6.0, -40.0, 8.0))
+    let fiddle = w.player("Fiddle", "strings/violin", "Barn dance", (-3.0, 10.0, 12.0))
+    let bass = w.player("Upright bass", "strings/upright", "Dance hall", (-7.0, 0.0, 0.0))
+    let _ = w.drummer("country", 0, [], (-11.0, 0.0, 6.0), [(4, 8, [("complexity", 34.0), ("loudness", 48.0)]), (12, 8, [("complexity", 46.0), ("fills", 40.0)]), (20, 4, [("complexity", 12.0), ("loudness", 34.0), ("ending", 0.0)]), (24, 8, [("complexity", 62.0), ("loudness", 66.0), ("fills", 50.0)])])
+    // G, C, D and E minor, as the hand finds them on each instrument.
+    let roots: [i64; 4] = [31, 36, 38, 28]
+    let fifths: [i64; 4] = [38, 31, 33, 35]
+    let strums: [Vec<i64>; 4] = [[50, 55, 59, 67], [52, 55, 60, 64], [50, 57, 62, 66], [52, 55, 59, 64]]
+    let low: [(i64, i64); 4] = [(43, 50), (48, 43), (50, 45), (40, 47)]
+    let rolls: [[i64; 4]; 4] = [[55, 59, 62, 67], [55, 60, 64, 67], [57, 62, 66, 67], [55, 59, 64, 67]]
+    let chops: [Vec<i64>; 4] = [[59, 62, 67, 71], [60, 64, 67, 76], [57, 62, 66, 74], [59, 64, 67, 76]]
+    let first: [u64; 8] = [0, 0, 1, 0, 3, 1, 2, 0]
+    let second: [u64; 8] = [1, 0, 2, 3, 1, 0, 2, 0]
+    let tune: [Vec<(f64, i64, f64)>; 8] = [
+        [(0.0, 74, 3.8), (4.0, 71, 1.8), (6.0, 74, 1.8), (8.0, 76, 1.8), (10.0, 74, 1.8), (12.0, 71, 1.8), (14.0, 69, 1.8)]
+        [(0.0, 67, 5.8), (6.0, 69, 1.8), (8.0, 71, 3.8), (12.0, 74, 3.8)]
+        [(0.0, 76, 3.8), (4.0, 79, 1.8), (6.0, 76, 1.8), (8.0, 74, 1.8), (10.0, 72, 1.8), (12.0, 76, 3.8)]
+        [(0.0, 74, 7.6), (8.0, 71, 1.8), (10.0, 69, 1.8), (12.0, 67, 3.8)]
+        [(0.0, 71, 3.8), (4.0, 71, 1.8), (6.0, 74, 1.8), (8.0, 76, 3.8), (12.0, 79, 3.8)]
+        [(0.0, 76, 3.8), (4.0, 72, 1.8), (6.0, 76, 1.8), (8.0, 74, 1.8), (10.0, 72, 1.8), (12.0, 71, 1.8), (14.0, 69, 1.8)]
+        [(0.0, 69, 3.8), (4.0, 66, 1.8), (6.0, 69, 1.8), (8.0, 74, 3.8), (12.0, 72, 1.8), (14.0, 69, 1.8)]
+        [(0.0, 67, 11.5)]
+    ]
+    let answer: [Vec<(f64, i64, f64)>; 8] = [
+        [(0.0, 72, 1.8), (2.0, 76, 1.8), (4.0, 79, 3.6), (8.0, 76, 1.8), (10.0, 79, 1.8), (12.0, 81, 3.6)]
+        [(0.0, 79, 1.8), (2.0, 74, 1.8), (4.0, 71, 3.6), (8.0, 74, 1.8), (10.0, 71, 1.8), (12.0, 67, 3.6)]
+        [(0.0, 69, 1.8), (2.0, 74, 1.8), (4.0, 78, 3.6), (8.0, 74, 1.8), (10.0, 78, 1.8), (12.0, 81, 3.6)]
+        [(0.0, 79, 5.5), (6.0, 78, 1.8), (8.0, 76, 3.6), (12.0, 71, 3.6)]
+        [(0.0, 72, 1.8), (2.0, 76, 1.8), (4.0, 79, 1.8), (6.0, 81, 1.8), (8.0, 79, 1.8), (10.0, 76, 1.8), (12.0, 72, 3.6)]
+        [(0.0, 71, 1.8), (2.0, 74, 1.8), (4.0, 79, 3.6), (8.0, 83, 3.6), (12.0, 79, 3.6)]
+        [(0.0, 78, 1.8), (2.0, 76, 1.8), (4.0, 74, 1.8), (6.0, 72, 1.8), (8.0, 69, 1.8), (10.0, 72, 1.8), (12.0, 74, 3.6)]
+        [(0.0, 79, 11.0)]
+    ]
+    for b in 0..32u64 {
+        let k = b % 8
+        let second_part = b >= 12 && b < 20
+        let breath = b >= 20 && b < 24
+        let phrase = if b < 4 { [0u64, 1, 2, 0][b] } else if breath { [3u64, 1, 0, 2][b - 20] } else if second_part { second[b - 12] } else { first[if b < 12 { b - 4 } else { b - 24 }] }
+        let last = b == 31
+        let n: Vec<Step> = []
+        // Bass note, strum, other bass note, strum, with a light stroke upward between them.
+        n.push(step(0.0, low[phrase].0, 92, if last { 14.0 } else { 3.6 }))
+        if last || breath { struck(mut n, strums[phrase], 0.3, 80, 14.0) }
+        else {
+            struck(mut n, strums[phrase], 4.0, 78, 3.4)
+            n.push(step(8.0, low[phrase].1, 84, 3.6))
+            struck(mut n, strums[phrase], 12.0, 80, 1.7)
+            struck(mut n, [strums[phrase][3], strums[phrase][2], strums[phrase][1]], 14.0, 56, 1.6)
+        }
+        w.bar(guitar, b, n)
+        if !breath {
+            let roll: [u64; 16] = if b % 2 == 0 { [0u64, 1, 2, 3, 0, 1, 2, 3, 0, 1, 2, 3, 1, 2, 0, 3] } else { [0u64, 1, 2, 3, 2, 1, 0, 2, 0, 1, 2, 3, 2, 1, 0, 2] }
+            let n: Vec<Step> = if last { [] } else { [step(i.to_f64(), rolls[phrase][roll[i]], if i % 4 == 0 { 88 } else { 62 + (i % 3).to_i64() * 4 }, 0.95) for i in 0..16u64] }
+            if last { struck(mut n, rolls[phrase], 0.0, 80, 12.0) }
+            w.bar(banjo, b, n)
+        }
+        if b >= 4 {
+            let n: Vec<Step> = []
+            if second_part || breath && b >= 22 || last { for s in sung(if last { [(0.0, 71, 12.0)] } else if breath { [(0.0, 71, 1.8), (2.0, 74, 1.8), (4.0, 79, 7.0)] } else { answer[b - 12].clone() }, 92, 0) { n.push(s) } }
+            else if !breath { for at in [4.0f64, 12.0] { struck(mut n, chops[phrase], at, 84, 0.7) } }
+            w.bar(mandolin, b, n)
+        }
+        if b >= 4 && b < 12 || b >= 24 { w.bar(fiddle, b, sung(tune[if b < 12 { b - 4 } else { b - 24 }], 90, 0)) }
+        else if second_part && k % 2 == 1 { w.bar(fiddle, b, [step(0.0, chops[phrase][1], 58, 7.5), step(8.0, chops[phrase][2], 62, 7.5)]) }
+        if b >= 2 {
+            let next = roots[phrase]
+            let n: Vec<Step> = if last || breath { [step(0.0, roots[phrase], 92, 13.0)] } else { [step(0.0, roots[phrase], 98, 6.5), step(8.0, fifths[phrase], 88, if b % 4 == 3 { 3.5 } else { 6.5 })] }
+            if !last && !breath && b % 4 == 3 { n.push(step(12.0, next + 2, 76, 1.8)); n.push(step(14.0, next + 4, 80, 1.8)) }
+            w.bar(bass, b, n)
+        }
+    }
+}
+
+/// A night drive for synths, with a palm-muted guitar, in A minor.
+fn satellites(mut w: Writer) {
+    w.s.key = 9
+    w.s.minor = true
+    w.s.master = 1.0
+    w.s.finish = 50.0
+    w.s.finish_gain = 7.0
+    w.s.sections = sections([(0.0, "Dark"), (16.0, "Motorway"), (48.0, "Lights"), (80.0, "Tunnel"), (96.0, "City"), (144.0, "Away")])
+    w.s.loop_in = 96.0
+    w.s.loop_out = 128.0
+    let beat = w.drummer("disco", 0, [], (-9.0, 0.0, 4.0), [(4, 8, [("complexity", 26.0), ("loudness", 60.0)]), (12, 8, [("complexity", 48.0), ("fills", 45.0)]), (20, 4, [("complexity", 6.0), ("loudness", 40.0), ("time", 1.0)]), (24, 12, [("complexity", 64.0), ("loudness", 78.0), ("fills", 50.0)])])
+    for p in instrument_presets(KIT) { if p.name == "Neon" { w.s.tracks[beat].params = knobs_of(instrument_controls(KIT), p); w.s.tracks[beat].sound = "Neon" } }
+    let bass = w.player("Bass", SYNTH, "Night Bus", (-9.0, 0.0, 0.0))
+    let arp = w.player("Arpeggio", SYNTH, "Night Train", (-10.0, 22.0, 10.0))
+    let pad = w.player("Pad", SYNTH, "Slow Harbor", (-10.0, 0.0, 10.0))
+    let guitar = w.player("Guitar", "strings/electric", "Tight palm", (-6.0, -34.0, 6.0))
+    let chords_ = w.player("Chords", SYNTH, "Poly Fanfare", (-10.0, 14.0, 10.0))
+    let lead = w.player("Lead", SYNTH, "Two Moons", (-6.0, 0.0, 14.0))
+    let bells = w.player("Bells", SYNTH, "Crystal Ladder", (-6.0, -18.0, 20.0))
+    let rise = w.player("Climb", SYNTH, "Long Climb", (-10.0, 0.0, 16.0))
+    // Bass, pad and arpeggio make room for every kick.
+    for (i, mix) in [(bass, 70.0f64), (pad, 100.0), (arp, 60.0)] {
+        let id = w.effect(i, "compressor", "Pump", 100.0)
+        let key = w.s.tracks[beat].id.clone()
+        for e in mut w.s.tracks[i].effects { if e.id == id { e.key = key.clone(); set_knob(mut e.params, "makeup", 0.0); set_knob(mut e.params, "mix", mix) } }
+    }
+    let _ = w.effect(beat, "compressor", "Glue", 100.0)
+    w.s.tracks[bass].automation = [line("macro_1", [(0.0, 10.0), (48.0, 22.0), (78.0, 55.0), (80.0, 5.0), (96.0, 40.0), (140.0, 66.0), (160.0, 12.0)])]
+    w.s.tracks[arp].automation = [line("macro_1", [(0.0, 0.0), (16.0, 24.0), (46.0, 60.0), (48.0, 28.0), (80.0, 70.0), (95.0, 96.0), (96.0, 44.0), (144.0, 30.0), (160.0, 0.0)])]
+    w.s.tracks[pad].automation = [line("macro_1", [(0.0, 8.0), (40.0, 30.0), (80.0, 14.0), (95.0, 72.0), (96.0, 42.0), (160.0, 10.0)])]
+    let roots: [i64; 8] = [33, 29, 36, 31, 33, 29, 38, 28]
+    let tones: [Vec<i64>; 8] = [[57, 60, 64, 71], [57, 60, 65, 69], [55, 60, 64, 67], [55, 59, 62, 69], [57, 60, 64, 71], [57, 60, 65, 67], [57, 60, 62, 65], [56, 59, 64, 68]]
+    let theme: [Vec<(f64, i64, f64)>; 8] = [
+        [(0.0, 76, 5.8), (6.0, 74, 1.8), (8.0, 72, 3.8), (12.0, 71, 3.8)]
+        [(0.0, 72, 3.8), (4.0, 69, 7.5), (12.0, 67, 1.8), (14.0, 69, 1.8)]
+        [(0.0, 72, 5.8), (6.0, 76, 1.8), (8.0, 79, 5.8), (14.0, 76, 1.8)]
+        [(0.0, 74, 11.0), (12.0, 71, 1.8), (14.0, 74, 1.8)]
+        [(0.0, 76, 5.8), (6.0, 79, 1.8), (8.0, 81, 5.8), (14.0, 79, 1.8)]
+        [(0.0, 77, 3.8), (4.0, 76, 3.8), (8.0, 72, 7.0)]
+        [(0.0, 74, 3.8), (4.0, 77, 3.8), (8.0, 81, 3.8), (12.0, 77, 3.8)]
+        [(0.0, 76, 7.5), (8.0, 80, 3.8), (12.0, 83, 3.8)]
+    ]
+    for b in 0..40u64 {
+        let k = b % 8
+        let tunnel = b >= 20 && b < 24
+        let away = b >= 36
+        let last = b == 39
+        let now = tones[k].clone()
+        if b >= 4 && !tunnel && !last {
+            let n: Vec<Step> = []
+            for i in 0..8u64 { n.push(step((i * 2).to_f64(), roots[k] + (if i % 4 == 3 { 12i64 } else { 0i64 }), if i % 2 == 0 { 100 } else { 82 }, 1.5)) }
+            w.bar(bass, b, n)
+        } else if last || tunnel { w.bar(bass, b, [step(0.0, if last { 33 } else { roots[k] }, 88, 14.0)]) }
+        if !last {
+            let n: Vec<Step> = []
+            struck(mut n, [now[0], now[1], now[2]], 0.0, 84, 15.5)
+            w.bar(arp, b, n)
+        }
+        if b < 4 || b >= 12 {
+            let n: Vec<Step> = []
+            struck(mut n, [now[0] - 12, now[1], now[2], now[3]], 0.0, 74, if last { 12.0 } else { 15.8 })
+            w.bar(pad, b, n)
+        }
+        if (b >= 8 && b < 20) || (b >= 24 && b < 36) {
+            let n: Vec<Step> = []
+            for (i, hit) in [(0.0f64, 92i64), (3.0, 74), (4.0, 64), (6.0, 86), (8.0, 70), (10.0, 84), (11.0, 62), (14.0, 80)] { n.push(step(i, roots[k] + 12 + (if i == 6.0 || i == 14.0 { 7i64 } else { 0i64 }), hit, 0.9)) }
+            w.bar(guitar, b, n)
+        }
+        if b >= 24 && b < 36 {
+            let n: Vec<Step> = []
+            for (at, long) in [(0.0f64, 2.6f64), (3.0, 2.6), (6.0, 1.8), (10.0, 3.6)] { struck(mut n, now, at, if at == 0.0 { 94 } else { 78 }, long) }
+            w.bar(chords_, b, n)
+        }
+        if (b >= 12 && b < 20) || (b >= 24 && b < 36) { w.bar(lead, b, sung(theme[if b < 20 { b - 12 } else { k }], 88, if b < 20 { -12 } else { 0 })) }
+        if b % 2 == 1 && (b < 12 || b >= 20 && b < 24 || b >= 32) { w.bar(bells, b, [step(4.0, now[3] + 12, 70, 6.0), step(10.0, now[2] + 12, 60, 5.0)]) }
+        if b == 22 { w.bar(rise, b, [step(0.0, 45, 92, 15.9)]) }
+        if b == 23 { w.s.tracks[rise].clips[0].length = 8.0; w.s.tracks[rise].clips[0].notes[0].length = 7.9 }
+        if away && !last && b % 2 == 0 { w.bar(lead, b, [step(0.0, now[3], 70, 14.0)]) }
+    }
+}
+
+/// A slow swing for a small band, in D minor. Every second eighth comes late.
+fn train(mut w: Writer) {
+    w.s.key = 2
+    w.s.minor = true
+    w.s.master = 3.0
+    w.s.finish = 40.0
+    w.s.finish_gain = 8.0
+    w.s.sections = sections([(0.0, "Platform"), (16.0, "First verse"), (48.0, "Second verse"), (80.0, "Bridge"), (112.0, "Last verse"), (144.0, "Gone")])
+    w.s.loop_in = 16.0
+    w.s.loop_out = 48.0
+    let bass = w.player("Upright bass", "strings/upright", "Walking home", (-9.0, 0.0, 4.0))
+    let keys = w.player("Felt piano", SYNTH, "Felt Hour", (-8.0, -20.0, 12.0))
+    let guitar = w.player("Guitar", "strings/electric", "Late lounge", (-5.0, 26.0, 10.0))
+    let violin = w.player("Violin", "strings/violin", "Warm and close", (-2.0, 6.0, 16.0))
+    let low = w.player("Bowed basses", "strings/arcobass", "Dark bed", (-9.0, -8.0, 16.0))
+    let _ = w.drummer("brushes", 1, [], (-6.0, 0.0, 10.0), [(4, 8, [("complexity", 22.0), ("loudness", 42.0)]), (12, 8, [("complexity", 38.0), ("loudness", 50.0)]), (20, 8, [("complexity", 52.0), ("loudness", 58.0), ("fills", 40.0)]), (28, 8, [("complexity", 34.0), ("loudness", 50.0)])])
+    let _ = w.effect(violin, "plate", "", 10.0)
+    w.s.tracks[low].automation = [line("Level", [(80.0, -18.0), (96.0, -9.0), (110.0, -7.0), (112.0, -13.0), (144.0, -10.0), (160.0, -20.0)])]
+    // D minor 7, G 7, E minor 7 flat 5, A 7, B flat major 7, G minor 7, C 7, F major 7.
+    let roots: [i64; 8] = [38, 31, 40, 33, 34, 31, 36, 29]
+    let scale: [(i64, i64); 8] = [(41, 45), (35, 38), (43, 34), (37, 40), (38, 41), (34, 38), (40, 43), (33, 36)]
+    let shells: [Vec<i64>; 8] = [[53, 57, 60, 64], [53, 57, 59, 64], [55, 58, 62, 64], [55, 58, 61, 65], [53, 57, 58, 62], [53, 58, 62, 65], [52, 58, 62, 64], [52, 57, 60, 64]]
+    let verse: [u64; 8] = [0, 1, 2, 3, 0, 4, 2, 0]
+    let bridge: [u64; 8] = [5, 6, 7, 4, 2, 3, 0, 3]
+    let song: [Vec<(f64, i64, f64)>; 8] = [
+        [(0.0, 69, 5.8), (6.67, 72, 1.2), (8.0, 77, 7.0)]
+        [(0.0, 76, 3.8), (4.0, 74, 2.5), (6.67, 71, 1.2), (8.0, 74, 7.2)]
+        [(0.0, 70, 5.8), (6.67, 74, 1.2), (8.0, 79, 6.0), (14.67, 77, 1.2)]
+        [(0.0, 76, 7.6), (8.0, 73, 7.2)]
+        [(0.0, 74, 5.8), (6.67, 77, 1.2), (8.0, 81, 7.2)]
+        [(0.0, 82, 3.8), (4.0, 81, 2.5), (6.67, 77, 1.2), (8.0, 74, 7.2)]
+        [(0.0, 76, 3.6), (4.0, 79, 2.5), (6.67, 76, 1.2), (8.0, 73, 3.6), (12.0, 70, 2.5), (14.67, 69, 1.2)]
+        [(0.0, 74, 12.0)]
+    ]
+    let solo: [Vec<(f64, i64, f64)>; 8] = [
+        [(0.0, 70, 2.5), (2.67, 74, 1.2), (4.0, 77, 3.6), (8.0, 74, 2.5), (10.67, 70, 1.2), (12.0, 67, 3.0)]
+        [(0.0, 76, 2.5), (2.67, 74, 1.2), (4.0, 70, 3.6), (8.0, 67, 2.5), (10.67, 70, 1.2), (12.0, 72, 3.0)]
+        [(0.0, 69, 2.5), (2.67, 72, 1.2), (4.0, 76, 7.0), (12.0, 74, 2.5), (14.67, 72, 1.2)]
+        [(0.0, 74, 6.5), (8.0, 70, 2.5), (10.67, 72, 1.2), (12.0, 74, 3.0)]
+        [(0.0, 76, 2.5), (2.67, 74, 1.2), (4.0, 70, 2.5), (6.67, 67, 1.2), (8.0, 64, 6.5)]
+        [(0.0, 61, 2.5), (2.67, 64, 1.2), (4.0, 67, 2.5), (6.67, 70, 1.2), (8.0, 73, 6.5)]
+        [(0.0, 74, 2.5), (2.67, 77, 1.2), (4.0, 81, 9.0)]
+        [(0.0, 79, 2.5), (2.67, 76, 1.2), (4.0, 73, 2.5), (6.67, 70, 1.2), (8.0, 69, 7.0)]
+    ]
+    for b in 0..40u64 {
+        let k = b % 8
+        let c = if b < 4 { [0u64, 4, 2, 3][b] } else if b >= 36 { [0u64, 4, 0, 0][b - 36] } else if b >= 20 && b < 28 { bridge[b - 20] } else { verse[(b - 4) % 8] }
+        let after = if b >= 35 { 0u64 } else if b < 3 { [4u64, 2, 3][b] } else if b >= 19 && b < 27 { bridge[b - 19] } else { verse[(b - 3) % 8] }
+        let last = b == 39
+        if b >= 2 && !last && b != 38 {
+            // Four steps, the last one right beside where the next bar begins.
+            let to = roots[after] + (if b % 2 == 0 { 1i64 } else { -1i64 })
+            w.bar(bass, b, [step(0.0, roots[c], 100, 3.7), step(4.0, scale[c].0, 84, 3.7), step(8.0, scale[c].1, 92, 3.7), step(12.0, to, 84, if k % 4 == 3 { 2.5 } else { 3.7 })])
+        } else if b == 38 { w.bar(bass, b, [step(0.0, 38, 90, 14.0)]) }
+        let n: Vec<Step> = []
+        if b < 4 { struck(mut n, shells[c], 0.0, 66, 14.0); n.push(step(8.0, shells[c][3] + 12, 52, 6.0)) }
+        else if b >= 36 { if b != 39 { struck(mut n, shells[c], 0.0, 62, 15.0) } }
+        else if b % 2 == 0 { struck(mut n, shells[c], 2.67, 66, 4.0); struck(mut n, shells[c], 10.67, 54, 2.0) }
+        else { struck(mut n, shells[c], 0.0, 62, 5.0); struck(mut n, shells[c], 6.67, 58, 1.4) }
+        w.bar(keys, b, n)
+        if b >= 20 && b < 28 { w.bar(guitar, b, sung(solo[b - 20], 88, 0)) }
+        else if b >= 12 && b < 36 {
+            // Short chords on two and four.
+            let n: Vec<Step> = []
+            for at in [4.0f64, 12.0] { struck(mut n, [shells[c][0], shells[c][1], shells[c][2]], at, 60, 1.6) }
+            w.bar(guitar, b, n)
+        } else if b == 38 { w.bar(guitar, b, [step(0.0, 62, 66, 12.0), step(0.6, 69, 62, 12.0), step(1.2, 76, 58, 12.0)]) }
+        if b >= 4 && b < 20 || b >= 28 && b < 36 { w.bar(violin, b, sung(song[(b - 4) % 8], if b >= 28 { 92 } else { 82 }, 0)) }
+        if b >= 20 && !last { w.bar(low, b, [step(0.0, roots[c] + (if roots[c] < 33 { 12i64 } else { 0i64 }), 70, 15.9)]) }
+    }
+}
+
+test "the new example songs hold together, and the drummer keeps to what they say" {
+    for i in 3..EXAMPLES.len {
+        let (song, _) = example(i, Ids.fixed(7))
+        song.check()?
+        let bars = (song.end() / 4.0).ceil().to_i64()
+        assert song.edition() == 2 && bars <= EXAMPLES[i].bars.to_i64() && bars >= EXAMPLES[i].bars.to_i64() - 1
+        for t in song.tracks {
+            assert t.kind == "Instrument" && t.params.len() < 200 && t.clips.len() > 0
+            for k in 1..t.clips.len() { assert t.clips[k].start >= t.clips[k - 1].end() - 1.0e-9 }
+            for c in t.clips { assert c.notes.len() > 0; for n in c.notes { assert n.start >= 0.0 && n.start < c.length && n.velocity > 0 } }
+        }
+        let again = song.clone()
+        again.drum(Song {})
+        assert again == song
+        let (same, _) = example(i, Ids.fixed(7))
+        assert same == song
+    }
+}

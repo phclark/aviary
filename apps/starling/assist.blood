@@ -1,0 +1,145 @@
+/// What an assistant can do with the instruments, the effects and the drummer: finding them in the
+/// catalog, and setting them within their ranges.
+namespace starling
+
+priv fn told(s: str) -> str { agent.quoted(s) }
+priv fn turned_down(why: str) -> Trouble { Trouble { why: why.clone() } }
+
+/// Values for controls, each checked and rounded to what its control can hold.
+priv fn checked(controls: [tone.Control], said: [Knob], what: str) -> Vec<Knob> fails { Trouble } {
+    let out: Vec<Knob> = []
+    for k in said {
+        let c = match place_of_control(controls, k.name) { .Some(i) => controls[i].clone(), .None => fail turned_down("$what has no control ${k.name}. See the catalog.") }
+        if !(k.v >= c.low && k.v <= c.high) { fail turned_down("${k.name} of $what goes from ${plain(c.low)} to ${plain(c.high)}.") }
+        out.push(Knob { name: k.name.clone(), v: c.keep(k.v) })
+    }
+    move out
+}
+
+/// Gives a track an instrument of the catalog, and one of its sounds or its first.
+fn play_with(mut t: Track, id: str, sound: str) fails { Trouble } {
+    if !is_instrument(id) { fail turned_down("Choose an instrument ID from the catalog.") }
+    let all = instrument_presets(id)
+    let at: u64 = 0
+    if sound != "" { at = all.len(); for i in 0..all.len() { if all[i].name == sound { at = i } } }
+    if at >= all.len() { fail turned_down("${instrument_name(id)} has no sound $sound. See the catalog.") }
+    if t.instrument != id { t.automation.retain { l => l.name == "Level" || l.name == "Pan" || l.name == "Room" || lane_parts(l.name) is .Some(_) } }
+    t.kind = "Instrument"
+    t.instrument = id.clone()
+    t.sound = all[at].name.clone()
+    t.sample = ""
+    t.params = knobs_of(instrument_controls(id), all[at])
+}
+
+/// A new track with one of the instruments or a drummer.
+fn new_player(name: str, kind: str, instrument: str, sound: str, id: str) -> Track fails { Trouble } {
+    let t = Track { name: name.clone(), id: id.clone() }
+    if kind == "Drummer" {
+        let g = Groove {}
+        play_with(mut t, KIT, if sound != "" { sound.clone() } else { drummer.kit_for(g.style) })?
+        t.groove = .Some(move g)
+    } else { play_with(mut t, if instrument != "" { instrument.clone() } else { SYNTH }, sound)? }
+    move t
+}
+
+fn set_values(mut t: Track, said: [Knob]) fails { Trouble } { for k in checked(instrument_controls(t.instrument), said, instrument_name(t.instrument))? { set_knob(mut t.params, k.name, k.v) } }
+
+/// Another value for some controls of an effect.
+fn set_effect(mut e: Effect, said: [Knob]) fails { Trouble } {
+    if said.len == 0 { return }
+    if e.gear == "" { fail turned_down("${e.name} has only amount and wet.") }
+    for k in checked(gear_controls(e.gear), said, e.name)? { set_knob(mut e.params, k.name, k.v) }
+}
+
+fn new_effect(gear: str, said: [Knob], wet: Option<f64>, id: str) -> Effect fails { Trouble } {
+    let about = match gear_about(gear) { .Some(a) => a, .None => fail turned_down("Choose an effect ID from the catalog.") }
+    let e = geared(tone.Step { effect: gear.clone(), values: [], wet: wet ?? about.wet }, id)
+    set_effect(mut e, said)?
+    move e
+}
+
+fn chain_named(name: str, mut ids: Ids) -> Vec<Effect> fails { Trouble } {
+    for c in effects.chains() { if c.name == name { return [geared(step, ids.next()) for step in c.steps] } }
+    fail turned_down("Choose a ready-made chain from the catalog.")
+}
+
+/// The lowest and highest value of an automation lane, for the new instruments and the effects.
+fn lane_ends(t: Track, name: str) -> Option<(f64, f64)> {
+    if lane_parts(name) is .Some(p) {
+        for e in t.effects { if e.id == p.0 && e.gear != "" {
+            if p.1 == "mix" { return .Some((0.0, 100.0)) }
+            for c in gear_controls(e.gear) { if c.id == p.1 { return .Some((c.low, c.high)) } }
+        } }
+        return .None
+    }
+    if t.kind == "Instrument" { for c in instrument_controls(t.instrument) { if c.id == name { return .Some((c.low, c.high)) } } }
+    .None
+}
+
+/// What an assistant wants of a drummer. Empty words and missing numbers leave what was there.
+pub struct BeatWish { clip: str, start: Option<f64>, length: Option<f64>, style: str, player: Option<f64>, settings: Vec<Knob>, off: Option<Vec<str>>, take: Option<f64>, follow: str, overlap: bool }
+
+/// The drummer's settings with a wish put over them.
+fn Groove.wished(g: Groove, w: BeatWish) -> Groove fails { Trouble } {
+    let g = g.clone()
+    if w.style != "" && w.style != g.style {
+        if !(drummer.styles().any { s => s.id == w.style }) { fail turned_down("Choose a style ID from the catalog.") }
+        g = Groove { style: w.style.clone(), seed: g.seed, off: g.off.clone(), follow: g.follow.clone() }
+    }
+    if w.player is .Some(n) { g.player = n.to_u64() - 1 }
+    if w.take is .Some(n) { g.seed = n.to_u64() }
+    if w.off is .Some(list) { g.off = list.clone() }
+    for k in checked(drummer.dials(), w.settings, "The drummer")? { set_knob(mut g.knobs, k.name, k.v) }
+    move g
+}
+
+fn groove_json(g: Groove) -> str {
+    let f = Fields {}
+    f.put("style", told(g.style))
+    f.put("player", "${g.player + 1}")
+    f.put("take", "${g.seed}")
+    f.put("settings", knobs_json(g.knobs))
+    if g.off.len() > 0 { f.put("leave_out", array([told(x) for x in g.off])) }
+    if g.follow != "" { f.put("follow", told(g.follow)) }
+    f.json()
+}
+
+priv fn about_json(a: tone.About) -> Fields { let f = Fields {}; f.put("id", told(a.id)); f.put("name", told(a.name)); f.put("group", told(a.group)); f.put("about", told(a.hint)); move f }
+priv fn sounds_json(list: [tone.Preset]) -> str {
+    let groups: Vec<str> = []
+    for p in list { if !groups.contains(p.group) { groups.push(p.group.clone()) } }
+    let f = Fields {}
+    for g in groups { f.put(if g == "" { "All" } else { g.clone() }, array([told(p.name) for p in list if p.group == g])) }
+    f.json()
+}
+
+/// The new instruments, effects, chains and styles, for the catalog's first page.
+fn newer_json(mut f: Fields) {
+    f.put("players", array({ let all: Vec<str> = []; for a in instruments() { let x = about_json(a); x.put("lowest", "${a.low}"); x.put("highest", "${a.high}"); x.put("sounds", sounds_json(instrument_presets(a.id))); all.push(x.json()) }; move all }))
+    f.put("effects", array([about_json(a).json() for a in effects.all()]))
+    f.put("chains", array(["{\"name\":${told(c.name)},\"group\":${told(c.group)},\"about\":${told(c.hint)}}" for c in effects.chains()]))
+    f.put("styles", array(["{\"id\":${told(s.id)},\"name\":${told(s.name)},\"bpm\":${plain(drummer.tempo_for(s.id))},\"players\":${array([told(p.0) for p in drummer.players(s.id)])}}" for s in drummer.styles()]))
+}
+
+/// Everything that one instrument, one effect or the drummer can be set to.
+fn item_json(id: str) -> Result<str, str> {
+    let controls = if id == DRUMMER { drummer.dials() } else if is_instrument(id) { instrument_controls(id) } else if is_gear(id) { gear_controls(id) } else { return .Err("Choose an instrument or effect ID from the catalog, or drummer.") }
+    let list: Vec<str> = []
+    for c in controls {
+        let f = Fields {}
+        f.put("id", told(c.id))
+        f.put("name", told(if c.group != "" { "${c.group}: ${c.name}" } else { c.name.clone() }))
+        f.put("low", plain(c.low))
+        f.put("high", plain(c.high))
+        f.put("usual", plain(c.usual))
+        if c.unit != "" { f.put("unit", told(c.unit)) }
+        if c.choices.len() > 0 { f.put("choices", array([told(x) for x in c.choices])) }
+        if c.hint != "" { f.put("about", told(c.hint)) }
+        list.push(f.json())
+    }
+    let f = Fields {}
+    f.put("id", told(id))
+    if is_gear(id) { f.put("presets", array(["{\"name\":${told(p.name)},\"values\":${knobs_json(knobs_of(controls, p))}}" for p in gear_presets(id)])) }
+    f.put("controls", array(list))
+    .Ok(f.json())
+}

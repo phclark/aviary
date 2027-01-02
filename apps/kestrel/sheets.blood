@@ -132,8 +132,9 @@ priv fn options(mut v: ui.View<Msg>, s: App, a: shell.Area) {
     if e.kind.lossy() {
         shell.words(mut v, "quality name", shell.Area { x, y, w: 130.0, h: 20.0 }, "Quality", 13.0, .Semi, shell.ink(shell.TEXT), .Left)
         let auto = e.kind == .Jpeg && number(e.target) > 0
-        shell.words(mut v, "quality value", shell.Area { x: x + w - 90.0, y, w: 90.0, h: 20.0 }, if auto { if e.used > 0 && !e.working() { "Auto, ${e.used}" } else { "Auto" } } else { "${e.quality}" }, 13.0, .Semi, shell.ink(ACCENT), .Right)
         shell.slider(mut v, "quality", "Quality", shell.Area { x, y, w, h: 38.0 }, 28.0, shell.Range { low: 1, high: 100, value: if auto { std.num.max(1, e.used) } else { e.quality } }, ACCENT, |m| Msg.Quality { slide: m }, s.taps)
+        let value = shell.Area { x: x + w - 90.0, y, w: 90.0, h: 20.0 }
+        if auto { shell.words(mut v, "quality value", value, if e.used > 0 && !e.working() { "Auto, ${e.used}" } else { "Auto" }, 13.0, .Semi, shell.ink(ACCENT), .Right) } else { typed_number(mut v, s, "quality value", "Quality", value, .Quality, "${e.quality}") }
     } else {
         shell.words(mut v, "quality text", shell.Area { x, y, w, h: 30.0 }, if e.kind == .Gif { "Up to 256 colors" } else if e.kind == .Ico { "A square icon, up to 256 pixels" } else { "Keeps every pixel exactly" }, 13.0, .Medium, shell.ink(shell.MUTED), .Left)
     }

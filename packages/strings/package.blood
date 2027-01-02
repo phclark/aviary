@@ -1,0 +1,6 @@
+/// Playable models of real string instruments: guitars, basses, mandolin, banjo and violin, plucked and bowed.
+Package {
+    name: "strings"
+    version: "0.1.0"
+    deps: [Dep { name: "tone" }]
+}

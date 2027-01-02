@@ -17,6 +17,25 @@ fn heavier(song: Song, mut ids: Ids) -> Song {
     move s
 }
 
+/// What the threads that play instruments ahead of time did: the time each spent, the longest piece of work,
+/// and how many pieces.
+priv struct Ahead { workers: Vec<Worker>, spent: Vec<u64>, longest: u64 = 0, done: u64 = 0 }
+
+/// Does all the work that waits, one worker after the other.
+priv fn Ahead.catch_up(mut a: Ahead, b: Band) {
+    for k in 0..a.workers.len() {
+        loop { if b.bids[k].try_recv() is .Ok(o) { a.workers[k].hear(move o) } else { break } }
+        loop {
+            let from = std.perf.now_ns()
+            if !a.workers[k].turn(b) { break }
+            let took = std.perf.now_ns() - from
+            a.spent[k] += took
+            a.longest = std.num.max(a.longest, took)
+            a.done += 1
+        }
+    }
+}
+
 /// One block: how long it took, how much the processor worked for it, and how long there was.
 @derive(Copy) struct Spell { took: f64, work: f64, had: f64 }
 
@@ -46,7 +65,12 @@ fn pace(song: Song, bank: Bank) needs { guests.Mem, guests.WinRoom, guests.MacRo
         let shape = Shape {}
         let r = Rack.new(song, Cue {}, .None, lines, [], [], known, shape)?
         shape = r.graph.shape(r.score)
+        let seating = Seating.new()
+        let ahead = Ahead { workers: [Worker.new(k) for k in 0..WORKERS], spent: [0u64 for _ in 0..WORKERS] }
+        seating.seat(x.band, mut r.score, Round_ {})?
         let _ = x.orders.try_send(.Rack { rack: move r })
+        for k in 0..WORKERS { x.band.bid(k, .Go { turn: turn_of(1), at: 0, until: std.perf.now_ns() + 10_000_000_000 }) }
+        ahead.catch_up(x.band)
         let _ = x.orders.try_send(.Go { round: 1, at: 0, count: 0, record: true })
         // Frames asked for at once follow the headphones' blocks, so each time is set against its own.
         let took: Vec<Spell> = []
@@ -59,6 +83,7 @@ fn pace(song: Song, bank: Bank) needs { guests.Mem, guests.WinRoom, guests.MacRo
             let (to, b) = (jacks.worked(), std.perf.now_ns())
             if n > 0 { took.push(Spell { took: (b - a).to_f64() / 1.0e6, work: (to - from).to_f64(), had: n.to_f64() / 48.0 }); done += n } else { now += 200_000 }
             busy += (b - a).to_f64() / 1.0e6
+            ahead.catch_up(x.band)
             if busy > 20.0 { busy = 0.0; std.sys.Clock.sleep(std.time.millis(1)) }
             loop { if x.old.try_recv() is .Ok(_) { () } else { break } }
             loop { if x.news.try_recv() is .Ok(s) { let _ = x.slips.try_send(move s) } else { break } }
@@ -70,9 +95,13 @@ fn pace(song: Song, bank: Bank) needs { guests.Mem, guests.WinRoom, guests.MacRo
                 let r = Rack.new(song, Cue {}, .None, lines, [], [], known, shape)?
                 made = std.num.max(made, std.perf.now_ns() - c)
                 shape = r.graph.shape(r.score)
+                seating.seat(x.band, mut r.score, Round_ {})?
                 let _ = x.orders.try_send(.Rack { rack: move r })
             }
         }
+        let (gaps, worked): (u64, u64) = (0, 0)
+        loop { if x.words.try_recv() is .Ok(w) { if w is .Behind { .. } { gaps += 1 } } else { break } }
+        for s in ahead.spent { worked = std.num.max(worked, s) }
         // Most blocks run without a pause, so the middle one tells what the processor's unit is worth.
         took.sort_by { (a: Spell, b: Spell) -> Ordering => by_number(a.work / a.took, b.work / b.took) }
         let unit = took[took.len() / 2].work / took[took.len() / 2].took
@@ -85,5 +114,6 @@ fn pace(song: Song, bank: Bank) needs { guests.Mem, guests.WinRoom, guests.MacRo
         took.sort_by { (a: Spell, b: Spell) -> Ordering => by_number(a.work / a.had, b.work / b.had) }
         let (half, most, top) = (took[took.len() / 2], took[took.len() * 999 / 1000], took[took.len() - 1])
         std.sys.Stdio.write_out("${size}       ${fixed(top.had, 2)} ms   ${fixed(half.work, 3)} ms  ${fixed(most.work, 3)} ms          ${fixed(top.work, 3)} ms       ${fixed(top.work / top.had * 100.0, 1)}%   (${took.len()} blocks, ${e.drops[0] + e.drops[1]} drops, a new song takes ${fixed(made.to_f64() / 1.0e6, 1)} ms to prepare)\n         The system paused this thread ${pauses} times, ${fixed(longest, 2)} ms at most\n")?
+        if ahead.done > 0 { std.sys.Stdio.write_out("         Played ahead of time on ${seating.busy()} threads: the busiest needs ${fixed(worked.to_f64() / (done.to_f64() / HZ * 1.0e9) * 100.0, 1)}% of a core, one piece at most ${fixed(ahead.longest.to_f64() / 1.0e6, 2)} ms of 43, ${gaps} gaps\n")? }
     }
 }

@@ -1,0 +1,114 @@
+/// The instruments and effects that remember what they did, whichever package they come from. This is the
+/// only file that knows the packages. Everything else goes by an id such as `strings/violin`.
+namespace starling
+
+/// An instrument of any package. One of the lists holds it, and the others are empty.
+struct Player { id: str = "", priv synth: Vec<synth.Player> = [], priv strings: Vec<strings.Player> = [], priv kit: Vec<drummer.Player> = [], priv tiny: Vec<Tiny> = [] }
+
+const SYNTH: str = "synth"
+const KIT: str = "kit"
+priv const STRINGS: str = "strings/"
+/// Its name inside the package for strings, or nothing.
+priv fn string_id(id: str) -> str { if id.starts_with(STRINGS) { id.replace(STRINGS, "") } else { "" } }
+
+/// Every instrument, under its full id.
+fn instruments() -> Vec<tone.About> {
+    let out = synth.all()
+    for a in strings.all() { out.push(tone.About { id: "$STRINGS${a.id}", ..a.clone() }) }
+    for a in drummer.all() { out.push(a.clone()) }
+    move out
+}
+fn is_instrument(id: str) -> bool { id == SYNTH || id == KIT || id == "tiny" || string_id(id) != "" && (strings.all().any { a => a.id == string_id(id) }) }
+fn instrument_name(id: str) -> str { for a in instruments() { if a.id == id { return a.name.clone() } }; "Instrument" }
+fn instrument_controls(id: str) -> Vec<tone.Control> { if id == SYNTH { synth.controls() } else if id == KIT { drummer.controls() } else if id == "tiny" { tiny_controls() } else if is_instrument(id) { strings.controls(string_id(id)) } else { [] } }
+fn instrument_presets(id: str) -> Vec<tone.Preset> { if id == SYNTH { synth.presets() } else if id == KIT { drummer.presets() } else if id == "tiny" { tiny_presets() } else if is_instrument(id) { strings.presets(string_id(id)) } else { [] } }
+/// Effects that suit a sound, or none. Steps with an effect that this Starling doesn't have are left out.
+fn suited(id: str, preset: str) -> Vec<tone.Step> {
+    let steps = if id == SYNTH { synth.chain(preset) } else if string_id(id) != "" { strings.suggests(string_id(id), preset) } else { [] }
+    [s.clone() for s in steps if is_gear(s.effect)]
+}
+
+/// Sets all its memory aside, which may take a while: 10 to 18 ms for the synth. Chance comes from `seed`.
+fn Player.new(id: str, seed: u64) -> Player {
+    let p = Player { id: id.clone() }
+    if id == SYNTH { p.synth.push(synth.Player.new(seed)) } else if id == KIT { p.kit.push(drummer.Player.new(seed)) } else if id == "tiny" { p.tiny.push(Tiny.new()) } else if is_instrument(id) { p.strings.push(strings.Player.new(string_id(id), seed)) }
+    move p
+}
+fn Player.set(mut p: Player, i: u64, v: f64) { if p.synth.len() > 0 { p.synth[0].set(i, v) } else if p.strings.len() > 0 { p.strings[0].set(i, v) } else if p.kit.len() > 0 { p.kit[0].set(i, v) } else if p.tiny.len() > 0 { p.tiny[0].set(i, v) } }
+fn Player.on(mut p: Player, pitch: i64, velocity: f64, level: f64, at: u64) { if p.synth.len() > 0 { p.synth[0].on(pitch, velocity, level, at) } else if p.strings.len() > 0 { p.strings[0].on(pitch, velocity, level, at) } else if p.kit.len() > 0 { p.kit[0].on(pitch, velocity, level, at) } else if p.tiny.len() > 0 { p.tiny[0].on(pitch, velocity, level, at) } }
+fn Player.off(mut p: Player, pitch: i64, at: u64) { if p.synth.len() > 0 { p.synth[0].off(pitch, at) } else if p.strings.len() > 0 { p.strings[0].off(pitch, at) } else if p.kit.len() > 0 { p.kit[0].off(pitch, at) } else if p.tiny.len() > 0 { p.tiny[0].off(pitch, at) } }
+fn Player.bend(mut p: Player, semitones: f64) { if p.synth.len() > 0 { p.synth[0].bend(semitones) } else if p.strings.len() > 0 { p.strings[0].bend(semitones) } else if p.kit.len() > 0 { p.kit[0].bend(semitones) } else if p.tiny.len() > 0 { p.tiny[0].bend(semitones) } }
+fn Player.wheel(mut p: Player, v: f64) { if p.synth.len() > 0 { p.synth[0].wheel(v) } else if p.strings.len() > 0 { p.strings[0].wheel(v) } else if p.kit.len() > 0 { p.kit[0].wheel(v) } }
+fn Player.place(mut p: Player, at: tone.Place) { if p.synth.len() > 0 { p.synth[0].place(at) } else if p.strings.len() > 0 { p.strings[0].place(at) } else if p.kit.len() > 0 { p.kit[0].place(at) } }
+/// Adds its next samples to `out`, at most CHUNK of each side.
+fn Player.run(mut p: Player, mut out: [f32]) { if p.synth.len() > 0 { p.synth[0].run(mut out) } else if p.strings.len() > 0 { p.strings[0].run(mut out) } else if p.kit.len() > 0 { p.kit[0].run(mut out) } else if p.tiny.len() > 0 { p.tiny[0].run(mut out) } }
+fn Player.still(p: Player) -> bool { if p.synth.len() > 0 { p.synth[0].still() } else if p.strings.len() > 0 { p.strings[0].still() } else if p.kit.len() > 0 { p.kit[0].still() } else if p.tiny.len() > 0 { p.tiny[0].still() } else { true } }
+fn Player.hush(mut p: Player) { if p.synth.len() > 0 { p.synth[0].hush() } else if p.strings.len() > 0 { p.strings[0].hush() } else if p.kit.len() > 0 { p.kit[0].hush() } else if p.tiny.len() > 0 { p.tiny[0].hush() } }
+
+/// An effect of any package.
+struct Gear { id: str = "", priv unit: Vec<effects.Unit> = [], priv tiny: Vec<TinyGear> = [] }
+
+fn gears() -> Vec<tone.About> { effects.all() }
+priv fn is_tiny(id: str) -> bool { id == "tiny press" || id == "tiny echo" }
+fn is_gear(id: str) -> bool { is_tiny(id) || (effects.all().any { a => a.id == id }) }
+fn gear_about(id: str) -> Option<tone.About> { for a in effects.all() { if a.id == id { return .Some(a.clone()) } }; .None }
+fn gear_controls(id: str) -> Vec<tone.Control> { if is_tiny(id) { tiny_gear_controls(id == "tiny echo") } else { effects.controls(id) } }
+fn gear_presets(id: str) -> Vec<tone.Preset> { effects.presets(id) }
+/// How much later its sound comes, in samples, and whether it listens to another track.
+fn gear_late(id: str) -> u64 { if id == "tiny echo" || id == "delay" { 0 } else { Gear.new(id).late() } }
+fn gear_hears(id: str) -> bool { id == "tiny press" || effects.hears_key(id) }
+fn Gear.new(id: str) -> Gear { let g = Gear { id: id.clone() }; if is_tiny(id) { g.tiny.push(TinyGear.new(id == "tiny echo")) } else { g.unit.push(effects.Unit.new(id)) }; move g }
+fn Gear.set(mut g: Gear, i: u64, v: f64) { if g.unit.len() > 0 { g.unit[0].set(i, v) } else if g.tiny.len() > 0 { g.tiny[0].set(i, v) } }
+fn Gear.place(mut g: Gear, at: tone.Place) { if g.unit.len() > 0 { g.unit[0].place(at) } }
+fn Gear.run(mut g: Gear, mut pcm: [f32], key: [f32]) { if g.unit.len() > 0 { g.unit[0].run(mut pcm, key) } else if g.tiny.len() > 0 { g.tiny[0].run(mut pcm, key) } }
+fn Gear.late(g: Gear) -> u64 { if g.unit.len() > 0 { g.unit[0].late() } else if g.tiny.len() > 0 { g.tiny[0].late() } else { 0 } }
+fn Gear.taken(g: Gear) -> f64 { if g.unit.len() > 0 { g.unit[0].taken() } else if g.tiny.len() > 0 { g.tiny[0].taken() } else { 0.0 } }
+fn Gear.tail(g: Gear) -> u64 { if g.unit.len() > 0 { g.unit[0].tail() } else if g.tiny.len() > 0 { g.tiny[0].tail() } else { 0 } }
+fn Gear.hush(mut g: Gear) { if g.unit.len() > 0 { g.unit[0].hush() } else if g.tiny.len() > 0 { g.tiny[0].hush() } }
+
+/// An effect of a track with the values that a step of a chain names.
+fn geared(step: tone.Step, id: str) -> Effect {
+    let name = if gear_about(step.effect) is .Some(a) { a.name.clone() } else { step.effect.clone() }
+    Effect { name, id: id.clone(), gear: step.effect.clone(), wet: step.wet, params: [Knob { name: v.0.clone(), v: v.1 } for v in step.values] }
+}
+
+/// The values of all controls in their order: what the song says, and the usual value of the rest.
+fn values_of(controls: [tone.Control], said: [Knob]) -> Vec<f64> { [controls[i].keep(knob(said, controls[i].id) ?? controls[i].usual) for i in 0..controls.len] }
+fn place_of_control(controls: [tone.Control], id: str) -> Option<u64> { for i in 0..controls.len { if controls[i].id == id { return .Some(i) } }; .None }
+/// What a song keeps of a preset: only what differs from the usual.
+fn knobs_of(controls: [tone.Control], p: tone.Preset) -> Vec<Knob> {
+    let out: Vec<Knob> = []
+    for v in p.values { if place_of_control(controls, v.0) is .Some(i) { let n = controls[i].keep(v.1); if n != controls[i].usual { out.push(Knob { name: v.0.clone(), v: n }) } } }
+    move out
+}
+
+test "every suggested effect and every preset names something that exists, within its range" {
+    let steps: Vec<(str, tone.Step)> = []
+    for c in effects.chains() { for s in c.steps { steps.push((c.name.clone(), s.clone())) } }
+    for p in synth.presets() { for s in synth.chain(p.name) { steps.push((p.name.clone(), s.clone())) } }
+    for a in strings.all() { for p in strings.presets(a.id) { for s in strings.suggests(a.id, p.name) { steps.push(("${a.id} ${p.name}", s.clone())) } } }
+    assert steps.len() > 100
+    let tables: Vec<(str, Vec<tone.Control>)> = [(a.id.clone(), gear_controls(a.id)) for a in gears()]
+    let wrong: Vec<str> = []
+    for (from, s) in steps {
+        if !is_gear(s.effect) || !(s.wet >= 0.0 && s.wet <= 100.0) { wrong.push("$from: ${s.effect}"); continue }
+        for (id, table) in tables { if id == s.effect { for v in s.values { if place_of_control(table, v.0) is .Some(i) { if table[i].keep(v.1) != v.1 { wrong.push("$from: ${s.effect} ${v.0} ${v.1}") } } else { wrong.push("$from: ${s.effect} ${v.0}") } } } }
+    }
+    for a in instruments() {
+        let table = instrument_controls(a.id)
+        assert is_instrument(a.id) && table.len() > 0
+        for p in instrument_presets(a.id) { for v in p.values { if place_of_control(table, v.0) is .Some(i) { if (table[i].keep(v.1) - v.1).abs() > 1.0e-9 { wrong.push("${a.id} ${p.name}: ${v.0} ${v.1}") } } else { wrong.push("${a.id} ${p.name}: ${v.0}") } } }
+    }
+    assert wrong == []
+}
+
+test "every instrument plays with the seeds that tracks give it" {
+    for a in instruments() { for seed in [seed_of("a track"), seed_of("0123456789abcdef0123456789abcdef"), 0xffff_ffff_ffff_ffffu64] {
+        let p = Player.new(a.id, seed)
+        p.on(if a.id == KIT { 38 } else { (a.low + a.high) / 2 }, 0.8, 1.0, 0)
+        let out = Vec.filled<f32>(256 * 2, 0.0)
+        let top: f32 = 0.0
+        for _ in 0..20u64 { p.run(mut out); for x in out { top = std.num.max(top, x.abs()) } }
+        if !(top > 0.0005) { assert "${a.id} $seed: $top" == "" }
+    } }
+}

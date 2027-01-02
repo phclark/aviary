@@ -61,7 +61,7 @@ fn App.menus(s: App) -> Vec<shell.Menu<Msg>> {
         shell.entry("Save Track Preset…", .None, any, Msg.Ask { aim: .Preset })
         shell.gap<Msg>()
         shell.option("Edit Clip", .None, any && !bus, s.edit.of_clip(), Msg.Edit { edit: .Clip })
-        shell.option("Instrument", .None, any && controls_of(t.kind).len() > 0, s.edit == .Instrument, Msg.Edit { edit: .Instrument })
+        shell.option("Instrument", .None, any && t.plays(), s.edit == .Instrument, Msg.Edit { edit: .Instrument })
         shell.option("Effects", .None, any, s.edit == .Chain, Msg.Edit { edit: .Chain })
         shell.option("Takes", .None, clip && t.takes.len() > 0, s.edit == .Takes, Msg.Edit { edit: .Takes })
         shell.gap<Msg>()

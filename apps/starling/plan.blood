@@ -3,8 +3,8 @@ namespace starling
 
 @derive(Copy, Eq) enum Tool { Song, Mix, Patch }
 /// What fills the drawer. Clip stands for whichever of the next four suits the clip.
-@derive(Copy, Eq) enum Edit { None, Clip, Notes, Steps, Audio, Takes, Instrument, Chain }
-fn Edit.of_clip(e: Edit) -> bool { e is .Clip | .Notes | .Steps | .Audio | .Takes }
+@derive(Copy, Eq) enum Edit { None, Clip, Notes, Steps, Beat, Audio, Takes, Instrument, Chain }
+fn Edit.of_clip(e: Edit) -> bool { e is .Clip | .Notes | .Steps | .Beat | .Audio | .Takes }
 
 /// The window's own areas, the same in every view.
 @derive(Copy, Eq)

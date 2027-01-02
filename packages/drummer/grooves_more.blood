@@ -1,0 +1,108 @@
+/// The styles that go in threes, and those made for machines. `grooves.blood` explains the writing.
+namespace drummer
+
+fn swing_styles() -> Vec<Style> {
+    [
+        Style { id: "jazz", name: "Jazz swing", group: "Swing", hint: "The ride leads, and the left hand answers", kit: "Jazz club", bpm: 142.0, per: 3, eighths: true, swing: 100.0, loose: 48.0, crashes: 20.0, loud: 54.0, fills: .Jazz, grooves: [
+            Groove { name: "Medium", hint: "The ride pattern that everyone knows"
+                kick: "... ... ... .../3.. 2.. 3.. 2../3.. 2.5 3.. 2.. 3.. 2.. 3.5 2..", snare: "... ... ... .../... ..3 ... ... ... ... ..4 .../..3 ..4 .2. ... ..4 ... ..5 .3.", time: "7.. 8.. 7.. 8../7.. 8.5 7.. 8.5", cymbal: 51, foot: "... 6.. ... 6.." }
+            Groove { name: "Walking", hint: "Quarter notes with the bass"
+                kick: "4.. 3.. 4.. 3..", snare: "... ... ... .../... ... ... ..3/... ..3 ... ..4 ..2 ... ..4 ...", time: "7.. 7.. 7.. 7../7.. 8.. 7.. 8.5/7.. 8.5 7.. 8.5", cymbal: 51, foot: "... 6.. ... 6.." }
+            Groove { name: "Conversation", hint: "Snare and kick talk over the ride"
+                kick: "... ... ..4 .../3.. ... ..6 ... ... ..5 ... .../3.. ..5 ..6 ... .5. ..5 ... 6..", snare: "... ..3 ... .../... ..4 ... 5.. ..3 ... ..5 .../.3. ..5 ... 5.3 ..4 .3. ..6 .4.", time: "7.. 8.5 7.. 8.5/7.. 8.5 7.5 8../7.5 8.. 7.5 8.5 7.. 8.5 .6. 8.5", cymbal: 51, foot: "... 6.. ... 6.." }
+            Groove { name: "On the hats", hint: "An older way: the pattern on the hi-hat"
+                kick: "5.. ... 5.. .../5.. 3.. 5.. 3..", snare: "... ... ... .../... 4.. ... 4../... 4.. ..3 4.3", time: "... 7.5 ... 7.5", open: "8.. ... 8.. ...", foot: "" }
+            Groove { name: "Waltzing", hint: "Light, with a lift at the end of the bar"
+                kick: "6.. ... ... .../6.. ... ..4 .../6.. ..3 ..5 ...", snare: "... ... ... .../... 3.. ... 4../... 4.3 ..3 4..", time: "8.. 6.. 7.. 6../8.. 7.5 7.. 7.5", cymbal: 51, foot: "... 5.. ... 5.." }
+        ] }
+        Style { id: "brushes", name: "Jazz brushes", group: "Swing", hint: "Circles on the snare, quiet and close", kit: "Brushes at night", bpm: 88.0, per: 3, eighths: true, swing: 100.0, loose: 50.0, crashes: 10.0, loud: 44.0, fills: .Jazz, grooves: [
+            Groove { name: "Ballad", hint: "Long circles and hardly a tap"
+                kick: "4.. ... ... .../4.. ... 3.. ...", snare: "... ... ... .../... 5.. ... 5../... 5.3 ... 5.3", ghost: "", hand: "", time: "6.. ... 6.. ...", cymbal: 40, foot: "... 5.. ... 5.." }
+            Groove { name: "Swinging", hint: "The ride pattern tapped on the snare"
+                kick: "3.. 3.. 3.. 3..", snare: "5.. 7.. 5.. 7../5.. 7.4 5.. 7.4", time: "5.. ... 5.. ...", cymbal: 40, foot: "... 6.. ... 6.." }
+            Groove { name: "Stirring", hint: "A circle on every beat"
+                kick: "4.. ... 3.. ...", snare: "... 5.. ... 5../... 6.. ... 6.3/..3 6.. ..3 6.3", time: "5.. 6.. 5.. 6..", cymbal: 40, foot: "... 5.. ... 5.." }
+            Groove { name: "Brush on the ride", hint: "More air, for a solo"
+                kick: "3.. 3.. 3.. 3../3.. 3.. 3.. 3.4", snare: "... ... ... .../... ..3 ... 4../..3 4.. ..4 ..3", time: "6.. 7.. 6.. 7../6.. 7.4 6.. 7.4", cymbal: 51, foot: "... 6.. ... 6.." }
+            Groove { name: "Two feel", hint: "Half notes that lean back"
+                kick: "6.. ... 5.. ...", snare: "... 6.. ... 6../..2 6.. ..2 6..", time: "6.. ... 6.. ...", cymbal: 40, foot: "... 6.. ... 6..", late: 8.0 }
+        ] }
+        Style { id: "blues", name: "Blues shuffle", group: "Swing", hint: "Long and short, all night", kit: "Garage", bpm: 104.0, per: 3, eighths: true, swing: 100.0, loose: 42.0, crashes: 45.0, loud: 64.0, fills: .Jazz, grooves: [
+            Groove { name: "Shuffle", hint: "Hats in long and short"
+                kick: "9.. ... 9.. .../9.. ..6 9.. ..6/9.. ..7 9.5 ..7", snare: "... 9.. ... 9..", ghost: "/... ... ... .../... ..2 ... ..3", time: "7.. 6.. 7.. 6../7.5 6.5 7.5 6.5" }
+            Groove { name: "Double shuffle", hint: "Both hands play the long and short"
+                kick: "9.. 7.. 9.. 7..", snare: "... 9.. ... 9../3.3 9.3 3.3 9.3/4.4 9.4 4.4 9.5", time: "7.5 6.5 7.5 6.5", cymbal: 51 }
+            Groove { name: "Slow twelve", hint: "Three to every beat, for slow songs"
+                kick: "9.. ... 9.. .../9.. ... 9.6 .../9.. ..6 9.6 ..6", snare: "... 9.. ... 9..", ghost: "//..2 ..2 ..2 .3.", time: "755 655 755 655", late: 8.0 }
+            Groove { name: "Roadhouse", hint: "A loud ride and a hard backbeat"
+                kick: "9.. ... 9.. .../9.. 6.. 9.. 6.6/9.5 6.6 9.5 6.6", snare: "... 9.. ... 9..", time: "8.. 7.. 8.. 7../8.5 7.5 8.5 7.5", cymbal: 51, first: 54, hand: "//... 6.. ... 6.." }
+            Groove { name: "Half time", hint: "Quiet notes that roll under one big snare"
+                kick: "9.. ... ... .../9.. ... ... ..7/9.. ..7 ... ..7", snare: "... ... 9.. ...", ghost: "/.2. .2. .2. .2./.2. .3. .2. .32", time: "7.6 6.6 7.6 6.6" }
+        ] }
+    ]
+}
+
+fn machine_styles() -> Vec<Style> {
+    [
+        Style { id: "hiphop", name: "Hip-hop", group: "Beats", hint: "Dusty, heavy and a little drunk", kit: "Dusty tape", bpm: 88.0, swing: 45.0, loose: 30.0, crashes: 10.0, loud: 64.0, fills: .Funk, grooves: [
+            Groove { name: "Head nod", hint: "Kick and snare with much room between"
+                kick: "9... .... .... ..../9... .... ..8. ..../9..6 .... .78. ...5", snare: ".... 9... .... 9...", ghost: "//.... ...2 .... ..2.", time: "7.5. 7.5. 7.5. 7.5." }
+            Groove { name: "Old school", hint: "A bouncing kick under plain hats"
+                kick: "9... .... 9... ..../9..8 .... ..8. ..../9..8 ..7. ..8. .7..", snare: ".... 9... .... 9...", time: "7... 7... 7... 7.../7.6. 7.6. 7.6. 7.6.", open: "//.... .... .... ..7." }
+            Groove { name: "Lazy hands", hint: "The snare drags, the hats hurry"
+                kick: "9... .... ..7. ..../9... ..7. .8.. ..../9..5 ..7. .8.. 6...", snare: ".... 9... .... 9...", ghost: "/.... .... .... ..../.... ...3 ..2. .3..", time: "6.5. 6.5. 6.5. 6.5./6.5. 6.54 .5.5 6.5.", late: 16.0 }
+            Groove { name: "Trap", hint: "Half speed below, fast hats above"
+                kick: "9... .... .... ..../9... .... ..8. ..../9..8 .... ..8. .8..", snare: ".... .... 9... ....", back: 39, time: "7... 6... 7... 6.../7.5. 6.5. 7.5. 6.5./7.5. 6555 7.5. 6.55", open: "//.... .... .... ..6." }
+            Groove { name: "Boom and clap", hint: "Claps with the snare and a busy kick"
+                kick: "9... .... 8... ..../9.7. .... 8..7 ..../9.7. ...6 8..7 ..6.", snare: ".... 9... .... 9...", first: 39, hand: ".... 7... .... 7...", time: "6.4. 6.4. 6.4. 6.4./6353 6353 6353 6353" }
+        ] }
+        Style { id: "disco", name: "Disco", group: "Dance", hint: "Open hats between the beats", kit: "Snappy funk", bpm: 118.0, loose: 20.0, crashes: 55.0, loud: 66.0, fills: .Dance, grooves: [
+            Groove { name: "Mirror ball", hint: "Kick, open hat, kick, open hat"
+                kick: "9... 9... 9... 9...", snare: ".... 9... .... 9...", time: "5... 5... 5... 5.../5.5. 5.5. 5.5. 5.5./54.4 54.4 54.4 54.4", open: "..7. ..7. ..7. ..7." }
+            Groove { name: "Sixteen", hint: "Running hats with both hands"
+                kick: "9... 9... 9... 9...", snare: ".... 9... .... 9...", time: "6.5. 6.5. 6.5. 6.5./6454 6454 6454 6454", open: "//..6. .... ..6. ....", first: 54, hand: "/..5. ..5. ..5. ..5." }
+            Groove { name: "Claps and bells", hint: "Cowbell, claps and a tambourine"
+                kick: "9... 9... 9... 9...", snare: ".... 8... .... 8...", time: "..7. ..7. ..7. ..7.", first: 39, hand: ".... 8... .... 8...", second: 56, other: "/6... 5.5. .5.. 5.../6.5. 5.5. .5.5 5.5." }
+            Groove { name: "Strings on top", hint: "Smooth, with the ride"
+                kick: "9... 7... 9... 7.../9... 7... 9..6 7...", snare: ".... 8... .... 8...", time: "6.5. 6.5. 6.5. 6.5.", cymbal: 51, first: 70, hand: "/4353 4353 4353 4353" }
+            Groove { name: "Conga floor", hint: "Congas fill the gaps"
+                kick: "9... 9... 9... 9...", snare: ".... 8... .... 8...", time: "..7. ..7. ..7. ..7.", first: 63, hand: "/.... ..5. .... .55./4..4 ..5. 4..4 .55.", second: 64, other: "//.... ...6 .... ...6" }
+        ] }
+        Style { id: "house", name: "House", group: "Dance", hint: "Four on the floor and a clap", kit: "House party", bpm: 124.0, swing: 20.0, loose: 6.0, crashes: 35.0, loud: 72.0, fills: .Dance, grooves: [
+            Groove { name: "Basement", hint: "Kick, clap and an open hat"
+                kick: "9... 9... 9... 9...", snare: ".... 8... .... 8...", back: 39, open: "..7. ..7. ..7. ..7.", time: "/.... .... .... ..../5..4 5..4 5..4 5..4" }
+            Groove { name: "Deep", hint: "Soft, with a shaker that swings"
+                kick: "9... 9... 9... 9.../9... 9... 9... 9..4", snare: ".... 7... .... 7...", back: 39, open: "..5. ..5. ..5. ..5.", first: 70, hand: "4.5. 4.5. 4.5. 4.5./4354 4354 4354 4354", second: 37, other: "" }
+            Groove { name: "Garage", hint: "Skipping kicks and quick hats"
+                kick: "9... .... ..8. ..../9... ...7 ..8. ..../9... ...7 ..8. .6..", snare: ".... 9... .... 9...", ghost: "//...3 .... .3.. ...3", time: "..7. ..7. ..7. ..7./.57. .57. .57. .57.", open: "//.... ..6. .... ..6." }
+            Groove { name: "Piano night", hint: "Big claps and a busy top"
+                kick: "9... 9... 9... 9...", snare: ".... 9... .... 9.../.... 9... .... 9.../.... 9... .... 9..7", back: 39, open: "..8. ..8. ..8. ..8.", time: "5... 5... 5... 5.../54.4 54.4 54.4 54.4", first: 54, hand: "//5.5. 5.5. 5.5. 5.5." }
+            Groove { name: "Jackin", hint: "Snares that stumble before the beat"
+                kick: "9... 9... 9... 9...", snare: ".... 8... .... 8.../.... 8..6 .6.. 8.../.... 8..6 .6.. 8.66", back: 38, open: "..7. ..7. ..7. ..7.", first: 56, hand: "//5..5 ..5. .5.. 5..." }
+        ] }
+        Style { id: "techno", name: "Techno", group: "Dance", hint: "One idea, a dark room, many hours", kit: "Warehouse", bpm: 132.0, loose: 3.0, crashes: 15.0, loud: 78.0, fills: .Dance, grooves: [
+            Groove { name: "Straight", hint: "Kick and hats, no more than needed"
+                kick: "9... 9... 9... 9...", time: "/5.5. 5.5. 5.5. 5.5./5454 5454 5454 5454", open: "..7. ..7. ..7. ..7.", snare: "//.... 6... .... 6...", back: 39 }
+            Groove { name: "Rolling", hint: "Low toms turn under the kick"
+                kick: "9... 9... 9... 9...", toms: "..l. ..l. ..l. ..l./.ll. .ll. .ll. .ll./.lll .lll .lmm .lll", time: "..6. ..6. ..6. ..6.", snare: "//.... 5... .... 5...", back: 39 }
+            Groove { name: "Hypnotic", hint: "The ride never stops"
+                kick: "9... 9... 9... 9...", time: "..7. ..7. ..7. ..7./6.7. 6.7. 6.7. 6.7.", cymbal: 51, first: 37, hand: "/...5 .... ..5. ..../...5 ..5. ..5. .5..", second: 70, other: "//3434 3434 3434 3434" }
+            Groove { name: "Broken", hint: "The kick leaves the floor"
+                kick: "9... .... ..8. ..../9..8 ..8. ..8. ..../9..8 ..8. ..8. 7..7", snare: ".... 7... .... 7...", back: 39, time: "..6. ..6. ..6. ..6./5.6. 5.6. 5.6. 5.6.", open: "/.... ..6. .... ...." }
+            Groove { name: "Peak", hint: "Everything on, for the best hour"
+                kick: "9... 9... 9... 9...", snare: ".... 9... .... 9...", back: 39, open: "..8. ..8. ..8. ..8.", time: "6.6. 6.6. 6.6. 6.6./6565 6565 6565 6565", second: 54, other: "//5.5. 5.5. 5.5. 5.5." }
+        ] }
+        Style { id: "dnb", name: "Drum and bass", group: "Beats", hint: "Broken beats at double speed", kit: "Break", bpm: 172.0, loose: 12.0, crashes: 45.0, loud: 74.0, fills: .Breaks, grooves: [
+            Groove { name: "Two step", hint: "Kick, snare, a late kick, snare"
+                kick: "9... .... ..9. ....", snare: ".... 9... .... 9...", ghost: "//...2 ...3 .2.. ..3.", time: "7.5. 7.5. 7.5. 7.5." }
+            Groove { name: "Old break", hint: "Chopped like a well-known record that isn't one"
+                kick: "9... .... ..8. ..../9.7. .... ..8. ..../9.7. .... .78. ....", snare: ".... 9... .... 9.../.... 9..5 .5.. 9.../.... 9..5 .5.5 9..5 .5.. 9..5 .5.. ..9.", ghost: "//..2. .... .... ..2.", time: "7.6. 7.6. 7.6. 7.6.", cymbal: 51 }
+            Groove { name: "Roller", hint: "Smooth, with quiet snares that never stop"
+                kick: "9... .... ..8. ..../9... ...5 ..8. ....", snare: ".... 9... .... 9...", ghost: "/..3. ..3. .3.. ..3./.33. ..33 .3.3 ..33", time: "6.5. 6.5. 6.5. 6.5./6454 6454 6454 6454" }
+            Groove { name: "Half step", hint: "One snare in the bar and much air"
+                kick: "9... .... .... ..../9... ..7. .... ..../9..7 ..7. .... .7.6", snare: ".... .... 9... ....", ghost: "//.... ...3 ..3. .3..", time: "..6. ..6. ..6. ..6./5.6. 5.6. 5.6. 5.6.", first: 70, hand: "//4353 4353 4353 4353" }
+            Groove { name: "Ride out", hint: "The ride and its bell on top"
+                kick: "9... .... ..8. ..../9..7 .... ..8. ....", snare: ".... 9... .... 9.../.... 9... .... 9.../.... 9..4 .4.. 9...", time: "8... 7... 8... 7.../8.6. 7.6. 8.6. 7.6.", cymbal: 51, second: 54, other: "//..5. ..5. ..5. ..5." }
+        ] }
+    ]
+}

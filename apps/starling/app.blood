@@ -2,11 +2,11 @@
 /// edit.blood, drags in hand.blood. Whatever needs the system or takes long waits in `jobs`.
 namespace starling
 
-@derive(Copy, Eq) enum Panel { Examples, Shortcuts, Add, Devices, Outputs, LiveInputs, Tracks, Record, Library, Learn, Recover, Chords, Exported, Export, Mastering, Update }
+@derive(Copy, Eq) enum Panel { Examples, Shortcuts, Add, Devices, Outputs, LiveInputs, Tracks, Record, Library, Effects, Learn, Recover, Chords, Exported, Export, Mastering, Update }
 fn Panel.title(p: Panel) -> str {
     match p {
         .Examples => "Example songs", .Shortcuts => "Keyboard shortcuts", .Add => "Add track", .Devices => "Devices", .Outputs => "Outputs", .LiveInputs => "Live inputs", .Tracks => "Tracks"
-        .Record => "Record", .Library => "Library", .Learn => "MIDI Learn", .Recover => "Recover", .Chords => "Chords", .Exported => "Exported", .Export => "Export song", .Mastering => "Mastering", .Update => "Update"
+        .Record => "Record", .Library => "Sounds", .Effects => "Add effect", .Learn => "MIDI Learn", .Recover => "Recover", .Chords => "Chords", .Exported => "Exported", .Export => "Export song", .Mastering => "Mastering", .Update => "Update"
     }
 }
 
@@ -14,13 +14,15 @@ fn Panel.title(p: Panel) -> str {
 @derive(Eq)
 enum Pop {
     Track, Clip { drawer: bool, at: Option<f64> }, Note, Ruler { beat: f64 }, Empty { beat: f64 }, Below, Sections, Lane { point: Option<u64> }
-    Output, Sound, Effects, Packs, Route, Insert, Recording, Learn, Control { id: str, name: str }, Tempo, Takes, Voice, Editor
+    Output, Sound, Card, FxPresets, FxKey, Styles, Leader, Route, Recording, Learn, Control { id: str, name: str }, Tempo, Takes, Voice, Editor
+    /// The choices of a control, what can be done with one, and the words of a row of the synth's matrix.
+    Choice { dial: Dial }, Dial { dial: Dial }, MoveFrom { slot: u64 }, MoveTo { slot: u64, group: str }, MoveVia { slot: u64 }, MoveBy { to: u64 }
     Detector, Scale, Trims, Device { slot: str, all: bool }, MidiIn, MidiOut, Channels { midi: bool }, Playing, Through { all: bool }
 }
 
 /// What a number or a name asked for is meant for.
 @derive(Eq)
-enum Aim { Tempo, Bar, Copies, Length, Strength, Blend, Send, Room, Offset, Trim { id: str }, LoopBars, PunchBars, Section { beat: f64 }, TrackName, Preset, Pack }
+enum Aim { Tempo, Bar, Copies, Length, Strength, Blend, Send, Room, Offset, Trim { id: str }, LoopBars, PunchBars, Section { beat: f64 }, TrackName, Preset, Pack, Value { dial: Dial } }
 
 /// What happens once unsaved work has been saved or let go.
 @derive(Eq)
@@ -39,7 +41,7 @@ enum Ask {
 @derive(Copy, Eq) enum Reply { Yes, No, Cancel }
 
 /// What the pointer does over the window where no button is in its way.
-@derive(Copy, Eq) enum Touch { Down { at: u64 }, Menu, Move, Up, Lost, Wheel { dx: f32, dy: f32 } }
+@derive(Copy, Eq) enum Touch { Down { twice: bool }, Menu, Move, Up, Lost, Wheel { dx: f32, dy: f32 } }
 
 enum Msg {
     Window { info: ui.WindowInfo }, Menu { step: shell.MenuStep }, Pop { pop: Pop, x: f32, y: f32 }, Snap, None
@@ -54,13 +56,14 @@ enum Msg {
     Add { kind: str }, Voice { kind: str }, RemoveTrack, Bus { id: str }, Detector { id: str }, MidiSource { name: str }, MidiOut { name: str }, Channel { n: i64, midi: bool }, Clock, Return
     AddEffect { name: str }, AddPack { name: str }, Branch { name: str }, Bypass, MoveEffect { by: i64 }, RemoveEffect
     PlugIn { goal: Goal }, TryPlugIn { goal: Goal, path: str }, ShowPlugIn { id: str }, Reconnect { id: str }, NotNow
-    Try { name: str }, Keep, Preset { path: str }, LoadPack { path: str }, StorePreset { name: str }, StorePack { name: str }, ResetTrack
+    Tab { name: str, part: u64 }, Choice { dial: Dial, v: f64 }, MoveAdd { from: u64, to: u64 }, MoveSet { slot: u64, what: str, v: f64 }, MoveDrop { slot: u64 }, MoveRoll { by: f64 }
+    Look { step: Look_ }, Card { at: u64, step: Card_ }, RollRack { by: f64 }, Beat { step: Beat_ }, Preset { path: str }, LoadPack { path: str }, StorePreset { name: str }, StorePack { name: str }, ResetTrack
     Keys, KeyDown { ch: u32, again: bool }, KeyUp { ch: u32 }, KeysOff
     Assign { slot: str, id: str }, UseUsual, Unassign { slot: str }, Refresh { slot: str }, Midi { name: str }, Phones { id: str, on: bool }, PhonesOnly, MuteSlot { slot: str }, ClickSlot { slot: str }, Custom { on: bool }, Resume, PlayThrough { id: str }, Learn { name: str }, ClearLearned, Map { to: Mapping }
     ExportLoop { on: bool }, CheckPeak, WriteFile { midi: bool }, WriteLoud, ShowFolder, Analyze, Compare { on: bool }, CompareKept, KeepMaster
     GetUpdate, RestartUpdate, Visit { url: str }, About { step: shell.AboutStep }, Grip { step: shell.GripStep }
     New, Example { i: u64 }, Browse, Save { choose: bool }, Export, Restore { path: str }, Discard { path: str }, DiscardNow { path: str }, StopWork, Quit
-    Ask { aim: Aim }, Answer { reply: Reply }, Typed { text: str }, Row { i: u64, at: u64 = 0, y: f32 = 0.0 }, Walk { by: i64 }
+    Ask { aim: Aim }, Answer { reply: Reply }, Typed { text: str }, Row { i: u64, clicks: u32 = 0u32 }, Walk { by: i64 }
 }
 
 /// Work for the main loop: everything that asks the system or takes long.
@@ -87,7 +90,9 @@ struct Shown {
     /// What the glass shows, what that was made from and when, and the panes.
     soft: Option<shell.Backdrop> = .None, soft_key: str = "", soft_at: u64 = 0, glass: Vec<Tile> = []
     song: Vec<Sheet> = [], over: Sheet = Sheet {}, inner: Sheet = Sheet {}
-    songs: [ui.ImageId; 3] = [ui.ImageId.none(), ui.ImageId.none(), ui.ImageId.none()]
+    /// The pictures of an instrument's panel, in the order of its page.
+    pics: Vec<Sheet> = []
+    songs: [ui.ImageId; 6] = [ui.ImageId.none(); 6]
 }
 /// One pane of glass. `round` is a number for what lies behind it.
 struct Tile { key: str, area: shell.Area, id: ui.ImageId, scale: f32, round: u64 }
@@ -105,6 +110,8 @@ struct App {
     /// The phrase chosen in a recording, as parts of its length.
     phrase: Option<(f64, f64)> = .None
     tool: Tool = .Song, back: Option<Tool> = .None, edit: Edit = .None, expanded: bool = false
+    /// The open page of the instrument's panel and the part of it, and whether all controls of an effect are on show.
+    atlas: Atlas = Atlas {}, tab: str = "", part: u64 = 0, whole: bool = false, moves_at: f64 = 0.0, rack_at: f64 = 0.0
     panel: Option<Panel> = .None, page: u64 = 0, details: bool = false, parked: bool = false, details_at: f32 = 0.0
     look: Sight = Sight {}, mix_at: f64 = 0.0
     /// The automated control on show, or nothing.
@@ -113,8 +120,8 @@ struct App {
     quiet: bool = false, full: bool = false
     menu: shell.MenuAt = shell.MenuAt {}, pop: Option<Pop> = .None, ask: Option<Ask> = .None
     say: str = "", say_until: u64 = 0
-    /// The last press, and how soon another one makes it a double click.
-    last_tap: Tap = Tap {}, double_time: u64 = 500_000_000
+    /// Tells the second of two presses from a single one.
+    doubles: shell.Taps = shell.Taps {}
     grab: Grab = .None, wheel_on: u8 = 0, wheel_rest: f64 = 0.0
     deck: Deck = Deck {}
     /// The track as it was before a sound was tried on it.
@@ -131,6 +138,8 @@ struct App {
     after: Option<Next> = .None
     /// The person closed the window while it was at work on something. It closes once that is done.
     closes: bool = false
+    /// The browsers for sounds and for effects, and a phrase being played: when, which key, and whether it goes down.
+    sounds: Finder = Finder {}, fx: Finder = Finder {}, tune: Vec<(u64, i64, bool)> = [], tune_on: str = ""
     /// A note to let go of at a time, for taps on pads and keys.
     taps: Vec<(u64, str, i64)> = []
     jobs: Vec<Job> = [], busy: Option<(str, f64)> = .None, slow: bool = false, stop_work: bool = false, stale: bool = false, snap: bool = false
@@ -226,7 +235,7 @@ fn App.act(mut s: App, move m: Msg) {
         .ClearPunch => s.deck.punch = .None
         .SetLoop { from, to } => s.set_loop(from, to)
         .Seek { beat } => s.seek(beat)
-        .Silence => { s.halt(); s.deck.live.clear(); s.taps.clear(); s.deck.touched = true; s.jobs.push(.Silence) }
+        .Silence => { s.halt(); s.deck.live.clear(); s.taps.clear(); s.stop_tune(); s.deck.touched = true; s.jobs.push(.Silence) }
         .Split => s.split(s.deck.beat)
         .SplitHere { beat } => s.split(beat)
         .NewClip => s.new_clip(s.deck.beat)
@@ -270,8 +279,16 @@ fn App.act(mut s: App, move m: Msg) {
         .ShowPlugIn { id } => s.show_plug(id)
         .Reconnect { id } => s.reconnect(id)
         .NotNow => { s.cast.offers = false; s.tell("Load them any time with Track → Reconnect Plug-ins") }
-        .Try { name } => s.try_sound(name)
-        .Keep => s.keep_sound()
+        .Tab { name, part } => { s.tab = name; s.part = part; s.moves_at = 0.0 }
+        .Choice { dial, v } => { s.begin(); s.set_dial(dial, v); s.finish() }
+        .MoveAdd { from, to } => { s.add_move(from, to); s.moves_at = 99.0 }
+        .MoveSet { slot, what, v } => s.change_move(slot, what, v)
+        .MoveDrop { slot } => s.drop_move(slot)
+        .MoveRoll { by } => if s.at() is .Some(i) { let n = moves_of(s.doc.song.tracks[i]).len().to_f64(); s.moves_at = std.num.clamp(std.num.min(s.moves_at, n - 1.0) + by, 0.0, n) }
+        .Look { step } => s.look_around(step)
+        .Card { at, step } => s.on_card(at, step)
+        .RollRack { by } => s.roll_rack(by)
+        .Beat { step } => s.on_beat(step)
         .Preset { path } => { s.dismiss(); s.jobs.push(.UsePreset { path }) }
         .LoadPack { path } => { s.dismiss(); s.jobs.push(.LoadPack { path }) }
         .StorePreset { name } => s.jobs.push(.SavePreset { name })
@@ -323,7 +340,7 @@ fn App.act(mut s: App, move m: Msg) {
         .Ask { aim } => s.ask_for(aim)
         .Answer { reply } => s.answer(reply)
         .Typed { text } => s.typed(text)
-        .Row { i, at, y } => if s.taps_twice(at, 0.0, y) { s.answer(.Yes) } else { s.choose_row(i) }
+        .Row { i, clicks } => if clicks == 2u32 { s.answer(.Yes) } else { s.choose_row(i) }
         .Walk { by } => s.walk(by)
     }
 }

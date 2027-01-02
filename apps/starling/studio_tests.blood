@@ -169,6 +169,43 @@ test "a turned knob is one step, and a learned one is kept in the song" {
     assert s.doc.song.tracks[3].gain != -5.0 && s.doc.past.len() == steps
 }
 
+test "a track that remembers plays in the running app, and so do its keys" { provide { std.sys.Host, std.Unsafe, std.tasks.PoolTasks } { provide { guests.Mem, guests.WinRoom, guests.MacRoom, jacks.Win, jacks.Mac, desk.Win, desk.Mac, desk.WinLaunch, desk.MacLaunch } {
+    let s = stage()
+    let song = Song { title: "Tiny", bpm: 120.0, tracks: [Track { name: "Tiny", kind: "Instrument", instrument: "tiny", id: "t", gain: 0.0, params: [Knob { name: "sink", v: 0.0 }], clips: [Clip { length: 64.0, id: "c", notes: [Note { start: 0.0, length: 60.0, pitch: 50 }] }] }] }
+    s.take(move song, Bank {}, "")
+    let d = Desk { folder: "", home: "", sim: true }
+    let k = Desks.new()
+    scope {
+        let b = fork { prepare(k.crew.plays, k.crew.back, k.crew.x, true) }
+        let e = fork { perform(k.crew.x) }
+        let (p0, p1, p2, p3) = (fork { play_ahead(k.crew.x.band, 0) }, fork { play_ahead(k.crew.x.band, 1) }, fork { play_ahead(k.crew.x.band, 2) }, fork { play_ahead(k.crew.x.band, 3) })
+        s.act(.Assign { slot: "Main", id: "s1" })
+        assert s.until(mut d, k, |s| s.deck.outputs.len() == 1)
+        // A key on the screen sounds while nothing plays.
+        s.sound_note("t", 60, true)
+        assert s.until(mut d, k, |s| s.deck.level("t") > 0.01)
+        s.sound_note("t", 60, false)
+        assert s.until(mut d, k, |s| s.deck.level("t") == 0.0)
+        // From the middle of the long note.
+        s.deck.beat = 7.3
+        s.act(.Play)
+        assert s.until(mut d, k, |s| s.deck.beat > 8.0 && s.deck.level("t") > 0.01)
+        // Other tests may take the computer for a moment, so a dropout is only mentioned.
+        if s.say.contains("dropped out") { std.sys.Stdio.eprintln(s.say) }
+        s.act(.Play)
+        assert s.until(mut d, k, |s| s.deck.level("t") == 0.0)
+        k.crew.plays.close()
+        b.join_ok()
+        e.join_ok()
+        p0.join_ok()
+        p1.join_ok()
+        p2.join_ok()
+        p3.join_ok()
+        k.crew.x.tape.close()
+    }
+    k.release()
+} } }
+
 test "the sound goes on while the window is held up" { provide { std.sys.Host, std.Unsafe, std.tasks.PoolTasks } { provide { guests.Mem, guests.WinRoom, guests.MacRoom, jacks.Win, jacks.Mac } {
     // Another program may take the computer for a moment, so one clean run of three is enough.
     let clean = false

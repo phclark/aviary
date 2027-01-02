@@ -1,0 +1,52 @@
+/// Ready-made rows of effects, in the order the sound goes through them.
+namespace effects
+
+priv fn s(effect: str, wet: f64, move values: Vec<(str, f64)>) -> tone.Step { tone.Step { effect: effect.clone(), values: move values, wet } }
+/// A step that is one of the presets.
+priv fn of(effect: str, preset: str, wet: f64) -> tone.Step { for q in presets(effect) { if q.name == preset { return tone.Step { effect: effect.clone(), values: q.values.clone(), wet } } }; tone.Step { effect: "", wet } }
+priv fn c(name: str, group: str, hint: str, move steps: Vec<tone.Step>) -> tone.Chain { tone.Chain { name: name.clone(), group: group.clone(), hint: hint.clone(), steps: move steps } }
+
+pub fn chains() -> Vec<tone.Chain> {
+    let eq = "equalizer"
+    [
+        c("Lead voice", "Voice", "Clear, steady and in front", [of(eq, "Clear voice", 100.0), of("deesser", "High voice", 100.0), of("compressor", "Steady voice", 100.0), of("plate", "Voice plate", 14.0)])
+        c("Close voice", "Voice", "Warm and very near", [of(eq, "Warm voice", 100.0), of("compressor", "Close and intimate", 100.0), of("deesser", "Low voice", 100.0), of("saturation", "Tube voice", 50.0), of("room", "Small booth", 10.0)])
+        c("Big chorus voice", "Voice", "Wide, with a long hall behind it", [of(eq, "Clear voice", 100.0), of("compressor", "Steady voice", 100.0), of("pitch", "Wide detune", 35.0), of("delay", "Quarter echo", 14.0), of("hall", "Voice in front", 20.0)])
+        c("Backing voices", "Voice", "Soft and wide, behind the lead", [s(eq, 100.0, [("low_cut", 180.0), ("highmid", -2.0), ("high", 2.0)]), of("compressor", "Close and intimate", 100.0), of("chorus", "Thick voice", 100.0), of("hall", "Concert hall", 25.0)])
+        c("Spoken word", "Voice", "Even and easy to follow", [of("gate", "Quiet room", 100.0), of(eq, "Clear voice", 100.0), of("deesser", "Low voice", 100.0), of("compressor", "Steady voice", 100.0), of("limiter", "Smooth voice", 100.0)])
+        c("Old telephone", "Voice", "Small, thin and dirty", [of(eq, "Telephone", 100.0), of("saturation", "Drum grit", 80.0), of("crusher", "Bad line", 60.0)])
+        c("Slapback voice", "Voice", "One short echo, as on early records", [of(eq, "Warm voice", 100.0), of("compressor", "Steady voice", 100.0), of("saturation", "Warm tape", 70.0), of("delay", "Slap", 28.0)])
+
+        c("Clean sparkle", "Guitar", "A bright clean amplifier with width", [of("compressor", "Long sustain", 60.0), of("amplifier", "Bright chime", 100.0), of("chorus", "Clean guitar", 70.0), of("plate", "Short plate", 16.0)])
+        c("Small club", "Guitar", "An amplifier on the edge, in a wooden room", [of("amplifier", "Small and honest", 100.0), of("spring", "In the amplifier", 14.0), of("room", "Wooden studio", 18.0)])
+        c("Crunch rhythm", "Guitar", "Tight and rough, for chords", [of("gate", "No hum", 100.0), of("amplifier", "Rhythm stack", 100.0), of(eq, "Guitar place", 100.0), of("room", "Wooden studio", 10.0)])
+        c("Heavy rhythm", "Guitar", "Very tight, with a deep low end", [of("gate", "No hum", 100.0), of("overdrive", "Push the amplifier", 100.0), of("amplifier", "Scooped and heavy", 100.0), s(eq, 100.0, [("low_cut", 80.0), ("lowmid", -3.0), ("lowmid_freq", 320.0), ("high_cut", 10000.0)])])
+        c("Solo that sings", "Guitar", "Long notes with echoes", [of("overdrive", "Singing lead", 100.0), of("amplifier", "Long lead", 100.0), of("delay", "Dotted eighth", 22.0), of("hall", "Chamber", 14.0)])
+        c("Beach", "Guitar", "Clean, with springs and a slow shake", [of("amplifier", "Clean and round", 100.0), of("tremolo", "Old amplifier", 100.0), of("spring", "Surf", 32.0)])
+        c("Wall of fuzz", "Guitar", "Thick and endless", [of("fuzz", "Classic wall", 100.0), of("amplifier", "Breaking up", 100.0), of("phaser", "Slow and soft", 60.0), of("plate", "Dark plate", 22.0)])
+        c("Dream guitar", "Guitar", "Soft clouds around each note", [of("compressor", "Long sustain", 100.0), of("amplifier", "Clean and round", 100.0), s(eq, 100.0, [("low_cut", 90.0), ("output", 3.0)]), of("chorus", "Gentle width", 100.0), of("delay", "Old tape", 30.0), of("hall", "Endless", 30.0)])
+
+        c("Round bass", "Bass", "Deep, warm and even", [of("compressor", "Even bass", 100.0), of("amplifier", "Round bass", 100.0), of(eq, "Bass room", 100.0)])
+        c("Picked bass", "Bass", "Bright and quick", [of("transients", "Tight bass", 100.0), of("amplifier", "Modern bass", 100.0), of("compressor", "Even bass", 100.0)])
+        c("Growl", "Bass", "Dirt on top of steady lows", [of("compressor", "Even bass", 100.0), of("amplifier", "Growling bass", 100.0), of("widener", "Steady lows", 100.0)])
+        c("Synth bass", "Bass", "Heard on small speakers too", [of("saturation", "Bass that speaks", 80.0), of("compressor", "Even bass", 100.0), of("widener", "Steady lows", 100.0), s(eq, 100.0, [("low_cut", 30.0), ("low", 1.5), ("lowmid", -2.0)])])
+
+        c("Punchy drums", "Drums", "More snap and a firm body", [of("transients", "More snap", 80.0), of("compressor", "Snap", 100.0), of("saturation", "Console", 60.0), s(eq, 100.0, [("low", 2.0), ("low_freq", 65.0), ("lowmid", -2.5), ("lowmid_freq", 380.0), ("high", 1.5)])])
+        c("Drums in a room", "Drums", "The same kit in a real space", [of("room", "Drum room", 24.0), of("compressor", "Glue", 100.0)])
+        c("Smashed drums", "Drums", "Loud and breathing, beside the dry kit", [of("compressor", "Crushed beside", 100.0), of("saturation", "Drum grit", 50.0), of("limiter", "Drum peaks", 100.0)])
+        c("Dusty loop", "Drums", "As if taken from an old record", [of("crusher", "Old sampler", 100.0), of("saturation", "Worn tape", 70.0), of("vibrato", "Worn record", 60.0), s(eq, 100.0, [("low_cut", 45.0), ("high_cut", 9000.0)])])
+        c("Dub drums", "Drums", "Springs and echoes on every hit", [of(eq, "Kick weight", 60.0), of("spring", "Dub", 20.0), of("delay", "Dub echo", 16.0)])
+
+        c("Wide pad", "Synth", "Slow, wide and far", [of("chorus", "String machine", 70.0), of("hall", "Cathedral", 35.0), of("widener", "A bit wider", 100.0)])
+        c("Pumping synth", "Synth", "Makes way on every beat", [of("saturation", "Console", 60.0), of("tremolo", "Breathe with the beat", 100.0), of("plate", "Short plate", 14.0)])
+        c("Organ and speaker", "Synth", "A turning speaker in a room", [of("rotary", "Slow church", 100.0), of("room", "Living room", 18.0)])
+        c("Bouncing lead", "Synth", "Echoes from side to side", [of("overdrive", "Warm keys", 50.0), of("delay", "Side to side", 28.0), of("plate", "Bright plate", 14.0)])
+        c("Electric keys", "Synth", "Soft phasing and a little dirt", [of("overdrive", "Warm keys", 60.0), of("phaser", "Electric piano", 80.0), of("room", "Living room", 12.0)])
+        c("Broken game", "Synth", "Few bits and a fast echo", [of("crusher", "Eight bits", 100.0), of("delay", "Fading triplets", 24.0)])
+
+        c("Gentle finish", "Master", "A little warmth and a safe ceiling", [of(eq, "Gentle smile", 70.0), of("compressor", "Glue", 100.0), of("limiter", "Safety", 100.0)])
+        c("Warm finish", "Master", "Rounder and denser", [of("tilt", "A little warmth", 100.0), of("saturation", "Warm tape", 40.0), of("compressor", "Glue", 100.0), of("limiter", "Finished song", 100.0)])
+        c("Loud finish", "Master", "For a full, loud song", [s(eq, 100.0, [("low_cut", 28.0), ("lowmid", -1.0), ("high", 1.0)]), of("compressor", "Glue", 100.0), of("saturation", "Console", 30.0), of("widener", "A bit wider", 100.0), of("limiter", "Loud", 100.0)])
+        c("Through the wall", "Master", "As heard from the next room", [of("filter", "Muffled", 100.0), of("room", "Living room", 20.0)])
+    ]
+}

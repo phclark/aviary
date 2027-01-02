@@ -1,0 +1,264 @@
+/// Instruments that remember, played ahead by the band: against what an export writes, over loops, edits
+/// and jumps, with live keys, and when the computer is too slow.
+namespace starling
+
+priv fn long_note(start: f64, length: f64, pitch: i64) -> Note { Note { start, length, pitch, velocity: 100 } }
+/// At 120 beats in a minute: chords that overlap, one key that is struck again, and a long low note.
+priv fn tiny_song() -> Song {
+    Song { bpm: 120.0, tracks: [Track { name: "Tiny", kind: "Instrument", instrument: "tiny", id: "t", gain: 0.0, clips: [Clip { length: 32.0, id: "c", notes: [
+        long_note(0.0, 1.5, 60), long_note(0.5, 2.0, 64), long_note(1.0, 0.25, 67), long_note(1.25, 0.25, 67), long_note(2.0, 6.0, 43), long_note(4.0, 1.0, 62), long_note(4.1, 1.0, 65), long_note(8.0, 2.0, 60), long_note(9.0, 0.01, 72), long_note(10.0, 4.0, 55)
+    ] }] }] }
+}
+/// `seconds` of a song as an export writes it.
+priv fn written_out(song: Song, from: i64, seconds: f64) -> Vec<f32> needs { guests.Mem, guests.WinRoom, guests.MacRoom } {
+    let n = (seconds * HZ).to_u64() / CHUNK * CHUNK
+    let (main, cue) = (Vec.filled<f32>(n * 2, 0.0), Vec.filled<f32>(n * 2, 0.0))
+    try { let s = Score.new(song, Bank {}, Cue {})?; let g = Graph.new(s); g.render(s, Bank {}, from, true, .None, mut main, mut cue) } catch { _ => assert false }
+    move main
+}
+/// The largest difference between two sounds over the samples from `from` to `to`.
+priv fn gap_of(a: [f32], b: [f32], from: u64, to: u64) -> f32 { let m: f32 = 0.0; for i in from * 2..to * 2 { m = std.num.max(m, (a[i] - b[i]).abs()) }; m }
+/// Everything heard since the song began, which a smooth rise of 5 ms hides the start of.
+priv fn heard_from(g: Rig, want: [f32], at: u64) -> Vec<f32> {
+    let out = g.e.outs[0].jack.sim.played.clone()
+    let first = NOWHERE
+    for i in 0..out.len() / 2 - at - 256 {
+        let same = true
+        for k in 0..256u64 { if (out[(i + at + k) * 2] - want[(at + k) * 2]).abs() > 0.00001 { same = false; break } }
+        if same { first = i; break }
+    }
+    if first == NOWHERE { return [] }
+    [out[i] for i in first * 2..out.len()]
+}
+priv fn bend_of(pcm: [f32], from: u64, to: u64) -> f32 { let m: f32 = 0.0; for i in from + 2..to { m = std.num.max(m, (pcm[i * 2] - pcm[i * 2 - 2] * 2.0 + pcm[i * 2 - 4]).abs()) }; m }
+priv fn behind(g: Rig) -> u64 { let n: u64 = 0; for w in g.words { if w is .Behind { .. } { n += 1 } }; n }
+
+test "an instrument that remembers plays what an export writes, from any place" { provide { std.sys.Host, std.Unsafe } { provide { guests.Mem, guests.WinRoom, guests.MacRoom, jacks.Win, jacks.Mac } {
+    let song = tiny_song()
+    song.tracks[0].automation = [Lane { name: "sink", points: [Point { at: 0.0, v: 5.0 }, Point { at: 16.0, v: 60.0 }] }]
+    song.tracks[0].clips[0].controls = [Lane { name: "loud", points: [Point { at: 0.0, v: 20.0 }, Point { at: 12.0, v: 90.0 }] }]
+    let whole = written_out(song, 0, 7.0)
+    assert loudest(whole) > 0.05
+    // From the start, in the middle of a long note, and where a note ends inside the run-up.
+    for (at, block) in [(0i64, 480u64), (60000 - 60000 % CHUNK.to_i64(), 333u64), (102400, 1024u64), (123456, 64u64)] {
+        let g = Rig.new()
+        g.jitter = if block == 64 { 200 } else { 1500 }
+        g.speaker(MAIN, block, 48000, 2, jacks.Sim { room: 48000 * 8 })
+        g.song(song, [], [], [])
+        g.run(0.3)
+        g.go(at, 0, false)
+        g.run(3.0)
+        let want = [whole[i] for i in at.to_u64() * 2..whole.len()]
+        let out = heard_from(g, want, 9600)
+        assert out.len() > 48000 * 4
+        let worst = gap_of(out, want, 480, 48000 * 2)
+        std.sys.Stdio.eprintln("from ${at} in blocks of ${block}: largest difference ${worst}, asked for memory ${g.asked} times, late ${behind(g)} times")
+        assert worst < 0.00001 && g.asked == 0 && behind(g) == 0
+        g.close()
+    }
+} } }
+
+test "a loop goes round without a gap, and every round sounds like the one before" { provide { std.sys.Host, std.Unsafe } { provide { guests.Mem, guests.WinRoom, guests.MacRoom, jacks.Win, jacks.Mac } {
+    let g = Rig.new()
+    let song = tiny_song()
+    song.looping = true
+    song.loop_in = 1.0001
+    song.loop_out = 3.0503
+    let (a, b) = (samples(song.loop_in, song.spb()), samples(song.loop_out, song.spb()))
+    g.speaker(MAIN, 480, 48000, 2, jacks.Sim { room: 48000 * 12 })
+    g.song(song, [], [], [])
+    g.run(0.3)
+    g.go(a, 0, false)
+    g.run(5.0)
+    let out = g.e.outs[0].jack.sim.played.clone()
+    let long = (b - a).to_u64()
+    // Two rounds well after the start.
+    let worst: f32 = 0.0
+    for i in 48000 * 2..48000 * 3 { worst = std.num.max(worst, (out[i * 2] - out[(i + long) * 2]).abs()) }
+    let sharp = bend_of(out, 24000, 48000 * 5)
+    std.sys.Stdio.eprintln("between two rounds: largest difference ${worst}, sharpest corner ${sharp}, loudest ${loudest(out)}, late ${behind(g)}, asked ${g.asked}")
+    assert g.e.laps >= 4 && behind(g) == 0 && g.asked == 0 && worst < 0.0005 && sharp < 0.01 && loudest(out) > 0.05
+    g.close()
+} } }
+
+test "a song can be edited while it plays: notes come and go, and the rest goes on" { provide { std.sys.Host, std.Unsafe } { provide { guests.Mem, guests.WinRoom, guests.MacRoom, jacks.Win, jacks.Mac } {
+    let plain: Vec<f32> = []
+    for edited in [false, true] {
+        let g = Rig.new()
+        let song = tiny_song()
+        song.tracks[0].clips[0].notes = [long_note(0.0, 12.0, 45)]
+        g.speaker(MAIN, 480, 48000, 2, jacks.Sim { room: 48000 * 8 })
+        g.song(song, [], [], [])
+        g.run(0.3)
+        g.go(0, 0, false)
+        g.run(0.7)
+        if edited {
+            // The same song again and again changes nothing.
+            for _ in 0..10u64 { g.song(song, [], [], []); g.run(0.02) }
+            // A note further on, and one over the playhead, which only sounds from its start.
+            song.tracks[0].clips[0].notes.push(long_note(3.0, 1.0, 69))
+            song.tracks[0].clips[0].notes.push(long_note(1.0, 4.0, 81))
+            g.song(song, [], [], [])
+            g.run(0.4)
+        } else { g.run(0.6) }
+        let middle = g.e.outs[0].jack.sim.played.len() / 2
+        g.run(0.4)
+        if edited {
+            // Another track, and then the long note goes.
+            let t = song.tracks[0].clone()
+            t.id = "u"
+            t.clips[0].notes = [long_note(0.0, 12.0, 57)]
+            song.tracks.insert(0, t) ?? ()
+            g.song(song, [], [], [])
+            g.run(0.3)
+            song.tracks[1].clips[0].notes.clear()
+            g.song(song, [], [], [])
+            g.run(0.4)
+            let _ = song.tracks.try_remove(0)
+            g.song(song, [], [], [])
+            g.run(0.5)
+        }
+        let out = g.e.outs[0].jack.sim.played.clone()
+        assert g.asked == 0 && behind(g) == 0
+        if edited {
+            assert gap_of(out, plain, 0, middle - 2048) < 0.000001
+            let sharp = bend_of(out, 20000, out.len() / 2)
+            let quiet_end = loudest([out[i] for i in out.len() - 9600..out.len()])
+            std.sys.Stdio.eprintln("edited: sharpest corner ${sharp}, at the end ${quiet_end}")
+            assert sharp < 0.02 && quiet_end < 0.0001
+            let changed: f32 = 0.0
+            for i in middle..middle + 16000 { changed = std.num.max(changed, (out[i * 2] - plain[i * 2]).abs()) }
+            assert changed > 0.01
+        } else { plain = move out }
+        g.close()
+    }
+} } }
+
+test "a band that is late leaves a soft gap, says so once, and finds its place again" { provide { std.sys.Host, std.Unsafe } { provide { guests.Mem, guests.WinRoom, guests.MacRoom, jacks.Win, jacks.Mac } {
+    let g = Rig.new()
+    let song = tiny_song()
+    song.tracks[0].clips[0].notes = [long_note(0.0, 12.0, 45)]
+    let whole = written_out(song, 0, 5.0)
+    g.speaker(MAIN, 480, 48000, 2, jacks.Sim { room: 48000 * 8 })
+    g.song(song, [], [], [])
+    g.run(0.3)
+    g.go(0, 0, false)
+    g.run(1.0)
+    g.sleepy = true
+    g.run(0.3)
+    g.sleepy = false
+    g.run(1.5)
+    assert behind(g) == 1 && g.asked == 0
+    let out = heard_from(g, whole, 9600)
+    assert out.len() > 0
+    let sharp = bend_of(out, 480, out.len() / 2)
+    let (silent, back): (u64, u64) = (0, 0)
+    for i in 48000 / 2..48000 * 2 { if out[i * 2] == 0.0 && out[i * 2 + 2] == 0.0 { silent += 1 } }
+    std.sys.Stdio.eprintln("late: silent for ${silent * 1000 / 48000} ms, sharpest corner ${sharp}, later ${gap_of(out, whole, 48000 * 3 / 2, 48000 * 2)}")
+    assert silent > 48000 / 5 && silent < 48000 * 2 / 5 && sharp < 0.02
+    // What comes after it is the song at its own place.
+    back = 48000 * 3 / 2
+    assert gap_of(out, whole, back, 48000 * 2) < 0.00001
+    g.close()
+} } }
+
+test "a new place makes the band give up on its way to an old one" {
+    let b = Band.new()
+    let w = Worker.new(0)
+    let song = tiny_song()
+    song.tracks[0].clips[0].notes = [long_note(0.0, 30.0, 45)]
+    try {
+        let s = Score.new(song, Bank {}, Cue {})?
+        let seats = Seating.new()
+        seats.seat(b, mut s, Round_ {})?
+        assert s.parts[0].slot == 0 && seats.busy() == 1 && !seats.empty()
+    } catch { _ => assert false }
+    loop { if b.bids[0].try_recv() is .Ok(o) { w.hear(move o) } else { break } }
+    // Three seconds of silent run-up, which nobody waits for.
+    w.hear(.Go { turn: 1, at: 48000 * 3, until: NOWHERE })
+    for _ in 0..10u64 { assert w.turn(b) }
+    assert b.ready.len() == 0 && b.full[0].len() == 0
+    w.hear(.Go { turn: 2, at: 0, until: NOWHERE })
+    let turns: u64 = 0
+    while w.turn(b) { turns += 1 }
+    assert turns <= AHEAD + 1 && b.full[0].len() == AHEAD
+    if b.ready.try_recv() is .Ok(t) { assert t == 2 } else { assert false }
+    assert b.ready.len() == 0
+    // Out of time: it begins where it is.
+    w.hear(.Go { turn: 3, at: 48000 * 3, until: 0 })
+    loop { if b.full[0].try_recv() is .Ok(p) { w.hear(.Back { piece: move p }) } else { break } }
+    assert w.turn(b) && w.turn(b)
+    if b.full[0].try_recv() is .Ok(p) { assert p.turn == 3 && p.at == 48000 * 3 } else { assert false }
+    b.release()
+}
+
+/// How loud a live key is with one of the track's controls automated to `loud_to`.
+priv fn key_level(loud_to: f64) -> f32 needs { guests.Mem, guests.WinRoom, guests.MacRoom, jacks.Win, jacks.Mac, std.Unsafe, std.sys.Fs, std.sys.Stdio } {
+    let g = Rig.new()
+    let song = tiny_song()
+    song.tracks[0].clips[0].notes.clear()
+    song.tracks[0].automation = [Lane { name: "loud", points: [Point { at: 0.0, v: loud_to }, Point { at: 32.0, v: loud_to }] }]
+    g.near = "t"
+    g.speaker(MAIN, 480, 48000, 2, jacks.Sim { room: 48000 * 8 })
+    g.song(song, [], [], [])
+    g.run(0.3)
+    g.go(4800, 0, false)
+    g.run(0.2)
+    g.order(.Key { strike: Strike { from: SCREEN, bytes: [0x90u8, 60u8, 127u8], at: g.now, track: 10 } })
+    g.run(0.3)
+    // An edit doesn't cut the key off.
+    song.tracks[0].gain = -0.01
+    g.song(song, [], [], [])
+    g.run(0.2)
+    let top = loudest([g.e.outs[0].jack.sim.played[i] for i in g.e.outs[0].jack.sim.played.len() - 9600..g.e.outs[0].jack.sim.played.len()])
+    g.order(.Key { strike: Strike { from: SCREEN, bytes: [0x80u8, 60u8, 0u8], at: g.now, track: 10 } })
+    g.run(0.4)
+    let out = g.e.outs[0].jack.sim.played.clone()
+    assert loudest([out[i] for i in out.len() - 4800..out.len()]) < 0.0001 && g.asked == 0
+    g.close()
+    top
+}
+
+test "live keys play beside the clips, with the controls of the place where the song is" { provide { std.sys.Host, std.Unsafe } { provide { guests.Mem, guests.WinRoom, guests.MacRoom, jacks.Win, jacks.Mac } {
+    let (soft, full) = (key_level(25.0), key_level(100.0))
+    std.sys.Stdio.eprintln("keys: ${soft} and ${full}")
+    assert soft > 0.005 && (full / soft - 4.0).abs() < 0.2
+} } }
+
+test "both wheels of a recorded take are played, and the next clip begins with them at rest" {
+    let song = tiny_song()
+    song.tracks[0].clips = [Clip { start: 1.0, length: 2.0, midi: [Played { at: 0.5, bytes: [0xE0u8, 0u8, 96u8] }, Played { at: 1.0, bytes: [0xB0u8, 1u8, 127u8] }, Played { at: 1.25, bytes: [0xB0u8, 11u8, 9u8] }] }]
+    let s = Staff.new(song.tracks[0], 1000.0)
+    let want: Vec<(f64, f64)> = [(0.0, 0.0), (0.0, 0.0), (1.0, 0.0), (1.0, 1.0), (1.0, 1.0), (0.0, 0.0)]
+    let places: [i64; 6] = [0, 1499, 1500, 2000, 2999, 3000]
+    for i in 0..6u64 { assert s.nudged(places[i]) == want[i] }
+}
+
+test "the synth, the violin, a guitar and real effects play live what an export writes" { provide { std.sys.Host, std.Unsafe } { provide { guests.Mem, guests.WinRoom, guests.MacRoom, jacks.Win, jacks.Mac } {
+    let ids = Ids.fixed(4)
+    let song = Song { bpm: 120.0, tracks: [] }
+    for (id, notes) in [("synth", [48i64, 55, 60]), ("strings/violin", [67i64, 72, 76]), ("strings/electric", [52i64, 59, 64])] {
+        let t = Track { name: id.clone(), kind: "Instrument", instrument: id.clone(), id: ids.next(), gain: -6.0, clips: [Clip { length: 8.0, id: ids.next(), notes: [long_note(i.to_f64() * 1.5, 2.0, notes[i]) for i in 0..3u64] }] }
+        let presets = instrument_presets(id)
+        t.params = knobs_of(instrument_controls(id), presets[3])
+        for s in suited(id, presets[3].name) { t.effects.push(geared(s, ids.next())) }
+        song.tracks.push(move t)
+    }
+    song.tracks[0].effects.push(geared(tone.Step { effect: "limiter" }, ids.next()))
+    let begun = std.perf.now_ns()
+    let whole = written_out(song, 0, 4.0)
+    std.sys.Stdio.eprintln("${song.tracks[1].effects.len() + song.tracks[2].effects.len()} suggested effects, 4 s written in ${(std.perf.now_ns() - begun) / 1000000} ms, loudest ${loudest(whole)}")
+    let g = Rig.new()
+    g.jitter = 1500
+    g.speaker(MAIN, 333, 48000, 2, jacks.Sim { room: 48000 * 8 })
+    g.song(song, [], [], [])
+    g.run(0.3)
+    g.go(0, 0, false)
+    g.run(3.3)
+    let out = heard_from(g, whole, 12000)
+    assert out.len() > 48000 * 2 * 2
+    let worst = gap_of(out, whole, 480, 48000 * 3 - 4800)
+    std.sys.Stdio.eprintln("largest difference ${worst}, asked for memory ${g.asked} times, late ${behind(g)} times")
+    assert loudest(whole) > 0.05 && loudest(whole) <= 1.5 && worst < 0.00001 && g.asked == 0 && behind(g) == 0
+    g.close()
+} } }

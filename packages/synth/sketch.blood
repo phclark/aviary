@@ -1,0 +1,81 @@
+/// What a panel draws, worked out from the values of the controls alone. Nothing here sets memory aside or
+/// touches the sound, so the window can ask for as many points as it likes. `values` holds one number for
+/// each control, in the order of `controls`.
+namespace synth
+
+priv fn whole(values: [f64], i: u64) -> u64 { std.num.max(values[i].round(), 0.0).to_u64() }
+
+/// The wave of an oscillator (0 to 2) at a phase from 0 to 1, about -1 to 1, with its shape and warp.
+pub fn wave(values: [f64], oscillator: u64, phase: f64) -> f64 {
+    let at = OSC + std.num.min(oscillator, 2) * OSC_N
+    let p = phase - phase.floor()
+    let by = values[at + BY] / 100.0
+    let x = match whole(values, at + WARP) { 1 => p * std.f64.exp2(by * 4.0), 2 => p + by * 0.97 * (TAU * p).sin() / TAU, _ => p }
+    sketch(std.num.min(whole(values, at + WAVE), WAVES.len - 1), values[at + SHAPE] / 100.0, x)
+}
+
+priv fn sift(values: [f64], which: u64) -> Sift {
+    let at = FILTER + which * FILTER_N
+    Sift { kind: std.num.min(whole(values, at), FILTERS.len - 1), hz: [values[at + CUTOFF]; 2], res: values[at + RESONANCE] / 100.0, color: values[at + COLOR] / 100.0, mix: values[at + MIX] / 100.0 }
+}
+
+/// What one filter (0 or 1) does to a tone of this frequency, in dB, where its knobs stand.
+pub fn filter_response(values: [f64], which: u64, hz: f64) -> f64 { let (a, b) = through(sift(values, std.num.min(which, 1)), hz); db(std.f64.hypot(a, b)) }
+
+/// The same for both filters as they are connected.
+pub fn response(values: [f64], hz: f64) -> f64 {
+    let (a, b) = through(sift(values, 0), hz)
+    let (c, d) = through(sift(values, 1), hz)
+    if whole(values, ORDER) == 0 { return db(std.f64.hypot(a, b) * std.f64.hypot(c, d)) }
+    // Side by side the picture shows what goes into both.
+    let lean = values[BALANCE] / 100.0
+    let (x, y) = (std.num.min(1.0, 1.0 - lean), std.num.min(1.0, 1.0 + lean))
+    db(std.f64.hypot(a * x + c * y, b * x + d * y))
+}
+
+/// The height of an envelope (0 amp, 1 filter, 2 free), from 0 to 1, `ms` after a key that goes up after
+/// `held` ms.
+pub fn envelope(values: [f64], which: u64, ms: f64, held: f64) -> f64 {
+    let at = ENV + std.num.min(which, 2) * ENV_N
+    let w = Times { delay: values[at], attack: values[at + ATTACK], hold: values[at + HOLD], decay: values[at + DECAY], sustain: values[at + SUSTAIN] / 100.0, release: values[at + RELEASE], rise: values[at + RISE] / 100.0, fall: values[at + FALL] / 100.0 }
+    let e = Env {}
+    e.start()
+    let v = e.step(w, std.num.min(ms, held))
+    if ms <= held { return v }
+    e.let_go()
+    e.step(w, ms - held)
+}
+
+/// The shape of an LFO (0 to 2) from -1 to 1. `x` counts its rounds.
+pub fn lfo(values: [f64], which: u64, x: f64) -> f64 {
+    let at = LFO + std.num.min(which, 2) * LFO_N
+    swing(whole(values, at), x + values[at + PHASE] / 100.0, 11) * values[at + DEPTH] / 100.0
+}
+
+/// The height of the steps from -1 to 1, `x` steps after they begin.
+pub fn steps(values: [f64], x: f64) -> f64 {
+    let n = std.num.clamp(whole(values, STEPS + 1), 1, 16)
+    let at = std.num.max(x, 0.0)
+    let i = at.floor().to_u64()
+    let smooth = std.num.max(values[STEPS + 2] / 100.0, 0.01)
+    let (was, now) = (values[STEP + (i + n - 1) % n] / 100.0, values[STEP + i % n] / 100.0)
+    was + (now - was) * std.num.min(1.0, (at - at.floor()) / smooth)
+}
+
+/// How far the matrix can move a control: down and up, as parts of its whole range.
+@derive(Copy) pub struct Reach { down: f64 = 0.0, up: f64 = 0.0 }
+
+/// `aims` is the list from `aims()`, kept by the caller.
+pub fn reach(values: [f64], aims: [Aim], control: u64) -> Reach {
+    let out = Reach {}
+    for i in 0..SLOTS {
+        let at = MATRIX + i * 4
+        let (from, to, amount) = (whole(values, at), whole(values, at + 1), values[at + 2] / 100.0)
+        if from == 0 || to == 0 || to >= aims.len || aims[to].control != control { continue }
+        // LFOs, steps, keys, bend and chance go both ways. The others start at 0.
+        let two = (from >= 4 && from <= 7) || from == 9 || (from >= 11 && from <= 13)
+        if two || amount > 0.0 { out.up += amount.abs() }
+        if two || amount < 0.0 { out.down += amount.abs() }
+    }
+    out
+}

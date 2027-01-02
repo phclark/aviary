@@ -1,0 +1,3 @@
+/// Starling's effects: tone, dynamics, drive, space, movement, pitch and stereo. Knows nothing about
+/// songs, windows or devices.
+Package { name: "effects", version: "0.1.0", deps: [Dep { name: "tone" }] }

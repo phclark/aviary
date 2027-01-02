@@ -6,7 +6,7 @@ pub struct Arranged { song: Song, refs: Vec<(str, str)>, warnings: Vec<str> }
 const OVERLAP: str = "Clip overlaps another clip. Move it or explicitly set allow_overlap."
 
 priv fn no(why: str) -> Trouble { Trouble { why: why.clone() } }
-priv fn plays_notes(kind: str) -> bool { controls_of(kind).len() > 0 }
+priv fn plays_notes(kind: str) -> bool { kind == "Instrument" || controls_of(kind).len() > 0 }
 priv fn rising(beats: Vec<f64>) fails { Trouble } { for i in 1..beats.len() { if !(beats[i - 1] < beats[i]) { fail no("Use distinct beats in ascending order.") } } }
 priv fn busy_lane(t: Track, name: str) -> bool { if lane(t.automation, name) is .Some(l) { l.points.len() > 0 } else { false } }
 
@@ -57,10 +57,12 @@ fn arrange(original: Song, acts: Vec<Act>, bank: Bank, mut ids: Ids) -> Arranged
                 if sections is .Some(list) { rising([s.at for s in list])?; song.sections = list.clone() }
                 continue
             }
-            .Add { ref_, name, kind, sound, sample } => {
+            .Add { ref_, name, kind, instrument, sound, sample } => {
                 if ref_ == "main" || (known.any { k => k.0 == ref_ }) || song.tracks.len() >= 64 { fail no("Duplicate reference or track limit reached.") }
                 let t = Track { name: name.clone(), kind: kind.clone(), sound: kind.clone(), id: ids.next() }
-                if sound != "" || plays_notes(kind) { voice(mut t, if sound != "" { sound.clone() } else { presets_of(kind)[0].clone() })? }
+                if instrument != "" && kind != "Instrument" { fail no("Only a track of kind Instrument takes an instrument.") }
+                if kind == "Instrument" || kind == "Drummer" { let id = t.id.clone(); t = new_player(name, kind, instrument, sound, id)? }
+                else if sound != "" || plays_notes(kind) { voice(mut t, if sound != "" { sound.clone() } else { presets_of(kind)[0].clone() })? }
                 if kind == "Sampler" {
                     if !media.contains(sample) { fail no("Choose a sample from the open song's media IDs.") }
                     t.sample = sample.clone()
@@ -73,7 +75,7 @@ fn arrange(original: Song, acts: Vec<Act>, bank: Bank, mut ids: Ids) -> Arranged
             _ => ()
         }
         let called = match op {
-            .Mix { track, .. } | .Insert { track, .. } | .Phrase { track, .. } | .Recording { track, .. } | .EditClip { track, .. } | .RemoveClip { track, .. } | .RemoveTrack { track } | .Automation { track, .. } => track.clone()
+            .Mix { track, .. } | .Insert { track, .. } | .Phrase { track, .. } | .Recording { track, .. } | .EditClip { track, .. } | .NewEffect { track, .. } | .RemoveEffect { track, .. } | .Drum { track, .. } | .RemoveClip { track, .. } | .RemoveTrack { track } | .Automation { track, .. } => track.clone()
             _ => ""
         }
         let own = ""
@@ -95,23 +97,29 @@ fn arrange(original: Song, acts: Vec<Act>, bank: Bank, mut ids: Ids) -> Arranged
                 song.remove(at)
                 known.retain { k => k.0 != called }
             }
-            .Mix { name: title, gain, pan, mute, solo, send, sound, params, pack: more, bus, .. } => {
-                if (song.tracks[at].plugin != "" || kind == "Plugin") && (sound != "" || params.len() > 0) { fail no("Change this plug-in's sound in the desktop editor.") }
+            .Mix { name: title, gain, pan, mute, solo, send, instrument, sound, params, pack: more, chain, bus, .. } => {
+                if (song.tracks[at].plugin != "" || kind == "Plugin") && (sound != "" || instrument != "" || params.len() > 0) { fail no("Change this plug-in's sound in the desktop editor.") }
                 let moves: Vec<str> = []
                 if gain is .Some(_) { moves.push("Level") }
                 if pan is .Some(_) { moves.push("Pan") }
                 if send is .Some(_) { moves.push("Room") }
                 for p in params { moves.push(p.name.clone()) }
                 for l in moves { if busy_lane(song.tracks[at], l) { fail no("${l} automation overrides this value. Edit or clear the lane first.") } }
-                if sound != "" {
+                let new = instrument != "" || kind == "Instrument"
+                if new && (sound != "" || instrument != "") {
+                    if !plays_notes(kind) { fail no("Choose a track that plays notes.") }
+                    let to = if instrument != "" { instrument.clone() } else { song.tracks[at].instrument.clone() }
+                    play_with(mut song.tracks[at], to, sound)?
+                } else if sound != "" {
                     let t = song.tracks[at].clone()
                     if (t.params.any { p => busy_lane(t, p.name) }) { let _ = warnings.insert("Existing automation overrides some preset controls on ${name}.") }
                     voice(mut song.tracks[at], sound)?
                 }
-                for p in params {
+                if new { set_values(mut song.tracks[at], params)? } else { for p in params {
+                    if p.v != p.v.trunc() { fail no("This instrument takes whole numbers.") }
                     if knob(song.tracks[at].params, p.name) is .None || p.v < 0.0 || p.v > (if p.name == "Root" { 127.0 } else { 100.0 }) { fail no("Invalid instrument parameter.") }
                     set_knob(mut song.tracks[at].params, p.name, p.v)
-                }
+                } }
                 if gain is .Some(v) { song.tracks[at].gain = v }
                 if pan is .Some(v) { song.tracks[at].pan = v }
                 if mute is .Some(v) { song.tracks[at].mute = v }
@@ -123,6 +131,11 @@ fn arrange(original: Song, acts: Vec<Act>, bank: Bank, mut ids: Ids) -> Arranged
                     if list.len() == 0 || song.tracks[at].effects.len() + list.len() > 16 { fail no("Unknown pack or too many inserts.") }
                     for e in list { song.tracks[at].effects.push(e.clone()) }
                 }
+                if chain != "" {
+                    let list = chain_named(chain, mut ids)?
+                    if song.tracks[at].effects.len() + list.len() > 16 { fail no("Too many inserts.") }
+                    for e in list { song.tracks[at].effects.push(e.clone()) }
+                }
                 if bus != "" {
                     let to = ""
                     for k in known { if k.0 == bus { to = k.1.clone() } }
@@ -130,11 +143,59 @@ fn arrange(original: Song, acts: Vec<Act>, bank: Bank, mut ids: Ids) -> Arranged
                     song.tracks[at].bus = if bus == "main" { "" } else { to.clone() }
                 }
             }
-            .Insert { effect, amount, wet, bypass, .. } => {
+            .NewEffect { effect, values, wet, before, .. } => {
+                if song.tracks[at].effects.len() >= 16 { fail no("Too many inserts.") }
+                let to = song.tracks[at].effects.len()
+                if before != "" { to = NOWHERE; for k in 0..song.tracks[at].effects.len() { if song.tracks[at].effects[k].id == before { to = k } }; if to == NOWHERE { fail no("Unknown effect on that track.") } }
+                let e = new_effect(effect, values, wet, ids.next())?
+                song.tracks[at].effects.insert(to, move e) ?? ()
+            }
+            .RemoveEffect { effect, .. } => {
+                let k = song.tracks[at].effects.len()
+                for j in 0..song.tracks[at].effects.len() { if song.tracks[at].effects[j].id == effect { k = j } }
+                if k == song.tracks[at].effects.len() { fail no("Unknown effect on that track.") }
+                let _ = warnings.insert("Remove ${song.tracks[at].effects[k].name} from ${name}.")
+                let _ = song.tracks[at].effects.try_remove(k)
+                song.tracks[at].automation.retain { l => !l.name.starts_with("$effect/") }
+            }
+            .Drum { wish, .. } => {
+                let t = song.tracks[at].clone()
+                if !t.drums() { fail no("Choose a drummer or drum kit track.") }
+                let c = Clip { id: ids.next(), groove: .Some(match t.groove { .Some(g) => g.clone(), .None => Groove {} }) }
+                let i = t.clips.len()
+                if wish.clip != "" {
+                    i = clip_at(t, wish.clip)?
+                    c = t.clips[i].clone()
+                    if c.groove is .None { fail no("This clip has ordinary notes. Make a new drummer clip instead.") }
+                    if wish.start is .Some(v) { c.start = v }
+                    if wish.length is .Some(v) { c.length = v }
+                } else {
+                    c.start = match wish.start { .Some(v) => v, .None => fail no("A new drummer clip needs a start and a length.") }
+                    c.length = match wish.length { .Some(v) => v, .None => fail no("A new drummer clip needs a start and a length.") }
+                }
+                let g = match c.groove { .Some(g) => g.wished(wish)?, .None => Groove {} }
+                if wish.follow != "" {
+                    let to = ""
+                    for k in known { if k.0 == wish.follow { to = k.1.clone() } }
+                    if to == "" { fail no("Unknown track to follow.") }
+                    g.follow = if to == own { "" } else { to.clone() }
+                    if g.follow != "" && (knob(g.knobs, "follow") ?? 0.0) < 1.0 { set_knob(mut g.knobs, "follow", 70.0) }
+                }
+                song.tracks[at].groove = .Some(g.clone())
+                c.groove = .Some(move g)
+                room(t, c, wish.overlap, mut warnings)?
+                if i < t.clips.len() { song.tracks[at].clips[i] = move c } else { song.tracks[at].clips.push(move c) }
+            }
+            .Insert { effect, amount, wet, bypass, values, follow, .. } => {
                 let found = false
+                let key = ""
+                for k in known { if k.0 == follow { key = k.1.clone() } }
+                if follow != "" && key == "" { fail no("Unknown track to follow.") }
                 for e in mut song.tracks[at].effects { if e.id == effect && e.plugin == "" {
                     found = true
-                    if amount is .Some(v) { e.amount = v }
+                    if amount is .Some(v) { if e.gear != "" { fail no("This effect is set with values, not with an amount.") }; e.amount = v }
+                    set_effect(mut e, values)?
+                    if follow != "" { if !gear_hears(e.gear) { fail no("This effect doesn't react to another track.") }; e.key = if key == own { "" } else { key.clone() } }
                     if wet is .Some(v) { e.wet = v }
                     if bypass is .Some(v) { e.bypass = v }
                     break
@@ -147,7 +208,7 @@ fn arrange(original: Song, acts: Vec<Act>, bank: Bank, mut ids: Ids) -> Arranged
                     "Level" => (-60.0, 6.0)
                     "Pan" => (-100.0, 100.0)
                     "Room" => (0.0, 100.0)
-                    _ => if song.tracks[at].plugin == "" && controls_of(kind).contains(l) { (0.0, if l == "Root" { 127.0 } else { 100.0 }) } else { fail no("Choose a mixer lane or a control on this instrument.") }
+                    _ => if lane_ends(song.tracks[at], l) is .Some(e) { e } else if song.tracks[at].plugin == "" && controls_of(kind).contains(l) { (0.0, if l == "Root" { 127.0 } else { 100.0 }) } else { fail no("Choose a mixer lane or a control on this instrument.") }
                 }
                 if (points.any { p => !(lo <= p.v && p.v <= hi) }) { fail no("Automation value out of range.") }
                 if busy_lane(song.tracks[at], l) { let _ = warnings.insert("${if points.len() > 0 { "Replace" } else { "Clear" }} ${l} automation on ${name}.") }
@@ -198,6 +259,7 @@ fn arrange(original: Song, acts: Vec<Act>, bank: Bank, mut ids: Ids) -> Arranged
                 if muted is .Some(v) { c.muted = v }
                 if notes is .Some(_) || transpose != 0 {
                     if c.audio != "" || !plays_notes(kind) { fail no("Note changes require an instrument clip.") }
+                    if c.groove is .Some(_) { c.groove = .None; let _ = warnings.insert("The drummer's clip on ${name} becomes ordinary notes.") }
                     if notes is .Some(list) {
                         if c.midi.len() > 0 || c.expression.len() > 0 || c.controls.len() > 0 {
                             if expression == "" { fail no("Choose keep or clear for existing expression, bends and controllers.") }
@@ -215,6 +277,7 @@ fn arrange(original: Song, acts: Vec<Act>, bank: Bank, mut ids: Ids) -> Arranged
         }
     }
     let _ = song.order()?
+    song.drum(original)
     let (clips, notes): (u64, u64) = (0, 0)
     for t in song.tracks { clips += t.clips.len(); for c in t.clips { notes += c.notes.len() } }
     if song.end() > 16384.0 || clips > 4096 { fail no("Agent edits support up to 16,384 beats and 4,096 clips.") }

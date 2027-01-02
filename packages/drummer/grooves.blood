@@ -1,0 +1,149 @@
+/// What each style and each of its players plays, written as rows of digits: 9 is the loudest, 1 the
+/// softest, a dot is a rest. A bar of four beats has 16 places, or 12 in styles that go in threes; twice as
+/// many make two bars. A slash separates the simplest way to play a row, the usual one and the busiest.
+/// The drummer moves from one to the next a hit at a time. All patterns were written for Starling.
+namespace drummer
+
+struct Groove {
+    name: str, hint: str
+    kick: str = "", snare: str = "", ghost: str = "", time: str = "", open: str = "", foot: str = "", hand: str = "", other: str = ""
+    /// Drums around the kit: L, M and H are the low, middle and high tom, small letters are soft.
+    toms: str = ""
+    /// The keys of the backbeat, of the row that keeps time, and of the second player.
+    back: i64 = 38, cymbal: i64 = 42, first: i64 = 70, second: i64 = 54
+    /// How many ms the backbeat comes after the rest, below zero for before.
+    late: f64 = 0.0
+}
+
+@derive(Copy, Eq) enum Kind { Rock, Funk, Jazz, Latin, Dance, Reggae, Breaks }
+
+struct Style {
+    id: str, name: str, group: str, hint: str
+    /// The kit that suits it, its usual tempo, places in a beat, and whether eighths or sixteenths swing.
+    kit: str, bpm: f64 = 120.0, per: u64 = 4, eighths: bool = false
+    swing: f64 = 0.0, loose: f64 = 35.0, crashes: f64 = 60.0, loud: f64 = 62.0
+    fills: Kind = .Rock
+    grooves: Vec<Groove> = []
+}
+
+fn style_list() -> Vec<Style> {
+    let out: Vec<Style> = []
+    for s in band_styles() { out.push(s.clone()) }
+    for s in swing_styles() { out.push(s.clone()) }
+    for s in machine_styles() { out.push(s.clone()) }
+    move out
+}
+
+fn band_styles() -> Vec<Style> {
+    [
+        Style { id: "rock", name: "Rock", group: "Band", hint: "Straight eighths and a big backbeat", kit: "Studio", bpm: 118.0, eighths: true, crashes: 75.0, loud: 72.0, grooves: [
+            Groove { name: "Steady", hint: "The beat that fits almost anything"
+                kick: "9... .... 9... ..../9... .... 9.8. ..../9... ..7. 9.8. ..7.", snare: ".... 9... .... 9...", ghost: "//.... ...2 .2.. ...."
+                time: "8... 6... 8... 6.../8.5. 7.5. 8.5. 7.5./8.5. 7.5. 8.5. 7.54", open: "//.... .... .... ..7." }
+            Groove { name: "Driving", hint: "The kick pushes on every beat"
+                kick: "9... 7... 9... 7.../9... 7... 9... 7.7./9.6. 7... 9.6. 7.7.", snare: ".... 9... .... 9...", time: "8.6. 8.6. 8.6. 8.6.", open: "//.... .... .... ..8." }
+            Groove { name: "Wide open", hint: "Loud, with half open hats"
+                kick: "9... .... 8... ..../9... .... .88. ..../9..6 .... .88. ..6.", snare: ".... 9... .... 9...", time: "7... 7... 7... 7.../7... 7... 7... 7.../8.5. 8.5. 8.5. 8.5.", cymbal: 46, first: 54, hand: "//.... 7... .... 7..." }
+            Groove { name: "On the ride", hint: "A chorus beat with the ride and its bell"
+                kick: "9... .... 9... ..../9... ..8. ..8. ..../9..7 ..8. ..8. ..6.", snare: ".... 9... .... 9...", ghost: "//...2 .... .2.. ...2", time: "8... 7... 8... 7.../8.5. 7.5. 8.5. 7.5.", cymbal: 51, foot: "/.... 5... .... 5..." }
+            Groove { name: "Stomp", hint: "Floor tom instead of cymbals"
+                kick: "9... .... 9... ..../9... ..7. 9... ..../9... ..7. 9..6 ..7.", snare: ".... 9... .... 9...", toms: "L... L... L... L.../L.l. L.l. L.l. L.l./L.l. L.ll L.l. L.ll", first: 54, hand: "/.... 6... .... 6..." }
+        ] }
+        Style { id: "pop", name: "Pop", group: "Band", hint: "Clear and steady, with room for a singer", kit: "Dry and close", bpm: 108.0, eighths: true, loose: 22.0, crashes: 60.0, loud: 62.0, grooves: [
+            Groove { name: "Plain", hint: "Kick, snare, hats and nothing in the way"
+                kick: "9... .... 9... ..../9... .... 9..7 ..../9... ..6. 9..7 ....", snare: ".... 9... .... 9...", time: "7... 5... 7... 5.../7.5. 7.5. 7.5. 7.5./7.5. 7.5. 7.5. 7453", first: 70, hand: "//5353 5353 5353 5353" }
+            Groove { name: "Four to the floor", hint: "Kick on every beat and hats between them"
+                kick: "9... 9... 9... 9...", snare: ".... 8... .... 8...", time: "..7. ..7. ..7. ..7./4.7. 4.7. 4.7. 4.7./4373 4373 4373 4373", first: 54, hand: "/.... 7... .... 7..." }
+            Groove { name: "Sixteenths", hint: "Busy, light hats"
+                kick: "9... .... 9... ..../9..6 .... 9... ..../9..6 .... 9.6. ...6", snare: ".... 9... .... 9...", ghost: "//.... ...2 .... .2..", time: "7.5. 7.5. 7.5. 7.5./7353 6353 7353 6353", open: "//.... .... .... ..6." }
+            Groove { name: "Side stick", hint: "Quiet, for a verse"
+                kick: "8... .... 7... ..../8... ..6. 7... ..../8... ..6. 7..5 ....", snare: ".... 8... .... 8...", back: 37, time: "5... 4... 5... 4.../6.4. 5.4. 6.4. 5.4./6.4. 5.4. 6.4. 5.43", first: 70, hand: "/4.3. 5.3. 4.3. 5.3." }
+            Groove { name: "Clap along", hint: "Claps, tambourine and a bouncing kick"
+                kick: "9... .... 9... ..../9..8 ..8. .... ..../9..8 ..8. ..6. ....", snare: ".... 8... .... 8...", time: "6.4. 6.4. 6.4. 6.4.", first: 39, hand: ".... 8... .... 8...", second: 54, other: "/..5. ..5. ..5. ..5./5353 5353 5353 5353" }
+        ] }
+        Style { id: "funk", name: "Funk", group: "Groove", hint: "Tight sixteenths with quiet snare notes between", kit: "Snappy funk", bpm: 102.0, swing: 18.0, loose: 30.0, crashes: 40.0, loud: 66.0, fills: .Funk, grooves: [
+            Groove { name: "On the one", hint: "The first beat is what counts"
+                kick: "9... .... ..8. ..../9.7. .... ..8. .7../9.7. ...6 ..8. .7..", snare: ".... 9... .... 9...", ghost: "/...2 ...3 .3.. ..../.2.2 ...3 .3.3 ..32", time: "7.5. 7.5. 7.5. 7.5./7.5. 7.5. 7.5. 7.5./7454 7454 7454 7454", open: "/.... .... .... ..../.... ..7. .... ...." }
+            Groove { name: "Late backbeat", hint: "The second snare comes early or late"
+                kick: "9... ..7. ..7. ..../9..7 ..8. ..8. ..../9..7 ..8. .78. ..6.", snare: ".... 9... .... 9.../.... 9... .... ..9./.... 9... .... ..9.", ghost: "/.... ...3 .3.. 3.../.2.. ...3 .3.3 3..2", time: "7.5. 7.5. 7.5. 7.5./7.5. 7.5. 7.5. 7.5./7353 7353 7353 7353", late: 3.0 }
+            Groove { name: "Linear", hint: "One thing at a time, hand after foot"
+                kick: "9... .... .8.. ..../9..8 .... .8.. ..8./9..8 ...7 .8.. 7.8.", snare: ".... 9... .... 9...", ghost: "/..3. ...3 ..3. .3../..3. ..33 ..3. .3.3", time: "7... 5... 7... 5.../76.5 .67. 7.65 .65./7.65 .6.5 7.65 ..5." }
+            Groove { name: "Open and shut", hint: "The hats bark between the beats"
+                kick: "9... .... 9... ..../9... ...7 9..7 ..../9..6 ...7 9..7 .6..", snare: ".... 9... .... 9...", ghost: "//.2.. ...3 .2.. ..2.", time: "7.5. 7.5. 7.5. 7.5./7.5. 7.5. 7.5. 7.5./7353 7.53 7353 7.53", open: ".... .... .... ..7./..7. .... .... ..7./..7. ..7. .... ..7.", first: 56, hand: "//7... 5... 7... 5..." }
+            Groove { name: "Greasy", hint: "Loose, with a cowbell"
+                kick: "9... .... .... 8.../9... ..7. .7.. 8.../9..6 ..7. .7.. 8.6.", snare: ".... 9... .... 9...", ghost: "/.... ...2 ..2. ..../..2. ...2 ..3. .2.2", time: "6.4. 6.4. 6.4. 6.4.", first: 56, hand: "7... 7... 7... 7.../7.5. 7... 7.5. 7.../7.57 .57. 7.57 .57.", late: 5.0 }
+        ] }
+        Style { id: "soul", name: "Soul", group: "Groove", hint: "Warm, a little behind the beat", kit: "Velvet soul", bpm: 96.0, eighths: true, swing: 15.0, loose: 45.0, crashes: 35.0, loud: 58.0, fills: .Funk, grooves: [
+            Groove { name: "Four snares", hint: "The snare on every beat, and the kick dances around it"
+                kick: "9... .... 9... ..../9.7. .... 9.7. ..../9.7. ..6. 9.7. ..6.", snare: ".... 8... .... 8.../8... 8... 8... 8.../8... 8... 8... 8.8.", time: "6.4. 6.4. 6.4. 6.4.", first: 54, hand: ".... 7... .... 7.../..5. 7.5. ..5. 7.5." , late: 4.0 }
+            Groove { name: "Sunday", hint: "Gentle, with a tambourine"
+                kick: "8... .... 8... ..../8... ..7. ..7. ..../8..5 ..7. ..7. ..5.", snare: ".... 8... .... 8...", ghost: "//.... ...2 .2.. ...2", time: "6... 5... 6... 5.../6.4. 5.4. 6.4. 5.4.", cymbal: 51, foot: "/.... 5... .... 5...", first: 54, hand: "//5353 6353 5353 6353", late: 8.0 }
+            Groove { name: "Laid back", hint: "Backbeats that take their time"
+                kick: "9... .... ..8. ..../9..6 .... ..8. ..../9..6 .... .68. ...5", snare: ".... 9... .... 9...", ghost: "/.... ...2 .... ...2/..2. ...2 .2.. .2.2", time: "6.4. 6.4. 6.4. 6.4./6.4. 6.4. 6.4. 6.4./6343 6343 6343 6343", late: 14.0 }
+            Groove { name: "Rim and shaker", hint: "Side stick for a slow song"
+                kick: "8... .... .... ..../8... ..6. .... 6.../8... ..6. ..6. 6.5.", snare: ".... .... 8... ..../.... .... 8... ..../...4 .... 8... ..4.", back: 37, time: "5.3. 4.3. 5.3. 4.3.", first: 70, hand: "4343 5343 4343 5343", late: 6.0 }
+            Groove { name: "Revue", hint: "A show band at full speed"
+                kick: "9... 7... 9... 7.../9.7. 7... 9.7. 7.../9.7. 7.6. 9.7. 7.6.", snare: ".... 9... .... 9.../.... 9..6 .6.. 9.../.... 9..6 .6.. 9..6", time: "7.5. 7.5. 7.5. 7.5.", open: "//.... .... .... ..7.", first: 39, hand: ".... 7... .... 7..." }
+        ] }
+        Style { id: "country", name: "Country", group: "Band", hint: "Trains, two-steps and open roads", kit: "Country brushes", bpm: 112.0, eighths: true, swing: 12.0, loose: 32.0, crashes: 35.0, loud: 56.0, grooves: [
+            Groove { name: "Train", hint: "Running sixteenths on the snare"
+                kick: "8... .... 8... ..../8... 7... 8... 7.../8... 7... 8.5. 7...", snare: "3.3. 7.3. 3.3. 7.3./3343 8343 3343 8343/3343 8343 3343 8348", foot: "/..5. ..5. ..5. ..5." }
+            Groove { name: "Two-step", hint: "Kick and side stick in turn"
+                kick: "8... .... 8... ..../8... .... 8... ..5./8... ..5. 8... ..5.", snare: ".... 8... .... 8...", back: 37, time: "5... 5... 5... 5.../5.4. 5.4. 5.4. 5.4./6343 6343 6343 6343" }
+            Groove { name: "Open road", hint: "A wide backbeat on the ride"
+                kick: "9... .... 9... ..../9... ..7. 9... ..../9... ..7. 9.6. ..6.", snare: ".... 9... .... 9...", time: "6... 5... 6... 5.../7.4. 6.4. 7.4. 6.4.", cymbal: 51, foot: "/.... 5... .... 5...", first: 54, hand: "//.... 6... .... 6..." }
+            Groove { name: "Front porch", hint: "Soft brushes and a shaker"
+                kick: "7... .... 6... ..../7... .... 6... ..4./7... ..4. 6... ..4.", snare: ".... 6... .... 6.../.... 6..2 .... 6.../..2. 6..2 ..2. 6..2", time: "4.3. 4.3. 4.3. 4.3.", first: 70, hand: "//4353 4353 4353 4353" }
+            Groove { name: "Honky-tonk", hint: "Bright and bouncing"
+                kick: "9... .... 9... ..../9... ..6. 9... ..6./9..5 ..6. 9..5 ..6.", snare: ".... 9... .... 9...", ghost: "/.... ..2. .... ..2./..2. ..2. ..2. ..2.", time: "..7. ..7. ..7. ..7./5.7. 5.7. 5.7. 5.7.", open: "//..6. .... ..6. ...." }
+        ] }
+        Style { id: "metal", name: "Metal", group: "Band", hint: "Two kicks, hard snares and speed", kit: "Heavy", bpm: 160.0, eighths: true, loose: 14.0, crashes: 90.0, loud: 90.0, grooves: [
+            Groove { name: "Gallop", hint: "The kick rides like a horse"
+                kick: "9... .... 9... ..../9.88 9.88 9.88 9.88/9988 9.88 9988 9.88", snare: ".... 9... .... 9...", time: "8... 8... 8... 8.../8... 8... 8... 8.../8.6. 8.6. 8.6. 8.6." }
+            Groove { name: "Double kick", hint: "Sixteenths with both feet"
+                kick: "9... 9... 9... 9.../9.8. 9.8. 9.8. 9.8./9888 9888 9888 9888", snare: ".... 9... .... 9...", time: "9... 8... 9... 8...", cymbal: 51, open: "" }
+            Groove { name: "Thrash", hint: "Kick and snare in turn, as fast as it goes"
+                kick: "9... 9... 9... 9.../9... 9... 9... 9.../9.8. 9.8. 9.8. 9.8.", snare: "..9. ..9. ..9. ..9.", time: "8... 8... 8... 8.../8.7. 8.7. 8.7. 8.7." }
+            Groove { name: "Slow and heavy", hint: "Half the speed, twice the weight"
+                kick: "9... .... .... ..../9..8 .... .... ..8./9..8 ..88 .... .888", snare: ".... .... 9... ....", time: "8... 8... 8... 8...", cymbal: 46, first: 54, open: "" }
+            Groove { name: "Breakdown", hint: "Broken kicks under a china"
+                kick: "9... .... ..9. ..../9..9 ..9. .99. ..9./9.99 ..99 .99. 9.99", snare: ".... .... 9... ....", time: "9... 9... 9... 9...", cymbal: 52 }
+        ] }
+        Style { id: "reggae", name: "Reggae", group: "World", hint: "The weight falls on the third beat", kit: "Island", bpm: 76.0, eighths: true, swing: 35.0, loose: 38.0, crashes: 30.0, loud: 60.0, fills: .Reggae, grooves: [
+            Groove { name: "One drop", hint: "Nothing on the first beat, everything on the third"
+                kick: ".... .... 9... ....", snare: ".... .... 8... ..../.... .... 8... ..../.... ..4. 8... ..4.", back: 37, time: "6.5. 7.5. 6.5. 7.5./6.5. 7.5. 6.5. 7.5./6.54 7.5. 6.54 7.5.", open: "//.... .... .... ..6.", late: 6.0 }
+            Groove { name: "Rockers", hint: "The kick walks in eighths"
+                kick: "9... .... 9... ..../9... 7... 9... 7.../9.7. 7.7. 9.7. 7.7.", snare: ".... .... 9... ....", back: 37, time: "6.5. 7.5. 6.5. 7.5.", ghost: "//.... ..2. ..2. ..3." }
+            Groove { name: "Steppers", hint: "The kick on all four"
+                kick: "9... 9... 9... 9...", snare: ".... .... 8... ..../.... .... 8... ..../...5 .... 8... .5..", back: 37, time: "..6. ..6. ..6. ..6./5.6. 5.6. 5.6. 5.6./5364 5364 5364 5364", open: "//.... .... ..6. ...." }
+            Groove { name: "Offbeat", hint: "Fast and bright, for dancing"
+                kick: ".... 8... .... 8...", snare: ".... 8... .... 8...", back: 37, time: "..8. ..8. ..8. ..8./4.8. 4.8. 4.8. 4.8.", open: "/..7. .... .... ..../..7. ..7. ..7. ..7.", first: 54, hand: "//..5. ..5. ..5. ..5." }
+            Groove { name: "Deep echo", hint: "Few notes and much space"
+                kick: ".... .... 9... ..../7... .... 9... ..../7... ...5 9... .6..", snare: ".... .... 9... ..../.... .... 9... ..../.... ...4 9..4 ....", time: "..5. ..5. ..5. ..5.", first: 64, hand: "/.... ..5. .... .5../..4. ..5. .4.. .5.6", back: 38, late: 10.0 }
+        ] }
+        Style { id: "latin", name: "Latin", group: "World", hint: "Bossa, samba and songs from the islands", kit: "Jazz club", bpm: 124.0, loose: 26.0, crashes: 30.0, loud: 58.0, fills: .Latin, grooves: [
+            Groove { name: "Bossa", hint: "Soft side stick over a heartbeat"
+                kick: "7... ..5. 7... ..5./7..5 7..5 7..5 7..5", snare: "7... ..7. .... 7.../7..6 ..7. ..6. .7.. 7..6 ..7. ..7. ..../7..6 ..7. .36. .7.. 7..6 ..7. ..7. ..3.", back: 37, time: "5.4. 5.4. 5.4. 5.4./6354 6354 6354 6354", foot: ".... 5... .... 5..." }
+            Groove { name: "Samba", hint: "The low drum answers on two"
+                kick: "6... 9... 6... 9.../6..5 9..5 6..5 9..5", snare: "5..4 ..5. 4..5 .5../6346 3463 4634 6364/6346 3463 4634 6368", ghost: "", time: "", foot: "", first: 70, hand: "6346 6346 6346 6346", second: 54, other: "//7..7 ..7. 7..7 .7..", toms: "//.... L... .... L..." }
+            Groove { name: "Island pulse", hint: "Three, three and two"
+                kick: "9... 9... 9... 9...", snare: "...8 ..8. ...8 ..8.", ghost: "//.2.. ...2 .2.. .2.2", time: "..6. ..6. ..6. ..6./4.6. 4.6. 4.6. 4.6./4364 4364 4364 4364", first: 64, hand: "//...6 ..6. ...6 ..6." }
+            Groove { name: "Mambo bell", hint: "Cowbell and congas on a dance floor"
+                kick: "...7 .... .... 6.../...7 ..6. .... 6.../...7 ..6. ...7 ..6.", snare: ".... ..6. .... ..../.... 5.6. .... 5.../.... 5.6. ..3. 5.3.", back: 37, time: "8.6. 8.6. 8.6. 8.6./8.6. 86.6 .68. 6.6.", cymbal: 53, first: 63, hand: ".... .... .... 7.7./.... 4... .... 7.7./4.4. 5..4 4.4. 7.7.", foot: ".... 5... .... 5..." }
+            Groove { name: "Songo", hint: "Broken up between all the drums"
+                kick: "...8 .... ...8 ..../...8 ..7. ...8 ..7.", snare: ".... 7... .... 7.../.... 7..3 .3.. 7..3/.3.3 7..3 .3.3 7.33", time: "7... 7... 7... 7.../7.5. 7.5. 7.5. 7.5.", cymbal: 56, toms: "//.... ..m. .... ..L.", first: 63, hand: "//4.45 4.66 4.45 4.66" }
+        ] }
+        Style { id: "afro", name: "Afrobeat", group: "World", hint: "Long grooves of small parts that lock together", kit: "Snappy funk", bpm: 108.0, swing: 15.0, loose: 32.0, crashes: 25.0, loud: 60.0, fills: .Latin, grooves: [
+            Groove { name: "Endless", hint: "A pattern that could go on all night"
+                kick: "9... .... ..8. ..../9..7 .... ..8. .7../9..7 ...6 ..8. .7.6", snare: ".... ..8. .... 8.../.... ..8. .... 8.../.2.. ..8. .2.3 8..2", time: "7.5. 7.5. 7.5. 7.5./7.56 .57. 5.75 .65./7.56 .576 5.75 .655", first: 70, hand: "6346 6346 6346 6346", open: "//.... .... .... ..6." }
+            Groove { name: "Bell first", hint: "Everything follows the cowbell"
+                kick: "9... .... 8... ..../9... ..7. 8... ..../9..5 ..7. 8..5 ..6.", snare: ".... 7... .... 7.../...6 ..7. .... 7...", back: 37, time: "5.3. 5.3. 5.3. 5.3.", first: 56, hand: "8..8 ..8. ..8. 8.../8..8 ..8. ..8. 8...", second: 64, other: "//..5. ..55 ..5. ..55" }
+            Groove { name: "Highlife", hint: "Light feet, open hats"
+                kick: "8... 8... 8... 8...", snare: "...7 ..7. .... 7.../...7 ..7. ..3. 7...", back: 37, time: "..7. ..7. ..7. ..7./3.7. 3.7. 3.7. 3.7.", open: "/..6. ..6. ..6. ..6.", first: 70, hand: "5346 5346 5346 5346" }
+            Groove { name: "Toms talk", hint: "The tom answers the snare"
+                kick: "9... .... ..8. ..../9..6 .... ..8. ..6.", snare: ".... 8... .... 8...", ghost: "//..2. ...2 .2.. ..2.", time: "6.4. 6.4. 6.4. 6.4.", toms: "/.... ..m. .... ..L./...m ..m. ...l ..LL", first: 54, hand: "//5.5. 5.5. 5.5. 5.5." }
+            Groove { name: "Crossing", hint: "Three against four"
+                kick: "9... .... 9... ..../9..7 ..7. 9..7 ..7.", snare: ".... 8... .... 8.../.... 8..3 ..3. 8..3", time: "7..5 ..7. .5.. 7.5./7..6 ..7. .6.. 7.6.", cymbal: 51, foot: ".... 5... .... 5...", first: 63, hand: "//6..6 ..6. .6.. 6.6." }
+        ] }
+    ]
+}

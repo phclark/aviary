@@ -1,11 +1,15 @@
-/// The three example songs, written out as notes, sounds and mix. Each call makes a fresh copy.
+/// The example songs: the list of all, and the three of version 0.1.0 as notes, sounds and mix. The others
+/// are in `showcase.blood`. Each call makes a fresh copy.
 namespace starling
 
 pub struct Example { title: str, style: str, bpm: f64, bars: u64 }
-const EXAMPLES: [Example; 3] = [
+const EXAMPLES: [Example; 6] = [
     Example { title: "Night Relay", style: "Techno", bpm: 132.0, bars: 48 }
     Example { title: "Apricot Sky", style: "Synth-pop", bpm: 105.0, bars: 32 }
     Example { title: "Low Tide", style: "Downtempo", bpm: 84.0, bars: 24 }
+    Example { title: "Porch Light", style: "Bluegrass", bpm: 108.0, bars: 32 }
+    Example { title: "Paper Satellites", style: "Synthwave", bpm: 104.0, bars: 40 }
+    Example { title: "Last Train Home", style: "Jazz ballad", bpm: 96.0, bars: 40 }
 ]
 
 /// A two-second sampler sound, voiced at middle C.
@@ -70,10 +74,10 @@ priv fn air(frames: u64, rising: bool) -> Vec<f32> {
 }
 
 /// A note on the grid: the sixteenth it starts on, its pitch, its strength and its length in sixteenths.
-@derive(Copy) priv struct Step { at: f64, pitch: i64, hit: i64, length: f64 }
-priv fn step(at: f64, pitch: i64, hit: i64, length: f64) -> Step { Step { at, pitch, hit, length } }
+@derive(Copy) struct Step { at: f64, pitch: i64, hit: i64, length: f64 }
+fn step(at: f64, pitch: i64, hit: i64, length: f64) -> Step { Step { at, pitch, hit, length } }
 
-priv struct Writer { s: Song, bank: Bank = Bank {}, ids: Ids }
+struct Writer { s: Song, bank: Bank = Bank {}, ids: Ids }
 
 priv fn Writer.track(mut w: Writer, name: str, kind: str, sound: str, mix: (f64, f64, f64), fx: [(str, f64, f64)], params: [(str, f64)]) -> u64 {
     let t = Track { name: name.clone(), kind: kind.clone(), sound: sound.clone(), id: w.ids.next(), gain: mix.0, pan: mix.1, send: mix.2 }
@@ -87,7 +91,7 @@ priv fn Writer.track(mut w: Writer, name: str, kind: str, sound: str, mix: (f64,
 priv fn Writer.sample(mut w: Writer, i: u64, name: str, sound: str) { w.s.tracks[i].sample = name.clone(); w.bank.add(name, Sound { pcm: voiced(sound) }) }
 
 /// Writes a bar into two-bar phrases and leaves rests empty.
-priv fn Writer.bar(mut w: Writer, i: u64, bar: u64, notes: [Step]) {
+fn Writer.bar(mut w: Writer, i: u64, bar: u64, notes: [Step]) {
     if notes.len == 0 { return }
     let list = notes.to_vec()
     list.sort_by { (a: Step, b: Step) -> Ordering => if a.at != b.at { by_number(a.at, b.at) } else if a.pitch != b.pitch { a.pitch.cmp(b.pitch) } else if a.hit != b.hit { a.hit.cmp(b.hit) } else { by_number(a.length, b.length) } }
@@ -105,8 +109,8 @@ priv fn chord(mut out: Vec<Step>, pitches: [i64], at: f64, hit: i64, length: f64
 }
 priv fn steps(list: [(f64, i64, i64, f64)]) -> Vec<Step> { [step(n.0, n.1, n.2, n.3) for n in list] }
 
-priv fn sections(list: [(f64, str)]) -> Vec<Section> { [Section { at: s.0, name: s.1.clone() } for s in list] }
-priv fn line(name: str, points: [(f64, f64)]) -> Lane { Lane { name: name.clone(), points: [Point { at: p.0, v: p.1 } for p in points] } }
+fn sections(list: [(f64, str)]) -> Vec<Section> { [Section { at: s.0, name: s.1.clone() } for s in list] }
+fn line(name: str, points: [(f64, f64)]) -> Lane { Lane { name: name.clone(), points: [Point { at: p.0, v: p.1 } for p in points] } }
 
 const NO_FX: [(str, f64, f64); 0] = []
 const NO_PARAMS: [(str, f64); 0] = []
@@ -360,7 +364,7 @@ priv fn tide(mut w: Writer) {
 /// Builds an example, by its place in `EXAMPLES`.
 fn example(i: u64, move ids: Ids) -> (Song, Bank) {
     let w = Writer { s: Song { title: EXAMPLES[i].title.clone(), bpm: EXAMPLES[i].bpm }, ids: move ids }
-    match i { 0 => relay(mut w), 1 => apricot(mut w), _ => tide(mut w) }
+    match i { 0 => relay(mut w), 1 => apricot(mut w), 2 => tide(mut w), 3 => porch(mut w), 4 => satellites(mut w), _ => train(mut w) }
     let Writer { s, bank, .. } = move w
     (move s, move bank)
 }

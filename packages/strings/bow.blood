@@ -1,0 +1,183 @@
+/// A bowed string, after McIntyre, Schumacher and Woodhouse, "On the oscillations of musical instruments",
+/// JASA 74(5), 1983. Two waves meet under the bow, one from the nut and one from the bridge. The hair
+/// either carries the string along or lets it slip, and the friction while it slips falls with the speed.
+/// The curve is the hyperbola of Smith and Serafin, which is solved exactly, with the rule of Friedlander
+/// for where it has two answers: the string stays as it was. The string also turns under the hair. That
+/// wave is fast and heavily damped, so only its sum is kept, which is enough by Serafin, Smith and Woodhouse, "An investigation of the
+/// impact of torsion waves and friction characteristics on the playability of virtual bowed strings", 1999.
+namespace strings
+
+/// The friction that holds, the friction at high speed, and the speed that lies between, in m/s. Percival,
+/// "Physical modelling meets machine learning: performing music with a virtual string ensemble", 2013,
+/// table 3.7, gives 0.6 to 0.9, 0.2 to 0.4 and 0.05 to 0.3 for a violin.
+const HOLDS: f64 = 0.8
+const SLIDES: f64 = 0.3
+const KNEE: f64 = 0.1
+/// How much more the surface gives than the string's middle: 1 + 0.55 / 1.8, a cello string's two impedances.
+const TURNS: f64 = 1.3
+
+@derive(Copy) struct Bow {
+    /// Both waves in the shared memory: LONG samples from the nut, then LONG from the bridge.
+    base: u64 = 0, w: u64 = 0
+    /// Turns of the calculation per sample of sound.
+    fine: u64 = 4
+    nut: f64 = 64.0, nut_step: f64 = 0.0, bridge: f64 = 8.0, bridge_step: f64 = 0.0
+    far: Loss = Loss {}, far_low: f64 = 0.0
+    near: Loss = Loss {}, near_low: f64 = 0.0
+    /// The speed of the bow in m/s, and its weight over twice the impedance of the string, also in m/s.
+    speed: f64 = 0.0, speed_step: f64 = 0.0, weight: f64 = 0.0, weight_step: f64 = 0.0
+    slips: bool = false
+    /// How fast the ends turn the string back, and how quickly they answer.
+    turn: f64 = 0.0, answer: f64 = 0.1
+    /// The unevenness of the hair, and the rushing noise it makes. That comes in bursts, most while the string
+    /// slips: C. Chafe, "Pulsed noise in self-sustained oscillations of musical instruments", ICASSP 1990.
+    rough: f64 = 0.0, grain: f64 = 0.0, breath: f64 = 0.0, chance: Chance = Chance {}
+    /// Times at which the string began to slip, for listening to its own pitch.
+    clock: u64 = 0, last: f64 = 0.0, count: u64 = 0, before: f64 = 0.0
+    loud: f64 = 1.0, loud_step: f64 = 0.0
+    /// How sharp the corner of the wave is when it gets to the bridge: a one-pole low-pass.
+    sharp: f64 = 1.0, round: f64 = 0.0
+}
+
+/// Four-point Lagrange weights for a delay of 1 + x samples.
+@inline(always) fn short_weights(x: f64) -> [f64; 4] {
+    let (a, b, c, d) = (x + 1.0, x, x - 1.0, x - 2.0)
+    [b * c * d * (-1.0 / 6.0), a * c * d * 0.5, a * b * d * (-0.5), a * b * c * (1.0 / 6.0)]
+}
+
+@inline(always) fn tap(mem: [f64], base: u64, w: u64, gap: u64, c: [f64; 4]) -> f64 {
+    let r = w + LONG - gap
+    mem[base + (r & MASK)] * c[0] + mem[base + ((r - 1) & MASK)] * c[1] + mem[base + ((r - 2) & MASK)] * c[2] + mem[base + ((r - 3) & MASK)] * c[3]
+}
+
+/// Runs the string for `n` turns. `out` gets the force on the bridge for each of them.
+fn Bow.run(mut b: Bow, mut mem: [f64], mut out: [f64], n: u64) {
+    let (w, nut, bridge, speed, weight, loud) = (b.w, b.nut, b.bridge, b.speed, b.weight, b.loud)
+    let (low1, low2, slips, grain, turn) = (b.far_low, b.near_low, b.slips, b.grain, b.turn)
+    let (p, q) = (b.base, b.base + LONG)
+    let c = b.chance
+    let (sharp, round, breath) = (b.sharp, b.round, b.breath)
+    let (wn, wb) = ((nut - 1.0).floor(), (bridge - 1.0).floor())
+    let (cn, cb) = (short_weights(nut - 1.0 - wn), short_weights(bridge - 1.0 - wb))
+    let (gn, gb) = (wn.to_u64(), wb.to_u64())
+    let moves = b.nut_step != 0.0 || b.bridge_step != 0.0
+    for i in 0..n {
+        if moves {
+            nut += b.nut_step
+            bridge += b.bridge_step
+            wn = (nut - 1.0).floor()
+            wb = (bridge - 1.0).floor()
+            cn = short_weights(nut - 1.0 - wn)
+            cb = short_weights(bridge - 1.0 - wb)
+            gn = wn.to_u64()
+            gb = wb.to_u64()
+        }
+        speed += b.speed_step
+        weight += b.weight_step
+        loud += b.loud_step
+        let from_nut = tap(mem, p, w, gn, cn)
+        let at_bridge = tap(mem, q, w, gb, cb)
+        low1 = from_nut + (low1 - from_nut) * b.far.a
+        low2 = at_bridge + (low2 - at_bridge) * b.near.a
+        let (a, d) = (-low1 * b.far.g, -low2 * b.near.g)
+        // How fast the string would run away from the hair if nothing held it.
+        let gap = speed - a - d + turn
+        let far = gap.abs()
+        let pull = 0.0
+        if weight > 1.0e-9 {
+            grain += (c.even() - grain) * 0.3
+            let load = weight * (1.0 + b.rough * grain) * TURNS
+            let half = (KNEE + load * SLIDES - far) * 0.5
+            let rest = half * half - KNEE * (load * HOLDS - far)
+            let sticks = far <= load * HOLDS && (!slips || half >= 0.0 || rest < 0.0)
+            if sticks { pull = far / TURNS } else {
+                let x = -half + std.num.max(rest, 0.0).sqrt()
+                pull = (far - x) / TURNS
+            }
+            if !sticks && !slips {
+                b.count += 1
+                b.before = b.last
+                b.last = (b.clock + i).to_f64()
+            }
+            slips = !sticks
+            if gap < 0.0 { pull = -pull }
+        } else { slips = true }
+        turn += (pull * (TURNS - 1.0) - turn) * b.answer
+        // Each wave goes on past the bow with what the bow gave it.
+        mem[q + w] = a + pull
+        mem[p + w] = d + pull
+        round += (at_bridge - round) * sharp
+        out[i] += (round + grain * breath * speed * (if slips { 1.0 } else { 0.3 })) * loud
+        w = (w + 1) & MASK
+    }
+    b.clock += n
+    b.w = w
+    b.nut = nut
+    b.bridge = bridge
+    b.speed = speed
+    b.weight = weight
+    b.loud = loud
+    b.far_low = low1
+    b.near_low = low2
+    b.slips = slips
+    b.grain = grain
+    b.chance = c
+    b.turn = turn
+    b.round = round
+}
+
+/// Tunes the string to `f` with the bow at the part `place` of its length, at once or over `over` turns.
+fn Bow.tune(mut b: Bow, f: f64, place: f64, over: u64) {
+    let rate = HZ * b.fine.to_f64()
+    let w = TAU * f / rate
+    let turn = std.num.clamp(rate / f, 16.0, LONG.to_f64() - 16.0)
+    let bridge = std.num.max(2.0, turn * place - b.near.late(w))
+    let nut = std.num.max(2.0, turn - bridge - b.near.late(w) - b.far.late(w))
+    b.answer = std.num.min(0.5, 7.0 / turn)
+    if over == 0 {
+        b.nut = nut
+        b.bridge = bridge
+        b.nut_step = 0.0
+        b.bridge_step = 0.0
+    } else {
+        b.nut_step = (nut - b.nut) / over.to_f64()
+        b.bridge_step = (bridge - b.bridge) / over.to_f64()
+    }
+}
+
+/// Brings sound made at twice the rate down: a half-band filter of 47 taps, flat to 20 kHz and 80 dB down
+/// from 28 kHz on.
+struct Halver { x: Vec<f64>, w: u64 = 0, c: Vec<f64> }
+fn Halver.new() -> Halver {
+    let c: Vec<f64> = []
+    for i in 0..12u64 {
+        let n = (2 * i + 1).to_f64()
+        // A sinc under a Kaiser window with beta 8.
+        let t = n / 24.0
+        c.push((3.141592653589793 * n / 2.0).sin() / (3.141592653589793 * n) * bessel(8.0 * (1.0 - t * t).sqrt()) / bessel(8.0))
+    }
+    Halver { x: zeros(128), c: move c }
+}
+fn bessel(x: f64) -> f64 {
+    let (sum, term) = (1.0f64, 1.0f64)
+    for k in 1..30u64 { let t = x / 2.0 / k.to_f64(); term *= t * t; sum += term }
+    sum
+}
+/// Halves `n` pairs of `pcm` in place.
+fn Halver.run(mut h: Halver, mut pcm: [f64], n: u64) {
+    let w = h.w
+    for i in 0..n {
+        h.x[w] = pcm[i * 2]
+        h.x[(w + 1) & 127] = pcm[i * 2 + 1]
+        w = (w + 2) & 127
+        let mid = w + 128 - 24
+        let v = h.x[mid & 127] * 0.5
+        for k in 0..12u64 { v += h.c[k] * (h.x[(mid - 2 * k - 1) & 127] + h.x[(mid + 2 * k + 1) & 127]) }
+        pcm[i] = v
+    }
+    h.w = w
+}
+fn Halver.clear(mut h: Halver) {
+    for i in 0..h.x.len() { h.x[i] = 0.0 }
+    h.w = 0
+}

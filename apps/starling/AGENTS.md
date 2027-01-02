@@ -8,7 +8,7 @@ The music editor, in Blood. Run everything from the top folder through `./nest`.
 | Test | `./nest test starling` |
 | Export the examples and a project of version 0.1.0, and photograph the window | `./nest verify starling` |
 | Open the window with simulated devices | `./nest run starling --sim --home .work/home` |
-| Time the engine at four block sizes | `Starling.exe --example 1 --pace`, and `--heavy` for a song three times as full |
+| Time the engine at four block sizes | `Starling.exe --example 5 --pace`, the heaviest example, and `--heavy` for a song three times as full |
 | Package | `./nest package starling` |
 
 To prove a change in the window, use the [verify-starling](../../.agents/skills/verify-starling/SKILL.md) skill.
@@ -16,18 +16,24 @@ To prove a change in the window, use the [verify-starling](../../.agents/skills/
 | File | Holds |
 | --- | --- |
 | `model.blood` | The song, its edits and undo |
-| `file.blood` | `.starling` projects, the same format as version 0.1.0 writes |
-| `midi.blood`, `wave.blood` | MIDI files, uncompressed sound files, and other sample rates |
+| `file.blood` | `.starling` projects. Version 1 is the format of 0.1.0. A song with anything newer is version 2, which 0.1.0 refuses |
+| `midi.blood`, `imported.blood`, `wave.blood` | MIDI files and the instruments they get, uncompressed sound files, and other sample rates |
 | `graph.blood` | The engine: tracks, buses, sends, detectors, both mixes and the finish |
 | `instruments.blood`, `effects.blood`, `noise.blood` | What the tracks are made of |
+| `sounds.blood`, `standin.blood` | The instruments and effects that remember, by id. Only this file knows their packages. They keep to [`packages/tone`](../../packages/tone/README.md) |
+| `singer.blood`, `band.blood` | Plays a track on such an instrument, and the four threads that do it ahead of time |
+| `gears.blood` | The effects that remember: their curves, what they listen to, and what waits for slower tracks |
 | `render.blood` | Export and the mastering measurements |
-| `examples.blood` | The three example songs |
+| `examples.blood`, `showcase.blood` | The example songs: three of version 0.1.0, and three with the newer sounds |
 | `app.blood` | Everything the window knows, and every action (`Msg`) |
 | `plan.blood`, `places.blood` | Where everything is. Drawing and pointer handling both ask here |
 | `views.blood`, `edit.blood`, `notes.blood`, `ports.blood`, `asks.blood` | What the actions do: views, songs, notes and keys, devices, questions |
 | `hand.blood`, `dials.blood` | The pointer on the song, notes and faders, and every slider |
 | `menus.blood`, `pops.blood` | The menu bar and the menus that buttons open |
 | `draw.blood`, `mixer.blood`, `editor.blood`, `panels.blood` | The window's controls |
+| `atlas.blood`, `finder.blood`, `choose.blood` | What the window knows of each instrument and effect, the browser for both, and what trying or using one does |
+| `face.blood`, `knobs.blood`, `rack.blood` | The instrument's panel, its controls and modulation, and the row of effects |
+| `groove.blood`, `beat.blood` | The drummer: how his clips get their notes, and his panel |
 | `look.blood`, `paint.blood`, `window.blood` | Colors and icons, the painted song and recordings, and when they are made |
 | `clerk.blood` | Files, imports, exports, recovery and mastering, on a thread of their own |
 | `engine.blood`, `process.blood` | What makes the sound live: the song, outputs, inputs, keys and takes, on one thread |
@@ -39,7 +45,7 @@ To prove a change in the window, use the [verify-starling](../../.agents/skills/
 | `plugs.blood` | Plug-ins as the window sees them: what the song uses, what is loaded, and when a changed state goes into the song |
 | `listening.blood` | The outputs and levels that this computer keeps |
 | `session.blood` | The open song as assistants see it, and the thread that holds the connection |
-| `orders.blood`, `arrange.blood`, `describe.blood` | What assistants may ask for, the edits that come of it, and the answers |
+| `orders.blood`, `arrange.blood`, `assist.blood`, `describe.blood` | What assistants may ask for, the edits that come of it, and the answers |
 | `tools`, `helper` | The tools' descriptions, and the program StarlingMCP that assistants start |
 | `renewal.blood` | Newer versions, and what is left to do after the step from 0.1.0 |
 | `pace.blood` | Times the engine |
@@ -56,6 +62,14 @@ To prove a change in the window, use the [verify-starling](../../.agents/skills/
 - Every action has a row in the menu bar. A test fails when a name or a shortcut is used twice.
 - `Score` never changes. An edit makes a new one on another thread.
 - The engine works in blocks of 256 samples that start at the same places in the song, so a device's block size changes nothing.
+- Instruments that remember play 43 ms ahead on threads of their own, in pieces that the engine only copies. An export calls the same functions in place, so both give the same samples. Live keys have a second instrument on the engine's thread, only for chosen, live and armed tracks.
+- A jump starts such an instrument silently from where the notes that sound there began, at most 4 seconds back. Play waits 0.15 s for that at most, and a newer jump makes the band give up on an older one.
+- A piece that comes too late is a dropout: it fades in 3 ms and comes back the same way.
+- Some effects are late by a fixed number of samples. `Score.align` has faster tracks wait, so everything is heard together, and the playhead, the click, MIDI outputs, takes and exports make up for the rest (`Score.late`). A live track waits for nobody.
+- Automation lanes of an effect are named `<effect id>/<control id>`, and `<effect id>/mix` for its blend.
+- The old Synth, Kit, Sampler and effects stay as they are, for the songs that use them. New sounds get ids, and a song with an id or control that this Starling doesn't have is refused by name.
+- A drummer's clip keeps its settings and its notes. `Song.drum` runs at the end of every edit and asks the drummer again only when something he plays by has changed. Notes that were edited by hand lose the settings and stay.
+- The ids of effects are in the names of their lanes. Give a copied effect a new id together with its lanes.
 - A change in sound must be meant. `sound_tests.blood` fails when the mix moves by more than 2e-6 from that of 0.1.0.
 - A plug-in is loaded only after the person chose or reconnected it since the song was opened. Its process must be gone before the updater swaps files, so `hosts` ends before `Updater.close`. The program started with only `--plug-in` serves one plug-in and must not come near the updater or the window.
 - The engine waits for plug-ins for half of a block at most, and then that track is silent for the block.

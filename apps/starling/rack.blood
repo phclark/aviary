@@ -1,0 +1,247 @@
+/// The effects of a track as a row of cards in the order the sound goes through them, and all controls of
+/// one of them.
+namespace starling
+
+/// What a card can be asked to do. Each one makes it the chosen effect first.
+@derive(Eq) enum Card_ { Choose, Power, All { on: bool }, Menu { x: f32, y: f32 }, Presets { x: f32, y: f32 }, Listens { x: f32, y: f32 }, Preset { name: str }, Key { id: str }, Copy, Renew }
+
+/// A card on show: which effect, where, and its most important controls.
+struct Card { at: u64, area: shell.Area, cells: Vec<Cell> }
+const CARD_W: f32 = 184.0
+const CARD_GAP: f32 = 18.0
+const CARD_HEAD: f32 = 36.0
+
+/// Where the cards are, and how many fit.
+fn App.rack_area(s: App) -> Option<shell.Area> {
+    if s.edit != .Chain || s.whole { return .None }
+    let d = match s.drawer() { .Some(d) => inner(d), .None => { return .None } }
+    .Some(area(d.x, d.y + 32.0, d.w, d.h - 28.0))
+}
+fn rack_fit(a: shell.Area) -> u64 { std.num.max(1, ((a.w + CARD_GAP) / (CARD_W + CARD_GAP)).to_i64()).to_u64() }
+/// The first card on show.
+fn App.rack_first(s: App, n: u64) -> u64 {
+    let fit = if s.rack_area() is .Some(a) { rack_fit(a) } else { 1 }
+    std.num.min(s.rack_at.to_u64(), if n > fit { n - fit } else { 0 })
+}
+fn App.rack(s: App) -> Vec<Card> {
+    let out: Vec<Card> = []
+    let a = match s.rack_area() { .Some(a) => a, .None => { return out } }
+    let t = match s.at() { .Some(i) => s.doc.song.tracks[i], .None => { return out } }
+    let n = t.effects.len()
+    let fit = rack_fit(a)
+    let first = s.rack_first(n)
+    let w = std.num.min(CARD_W + 40.0, (a.w + CARD_GAP) / fit.to_f32() - CARD_GAP)
+    for i in first..std.num.min(n, first + fit) {
+        let r = area((a.x + (i - first).to_f32() * (w + CARD_GAP)).round(), a.y, w.floor(), a.h)
+        let cells: Vec<Cell> = []
+        if s.atlas.find(t.effects[i].gear) is .Some(b) {
+            let front = [k for k in 0..b.controls.len() if b.controls[k].front]
+            let rows = std.num.min(std.num.min(4, front.len()), std.num.max(1, ((r.h - CARD_HEAD - 42.0) / CELL).to_i64()).to_u64())
+            let high = std.num.min(46.0, (r.h - CARD_HEAD - 42.0) / std.num.max(1, rows).to_f32())
+            for k in 0..rows { cells.push(Cell { area: area(r.x + 13.0, r.y + CARD_HEAD + 2.0 + k.to_f32() * high, r.w - 26.0, high), control: front[k] }) }
+        }
+        out.push(Card { at: i, area: r, cells: move cells })
+    }
+    move out
+}
+
+fn rack_view(mut v: ui.View<Msg>, s: App, t: Track, a: shell.Area) {
+    let (y, r) = (a.y + 11.0, a.x + a.w)
+    if s.whole && s.step < t.effects.len() { whole_view(mut v, s, t, t.effects[s.step], a); return }
+    let n = t.effects.len()
+    button(mut v, s, "Add effect", a.x, y, 118.0, "Add effect", "plus", Look { h: 30.0, tip: "Add an effect or a ready-made chain" }, .Panel { panel: .Effects })
+    button(mut v, s, "Ready-made chains", a.x + 126.0, y, 150.0, "Ready-made chains", "", Look { h: 30.0, tip: "Whole chains for a voice, a guitar, drums or the mix" }, .Look { step: .Chains })
+    let here = s.rack()
+    let first = s.rack_first(n)
+    let x = r
+    if here.len() < n {
+        button(mut v, s, "Cards after", r - 30.0, y, 30.0, "", "chevron-right", Look { h: 30.0, line: .Some(true), off: first + here.len() >= n, tip: "Show the effects after these" }, .RollRack { by: 1.0 })
+        button(mut v, s, "Cards before", r - 64.0, y, 30.0, "", "chevron-left", Look { h: 30.0, line: .Some(true), off: first == 0, tip: "Show the effects before these" }, .RollRack { by: -1.0 })
+        text(mut v, "cards on show", r - 74.0, y, "${first + 1}–${first + here.len()} of $n", 12.0, DIM, .Right)
+        x = r - 150.0
+    }
+    if t.effects.any({ f => f.branch != "" }) { button(mut v, s, "Parallel blend", x - 138.0, y, 132.0, "A ${short_number((100.0 - t.blend).round())} · B ${short_number(t.blend.round())}", "", Look { h: 30.0, tip: "How loud paths A and B are against each other" }, .Ask { aim: .Blend }) }
+    if n == 0 {
+        text(mut v, "no effects", a.x + a.w / 2.0, a.y + a.h / 2.0 - 4.0, "No effects yet.", 15.0, TEXT, .Mid)
+        text(mut v, "no effects hint", a.x + a.w / 2.0, a.y + a.h / 2.0 + 20.0, "Add one, or start with a ready-made chain.", 13.0, DIM, .Mid)
+        return
+    }
+    for c in here { card_view(mut v, s, t, t.effects[c.at], c) }
+    for i in 1..here.len() { icon(mut v, s, "to card $i", "chevron-right", here[i].area.x - CARD_GAP / 2.0, here[i].area.y + here[i].area.h / 2.0, 15.0, DIM) }
+    // A card that is being carried, and where it would go.
+    if s.grab is .Card { from, x0, x: now, .. } { if (now - x0).abs() >= 4.0 {
+        let to = s.card_slot(now)
+        for c in here {
+            if c.at == to { vline(mut v, "card goes here", c.area.x - CARD_GAP / 2.0, c.area.y + 2.0, c.area.y + c.area.h - 2.0, VIOLET, 3.0) }
+            else if c.at + 1 == to && c.at == here[here.len() - 1].at { vline(mut v, "card goes here", c.area.x + c.area.w + CARD_GAP / 2.0 - 2.0, c.area.y + 2.0, c.area.y + c.area.h - 2.0, VIOLET, 3.0) }
+            if c.at == from {
+                let g = area(c.area.x + now - x0, c.area.y + 6.0, c.area.w, 34.0)
+                box(mut v, "card carried", g, 0x2b2639, 10.0, .Some(VIOLET))
+                text(mut v, "card carried name", g.x + 14.0, g.y + 17.0, t.effects[from].name, 13.0, VIOLET, .Left, g.w - 28.0)
+            }
+        }
+    } }
+}
+
+/// How much louder or quieter an effect makes the sound right now, for those that hold it down.
+priv fn App.holds_down(_s: App, e: Effect) -> bool { if gear_about(e.gear) is .Some(a) { a.group == "Dynamics" } else { false } }
+
+/// The line at the bottom of a card: what goes out of it, or how far it turns the sound down.
+priv fn card_meter(mut v: ui.View<Msg>, s: App, e: Effect, at: u64, x: f32, y: f32, w: f32) {
+    if e.bypass || e.gear == "" { return }
+    if s.holds_down(e) {
+        let less = s.deck.level("cut $at").to_f64()
+        box(mut v, "cut back $at", area(x, y - 3.0, w - 52.0, 6.0), 0x4a4754, 2.0)
+        let part = std.num.clamp(less / 24.0, 0.0, 1.0).to_f32() * (w - 52.0)
+        box(mut v, "cut $at", area(x + w - 52.0 - part, y - 3.0, part, 6.0), MOVING, 2.0)
+        text(mut v, "cut value $at", x + w, y, if less < 0.05 { "0 dB" } else { "−${fixed(less, 1)} dB" }, 11.0, DIM, .Right)
+    } else { meter(mut v, s, "card level $at", x, y, w, s.deck.level("card $at")) }
+}
+
+priv fn card_view(mut v: ui.View<Msg>, s: App, t: Track, e: Effect, c: Card) {
+    let (a, i) = (c.area, c.at)
+    let now = i == s.step
+    let carried = s.grab is .Card { from, x0, x, .. } && from == i && (x - x0).abs() >= 4.0
+    shell.fill(mut v, "card $i", a, ui.Style { radius: 12.0, border_w: 1.0, bg: .Some(if now { shell.veil(VIOLET, 0.12) } else { shell.veil(0xffffff, 0.05) }), border: .Some(if now { shell.veil(VIOLET, 0.42) } else { shell.veil(0xffffff, 0.12) }) })
+    let y = a.y + 19.0
+    button(mut v, s, "Effect on ${i}", a.x + 6.0, y, 26.0, "", "power", Look { h: 26.0, on: !e.bypass, tip: if e.bypass { "Turn ${e.name} on" } else { "Turn ${e.name} off" } }, .Card { at: i, step: .Power })
+    let path = if e.branch != "" { "${e.branch}  " } else { "" }
+    text(mut v, "card name $i", a.x + 38.0, y, "$path${e.name}", 13.5, if e.bypass { DIM } else if now { VIOLET } else { TEXT }, .Left, a.w - 74.0)
+    button(mut v, s, "Effect options ${i}", a.x + a.w - 32.0, y, 26.0, "", "ellipsis", Look { h: 26.0, tip: "${e.name}, options" }, .Card { at: i, step: .Menu { x: a.x + a.w - 160.0, y: y + 16.0 } })
+    let (x, w, low) = (a.x + 13.0, a.w - 26.0, a.y + a.h)
+    if s.atlas.find(e.gear) is .Some(b) {
+        let values = values_of(b.controls, e.params)
+        for k in c.cells { knob_cell(mut v, s, t, b, values, k.area, k.control, .Gear { fx: e.id.clone(), id: b.controls[k.control].id.clone() }) }
+        button(mut v, s, "All controls ${i}", x - 3.0, low - 17.0, 96.0, "All controls", "", Look { h: 25.0, size: 12.0, tip: "All ${b.controls.len()} controls of ${e.name}" }, .Card { at: i, step: .All { on: true } })
+        card_meter(mut v, s, e, i, x + 104.0, low - 17.0, w - 104.0)
+    } else if e.plugin != "" {
+        let note = s.plug_note(e.id)
+        let there = note == "" || note == "Loading…"
+        text(mut v, "plug-in note $i", x, a.y + CARD_HEAD + 12.0, if note == "" { "Plug-in" } else { note }, 12.0, if there { DIM } else { ALERT }, .Left, w)
+        button(mut v, s, "Plug-in editor ${i}", x - 3.0, a.y + CARD_HEAD + 40.0, w + 6.0, if there { "Open its window" } else { "Reconnect" }, "", Look { off: note == "Loading…", tip: if there { "Open the window of ${plug_name(e.plugin)}" } else { "${s.plug_fault(e.id)}. Load ${plug_name(e.plugin)} again" } }, if there { .ShowPlugIn { id: e.id.clone() } } else { .Reconnect { id: e.id.clone() } })
+        if !carried { mix_bar(mut v, s, e, x, a.y + CARD_HEAD + 84.0, w) }
+    } else {
+        value_bar(mut v, s, "amount $i", "Amount", x, a.y + CARD_HEAD + 22.0, w, .Dose { fx: e.id.clone() })
+        mix_bar(mut v, s, e, x, a.y + CARD_HEAD + 66.0, w)
+        let heir = effects.heir(e.name)
+        if heir != "" { if gear_about(heir) is .Some(n) { button(mut v, s, "Renew effect ${i}", x - 3.0, low - 17.0, w + 6.0, "Try the new ${n.name.lower()}", "", Look { h: 25.0, size: 12.0, tip: "This one is from Starling 0.1 and keeps its sound. ${n.name}: ${n.hint}" }, .Card { at: i, step: .Renew }) } }
+    }
+}
+
+/// How much of an effect is heard.
+priv fn mix_bar(mut v: ui.View<Msg>, s: App, e: Effect, x: f32, y: f32, w: f32) { value_bar(mut v, s, "mix ${e.id}", "Mix", x, y, w, .Mix { fx: e.id.clone() }, "${short_number(e.wet.round())}%") }
+
+/// The preset that an effect is set to, if it is just one.
+fn App.gear_preset(s: App, e: Effect) -> str {
+    if s.atlas.find(e.gear) is .Some(b) { for p in b.presets { let k = knobs_of(b.controls, p); let same = k.len() > 0 && values_of(b.controls, k) == values_of(b.controls, e.params); if same { return p.name.clone() } } }
+    ""
+}
+
+/// Everything one effect has.
+priv fn whole_view(mut v: ui.View<Msg>, s: App, t: Track, e: Effect, a: shell.Area) {
+    let (y, r) = (a.y + 11.0, a.x + a.w)
+    button(mut v, s, "Back to all effects", a.x, y, 104.0, "All effects", "chevron-left", Look { h: 30.0, size: 12.5, tip: "Back to all effects of ${t.name}" }, .Card { at: s.step, step: .All { on: false } })
+    button(mut v, s, "This effect on", a.x + 112.0, y, 28.0, "", "power", Look { h: 28.0, on: !e.bypass, tip: if e.bypass { "Turn ${e.name} on" } else { "Turn ${e.name} off" } }, .Card { at: s.step, step: .Power })
+    let b = match s.atlas.find(e.gear) { .Some(b) => b, .None => { return } }
+    let hears = gear_hears(e.gear)
+    // One with a mix of its own needs no second one.
+    let mixes = e.wet != 100.0 || !b.controls.any({ c => c.id == "mix" })
+    let x = if mixes { r - 118.0 } else { r + 8.0 }
+    let room = x - 168.0 - (if hears { 142.0 } else { 0.0 }) - a.x - 148.0
+    text(mut v, "this effect", a.x + 148.0, y, e.name, 14.0, if e.bypass { DIM } else { TEXT }, .Left, std.num.min(room, 110.0))
+    if room > 220.0 { card_meter(mut v, s, e, s.step, a.x + 264.0, y, std.num.min(170.0, room - 124.0)) }
+    let now = s.gear_preset(e)
+    button(mut v, s, "Effect presets", x - 160.0, y, 152.0, if now != "" { now } else { "Presets" }, "", Look { menu: true, h: 28.0, size: 12.5, tip: "Settings to start from" }, .Card { at: s.step, step: .Presets { x: x - 160.0, y: y + 16.0 } })
+    if hears {
+        let from = if s.doc.song.find(e.key) is .Some(k) { s.doc.song.tracks[k].name.clone() } else { "" }
+        button(mut v, s, "Effect listens to", x - 302.0, y, 134.0, if from != "" { "Follows $from" } else { "Follows itself" }, "", Look { menu: true, h: 28.0, size: 12.5, on: from != "", tip: "What makes it react: this track or another one" }, .Card { at: s.step, step: .Listens { x: x - 302.0, y: y + 16.0 } })
+    }
+    if mixes { mix_bar(mut v, s, e, r - 104.0, y + 1.0, 104.0) }
+    face_view(mut v, s, t, b, s.face(), values_of(b.controls, e.params))
+}
+
+/// Before which effect a card that is let go here belongs.
+fn App.card_slot(s: App, x: f32) -> u64 {
+    let out: u64 = 0
+    for c in s.rack() { if x <= c.area.x + c.area.w / 2.0 { return c.at }; out = c.at + 1 }
+    out
+}
+
+fn App.on_card(mut s: App, at: u64, step: Card_) {
+    let i = match s.at() { .Some(i) => i, .None => { return } }
+    if at >= s.doc.song.tracks[i].effects.len() { return }
+    s.step = at
+    let e = s.doc.song.tracks[i].effects[at].clone()
+    match step {
+        .Choose => ()
+        .Power => s.on_effect { mut e => e.bypass = !e.bypass }
+        .All { on } => { s.whole = on && e.gear != ""; if !on { s.show_card() } }
+        .Menu { x, y } => s.open_pop(.Card, x, y)
+        .Presets { x, y } => s.open_pop(.FxPresets, x, y)
+        .Listens { x, y } => s.open_pop(.FxKey, x, y)
+        .Preset { name } => if s.atlas.find(e.gear) is .Some(b) {
+            let params: Vec<Knob> = []
+            for p in b.presets { if p.name == name { params = knobs_of(b.controls, p) } }
+            s.on_effect { mut e => e.params = params.clone() }
+        }
+        .Key { id } => s.on_effect { mut e => e.key = id.clone() }
+        .Copy => {
+            let two = e.clone()
+            two.id = s.ids.next()
+            s.begin()
+            s.doc.song.tracks[i].effects.insert(at + 1, move two) ?? ()
+            s.end()
+            s.step = at + 1
+            s.show_card()
+        }
+        .Renew => {
+            let heir = effects.heir(e.name)
+            if heir == "" { return }
+            let new = geared(tone.Step { effect: heir, values: [], wet: e.wet }, e.id)
+            new.bypass = e.bypass
+            new.branch = e.branch.clone()
+            s.begin()
+            s.doc.song.tracks[i].effects[at] = move new
+            s.end()
+            s.tell("${e.name} is now the new one · Undo brings the old one back")
+        }
+    }
+}
+
+/// Brings the chosen effect into view.
+fn App.show_card(mut s: App) {
+    let fit = if s.rack_area() is .Some(a) { rack_fit(a) } else { 1 }
+    let at = s.step.to_f64()
+    if at < s.rack_at { s.rack_at = at } else if at > s.rack_at + fit.to_f64() - 1.0 { s.rack_at = at - fit.to_f64() + 1.0 }
+}
+fn App.roll_rack(mut s: App, by: f64) {
+    let n = if s.at() is .Some(i) { s.doc.song.tracks[i].effects.len() } else { 0 }
+    let fit = if s.rack_area() is .Some(a) { rack_fit(a) } else { 1 }
+    s.rack_at = std.num.clamp(s.rack_first(n).to_f64() + by, 0.0, std.num.max(0, n.to_i64() - fit.to_i64()).to_f64())
+}
+
+/// Puts an effect before the one that is at `to` now.
+fn App.carry_effect(mut s: App, from: u64, to: u64) {
+    let i = match s.at() { .Some(i) => i, .None => { return } }
+    let n = s.doc.song.tracks[i].effects.len()
+    if from >= n || to > n || to == from || to == from + 1 { return }
+    s.begin()
+    let e = match s.doc.song.tracks[i].effects.try_remove(from) { .Some(e) => move e, .None => { return } }
+    let at = if to > from { to - 1 } else { to }
+    s.doc.song.tracks[i].effects.insert(at, move e) ?? ()
+    s.end()
+    s.step = at
+    s.show_card()
+}
+
+/// A press on a card where no control is: it chooses the effect, and a drag carries it to another place.
+fn App.press_rack(mut s: App, x: f32, y: f32, double: bool) -> bool {
+    for c in s.rack() { if c.area.contains(x, y) {
+        s.step = c.at
+        if double { s.on_card(c.at, .All { on: true }); return true }
+        s.hush_take()
+        s.grab = .Card { from: c.at, x0: x, x, rolled: 0 }
+        return true
+    } }
+    false
+}

@@ -1,0 +1,101 @@
+/// Ways to judge a sound without ears, for the tests and for `tools/synth-proof`.
+namespace synth
+
+/// One key of a phrase, in samples.
+@derive(Copy) pub struct Stroke { at: u64, long: u64, pitch: i64, velocity: f64 = 0.8 }
+
+/// Plays a phrase into memory, left and right in turn. The song runs at `bpm` from its first beat.
+pub fn Player.play(mut p: Player, strokes: [Stroke], bpm: f64, total: u64) -> Vec<f32> {
+    let out = Vec.filled<f32>(total * 2, 0.0)
+    let at: u64 = 0
+    while at < total {
+        let n = std.num.min(tone.BLOCK, total - at)
+        p.place(tone.Place { beat: at.to_f64() * bpm / 2880000.0, bpm, running: true })
+        // Keys go up before others go down, so a repeated note is struck anew.
+        for s in strokes { if s.at + s.long >= at && s.at + s.long < at + n { p.off(s.pitch, s.at + s.long - at) } }
+        for s in strokes { if s.at >= at && s.at < at + n { p.on(s.pitch, s.velocity, 1.0, s.at - at) } }
+        p.run(mut out.slice_mut(at * 2, (at + n) * 2))
+        at += n
+    }
+    move out
+}
+
+/// The strength of each frequency of one side, as amplitude. The window, by Nuttall, hides nothing above
+/// -93 dB. Entry `i` stands for `i * 48000 / size` Hz, and `size` is a power of two up to 32768.
+pub fn spectrum(pcm: [f32], from: u64, side: u64, size: u64) -> Vec<f64> {
+    let re = Vec.filled<f64>(size, 0.0)
+    let im = Vec.filled<f64>(size, 0.0)
+    let cos = Vec.filled<f64>(size / 2, 0.0)
+    let sin = Vec.filled<f64>(size / 2, 0.0)
+    for i in 0..(size / 2) { let (s, c) = (TAU * i.to_f64() / size.to_f64()).sin_cos(); cos[i] = c; sin[i] = s }
+    for i in 0..size {
+        let x = TAU * i.to_f64() / size.to_f64()
+        let w = 0.355768 - 0.487396 * x.cos() + 0.144232 * (2.0 * x).cos() - 0.012604 * (3.0 * x).cos()
+        re[i] = pcm[(from + i) * 2 + side].to_f64() * w / (0.355768 * size.to_f64()) * 2.0
+    }
+    unravel(mut re.slice_mut(0, size), mut im.slice_mut(0, size), cos.view_of(), sin.view_of())
+    [std.f64.hypot(re[i], im[i]) for i in 0..(size / 2)]
+}
+
+pub fn db(x: f64) -> f64 { 20.0 * std.f64.log10(std.num.max(x, 1.0e-12)) }
+
+/// How loud people find it: ITU-R BS.1770, with its two gates.
+pub fn loudness(pcm: [f32]) -> f64 {
+    let hop: u64 = 4800
+    let blocks: Vec<f64> = Vec.filled<f64>(pcm.len / 2 / hop, 0.0)
+    for side in 0..2u64 {
+        let (x1, x2, y1, y2, z1, z2): (f64, f64, f64, f64, f64, f64) = (0.0, 0.0, 0.0, 0.0, 0.0, 0.0)
+        for b in 0..blocks.len() {
+            let sum: f64 = 0.0
+            for i in 0..hop {
+                let x = pcm[(b * hop + i) * 2 + side].to_f64()
+                let y = 1.53512485958697 * x - 2.69169618940638 * x1 + 1.19839281085285 * x2 + 1.69065929318241 * y1 - 0.73248077421585 * y2
+                let z = y - 2.0 * y1 + y2 + 1.99004745483398 * z1 - 0.99007225036621 * z2
+                x2 = x1
+                x1 = x
+                y2 = y1
+                y1 = y
+                z2 = z1
+                z1 = z
+                sum += z * z
+            }
+            blocks[b] += sum / hop.to_f64()
+        }
+    }
+    let four: Vec<f64> = []
+    for b in 3..blocks.len() { four.push((blocks[b] + blocks[b - 1] + blocks[b - 2] + blocks[b - 3]) / 4.0) }
+    let floor: f64 = 1.0e-7
+    let out: f64 = -70.0
+    for _ in 0..2u64 {
+        let (sum, n): (f64, f64) = (0.0, 0.0)
+        for v in four { if v > floor { sum += v; n += 1.0 } }
+        if n == 0.0 { return -70.0 }
+        out = -0.691 + 10.0 * std.f64.log10(sum / n)
+        floor = std.num.max(1.0e-7, sum / n * 0.1)
+    }
+    out
+}
+
+pub fn peak(pcm: [f32]) -> f64 { let m = 0.0f32; for i in 0..pcm.len { m = std.f32.max(m, pcm[i].abs()) }; m.to_f64() }
+
+/// The loudest thing below 20 kHz that is no overtone of `hz`, in dB next to the loudest that is.
+pub fn stray(s: [f64], hz: f64, size: u64) -> f64 {
+    let (good, bad): (f64, f64) = (0.0, 0.0)
+    for i in 12..s.len {
+        let f = i.to_f64() * 48000.0 / size.to_f64()
+        if f > 20000.0 { break }
+        let near = (f / hz).round() * hz
+        if near > 0.0 && (f - near).abs() * size.to_f64() / 48000.0 < 6.0 { good = std.num.max(good, s[i]) } else { bad = std.num.max(bad, s[i]) }
+    }
+    db(bad / std.num.max(good, 1.0e-12))
+}
+
+/// The strongest frequency near `hz`, by a parabola through the peak.
+pub fn tuned_to(s: [f64], hz: f64, size: u64) -> f64 {
+    let wide = size.to_f64() / 48000.0
+    let (a, b) = (std.num.max(hz * 0.94 * wide, 2.0).to_u64(), std.num.min((hz * 1.06 * wide).to_u64() + 2, s.len - 2))
+    let best = a
+    for i in a..b { if s[i] > s[best] { best = i } }
+    let (l, m, r) = (db(s[best - 1]), db(s[best]), db(s[best + 1]))
+    (best.to_f64() + 0.5 * (l - r) / (l - 2.0 * m + r)) / wide
+}

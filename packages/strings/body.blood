@@ -1,0 +1,226 @@
+/// The wooden box, or the drum head of a banjo: a set of resonances that the strings push through the
+/// bridge. The lowest ones lie where they were measured on real instruments. Above them there are too many
+/// to name, so they are spread by chance around the spacing, the damping and the average level that were
+/// measured. J. Woodhouse, "Body vibration of the violin: what can a maker expect to control?", Catgut
+/// Acoustical Society Journal 4(5), 2002, shows why such a statistical body is a fair likeness.
+namespace strings
+
+/// Most resonances a body has, in groups of four.
+const MODES: u64 = 128
+
+/// One measured resonance: its frequency, how narrow it is, and its level in dB.
+@derive(Copy) struct Ring { hz: f64, q: f64, db: f64 }
+
+/// A whole body. `many` starts at the frequency `from` with resonances `gap` Hz apart, which grows with
+/// the frequency by `grow`. `slope` is a curve of the average level.
+struct Box {
+    rings: Vec<Ring>
+    from: f64, to: f64 = 9000.0, gap: f64 = 60.0, grow: f64 = 0.02, q: f64 = 40.0
+    slope: Vec<(f64, f64)>
+    /// Loudness of everything, and of the string itself that is heard beside the body above `air` Hz.
+    loud: f64 = 1.0, direct: f64 = 0.1, air: f64 = 3000.0
+    /// How easily the bridge moves, in m/s per newton: how fast the strings lose their sound to the body.
+    gives: f64 = 0.006
+}
+
+/// A random number from a seed: SplitMix64, by Steele, Lea and Flood, 2014.
+@derive(Copy) struct Chance { s: u64 = 1 }
+@overflow(wrap) fn Chance.next(mut c: Chance) -> u64 {
+    c.s = c.s + 0x9e3779b97f4a7c15
+    let z = (c.s ^ (c.s >> 30)) * 0xbf58476d1ce4e5b9
+    z = (z ^ (z >> 27)) * 0x94d049bb133111eb
+    z ^ (z >> 31)
+}
+/// From -1 to 1, all equally likely.
+@inline fn Chance.even(mut c: Chance) -> f64 { (c.next() >> 11).to_f64() / 4503599627370496.0 - 1.0 }
+/// Mostly near 0 and never beyond 1.
+@inline fn Chance.near(mut c: Chance) -> f64 { (c.even() + c.even() + c.even()) / 3.0 }
+
+/// A level in dB between the points of a curve, straight over the logarithm of the frequency.
+fn along(curve: [(f64, f64)], hz: f64) -> f64 {
+    if hz <= curve[0].0 { return curve[0].1 }
+    for i in 1..curve.len {
+        let (a, b) = (curve[i - 1], curve[i])
+        if hz <= b.0 { return a.1 + (b.1 - a.1) * (hz / a.0).ln() / (b.0 / a.0).ln() }
+    }
+    curve[curve.len - 1].1
+}
+fn gain(db: f64) -> f64 { (db * 0.11512925464970229).exp() }
+
+fn zeros(n: u64) -> Vec<f64> { Vec.filled<f64>(n, 0.0) }
+
+struct Body {
+    n: u64 = 0
+    hz: Vec<f64>, q: Vec<f64>, level: Vec<f64>
+    /// Where each resonance is heard, from -1 for left to 1 for right.
+    side: Vec<f64>
+    b: Vec<f64>, a1: Vec<f64>, a2: Vec<f64>, left: Vec<f64>, right: Vec<f64>
+    y1: Vec<f64>, y2: Vec<f64>
+    x1: f64 = 0.0, x2: f64 = 0.0
+    /// The string beside the body.
+    hp: f64 = 0.0, hk: f64 = 0.3, direct: f64 = 0.1, gives: f64 = 0.006
+    /// How loud the string is beside the body. That and the level of each resonance glide over a tick when a
+    /// control moves: these are where they go.
+    dry: f64 = 1.0, dry_to: f64 = 1.0, dry_step: f64 = 0.0, left_to: Vec<f64>, right_to: Vec<f64>, left_step: Vec<f64>, right_step: Vec<f64>, glides: bool = false
+    quiet: bool = true
+}
+
+fn Body.new(box: Box, seed: u64) -> Body {
+    let b = Body { hz: zeros(MODES), q: zeros(MODES), level: zeros(MODES), side: zeros(MODES), b: zeros(MODES), a1: zeros(MODES), a2: zeros(MODES), left: zeros(MODES), right: zeros(MODES), left_to: zeros(MODES), right_to: zeros(MODES), left_step: zeros(MODES), right_step: zeros(MODES), y1: zeros(MODES), y2: zeros(MODES), direct: box.direct, gives: box.gives }
+    let c = Chance { s: seed }
+    for r in box.rings {
+        b.hz[b.n] = r.hz
+        b.q[b.n] = r.q
+        // Two neighbours that push the same way leave a deep hole between them, so the signs change.
+        b.level[b.n] = gain(r.db) * box.loud * (if b.n % 2 == 0 { 1.0 } else { -1.0 })
+        b.side[b.n] = 0.12 * c.even()
+        b.n += 1
+    }
+    let hz = box.from
+    while b.n < MODES && hz < box.to {
+        let gap = box.gap + box.grow * (hz - box.from)
+        b.hz[b.n] = hz + gap * 0.35 * c.even()
+        let q = box.q * (1.0 + 0.35 * c.near())
+        b.q[b.n] = q
+        // The average level of many such resonances is their own times the root of how much they overlap.
+        b.level[b.n] = gain(along(box.slope, hz) + 4.0 * c.near()) * box.loud * (2.0 * gap * q / (3.1416 * hz)).sqrt() * (if c.even() > 0.0 { 1.0 } else { -1.0 })
+        b.side[b.n] = c.even() * std.num.min(0.85, hz / 2500.0)
+        b.n += 1
+        hz += gap
+    }
+    b.hk = 1.0 - (-TAU * box.air / HZ).exp()
+    b.direct = box.direct * box.loud
+    b.shape(1.0, 1.0, 1.0, 0.5, true)
+    move b
+}
+
+/// Works the filters out for a body `size` times as large, `wet` times as loud and `wide` apart, and a string `dry`
+/// times as loud. It gets there over the next tick, or at once.
+fn Body.shape(mut b: Body, size: f64, wet: f64, dry: f64, wide: f64, at_once: bool) {
+    for i in 0..b.n {
+        let hz = std.num.min(b.hz[i] / size, 20000.0)
+        let r = (-3.141592653589793 * hz / (b.q[i] * HZ)).exp()
+        b.b[i] = (1.0 - r * r) / 2.0
+        b.a1[i] = 2.0 * r * (TAU * hz / HZ).cos()
+        b.a2[i] = -r * r
+        let s = b.side[i] * wide * 2.0
+        b.left_to[i] = b.level[i] * wet * (1.0 - std.num.clamp(s, -1.0, 1.0)).sqrt()
+        b.right_to[i] = b.level[i] * wet * (1.0 + std.num.clamp(s, -1.0, 1.0)).sqrt()
+    }
+    for i in 0..b.n {
+        b.left_step[i] = (b.left_to[i] - b.left[i]) / TICK.to_f64()
+        b.right_step[i] = (b.right_to[i] - b.right[i]) / TICK.to_f64()
+    }
+    b.dry_to = dry
+    b.dry_step = (dry - b.dry) / TICK.to_f64()
+    b.glides = true
+    if at_once { b.arrive() }
+}
+/// The end of a glide.
+fn Body.arrive(mut b: Body) {
+    if !b.glides { return }
+    for i in 0..b.n { b.left[i] = b.left_to[i]; b.right[i] = b.right_to[i] }
+    b.dry = b.dry_to
+    b.glides = false
+    b.dry_step = 0.0
+}
+
+/// How easily the bridge moves at a frequency: more at the low resonances, and less below them.
+fn Body.yields(b: Body, hz: f64, size: f64) -> f64 {
+    let sum = 0.0
+    for i in 0..std.num.min(b.n, 12) {
+        let x = hz * size / b.hz[i]
+        let d = b.q[i] * (x - 1.0 / x)
+        sum += 1.0 / (1.0 + d * d)
+    }
+    b.gives * (0.45 + 0.55 * std.num.min(1.0, hz * hz / 40000.0) + 1.6 * sum)
+}
+
+/// Lets `n` samples of the force on the bridge through, and adds what is heard to `l` and `r`.
+fn Body.run(mut b: Body, force: [f64], mut l: [f64], mut r: [f64], n: u64) {
+    let dx: [f64; 32] = [0.0f64; 32]
+    let (x1, x2, hp, hk, direct) = (b.x1, b.x2, b.hp, b.hk, b.direct)
+    let glides = b.glides
+    let (dry, dry_step) = (b.dry, b.dry_step)
+    for i in 0..n {
+        let x = force[i]
+        dx[i] = x - x2
+        x2 = x1
+        x1 = x
+        hp += (x - hp) * hk
+        dry += dry_step
+        let v = (x - hp) * direct * dry
+        l[i] += v
+        r[i] += v
+    }
+    b.x1 = x1
+    b.x2 = x2
+    b.hp = hp
+    b.dry = dry
+    let (sl, sr): ([f64; 128], [f64; 128]) = ([0.0f64; 128], [0.0f64; 128])
+    let k: u64 = 0
+    while k < b.n {
+        let (b0, b1) = (std.simd.f64x4.load_slice(b.b, k), std.simd.f64x4.load_slice(b.b, k + 4))
+        let (p0, p1) = (std.simd.f64x4.load_slice(b.a1, k), std.simd.f64x4.load_slice(b.a1, k + 4))
+        let (q0, q1) = (std.simd.f64x4.load_slice(b.a2, k), std.simd.f64x4.load_slice(b.a2, k + 4))
+        let (l0, l1) = (std.simd.f64x4.load_slice(b.left, k), std.simd.f64x4.load_slice(b.left, k + 4))
+        let (r0, r1) = (std.simd.f64x4.load_slice(b.right, k), std.simd.f64x4.load_slice(b.right, k + 4))
+        let (y0, y1) = (std.simd.f64x4.load_slice(b.y1, k), std.simd.f64x4.load_slice(b.y1, k + 4))
+        let (z0, z1) = (std.simd.f64x4.load_slice(b.y2, k), std.simd.f64x4.load_slice(b.y2, k + 4))
+        let zero = std.simd.f64x4.splat(0.0)
+        let (dl0, dl1, dr0, dr1) = (zero, zero, zero, zero)
+        if glides {
+            dl0 = std.simd.f64x4.load_slice(b.left_step, k)
+            dl1 = std.simd.f64x4.load_slice(b.left_step, k + 4)
+            dr0 = std.simd.f64x4.load_slice(b.right_step, k)
+            dr1 = std.simd.f64x4.load_slice(b.right_step, k + 4)
+        }
+        for i in 0..n {
+            if glides {
+                l0 = std.simd.f64x4.add(l0, dl0)
+                l1 = std.simd.f64x4.add(l1, dl1)
+                r0 = std.simd.f64x4.add(r0, dr0)
+                r1 = std.simd.f64x4.add(r1, dr1)
+            }
+            let x = std.simd.f64x4.splat(dx[i])
+            let v0 = std.simd.f64x4.add(std.simd.f64x4.mul(p0, y0), std.simd.f64x4.add(std.simd.f64x4.mul(q0, z0), std.simd.f64x4.mul(b0, x)))
+            let v1 = std.simd.f64x4.add(std.simd.f64x4.mul(p1, y1), std.simd.f64x4.add(std.simd.f64x4.mul(q1, z1), std.simd.f64x4.mul(b1, x)))
+            z0 = y0
+            z1 = y1
+            y0 = v0
+            y1 = v1
+            let a = std.simd.f64x4.add(std.simd.f64x4.mul(v0, l0), std.simd.f64x4.mul(v1, l1))
+            let c = std.simd.f64x4.add(std.simd.f64x4.mul(v0, r0), std.simd.f64x4.mul(v1, r1))
+            std.simd.f64x4.store_slice(std.simd.f64x4.add(std.simd.f64x4.load_slice(sl, i * 4), a), mut sl, i * 4)
+            std.simd.f64x4.store_slice(std.simd.f64x4.add(std.simd.f64x4.load_slice(sr, i * 4), c), mut sr, i * 4)
+        }
+        std.simd.f64x4.store_slice(y0, mut b.y1, k)
+        std.simd.f64x4.store_slice(y1, mut b.y1, k + 4)
+        std.simd.f64x4.store_slice(z0, mut b.y2, k)
+        std.simd.f64x4.store_slice(z1, mut b.y2, k + 4)
+        if glides {
+            std.simd.f64x4.store_slice(l0, mut b.left, k)
+            std.simd.f64x4.store_slice(l1, mut b.left, k + 4)
+            std.simd.f64x4.store_slice(r0, mut b.right, k)
+            std.simd.f64x4.store_slice(r1, mut b.right, k + 4)
+        }
+        k += 8
+    }
+    for i in 0..n {
+        l[i] += (sl[i * 4] + sl[i * 4 + 1]) + (sl[i * 4 + 2] + sl[i * 4 + 3])
+        r[i] += (sr[i * 4] + sr[i * 4 + 1]) + (sr[i * 4 + 2] + sr[i * 4 + 3])
+    }
+}
+
+/// True when nothing in it moves enough to be heard. It is then put to rest.
+fn Body.rest(mut b: Body) -> bool {
+    for i in 0..b.n { if b.y1[i].abs() + b.y2[i].abs() > 1.0e-8 { return false } }
+    b.clear()
+    true
+}
+fn Body.clear(mut b: Body) {
+    for i in 0..MODES { b.y1[i] = 0.0; b.y2[i] = 0.0 }
+    b.x1 = 0.0
+    b.x2 = 0.0
+    b.hp = 0.0
+}

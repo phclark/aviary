@@ -1,0 +1,351 @@
+/// A player with an instrument: keys go in, sound comes out. The left hand is in `hand.blood`, what
+/// happens on a plucked string in `pluck.blood`, and the bow in `arco.blood`.
+namespace strings
+
+/// Most keys that can be down at once, and events that can wait for one block.
+const KEYS: u64 = 64
+const WAITING: u64 = 256
+const NEVER: u64 = 0xffffffffffffffff
+const NOBODY: u64 = 99
+
+@derive(Copy) struct Event { at: u64 = 0, down: bool = false, pitch: i64 = 0, velocity: f64 = 0.0, level: f64 = 1.0 }
+/// A key that is down, and the string it got. `string` is NOBODY once another note took that string.
+@derive(Copy) struct Key { down: bool = false, pitch: i64 = 0, string: u64 = 99, under: u64 = 99, order: u64 = 0, velocity: f64 = 0.0, level: f64 = 1.0 }
+
+pub struct Player {
+    priv id: str, priv seed: u64
+    priv map: Vec<u64>, priv controls: Vec<tone.Control>
+    /// Where the controls stand, and where they are going.
+    priv now: [f64; 38], priv to: [f64; 38]
+    priv make: Make, priv kind: u64 = 0, priv open: [i64; 6] = [0i64; 6]
+    priv chance: Chance
+    priv clock: u64 = 0
+    priv events: Vec<Event>, priv waiting: u64 = 0
+    priv keys: Vec<Key>, priv order: u64 = 0
+    priv hand: f64 = 2.0, priv stroke: bool = false, priv struck: u64 = 0
+    priv bent: f64 = 0.0, priv bend_to: f64 = 0.0, priv wheel: f64 = 0.0, priv wheel_to: f64 = 0.0
+    priv place: tone.Place = tone.Place {}, priv placed: u64 = 0, priv next_pick: u64 = 0xffffffffffffffff, priv up: bool = false
+    priv mem: Vec<f64>
+    priv wires: Vec<Wire>, priv lines: Vec<Line>
+    priv bows: Vec<Bow>, priv arcs: Vec<Arc>, priv down_bow: bool = false
+    priv halve1: Halver, priv halve2: Halver
+    /// A body for each kind of strings.
+    priv bodies: Vec<Body>
+    priv bus: Vec<f64>, priv part: Vec<f64>, priv push: Vec<f64>, priv left: Vec<f64>, priv right: Vec<f64>
+    priv squeak: Squeak = Squeak {}
+    priv coil: Coil = Coil {}
+    priv loud: f64 = 1.0, priv loud_step: f64 = 0.0
+    priv shade: f64 = 0.0
+    /// The mute that the strings have now.
+    priv palmed: f64 = 0.0
+    /// The pickups at the last tick and at the next.
+    priv coils_were: Coils = Coils {}, priv coils_are: Coils = Coils {}
+    /// Other strings or another tuning are asked for, and all fades for a moment to change them.
+    priv refit: bool = false, priv dip: u64 = 0
+    priv peak: f64 = 0.0, priv silent: bool = true, priv reshape: bool = true
+}
+
+/// Sets up one instrument with all the memory it will ever need.
+pub fn Player.new(id: str, seed: u64) -> Player {
+    let list = panel(id)
+    let m = make(id, 0)
+    let p = Player {
+        id: id.clone(), seed, map: [x.0 for x in list], controls: controls(id), now: [0.0f64; 38], to: [0.0f64; 38], make: m
+        chance: Chance { s: seed }, events: Vec.filled<Event>(WAITING, Event {}), keys: Vec.filled<Key>(KEYS, Key {})
+        mem: zeros(if m.bowed { LONG * 2 * 6 } else { LONG * 6 * 8 }), wires: Vec.filled<Wire>(6, Wire {}), lines: Vec.filled<Line>(if m.bowed { 1 } else { 48 }, Line {})
+        bows: Vec.filled<Bow>(6, Bow {}), arcs: Vec.filled<Arc>(6, Arc {}), halve1: Halver.new(), halve2: Halver.new(), bodies: []
+        bus: zeros(TICK * 4), part: zeros(TICK * 4), push: zeros(TICK), left: zeros(TICK), right: zeros(TICK)
+    }
+    for (k, usual, _) in list { p.now[k] = usual; p.to[k] = usual }
+    if m.heard is .Body { for kind in 0..(if id == "acoustic" { 3u64 } else { 1u64 }) { p.bodies.push(Body.new(box_of(id, kind), 20 + id.len())) } }
+    for i in 0..p.lines.len() { p.lines[i].base = i * LONG }
+    for i in 0..6u64 { p.bows[i].base = i * LONG * 2; p.bows[i].fine = if id == "violin" { 4 } else { 2 } }
+    p.fit()
+    move p
+}
+
+/// Takes the strings and the tuning that the controls ask for.
+fn Player.fit(mut p: Player) {
+    let kind = if p.map.contains(KIND) { p.to[KIND].to_u64() } else { 0 }
+    if kind != p.kind && p.bodies.len() > kind { p.bodies[kind].clear(); p.reshape = true }
+    p.kind = kind
+    p.make = make(p.id, kind)
+    let t = retuned(p.id, p.to[TUNING].to_u64())
+    for i in 0..6u64 { p.open[i] = p.make.cords[i].open + t[i] }
+}
+
+pub fn Player.set(mut p: Player, i: u64, v: f64) {
+    if i >= p.map.len() { return }
+    let k = p.map[i]
+    p.to[k] = p.controls[i].keep(v)
+    if p.controls[i].choices.len() > 0 || p.silent { p.now[k] = p.to[k] }
+    if p.silent { p.reshape = true }
+    if k == KIND || k == TUNING { if p.silent { p.fit() } else { p.refit = true } }
+}
+
+pub fn Player.on(mut p: Player, pitch: i64, velocity: f64, level: f64, at: u64) {
+    p.wait(Event { at: p.clock + at, down: true, pitch: std.num.clamp(pitch, 0, 127), velocity: tame(velocity, 1.0), level: tame(level, 4.0) })
+}
+pub fn Player.off(mut p: Player, pitch: i64, at: u64) { p.wait(Event { at: p.clock + at, pitch: std.num.clamp(pitch, 0, 127) }) }
+fn tame(v: f64, high: f64) -> f64 { if v >= 0.0 { std.num.min(v, high) } else { 0.0 } }
+
+/// Keeps events in the order of their time, and of their arrival where that is the same.
+priv fn Player.wait(mut p: Player, e: Event) {
+    p.silent = false
+    if p.waiting == WAITING {
+        if e.down { return }
+        // Nothing may hang, so a key that goes up takes the place of the last one that went down.
+        let i = WAITING
+        while i > 0 && !p.events[i - 1].down { i -= 1 }
+        if i == 0 { return }
+        for j in i..WAITING { p.events[j - 1] = p.events[j] }
+        p.waiting -= 1
+    }
+    let i = p.waiting
+    while i > 0 && p.events[i - 1].at > e.at { p.events[i] = p.events[i - 1]; i -= 1 }
+    p.events[i] = e
+    p.waiting += 1
+}
+
+pub fn Player.bend(mut p: Player, semitones: f64) {
+    p.bend_to = if semitones.abs() <= 48.0 { semitones } else { 0.0 }
+    if p.silent { p.bent = p.bend_to }
+}
+pub fn Player.wheel(mut p: Player, v: f64) {
+    p.wheel_to = tame(v, 1.0)
+    if p.silent { p.wheel = p.wheel_to }
+}
+pub fn Player.place(mut p: Player, at: tone.Place) {
+    p.place = at
+    p.placed = p.clock
+}
+/// True when nothing sounds and nothing is about to.
+pub fn Player.still(p: Player) -> bool { p.silent }
+
+pub fn Player.hush(mut p: Player) {
+    p.chance = Chance { s: p.seed }
+    p.clock = 0
+    p.placed = 0
+    p.waiting = 0
+    p.order = 0
+    p.hand = 2.0
+    p.stroke = false
+    p.struck = 0
+    p.up = false
+    p.next_pick = NEVER
+    p.down_bow = false
+    for i in 0..KEYS { p.keys[i] = Key {} }
+    for i in 0..p.lines.len() { p.lines[i] = Line { base: p.lines[i].base } }
+    for i in 0..6u64 {
+        p.wires[i] = Wire {}
+        p.arcs[i] = Arc {}
+        p.bows[i] = Bow { base: p.bows[i].base, fine: p.bows[i].fine }
+    }
+    for b in mut p.bodies { b.clear() }
+    p.halve1.clear()
+    p.halve2.clear()
+    p.squeak = Squeak {}
+    p.coil = Coil {}
+    p.bent = 0.0
+    p.bend_to = 0.0
+    p.wheel = 0.0
+    p.wheel_to = 0.0
+    p.now = p.to
+    p.shade = 0.0
+    p.palmed = 0.0
+    p.peak = 0.0
+    p.dip = 0
+    if p.refit { p.fit(); p.refit = false }
+    p.loud_step = 0.0
+    p.reshape = true
+    p.silent = true
+}
+
+pub fn Player.run(mut p: Player, mut out: [f32]) {
+    let n = out.len / 2
+    if p.silent { p.clock += n; return }
+    let at: u64 = 0
+    while at < n {
+        if p.clock % TICK == 0 { p.tick() }
+        p.hear()
+        p.cues()
+        let k = std.num.min(n - at, TICK - p.clock % TICK)
+        if p.waiting > 0 { k = std.num.min(k, p.events[0].at - p.clock) }
+        let due = p.soonest()
+        if due < p.clock + k { k = due - p.clock }
+        p.part_of(k)
+        if p.dip > 0 {
+            let into = p.dip.to_f64() - 1.0 + (p.clock % TICK).to_f64() / TICK.to_f64()
+            for i in 0..k {
+                let t = (into + i.to_f64() / TICK.to_f64()) / 12.0
+                let g = if t < 1.0 { 1.0 - ramp(t) } else { ramp(t - 1.0) }
+                p.left[i] *= g
+                p.right[i] *= g
+            }
+        }
+        for i in 0..k {
+            p.loud += p.loud_step
+            out[(at + i) * 2] += (p.left[i] * p.loud).to_f32()
+            out[(at + i) * 2 + 1] += (p.right[i] * p.loud).to_f32()
+        }
+        p.clock += k
+        at += k
+    }
+}
+
+/// The next samples, up to where something changes.
+priv fn Player.part_of(mut p: Player, n: u64) {
+    for i in 0..n { p.left[i] = 0.0; p.right[i] = 0.0 }
+    if p.make.bowed { p.bow_part(n) } else { p.pluck_part(n) }
+    for i in 0..n { p.peak = std.num.max(p.peak, p.left[i].abs() + p.right[i].abs()) }
+}
+
+/// Takes the events of this very sample. Keys that go down together are one chord.
+priv fn Player.hear(mut p: Player) {
+    if p.waiting == 0 || p.events[0].at > p.clock { return }
+    let (notes, k): ([Event; 6], u64) = ([Event {}; 6], 0)
+    let used: u64 = 0
+    while used < p.waiting && p.events[used].at <= p.clock {
+        let e = p.events[used]
+        used += 1
+        if !e.down {
+            // A key that goes down and up in one sample is let go after its note began.
+            if !p.lift(e.pitch) { for i in 0..k { if notes[i].pitch == e.pitch && !notes[i].down { notes[i].down = true; break } } }
+            continue
+        }
+        // Here `down` tells that the key went up again already.
+        let note = Event { down: false, ..e }
+        let twice = false
+        for i in 0..k { if notes[i].pitch == e.pitch { twice = true } }
+        if twice || k == p.make.n { if twice || k < 3 { continue }; k -= 1; for i in 2..k { notes[i] = notes[i + 1] } }
+        let i = k
+        while i > 0 && notes[i - 1].pitch > e.pitch { notes[i] = notes[i - 1]; i -= 1 }
+        notes[i] = note
+        k += 1
+    }
+    for i in used..p.waiting { p.events[i - used] = p.events[i] }
+    p.waiting -= used
+    if k > 0 { p.chord(notes, k) }
+}
+
+/// The oldest key of this pitch that is down goes up. False when there is none.
+priv fn Player.lift(mut p: Player, pitch: i64) -> bool {
+    let (best, order) = (KEYS, NEVER)
+    for i in 0..KEYS { if p.keys[i].down && p.keys[i].pitch == pitch && p.keys[i].order < order { best = i; order = p.keys[i].order } }
+    if best == KEYS { return false }
+    let s = p.keys[best].string
+    p.keys[best].down = false
+    if s == NOBODY { return true }
+    // A key below on the same string sounds again: the finger comes off and leaves the one behind it.
+    let (back, last) = (KEYS, 0u64)
+    for i in 0..KEYS { let k = p.keys[i]; if k.down && k.string == NOBODY && k.under == s && k.order >= last { back = i; last = k.order } }
+    if back < KEYS {
+        p.keys[back].string = s
+        let k = p.keys[back]
+        if p.make.bowed { p.slur(s, k.pitch, k.velocity, k.level) } else { p.hammer(s, k.pitch, k.velocity * 0.8, k.level) }
+    } else if p.make.bowed { p.lift_bow(s) } else { p.damp(s) }
+    true
+}
+
+/// The string that a key has now.
+priv fn Player.holds(mut p: Player, s: u64, e: Event) {
+    for i in 0..KEYS { if p.keys[i].down && p.keys[i].string == s { p.keys[i].string = NOBODY; p.keys[i].under = s } }
+    for i in 0..KEYS { if !p.keys[i].down {
+        p.keys[i] = Key { down: !e.down, pitch: e.pitch, string: s, order: p.order, velocity: e.velocity, level: e.level }
+        p.order += 1
+        return
+    } }
+}
+
+/// Plays `n` notes that begin together, from low to high.
+priv fn Player.chord(mut p: Player, notes: [Event; 6], n: u64) {
+    let b = Board { n: p.make.n, open: p.open, frets: p.make.frets, hand: p.hand, short: p.id == "banjo" }
+    let (latest, last) = (NOBODY, 0u64)
+    for i in 0..KEYS { let k = p.keys[i]; if k.down && k.string < 6 { b.held[k.string] = k.pitch; if k.order >= last { latest = k.string; last = k.order } } }
+    for s in 0..p.make.n { b.rings[s] = p.sounds(s); b.pitch[s] = p.wires[s].key }
+    let pitches: [i64; 6] = [0i64; 6]
+    for i in 0..n { pitches[i] = notes[i].pitch }
+    // One note over another stays on its string when the player wants it to and the hand can reach it.
+    if n == 1 && latest < 6 && p.to[OVERLAP] > 0.0 && p.clock - p.wires[latest].began > 1200 {
+        let far = (pitches[0] - p.wires[latest].key).abs()
+        let reach = if p.make.smooth && !p.make.bowed { 5 } else if p.to[OVERLAP] > 1.0 { 12 } else { 7 }
+        if far > 0 && far <= reach && pitches[0] >= p.open[latest] {
+            p.holds(latest, notes[0])
+            if p.make.bowed { p.slur(latest, pitches[0], notes[0].velocity, notes[0].level) } else { p.hammer(latest, pitches[0], notes[0].velocity, notes[0].level) }
+            if notes[0].down { if p.make.bowed { p.lift_bow(latest) } else { p.damp(latest) } }
+            p.hand += ((pitches[0] - p.open[latest]).to_f64() - 1.5 - p.hand) * 0.3
+            return
+        }
+    }
+    let at = b.lay(pitches, n)
+    let (sum, count): (f64, f64) = (0.0, 0.0)
+    for i in 0..n { let f = pitches[i] - p.open[at[i]]; if f > 0 { sum += f.to_f64(); count += 1.0 } }
+    if count > 0.0 { p.hand += (std.num.max(0.0, sum / count - 1.5) - p.hand) * 0.6 }
+    if p.make.bowed {
+        // A new stroke goes the other way. One that follows without a gap is only a turn of the bow.
+        let joined = latest < 6 && p.to[OVERLAP] > 0.0 && p.clock - p.wires[latest].began > 1200
+        if !joined { p.down_bow = !p.down_bow }
+        for i in 0..n { p.holds(at[i], notes[i]); p.stroke_bow(at[i], notes[i], joined); if notes[i].down { p.arcs[at[i]].brief = true } }
+        if joined { for s in 0..p.make.n { if s != at[0] && b.held[s] >= 0 { let free = true; for i in 0..n { if at[i] == s { free = false } }; if free { p.lift_bow(s) } } } }
+        return
+    }
+    let up = match p.to[STROKE].to_u64() { 0 => false, 1 => true, _ => n > 1 && p.clock - p.struck < 24000 && p.struck > 0 && !p.stroke }
+    if n > 1 { p.stroke = up; p.struck = p.clock }
+    let pace = p.to[STRUM] * 48.0 * (1.0 - 0.15 * (if up { 1.0 } else { 0.0 })) * (6.0 / std.num.max(p.make.n.to_f64(), 5.0))
+    let time = 0.0
+    for j in 0..n {
+        let i = if up { n - 1 - j } else { j }
+        if j > 0 { time += pace * (1.0 + 0.3 * p.chance.near()) * (1.0 - 0.06 * j.to_f64()) }
+        p.holds(at[i], notes[i])
+        // The pick meets the first strings of a stroke a little harder.
+        let v = notes[i].velocity * (if n > 1 { 1.0 - 0.04 * j.to_f64() - (if up { 0.06 } else { 0.0 }) } else { 1.0 })
+        p.wires[at[i]].cue = Cue { due: p.clock + time.round().to_u64(), pitch: pitches[i], velocity: v, level: notes[i].level, up, brief: notes[i].down }
+    }
+    p.next_pick = NEVER
+}
+
+fn Player.sounds(p: Player, s: u64) -> bool { if p.make.bowed { p.arcs[s].on } else { p.wires[s].on[p.wires[s].live] && !p.wires[s].echo } }
+
+/// The sample at which the next pluck is due.
+priv fn Player.soonest(p: Player) -> u64 {
+    let t = p.next_pick
+    for s in 0..p.make.n { t = std.num.min(t, p.wires[s].cue.due) }
+    t
+}
+
+/// Everything slow: controls, vibrato, tremolo, and whether anything still sounds.
+priv fn Player.tick(mut p: Player) {
+    for k in 0..KNOBS { if p.now[k] != p.to[k] {
+        p.now[k] += (p.to[k] - p.now[k]) * 0.07
+        if (p.now[k] - p.to[k]).abs() < 0.01 { p.now[k] = p.to[k] }
+        if k == BODY || k == SIZE || k == WIDTH { p.reshape = true }
+    } }
+    if p.peak < 1.0e-9 { p.coils_are = p.coils_to() }
+    if p.make.heard is .Coils { p.coils_tick() }
+    p.bent += (p.bend_to - p.bent) * 0.12
+    if (p.bent - p.bend_to).abs() < 0.0005 { p.bent = p.bend_to }
+    p.wheel += (p.wheel_to - p.wheel) * 0.07
+    if (p.wheel - p.wheel_to).abs() < 0.0005 { p.wheel = p.wheel_to }
+    if p.bodies.len() > 0 { p.bodies[p.kind].arrive() }
+    if p.reshape && p.bodies.len() > 0 {
+        let b = p.now[BODY]
+        let dry = if b < 50.0 { 1.0 + (50.0 - b) / (if p.make.bowed { 8.0 } else { 20.0 }) } else { 1.0 - (b - 50.0) / 80.0 }
+        p.bodies[p.kind].shape(std.f64.exp2(p.now[SIZE] * 0.01), std.num.min(b / 50.0, 0.6 + b / 125.0), dry, p.now[WIDTH] / 100.0, p.peak < 1.0e-9)
+        p.reshape = false
+    }
+    let aim = gain(p.now[LEVEL]) * p.make.loud
+    if p.refit {
+        // 8 ms down, the change, and up again.
+        if p.dip >= 12 || p.peak < 1.0e-9 { p.fit(); p.refit = false; p.dip = 13 } else { p.dip += 1 }
+    } else if p.dip > 0 { p.dip = if p.dip >= 24 { 0 } else { std.num.max(p.dip, 12) + 1 } }
+    p.loud_step = (aim - p.loud) * 0.2 / TICK.to_f64()
+    if (aim - p.loud).abs() < 1.0e-7 { p.loud_step = 0.0 }
+    if p.peak < 1.0e-9 { p.loud = aim; p.loud_step = 0.0 }
+    let busy = if p.make.bowed { p.bow_tick() } else { p.pluck_tick() }
+    if !busy && p.waiting == 0 && p.peak < 2.0e-6 {
+        let rest = true
+        if p.bodies.len() > 0 { rest = p.bodies[p.kind].rest() }
+        if rest { p.coil = Coil {}; p.halve1.clear(); p.halve2.clear(); p.shade = 0.0; p.squeak = Squeak {}; p.silent = true }
+    }
+    p.peak *= 0.95
+}

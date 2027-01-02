@@ -23,6 +23,7 @@ fn track_fields(t: Track) -> Fields {
     f.put("id", q(t.id))
     f.put("name", q(t.name))
     f.put("kind", q(t.kind))
+    if t.instrument != "" { f.put("instrument", q(t.instrument)) }
     f.put("sound", q(t.sound))
     f.put("parameters", knobs_json(t.params))
     f.put("clips", "${t.clips.len()}")
@@ -36,7 +37,7 @@ fn track_fields(t: Track) -> Fields {
     f.put("detector", q(t.detector))
     f.put("plugin", yes(t.plugin != ""))
     f.put("automation", counts(t.automation))
-    f.put("effects", array(["{\"id\":${q(e.id)},\"name\":${q(e.name)},\"amount\":${plain(e.amount)},\"wet\":${plain(e.wet)},\"branch\":${q(e.branch)},\"bypass\":${yes(e.bypass)},\"plugin\":${yes(e.plugin != "")}}" for e in t.effects]))
+    f.put("effects", array(["{\"id\":${q(e.id)},\"name\":${q(e.name)},\"amount\":${plain(e.amount)},\"wet\":${plain(e.wet)},\"branch\":${q(e.branch)},\"bypass\":${yes(e.bypass)},\"plugin\":${yes(e.plugin != "")}${if e.gear != "" { ",\"effect\":${q(e.gear)},\"values\":${knobs_json(e.params)}${if e.key != "" { ",\"follow\":${q(e.key)}" } else { "" }}" } else { "" }}}" for e in t.effects]))
     move f
 }
 
@@ -48,6 +49,7 @@ fn clip_fields(c: Clip) -> Fields {
     f.put("muted", yes(c.muted))
     f.put("audio", yes(c.audio != ""))
     f.put("notes", "${c.notes.len()}")
+    if c.groove is .Some(g) { f.put("drummer", groove_json(g)) }
     f.put("gain_db", plain(c.gain))
     f.put("midi", "${c.midi.len()}")
     f.put("expression", "${c.expression.len()}")
@@ -171,11 +173,19 @@ fn read_json(s: Song, version: str, track: str, clip: str, offset: u64, name: st
     .Ok(f.json())
 }
 
-/// Every instrument with its presets and controls, the kit's keys, and the effect packs.
+/// What there is to play with. The instruments and packs of Starling 0.1 stand beside the new ones.
 fn catalog_json() -> str {
     let all = Fields {}
     for kind in ["Synth", "Kit", "Sampler"] { all.put(kind, "{\"presets\":${array([q(p) for p in presets_of(kind)])},\"controls\":${array([q(c) for c in controls_of(kind)])}}") }
     let pads = Fields {}
     for p in PADS { pads.put("${p.0}", q(p.1)) }
-    "{\"instruments\":${all.json()},\"pads\":${pads.json()},\"packs\":${array([q(p.0) for p in PACKS])}}"
+    let f = Fields {}
+    newer_json(mut f)
+    f.put("instruments", all.json())
+    f.put("pads", pads.json())
+    f.put("packs", array([q(p.0) for p in PACKS]))
+    let keys = Fields {}
+    for k in drummer.keys() { keys.put("${k.0}", q(k.1)) }
+    f.put("kit_keys", keys.json())
+    f.json()
 }

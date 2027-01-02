@@ -1,0 +1,131 @@
+/// A short phrase for each instrument, the way it is usually played, to hear what the models sound like.
+/// The tunes are traditional or made for this.
+namespace stringsproof
+
+/// A phrase. Each voice is a row of notes: `64` for a key or `40+47+52` for a chord, then `:` and its length in
+/// beats, 1 when it is left out. `!90` after that is its velocity in percent, and it stays for what follows. `~` in
+/// front ties it to the next note, which begins before it ends. `-` is a rest, and `|` ends a bar. After `_`
+/// notes ring until their bar ends, as they do under fingers that hold a chord.
+struct Phrase {
+    name: str, id: str, preset: str = "", bpm: f64
+    voices: Vec<str>
+    /// The wheel at some beats, with straight lines between them.
+    wheel: Vec<(f64, f64)> = []
+    /// Off-beat eighths come this much later, as a part of a beat.
+    swing: f64 = 0.0
+}
+
+fn phrases() -> Vec<Phrase> {
+    [
+        // Alternating thumb under a small tune, own.
+        Phrase { name: "1 acoustic guitar, fingers", id: "acoustic", preset: "Front porch", bpm: 92.0, voices: [
+            "_ !62 48:1 52:1 55:1 52:1 | 45:1 52:1 57:1 52:1 | 41:1 53:1 57:1 53:1 | 43:1 50:1 55:1 50:1 | 48+52+55+60+64:4"
+            "_ !48 - -:.5 60:.5 64:.5 60:.5 !56 67:1 | !48 -:.5 60:.5 64:1 !56 69:.5 67:.5 64:1 | !48 -:.5 60:.5 65:1 !58 69:1 !48 60:1 | -:.5 59:.5 62:.5 59:.5 !56 65:.5 64:.5 62:1"
+        ] }
+        Phrase { name: "1b acoustic guitar, strummed", id: "acoustic", preset: "Campfire", bpm: 104.0, voices: [
+            "!72 43+47+50+55+59+67:1 !50 43+47+50+55+59+67:.5 !64 43+47+50+55+59+67:1 !48 43+47+50+55+59+67:.5 !60 43+47+50+55+59+67:.5 !50 43+47+50+55+59+67:.5 | !72 48+52+55+60+64:1 !50 48+52+55+60+64:.5 !64 48+52+55+60+64:1 !48 48+52+55+60+64:.5 !60 48+52+55+60+64:.5 !50 48+52+55+60+64:.5 | !72 50+57+62+66:1 !50 50+57+62+66:.5 !64 50+57+62+66:1 !48 50+57+62+66:.5 !60 50+57+62+66:.5 !50 50+57+62+66:.5 | !74 43+47+50+55+59+67:4"
+        ] }
+        // Greensleeves, traditional.
+        Phrase { name: "1c nylon guitar", id: "acoustic", preset: "Evening nylon", bpm: 112.0, voices: [
+            "!64 69:1 | 72:2 74:1 | 76:1.5 77:.5 76:1 | 74:2 71:1 | 67:1.5 69:.5 71:1 | 72:2 69:1 | 69:1.5 68:.5 69:1 | 71:2 68:1 | 64:3"
+            "_ !46 - | 45:1 52:1 57:1 | 48:1 55:1 60:1 | 43:1 50:1 55:1 | 43:1 50:1 59:1 | 45:1 52:1 57:1 | 41:1 53:1 57:1 | 40:1 52:1 56:1 | 40+47+52+56:3"
+        ] }
+        Phrase { name: "2 electric guitar, clean", id: "electric", preset: "Clear morning", bpm: 88.0, voices: [
+            "_ !60 40:.5 47:.5 54:.5 55:.5 59:.5 55:.5 !66 64:1 | !60 45:.5 52:.5 55:.5 60:.5 62:.5 60:.5 !66 64:1 | !60 48:.5 55:.5 59:.5 62:.5 64:.5 62:.5 !68 67:.5 64:.5 | !60 47:.5 54:.5 57:.5 62:.5 !70 66+71:1.5 !55 62:.5 | !66 40+47+52+55+59+64:3"
+        ] }
+        Phrase { name: "3 electric bass, fingers", id: "bass", preset: "Steady fingers", bpm: 98.0, voices: [
+            "!78 28:.75 !55 28:.25 !70 40:.25 !60 -:.25 38:.5 !74 28:.5 !60 31:.5 33:.5 ~34:.25 35:.25 | !78 28:.75 !55 28:.25 !70 40:.25 -:.25 38:.5 !72 35:.5 33:.5 !66 31:.5 30:.5 | !78 33:.75 !55 33:.25 !70 45:.25 -:.25 43:.5 !74 33:.5 !62 36:.5 38:.5 ~39:.25 40:.25 | !76 35:.75 !55 35:.25 !70 47:.5 45:.5 !70 42:.5 39:.5 !64 35:1 | !78 28:3"
+        ] }
+        Phrase { name: "3b electric bass, slapped", id: "bass", preset: "Thumb and pop", bpm: 102.0, voices: [
+            "!88 28:.25 -:.25 !60 28:.25 !92 40:.2 -:.3 !70 28:.25 !84 31:.25 -:.25 !92 43:.2 -:.3 !84 33:.25 !60 33:.25 !92 45:.2 -:.05 !70 33:.25 | !88 28:.25 -:.25 !60 28:.25 !92 40:.2 -:.3 !70 28:.25 !84 38:.25 -:.25 !92 50:.2 -:.3 !80 35:.25 !60 33:.25 !84 31:.25 30:.25 | !88 28:.25 -:.25 !60 28:.25 !92 40:.2 -:.3 !70 28:.25 !84 31:.25 -:.25 !92 43:.2 -:.3 !84 33:.25 !60 33:.25 !92 45:.2 -:.05 !70 34:.25 | !90 28:2"
+        ] }
+        // A walking line over a blues in F, own.
+        Phrase { name: "4 upright bass, walking", id: "upright", preset: "Walking home", bpm: 138.0, swing: 0.14, voices: [
+            "!72 29 33 36 38 | 39 38 36 33 | 34 38 41 40 | 34 35 36 38 | !76 41 !68 39 38 36 | 34 32:.5 !50 32:.5 !72 31 29:.5 !50 29:.5 | !72 31 34 36 30 | !78 29:3"
+        ] }
+        // Own, slow and low.
+        Phrase { name: "5 bowed bass", id: "arcobass", preset: "Singing low", bpm: 74.0, voices: [
+            "!58 ~38:2 ~41:1 40:1 | !62 ~38:1.5 ~36:.5 33:2 | !64 ~34:1 ~38:1 ~43:1.5 41:.5 | !56 ~40:1 ~37:1 38:3"
+        ], wheel: [(0.0, 0.0), (2.0, 0.35), (4.0, 0.1), (7.0, 0.2), (10.0, 0.6), (12.0, 0.25), (15.0, 0.0)] }
+        // Red River Valley, traditional.
+        Phrase { name: "6 mandolin, tremolo", id: "mandolin", preset: "Evening tremolo", bpm: 92.0, voices: [
+            "!64 62:.5 67:.5 | 71:1.5 71:.5 69:.5 67:.5 69:.5 67:.5 | 64:1 67:3 | !68 62:.5 67:.5 71:1 67:.5 71:.5 74:.5 72:.5 | !72 71:1 69:3"
+        ], wheel: [(0.0, 0.3), (4.0, 0.7), (8.0, 0.3), (13.0, 0.9), (17.0, 0.3)] }
+        Phrase { name: "6b mandolin, picked", id: "mandolin", preset: "Bright reel", bpm: 112.0, voices: [
+            "!76 67:.25 !60 71:.25 74:.25 71:.25 !76 79:.5 !66 74:.5 !76 76:.25 !60 79:.25 76:.25 74:.25 !74 71:.25 !60 74:.25 71:.25 69:.25 | !76 67:.25 !60 69:.25 71:.25 74:.25 !76 72:.5 !62 76:.5 !76 74:.25 !60 72:.25 71:.25 69:.25 !76 67:.5 62:.5 | !76 67:.25 !60 71:.25 74:.25 71:.25 !76 79:.5 !66 83:.5 !76 81:.25 !60 79:.25 78:.25 81:.25 !76 79:.25 !60 74:.25 76:.25 78:.25 | !78 55+62+71+79:2.5"
+        ] }
+        // Forward rolls over G, C and D7, own.
+        Phrase { name: "7 banjo, rolls", id: "banjo", preset: "Rolling on", bpm: 112.0, voices: [
+            "_ !72 55:.25 !58 59:.25 62:.25 !54 67:.25 !70 55:.25 !58 59:.25 62:.25 !54 67:.25 !74 57:.25 !60 59:.25 62:.25 !54 67:.25 !72 59:.25 !58 62:.25 !54 67:.25 !62 64:.25 | !72 52:.25 !58 60:.25 64:.25 !54 67:.25 !70 55:.25 !58 60:.25 64:.25 !54 67:.25 !72 50:.25 !58 57:.25 60:.25 !54 66:.25 !70 54:.25 !58 57:.25 60:.25 !54 66:.25 | !74 55:.25 !58 59:.25 62:.25 !54 67:.25 !70 58:.25 !64 59:.25 62:.25 !54 67:.25 !74 62:.25 !58 59:.25 !54 67:.25 !66 62:.25 !70 59:.25 57:.25 55:.25 52:.25 | !72 50:.25 !58 55:.25 59:.25 62:.25 !78 50+55+59+62+67:2"
+        ] }
+        // Greensleeves again, so that the bow can be compared with the nylon strings.
+        Phrase { name: "8 violin, slow", id: "violin", preset: "First chair", bpm: 112.0, voices: [
+            "!54 69:1 | !60 ~72:2 74:1 | !64 ~76:1.5 ~77:.5 76:1 | !60 ~74:2 71:1 | !54 ~67:1.5 ~69:.5 71:1 | !60 ~72:2 69:1 | !56 ~69:1.5 ~68:.5 69:1 | !60 ~71:2 ~68:1 | !50 64:3"
+        ], wheel: [(0.0, 0.1), (4.0, 0.3), (6.0, 0.55), (10.0, 0.2), (14.0, 0.45), (19.0, 0.25), (22.0, 0.4), (25.0, 0.0)] }
+        // Soldier's Joy, traditional.
+        Phrase { name: "8b violin, a reel", id: "violin", preset: "Barn dance", bpm: 92.0, voices: [
+            "!64 69:.25 67:.25 | !72 ~66:.25 69:.25 !60 ~66:.25 69:.25 !72 ~66:.25 69:.25 !60 ~66:.25 69:.25 | !72 74:.5 !66 74:.5 !72 ~74:.25 76:.25 !60 74:.25 71:.25 | !72 ~69:.25 74:.25 !60 78:.25 74:.25 !72 ~69:.25 74:.25 !60 78:.25 74:.25 | !74 76:.5 !66 76:.5 !70 76:.25 74:.25 73:.25 71:.25 | !74 62+69+78:.5 -:.05 !76 62+74:1.4"
+        ] }
+        Phrase { name: "9 violin, plucked", id: "pizzicato", preset: "Light steps", bpm: 126.0, voices: [
+            "!70 67 !56 71+74 71+74 | !70 62 !56 72+78 72+78 | !70 67 !56 71+74 74+79 | !72 79:.5 78:.5 76:.5 74:.5 72:.5 71:.5 | !70 69 !56 72+76 72+76 | !72 62 !60 72+78 69 | !74 67 71 74 | !76 55+62+71+79:3"
+        ] }
+    ]
+}
+
+fn late(beat: f64, swing: f64) -> f64 { let x = beat - beat.floor(); if (x - 0.5).abs() < 0.01 { beat + swing } else { beat } }
+/// Turns the voices of a phrase into what the player gets.
+fn notes_of(f: Phrase) -> (Vec<Ask>, f64) {
+    let asks: Vec<Ask> = []
+    let end = 0.0
+    for v in f.voices {
+        let (rings, bar): (bool, u64) = (false, 0)
+        let (beat, velocity): (f64, f64) = (0.0, 0.7)
+        for w in v.split(" ") {
+            if w == "" { continue }
+            if w == "|" || w == "_" {
+                if w == "_" { rings = true }
+                let stop = (beat * 60.0 / f.bpm * 48000.0 - 720.0).round()
+                if rings && stop > 0.0 { for i in bar..asks.len() { if asks[i].kind == 0 { asks[i].at = std.num.max(asks[i].at, stop.to_u64()) } } }
+                bar = asks.len()
+                continue
+            }
+            if w.starts_with("!") { velocity = number(w[1..w.len()]) / 100.0; continue }
+            let tied = w.starts_with("~")
+            let a = w.replace("~", "").split(":")
+            let long = if a.len() > 1 { number(a[1]) } else { 1.0 }
+            if a[0] != "-" {
+                let down = late(beat, f.swing) * 60.0 / f.bpm
+                let up = late(beat + long, f.swing) * 60.0 / f.bpm + (if tied { 0.04 } else { -0.015 })
+                for k in a[0].split("+") {
+                    asks.push(Ask { at: (down * 48000.0).round().to_u64(), kind: 1, pitch: number(k).to_i64(), v: velocity })
+                    asks.push(Ask { at: (up * 48000.0).round().to_u64(), kind: 0, pitch: number(k).to_i64() })
+                }
+            }
+            beat += long
+        }
+        end = std.num.max(end, beat * 60.0 / f.bpm)
+    }
+    let t = 0.0
+    while f.wheel.len() > 0 && t < end {
+        let (beat, v) = (t * f.bpm / 60.0, f.wheel[f.wheel.len() - 1].1)
+        for i in 1..f.wheel.len() { let (a, b) = (f.wheel[i - 1], f.wheel[i]); if beat >= a.0 && beat < b.0 { v = a.1 + (b.1 - a.1) * (beat - a.0) / (b.0 - a.0) } }
+        asks.push(Ask { at: (t * 48000.0).round().to_u64(), kind: 2, v })
+        t += 0.02
+    }
+    (move asks, end)
+}
+
+test "every phrase is in order and suits its instrument" {
+    for f in phrases() {
+        let found = false
+        for p in strings.presets(f.id) { if p.name == f.preset { found = true } }
+        assert found
+        let (asks, end) = notes_of(f)
+        assert end > 6.0 && end < 18.0
+        let (low, high): (i64, i64) = (0, 127)
+        for a in strings.all() { if a.id == f.id { low = a.low; high = a.high } }
+        let (down, up): (u64, u64) = (0, 0)
+        for a in asks { if a.kind < 2 { assert a.pitch >= low && a.pitch <= high; if a.kind == 1 { down += 1 } else { up += 1 } } }
+        assert down == up && down > 5
+    }
+}

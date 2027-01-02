@@ -12,11 +12,18 @@ fn exportable(s: Song, cue: Cue) fails { Trouble } {
 priv fn cast_of(s: Song, cue: Cue) -> Vec<(str, guests.Seat)> { [("${plug_name(r.path)} on ${r.track}", cue.seat(r.id)) for r in roles(s) if !r.bypass] }
 priv fn all_well(cast: Vec<(str, guests.Seat)>) needs { guests.Mem } fails { Trouble } { for c in cast { if c.1.fails() { fail Trouble { why: "${c.0} stopped ${if c.1.died() { "unexpectedly" } else { "responding" }}, so the mix couldn't be finished." } } } }
 
+/// Plays what comes before `to` for nobody: as much as slow effects hold back.
+priv fn Graph.pass_over(mut g: Graph, s: Score, bank: Bank, to: i64) needs { guests.Mem, guests.WinRoom, guests.MacRoom } {
+    if s.late == 0 { return }
+    let (waste, none) = (Vec.filled<f32>(s.late * 2, 0.0), Vec.filled<f32>(0, 0.0))
+    g.render(s, bank, to - s.late.to_i64(), true, .None, mut waste, mut none)
+}
+
 /// Which part of the song to render: all of it with some seconds for the last notes to fade, or the loop.
 @derive(Copy, Eq) pub enum Range { Whole, Loop }
 
 /// A render that works its way through a song a piece at a time, so the caller can show progress or stop.
-pub struct Render { priv score: Score, priv graph: Graph, priv at: i64, priv from: i64, priv to: i64, peak: f32 = 0.0, pcm: Vec<f32> = [], priv phones: bool, priv cast: Vec<(str, guests.Seat)> = [] }
+pub struct Render { priv score: Score, priv graph: Graph, priv at: i64, priv from: i64, priv to: i64, peak: f32 = 0.0, pcm: Vec<f32> = [], priv phones: bool, priv begun: bool = false, priv most: i64 = 0, priv cast: Vec<(str, guests.Seat)> = [] }
 
 fn Render.new(s: Song, bank: Bank, range: Range, cue: Cue, mut ids: Ids, tail: f64 = 3.0) -> Render fails { Trouble } {
     exportable(s, cue)?
@@ -28,13 +35,17 @@ fn Render.new(s: Song, bank: Bank, range: Range, cue: Cue, mut ids: Ids, tail: f
         for t in mut song.tracks { let all = std.mem.take(mut t.clips); for c in all { if c.slice(s.loop_in, s.loop_out, mut ids) is .Some(p) { t.clips.push(p.clone()) } } }
     }
     let score = Score.new(song, bank, cue)?
+    // Slow effects bring the song later. What comes before it is left out.
+    from += score.late.to_i64()
+    to += score.late.to_i64()
     let graph = Graph.new(score)
-    Render { score: move score, graph: move graph, at: from, from, to, phones: cue.custom, cast: cast_of(s, cue) }
+    Render { score: move score, graph: move graph, at: from, from, to, most: if range is .Whole && s.edition() == 2 && tail > 0.0 { to + RATE.to_i64() * 12 } else { to }, phones: cue.custom, cast: cast_of(s, cue) }
 }
 
 /// Adds the next stretch to `pcm`. False once the end is reached.
 fn Render.step(mut r: Render, bank: Bank) -> bool needs { guests.Mem, guests.WinRoom, guests.MacRoom } fails { Trouble } {
     if r.at >= r.to { return false }
+    if !r.begun { r.begun = true; r.graph.pass_over(r.score, bank, r.at) }
     let n = std.num.min(r.to - r.at, 8192).to_u64()
     let at = r.pcm.len()
     for _ in 0..n * 2 { r.pcm.push(0.0) }
@@ -44,6 +55,8 @@ fn Render.step(mut r: Render, bank: Bank) -> bool needs { guests.Mem, guests.Win
     all_well(r.cast)?
     for v in r.pcm.view_of()[at..at + n * 2] { if !v.is_finite() { fail Trouble { why: "Non-finite signal. Check track effects." } } }
     r.peak = std.num.max(r.peak, loudest(r.pcm.view_of()[at..at + n * 2]))
+    // Echoes longer than the time that was asked for ring on, down to 80 dB below full scale.
+    if r.at + n.to_i64() >= r.to && r.to < r.most && loudest(r.pcm.view_of()[r.pcm.len() - std.num.min(r.pcm.len(), RATE)..r.pcm.len()]) > 0.0001 { r.to = std.num.min(r.most, r.to + 24000) }
     r.at += n.to_i64()
     r.at < r.to
 }
@@ -65,9 +78,11 @@ fn Study.new(s: Song, bank: Bank, cue: Cue) -> Study needs { guests.Mem, guests.
     let out = Study {}
     let block = Vec.filled<f32>(16384, 0.0)
     let none: [f32; 0] = []
-    let at: i64 = 0
-    while at < score.end {
-        let n = std.num.min(score.end - at, 8192).to_u64() * 2
+    let at = score.late.to_i64()
+    let end = score.end + at
+    graph.pass_over(score, bank, at)
+    while at < end {
+        let n = std.num.min(end - at, 8192).to_u64() * 2
         graph.render(score, bank, at, true, .None, mut block.items.slice_mut(0, n), mut none)
         all_well(cast)?
         let top = loudest(block.view_of()[0..n]).to_f64()

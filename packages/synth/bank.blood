@@ -1,0 +1,302 @@
+/// The waves. Each is described by its overtones, as a function of where its Shape control is. From that
+/// come tables that hold only overtones which fit below the end of hearing, one for every octave.
+namespace synth
+
+/// The voices work at twice the rate of the song. What folds over lands above 20 kHz, and `Halver` removes
+/// it on the way down.
+const FAST: f64 = 96000.0
+const TAU: f64 = std.f64.TAU
+
+/// Places along the Shape of a moving wave.
+const FRAMES: u64 = 8
+const TIERS: u64 = 11
+/// How many overtones a tier has, and the size of its tables as a power of two.
+const TOPS: [u64; 11] = [1023, 512, 256, 128, 64, 32, 16, 8, 4, 2, 1]
+const BITS: [u32; 11] = [11, 11, 11, 10, 10, 9, 9, 9, 9, 9, 9]
+/// Where a tier begins inside a frame. Every table repeats its first value at its end.
+const FROM: [u64; 11] = [0, 2049, 4098, 6147, 7172, 8197, 8710, 9223, 9736, 10249, 10762]
+const FRAME: u64 = 11275
+/// The correction for a jump: this many samples long, in this many steps each.
+const MEND: u64 = 16
+const FINER: u64 = 64
+
+pub struct Bank { data: Vec<f32>, mend: Vec<f32>, slope: Vec<f32> }
+
+/// An even spread of chance from any number: SplitMix64, published by Steele, Lea and Flood in 2014.
+@overflow(wrap)
+fn mix(n: u64) -> u64 {
+    let z = n + 0x9e3779b97f4a7c15u64
+    z = (z ^ (z >> 30u32)) * 0xbf58476d1ce4e5b9u64
+    z = (z ^ (z >> 27u32)) * 0x94d049bb133111ebu64
+    z ^ (z >> 31u32)
+}
+/// From 0 to 1.
+fn chance(n: u64) -> f64 { (mix(n) >> 11u32).to_f64() / 9007199254740992.0 }
+/// From -1 to 1.
+fn sway(n: u64) -> f64 { chance(n) * 2.0 - 1.0 }
+
+priv fn hump(x: f64, at: f64, wide: f64) -> f64 { let d = (x - at) / wide; (-d * d).exp() }
+priv fn lerp(a: f64, b: f64, t: f64) -> f64 { a + (b - a) * t }
+
+/// Average formants of spoken vowels in Hz, from Peterson and Barney, 1952, for A, E, I, O and U, with the
+/// loudness of each in dB.
+const VOWELS: [[f64; 3]; 5] = [[730.0, 1090.0, 2440.0], [530.0, 1840.0, 2480.0], [270.0, 2290.0, 3010.0], [570.0, 840.0, 2410.0], [300.0, 870.0, 2240.0]]
+const LOUDS: [[f64; 3]; 5] = [[-1.0, -5.0, -28.0], [-2.0, -17.0, -24.0], [-4.0, -24.0, -28.0], [0.0, -7.0, -34.0], [-3.0, -19.0, -43.0]]
+
+/// One overtone of a wave, as sine and cosine parts. `t` is the Shape, from 0 to 1.
+fn overtone(wave: u64, t: f64, n: u64) -> (f64, f64) {
+    let h = n.to_f64()
+    let odd = n % 2 == 1
+    let turn = TAU * chance(n + wave * 4096)
+    match wave {
+        // Folds gently: warm odd overtones come in one after the other.
+        0 => (if n == 1 { 1.0 } else if odd { std.f64.pow(t * 0.72, (h - 1.0) * 0.5) * (if n % 4 == 1 { 1.0 } else { -1.0 }) } else { 0.0 }, 0.0),
+        // A trapezoid: its edges get steeper until it is a square.
+        1 => { let a = lerp(std.f64.HALF_PI, 0.04, t); (if odd { (h * a).sin() / (h * h * a) } else { 0.0 }, 0.0) }
+        2 | 3 => (1.0 / h, 0.0),
+        // A voice at about 110 Hz that moves through the vowels.
+        4 => {
+            let at = t * 4.0
+            let i = std.num.min(at.to_u64(), 3)
+            let f = at - i.to_f64()
+            let sum: f64 = 0.02
+            for k in 0..3u64 {
+                let hz = lerp(VOWELS[i][k], VOWELS[i + 1][k], f)
+                sum += std.f64.pow(10.0, lerp(LOUDS[i][k], LOUDS[i + 1][k], f) / 30.0) * hump(h * 110.0, hz, 110.0 + hz * 0.08)
+            }
+            (sum / std.f64.pow(h, 0.35), 0.0)
+        }
+        // Few, far overtones that come in one by one.
+        5 => {
+            let sum: f64 = if n == 1 { 1.0 } else { 0.0 }
+            for (k, at) in [(4u64, 0.1f64), (7u64, 0.25), (11u64, 0.4), (13u64, 0.55), (19u64, 0.7), (23u64, 0.85)] { if n == k { sum += 0.7 * std.num.clamp((t - at) * 5.0 + 0.5, 0.0, 1.0) } }
+            (sum * turn.sin(), sum * turn.cos())
+        }
+        // The pipes of an organ, drawn one by one.
+        6 => {
+            let sum: f64 = 0.0
+            for (k, at, loud) in [(1u64, -1.0f64, 1.0f64), (2u64, 0.0, 0.8), (3u64, 0.12, 0.7), (4u64, 0.28, 0.6), (6u64, 0.42, 0.5), (8u64, 0.55, 0.6), (10u64, 0.7, 0.35), (12u64, 0.8, 0.35), (16u64, 0.9, 0.45)] { if n == k { sum += loud * std.num.clamp((t - at) * 8.0, 0.0, 1.0) } }
+            (sum, 0.0)
+        }
+        // Odd overtones of a closed pipe, then the even ones of an open one with a nasal bump.
+        7 => ((if odd { 1.0 } else { 0.05 + 0.75 * t }) / std.f64.pow(h, 1.35 - 0.3 * t) * (1.0 + 2.5 * t * hump(h, 9.0, 4.0)), 0.0),
+        // Crowded high overtones with no order.
+        8 => {
+            let on = if n == 1 { 0.5 } else if chance(n * 31 + 7) < 0.28 { 1.0 } else { 0.04 }
+            let a = on * hump(std.f64.ln(h), lerp(1.2, 3.6, t), 0.9) + (if n == 1 { 0.25 } else { 0.0 })
+            (a * turn.sin(), a * turn.cos())
+        }
+        // Two peaks that move against each other over a strong root.
+        9 => {
+            let a = 0.55 / h + 0.9 * hump(h, 2.0 + 30.0 * t * t, 1.0 + 3.0 * t) + 0.6 * hump(h, 22.0 - 17.0 * t, 1.6)
+            (a * (if n % 3 == 0 { -1.0 } else { 1.0 }), 0.0)
+        }
+        // A saw that opens, with a peak at its edge.
+        10 => { let edge = 1.5 * std.f64.pow(60.0, t); (1.0 / h / (1.0 + std.f64.pow(h / edge, 4.0)) + 0.55 / std.f64.sqrt(edge) * hump(h / edge, 1.0, 0.25), 0.0) }
+        // Stretched clusters, as in a struck bar, moved onto the nearest overtones.
+        11 => {
+            let sum: f64 = 0.0
+            for (k, loud) in [(1u64, 0.7f64), (3u64, 1.0), (5u64, 0.35), (8u64, 0.8), (14u64, 0.5), (15u64, 0.35), (21u64, 0.4), (29u64, 0.3), (38u64, 0.25)] { if n == k { sum += loud * std.f64.pow(0.12 + 0.88 * t, h / 14.0) } }
+            (sum * turn.sin(), sum * turn.cos())
+        }
+        // A saw with moving gaps, as from a slow phaser.
+        12 => ((TAU * h * (0.25 - 0.21 * t)).cos() / h, 0.0),
+        // A staircase with fewer and fewer steps.
+        13 => { let m = [64u64, 32, 24, 16, 12, 8, 6, 5][std.num.min((t * 7.0).round().to_u64(), 7)]; let on = if n % m == 1 { 1.0 } else if n % m == m - 1 { -1.0 } else { 0.06 }; (on / h, 0.0) }
+        // A bowed body: many uneven overtones below a few fixed bumps.
+        14 => {
+            let body = 0.35 + hump(h, 2.0, 1.2) + 0.8 * hump(h, 5.5, 2.0) + (0.5 + t) * hump(h, 13.0, 5.0)
+            (body * (0.6 + 0.4 * sway(n * 7 + 3)) / std.f64.pow(h, 1.15 - 0.35 * t), 0.0)
+        }
+        // Louder is brighter: the slope gets flatter.
+        15 => ((1.0 + 1.2 * hump(h, 5.0, 3.0)) / std.f64.pow(h, 0.6) * (-h * lerp(0.55, 0.035, t)).exp(), 0.0),
+        // Many voices at once: vowels with loose phases and air above.
+        16 => {
+            let a = (hump(h, lerp(5.0, 2.2, t), 2.2) + 0.5 * hump(h, lerp(9.0, 17.0, t), 2.5) + 0.12 * hump(h, 26.0, 9.0) + 0.3 / h)
+            (a * turn.sin(), a * turn.cos())
+        }
+        // A string, picked nearer and nearer to its end.
+        17 => { let at = lerp(0.5, 0.04, std.f64.sqrt(t)); ((std.f64.PI * h * at).sin() / h * (-h * 0.012).exp(), 0.0) }
+        // A root and a small bar far above it.
+        18 => {
+            let a = (if n == 1 { 1.0 } else if n == 2 { 0.1 + 0.25 * t } else if n == 3 { 0.12 * t } else { 0.0 }) + t * (0.35 * hump(h, 14.0, 0.5) + 0.2 * hump(h, 7.0, 0.5) + 0.12 * hump(h, 28.0, 0.5))
+            (a, 0.0)
+        }
+        // Every overtone at the same strength, up to a limit that rises.
+        _ => { let most = 3.0 * std.f64.pow(32.0, t); (0.0, 1.0 / (1.0 + std.f64.pow(h / most, 6.0))) }
+    }
+}
+
+/// How much louder a wave has to be so that all have the same power.
+fn evened(wave: u64, t: f64, most: u64) -> f64 {
+    let sum: f64 = 0.0
+    for n in 1..(most + 1) { let (a, b) = overtone(wave, t, n); sum += a * a + b * b }
+    0.5 / std.f64.sqrt(std.num.max(sum * 0.5, 1.0e-9))
+}
+
+/// Fast Fourier transform in place, backward: Cooley and Tukey, 1965.
+fn unravel(mut re: [f64], mut im: [f64], cos: [f64], sin: [f64]) {
+    let n = re.len
+    let j: u64 = 0
+    for i in 1..n {
+        let bit = n / 2
+        while j & bit != 0 { j ^= bit; bit = bit / 2 }
+        j |= bit
+        if i < j { let (a, b) = (re[i], im[i]); re[i] = re[j]; im[i] = im[j]; re[j] = a; im[j] = b }
+    }
+    let half: u64 = 1
+    while half < n {
+        let hop = cos.len / half
+        let at: u64 = 0
+        while at < n {
+            for k in 0..half {
+                let (c, s) = (cos[k * hop], sin[k * hop])
+                let (x, y) = (re[at + k + half] * c - im[at + k + half] * s, re[at + k + half] * s + im[at + k + half] * c)
+                let (a, b) = (re[at + k], im[at + k])
+                re[at + k] = a + x
+                im[at + k] = b + y
+                re[at + k + half] = a - x
+                im[at + k + half] = b - y
+            }
+            at += half * 2
+        }
+        half *= 2
+    }
+}
+
+/// The index of a wave's first frame. Saw and Pulse share one frame, all others have `FRAMES`.
+fn first_frame(wave: u64) -> u64 { if wave <= SAW { wave * FRAMES } else if wave == PULSE { SAW * FRAMES } else { (wave - 2) * FRAMES + 2 } }
+
+fn Bank.new() -> Bank {
+    let frames = first_frame(WAVES.len - 1) + FRAMES
+    let data = Vec.filled<f32>(frames * FRAME, 0.0)
+    let most: u64 = 4096
+    let cos = Vec.filled<f64>(most / 2, 0.0)
+    let sin = Vec.filled<f64>(most / 2, 0.0)
+    for i in 0..(most / 2) { let (s, c) = (TAU * i.to_f64() / most.to_f64()).sin_cos(); cos[i] = c; sin[i] = s }
+    let re = Vec.filled<f64>(most, 0.0)
+    let im = Vec.filled<f64>(most, 0.0)
+    let parts = Vec.filled<f64>(1024 * 4, 0.0)
+    for wave in 0..WAVES.len {
+        if wave == PULSE { continue }
+        let count = if wave == SAW { 2u64 } else { FRAMES }
+        // Two real waves fit into one transform, so frames are made in pairs.
+        for pair in 0..(count / 2) {
+            for which in 0..2u64 {
+                let t = (pair * 2 + which).to_f64() / (FRAMES - 1).to_f64()
+                let sum: f64 = 0.0
+                for n in 1..1024u64 {
+                    let (a, b) = overtone(wave, t, n)
+                    parts[(n * 2 + which) * 2] = a
+                    parts[(n * 2 + which) * 2 + 1] = b
+                    sum += a * a + b * b
+                }
+                let even = 0.5 / std.f64.sqrt(std.num.max(sum * 0.5, 1.0e-9))
+                for n in 1..1024u64 { parts[(n * 2 + which) * 2] *= even; parts[(n * 2 + which) * 2 + 1] *= even }
+            }
+            for tier in 0..TIERS {
+                let size = 1u64 << BITS[tier]
+                for i in 0..size { re[i] = 0.0; im[i] = 0.0 }
+                for n in 1..(TOPS[tier] + 1) {
+                    // Reading between two points by a straight line dulls the top. This makes up for it.
+                    let x = std.f64.PI * n.to_f64() / size.to_f64()
+                    let lift = x / x.sin()
+                    let g = 0.5 * lift * lift
+                    let (a, b, c, d) = (parts[n * 4] * g, parts[n * 4 + 1] * g, parts[n * 4 + 2] * g, parts[n * 4 + 3] * g)
+                    re[n] = b + c
+                    im[n] = d - a
+                    re[size - n] = b - c
+                    im[size - n] = d + a
+                }
+                unravel(mut re.slice_mut(0, size), mut im.slice_mut(0, size), cos.view_of(), sin.view_of())
+                let at = (first_frame(wave) + pair * 2) * FRAME + FROM[tier]
+                for i in 0..(size + 1) {
+                    data[at + i] = re[i % size].to_f32()
+                    data[at + FRAME + i] = im[i % size].to_f32()
+                }
+            }
+        }
+    }
+    let (mend, slope) = mended(mut re, mut im, cos.view_of(), sin.view_of())
+    Bank { data: move data, mend: move mend, slope: move slope }
+}
+
+/// What to add after a jump so that it holds nothing above hearing: "Hard sync without aliasing", Brandt,
+/// 2001. The step has the least possible delay, so the sound is never late.
+priv fn mended(mut re: Vec<f64>, mut im: Vec<f64>, cos: [f64], sin: [f64]) -> (Vec<f32>, Vec<f32>) {
+    let n = re.len()
+    let long = MEND * FINER
+    for i in 0..n { re[i] = 0.0; im[i] = 0.0 }
+    for i in 0..long {
+        let x = (i.to_f64() - long.to_f64() * 0.5) / FINER.to_f64() * 0.86
+        let w = i.to_f64() / long.to_f64()
+        let window = 0.42 - 0.5 * (TAU * w).cos() + 0.08 * (TAU * 2.0 * w).cos()
+        re[i] = window * (if x.abs() < 1.0e-9 { 1.0 } else { (std.f64.PI * x).sin() / (std.f64.PI * x) })
+    }
+    unravel(mut re.slice_mut(0, n), mut im.slice_mut(0, n), cos, sin)
+    for i in 0..n { re[i] = std.f64.ln(std.num.max(std.f64.hypot(re[i], im[i]), 1.0e-7)); im[i] = 0.0 }
+    unravel(mut re.slice_mut(0, n), mut im.slice_mut(0, n), cos, sin)
+    // Folding the cepstrum onto one side keeps the strength of every frequency and moves all energy forward.
+    for i in 0..n {
+        let g = (if i == 0 || i == n / 2 { 1.0 } else if i < n / 2 { 2.0 } else { 0.0 }) / n.to_f64()
+        re[i] *= g
+        im[i] = 0.0
+    }
+    // The transform back from here runs the other way round in time, so read it backward.
+    unravel(mut re.slice_mut(0, n), mut im.slice_mut(0, n), cos, sin)
+    for i in 0..n { let (s, c) = im[i].sin_cos(); let e = re[i].exp(); re[i] = e * c; im[i] = e * s }
+    unravel(mut re.slice_mut(0, n), mut im.slice_mut(0, n), cos, sin)
+    let out = Vec.filled<f32>(long + 2, 0.0)
+    let total = 0.0
+    for i in 0..long { total += re[(n - i) % n] }
+    let sum: f64 = 0.0
+    for i in 0..long { out[i] = (sum / total - 1.0).to_f32(); sum += re[(n - i) % n] }
+    // For a corner, the same once more: the sum of the step, plus what the step is late.
+    let slope = Vec.filled<f32>(long + 2, 0.0)
+    let late: f64 = 0.0
+    for v in out { late -= v.to_f64() / FINER.to_f64() }
+    let area: f64 = 0.0
+    for i in 0..long { slope[i] = (area + late * (out[i].to_f64() + 1.0)).to_f32(); area += out[i].to_f64() / FINER.to_f64() }
+    (move out, move slope)
+}
+
+/// One period of a wave as it is drawn, from -1 to 1 or a little more. Nothing is set aside.
+fn sketch(wave: u64, t: f64, phase: f64) -> f64 {
+    let most: u64 = 48
+    if wave == SAW { return (saw(phase) + t * saw(phase + 0.5 * t)) / (1.0 + t) }
+    if wave == PULSE { let x = phase - phase.floor(); return if x < 0.5 - 0.48 * t { 0.9 } else { -0.9 } }
+    let sum: f64 = 0.0
+    for n in 1..(most + 1) {
+        let (a, b) = overtone(wave, t, n)
+        if a == 0.0 && b == 0.0 { continue }
+        // Softer edges than in the sound, so that the line doesn't ring.
+        let x = std.f64.PI * n.to_f64() / (most + 1).to_f64()
+        let (s, c) = (TAU * n.to_f64() * phase).sin_cos()
+        sum += (a * s + b * c) * x.sin() / x
+    }
+    limit((sum * evened(wave, t, most) * 1.1).to_f32()).to_f64()
+}
+priv fn saw(phase: f64) -> f64 { 0.9 - 1.8 * (phase - phase.floor()) }
+
+test "every wave has the same power, no overtone too many, and the shape that its table draws" {
+    let b = Bank.new()
+    let (low, high): (f64, f64) = (9.0, 0.0)
+    for wave in 0..WAVES.len {
+        if wave == PULSE || wave == SAW { continue }
+        for f in [0u64, 3, 7] {
+            let at = (first_frame(wave) + f) * FRAME
+            let sum: f64 = 0.0
+            for i in 0..2048u64 { let v = b.data[at + i].to_f64(); sum += v * v }
+            let rms = std.f64.sqrt(sum / 2048.0)
+            low = std.num.min(low, rms)
+            high = std.num.max(high, rms)
+            // The highest tier is the root alone.
+            let one = b.data[at + FROM[10] + 128].to_f64()
+            let (s, _) = overtone(wave, f.to_f64() / 7.0, 1)
+            assert (one - s * evened(wave, f.to_f64() / 7.0, 1023)).abs() < 1.0e-4
+        }
+    }
+    assert low > 0.49 && high < 0.53
+    // The correction begins with the whole jump and ends at nothing.
+    assert b.mend[0] == -1.0 && b.mend[MEND * FINER - 1].abs() < 1.0e-3
+}

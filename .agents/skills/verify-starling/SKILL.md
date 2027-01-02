@@ -43,7 +43,13 @@ $S --sim --home .work/home --size 1024x700 --do "Example 1;Track 4;Open Notes;Oc
 | Any row of the menus, such as `Split at Playhead` or `Export Song`, without its dots | The row's action |
 | `Example 1`, `Track 2`, `Add Synth`, `Seek 32` | Opens an example, picks or adds a track, moves the playhead to a beat |
 | `Open Notes`, also `Steps`, `Audio`, `Takes`, `Instrument`, `Chain`, `None` | Opens that editor, or closes it |
-| `Panel Devices`, also `Outputs`, `Library`, `Record`, `Recover`, `Mastering`, `Update`, `Export song` | Opens that panel. `Close` closes it |
+| `Panel Devices`, also `Outputs`, `Record`, `Recover`, `Mastering`, `Update`, `Export song` | Opens that panel. `Close` closes it |
+| `Panel Sounds`, `Panel Add effect`, `Panel Add track` | Opens the browser for sounds or effects, or the kinds of tracks |
+| `Shelf Strings`, `Look warm pad` | Chooses a shelf of the browser, or searches |
+| `Try strings/violin\|First chair`, `Use fx\|compressor` | Tries a sound, or takes a sound or effect. `Use chain\|Lead voice` adds a chain |
+| `Tab Modulation`, `Part 2` | Opens a tab of the instrument's panel, and the next part of a tab |
+| `All 2` | Shows all controls of the track's second effect |
+| `Add Drummer`, `Beat jazz`, `Beat Player 2`, `Beat More`, `Beat Take`, `Beat Notes`, `Beat Piece toms` | Adds a drummer, and presses what its panel has |
 | `Bar 1` | Opens the second menu, so the picture shows it |
 | `Output Main s1`, `Output Input m1`, `Arm 8`, `Live 8`, `Record` | Connects a pretended device and records a soft tone that is not there |
 | `Play` | Plays through the pretended system output. Nothing asks for a device on the first play |
@@ -57,7 +63,7 @@ $S --sim --home .work/home --size 1024x700 --do "Example 1;Track 4;Open Notes;Oc
 
 An unknown step says so and ends the program.
 
-Without a window, `$S song.starling --export mix.wav`, `--midi notes.mid`, `--save copy.starling`, `--loop` and `--master` write files. `$S --example 1 --pace` times the engine, and `--heavy` does it with a song three times as full. Only the processor's own work counts there. The pauses that the system made are printed apart.
+Without a window, `$S song.starling --export mix.wav`, `--midi notes.mid`, `--save copy.starling`, `--loop` and `--master` write files. `$S --example 5 --pace` times the engine with the heaviest example, and `--heavy` does it with a song three times as full. Only the processor's own work counts there. The pauses that the system made are printed apart. The line about instruments played ahead of time must end with 0 gaps.
 
 `--do` skips the pointer. Presses, drags, the wheel and keys are proven by `./nest test starling`, whose `pointer_tests.blood` sends them through the drawn window. `heads_tests.blood` double-clicks every free spot of the track headers. Add a case there when you change what a press does.
 
