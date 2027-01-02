@@ -20,6 +20,8 @@ enum Row {
     Section { i: u64, open: bool, changed: bool }
     /// The six styles as pictures.
     Samples
+    /// One group of the kinds of transitions, as pictures.
+    Changes { i: u64 }
     Words
     /// The name of the text's font, which opens the list.
     Font
@@ -48,20 +50,23 @@ priv fn note(text: str) -> Row { Row.Note { text: text.clone() } }
 fn App.rows(s: App) -> Vec<Row> {
     let out: Vec<Row> = []
     if s.side() == .Text { s.text_rows_of(mut out); return move out }
+    if s.side() == .Join { s.join_rows(mut out); return move out }
     let c = match s.live() { .Some(c) => c.clone(), .None => { return move out } }
     match s.side() {
-        .None | .Text => ()
+        .None | .Text | .Join => ()
         .Clip => {
             let track = s.lane == .Track
             if !c.photo() { out.push(.Film) }
             if track { out.push(slide(.Start, "Starts at")) }
             out.push(if c.photo() { Row.Value { dial: .Duration, name: "Duration" } } else { Row.Slide { dial: .Speed, name: "Speed", ends: .Some(("0.5×", "2×")) } })
             if c.audio { out.push(slide(.Volume, "Volume")) }
-            out.push(slide(.FadeIn, "Fade in"))
-            out.push(slide(.FadeOut, "Fade out"))
             let from = if track { "silence" } else if c.audio { "black and silence" } else { "black" }
-            out.push(note("In: comes up from ${from}."))
-            out.push(note("Out: goes back to ${from}."))
+            // A transition takes the place of the fade at its end of the clip.
+            let (in_by, out_by) = (!track && s.p.joint(s.index) is .Some(_), !track && s.p.joint(s.index + 1) is .Some(_))
+            if !in_by { out.push(slide(.FadeIn, "Fade in")) }
+            if !out_by { out.push(slide(.FadeOut, "Fade out")) }
+            out.push(note(if in_by { "In: a transition, so no fade." } else { "In: comes up from ${from}." }))
+            out.push(note(if out_by { "Out: a transition, so no fade." } else { "Out: goes back to ${from}." }))
             out.push(.Press { name: "Reset clip", msg: .ResetClip, art: "" })
         }
         .Picture => {
@@ -140,6 +145,7 @@ fn Row.tall(r: Row, s: App) -> f32 {
     let tight = s.narrow()
     match r {
         .Samples => { let (across, _, h) = s.sample_cell(s.plan().side.w - 32.0); (h + 29.0) * (6 / across).to_f32() + 6.0 }
+        .Changes { i } => changes_tall(i, s.plan().side.w - 32.0)
         .Section { .. } => 41.0, .Film => if tight { 63.0 } else { 81.0 }, .Slide { ends, .. } => if ends is .Some(_) { 66.0 } else { 44.0 }, .Press { .. } | .Chips { .. } | .Font => 38.0, .Value { .. } => 34.0
         .Marks { .. } => 40.0, .Words => 44.0, .Colors => 36.0, .Name { .. } => 27.0, .Note { .. } => 17.0, .Choice { .. } => CHOICE
     }

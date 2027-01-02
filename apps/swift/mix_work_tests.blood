@@ -1,0 +1,77 @@
+/// Transitions in finished movies, tried on media made here.
+namespace swift
+
+priv fn picture_file(path: str, rgb: [u8; 3]) needs { std.sys.Fs } {
+    let art = image.Image { w: 320u32, h: 180u32, pixels: Vec.filled<u8>(320 * 180 * 4, 255u8) }
+    for i in 0..(320 * 180u64) { for k in 0..3u64 { art.pixels[i * 4 + k] = rgb[k] } }
+    std.sys.Fs.write_atomic(path, (image.png_encode(art) ?? []).view_of()) ?? ()
+}
+
+/// The first four seconds of a movie's sound.
+priv fn heard_of(p: Project) -> Vec<f32> needs { reel.Win, reel.Mac, std.Unsafe, std.sys.Fs } { let m = Mixer.new(p, 0); let out: Vec<f32> = []; m.pull(192000, mut out); m.close(); move out }
+/// How bright video is where a picture has this gray.
+priv fn light(gray: f64) -> f64 { 16.0 + gray * 219.0 / 255.0 }
+
+test "the preview and the finished movie show the same transition, and the movie stays as long as it was" {
+    provide { std.sys.Host, std.Unsafe, std.tasks.PoolTasks } { provide { desk.Wic, desk.ImageIO, reel.Win, reel.Mac } {
+        assert reel.enter()
+        let folder = space("mix")
+        assert counting("${folder}count.mp4", 90)
+        picture_file("${folder}gray.png", [180u8, 180u8, 180u8])
+        wav("${folder}tone.wav", 3, 440.0)
+        // Both halves of one file, which then goes over into a photo. The first has frames to spare, the last is at
+        // the end of the file.
+        let film = "${folder}count.mp4"
+        let p = Project { clips: [
+            Clip { path: film.clone(), length: 3.0, begin: 0.0, end: 1.0, fade_out: 0.4 }
+            Clip { path: film.clone(), length: 3.0, begin: 2.0, end: 3.0, join: Join { kind: "wipe", way: "right", seconds: 0.8, soft: 0 } }
+            Clip { path: "${folder}gray.png", kind: "photo", audio: false, length: 1.0, end: 1.0, join: Join { kind: "dissolve", seconds: 0.6 } }
+        ] }
+        let progress = Progress { part: std.sync.Atomic.new(0u64), stop: std.sync.Atomic.new(false) }
+        let made = "${folder}movie.mp4"
+        assert export(Order { project: p.clone(), path: made.clone(), short: 720, kbps: 9000 }, progress) is .Done { .. }
+        let i = reel.probe(made)
+        assert (i.length - 3.0).abs() < 0.03
+        let r = Reader { path: made.clone() }
+        if reel.Film.open(made) is .Some(f) { r.film = f; r.live = true }
+        let shelf = Shelf {}
+        let starts = p.starts()
+        let (left, right) = (1280 * 360 + 200u64, 1280 * 360 + 1080u64)
+        for n in [0u64, 15, 19, 24, 29, 30, 35, 41, 42, 50, 53, 59, 60, 66, 68, 69, 80] {
+            let at = n.to_f64() / 30.0
+            let (k, t) = moment(starts, at)
+            let (seen, _) = shelf.picture(p.dressed(k), Size { w: 1280, h: 720 }, t, false, [], at, p.mix(starts, k, at))
+            assert r.go((n.to_f64() + 0.5) / 30.0)
+            for spot in [left, right] { assert (r.now.frame.y[spot].to_f64() - light(seen.rgba[spot * 4].to_f64())).abs() < 7.0 }
+        }
+        // In the wipe the old clip goes on past its end on the right, and the new one has begun on the left.
+        assert r.go(35.5 / 30.0) && close_to(r.now.frame.y[right], count_light(35), 6) && close_to(r.now.frame.y[left], count_light(65), 6)
+        assert r.go(25.5 / 30.0) && close_to(r.now.frame.y[right], count_light(25), 6) && close_to(r.now.frame.y[left], count_light(55), 6)
+        // Where the file is over, its last frame stays while the photo comes up.
+        assert r.go(64.5 / 30.0)
+        let part = (64.0 / 30.0 - 1.7) / 0.6
+        assert (r.now.frame.y[left].to_f64() - (count_light(89).to_f64() * (1.0 - part) + light(180.0) * part)).abs() < 6.0
+        r.close()
+        shelf.clear()
+    } }
+}
+
+test "both clips are heard over the time of the transition" {
+    provide { std.sys.Host, std.Unsafe, std.tasks.PoolTasks } { provide { desk.Wic, desk.ImageIO, reel.Win, reel.Mac } {
+        assert reel.enter()
+        let folder = space("swell")
+        wav("${folder}low.wav", 4, 300.0)
+        wav("${folder}high.wav", 4, 1700.0)
+        let join = Join { kind: "slide", seconds: 1.0 }
+        let p = Project { clips: [Clip { path: "${folder}low.wav", length: 4.0, end: 2.0 }, Clip { path: "${folder}high.wav", length: 4.0, begin: 1.0, end: 3.0, join: join.clone() }] }
+        let pcm = heard_of(p)
+        // As loud in the middle as on either side, and quiet nowhere.
+        let full = loudness(pcm, 0.5, 1.0)
+        for k in 0..14u64 { let at = 1.0 + k.to_f64() * 0.15; assert (loudness(pcm, at, at + 0.1) / full - 1.0).abs() < 0.12 }
+        // A clip that was split and joined again sounds as if nothing had happened.
+        let whole = Project { clips: [Clip { path: "${folder}low.wav", length: 4.0, end: 4.0 }] }
+        let split = Project { clips: [Clip { path: "${folder}low.wav", length: 4.0, end: 2.0 }, Clip { path: "${folder}low.wav", length: 4.0, begin: 2.0, end: 4.0, join: move join }] }
+        let (a, b) = (heard_of(whole), heard_of(split))
+        for i in 0..190000u64 { assert (a[i * 2] - b[i * 2]).abs() < 0.01 }
+    } }
+}

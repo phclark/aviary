@@ -1,0 +1,173 @@
+/// Transitions as a person adds and changes them: by pointer, by key and from the sidebar.
+namespace swift
+
+/// Three clips, with enough of each file left over.
+priv fn joined_app() -> App {
+    let s = App { info: ui.WindowInfo { w: 1376.0, h: 862.0 } }
+    s.append([Clip { path: "a.mp4", length: 9.0, begin: 1.0, end: 5.0 }, Clip { path: "b.mp4", length: 9.0, begin: 1.0, end: 7.0 }, Clip { path: "d.jpg", kind: "photo", audio: false, length: 2.0, end: 2.0 }])
+    s.choose(.Clip, 0)
+    s.seek(0.0, false)
+    s.jobs = []
+    move s
+}
+priv fn middle(a: shell.Area) -> (f32, f32) { (a.x + a.w / 2.0, a.y + a.h / 2.0) }
+priv fn box_of(s: App, i: u64) -> shell.Area { s.join_box(s.foot(), s.reach(), i) ?? shell.Area { x: 0.0, y: 0.0, w: 0.0, h: 0.0 } }
+
+test "the button at a cut adds a transition, and its block is selected, widened and deleted" {
+    let s = joined_app()
+    let h = Hand.new(s)
+    let length = s.length
+    let undos = s.undo.len()
+    // The wheel scrolls the timeline over the button too.
+    s.zoom_to(2.0)
+    h.frame(s)
+    let over = middle(box_of(s, 1))
+    h.wheel(mut s, over.0, over.1, 24.0)
+    assert s.view.left > 0.0 && s.p.joint(1) is .None
+    s.zoom_to(1.0)
+    h.frame(s)
+    let (x, y) = middle(box_of(s, 1))
+    h.click(mut s, x, y)
+    assert s.lane == .Join && s.index == 1 && s.undo.len() == undos + 1 && s.length == length
+    assert s.p.joint(1) is .Some(j) && j.kind == "dissolve" && j.seconds == 1.0
+    // The playhead goes where it can be seen, and the sidebar is about it.
+    assert s.t == 4.0 && s.side() == .Join && s.beside()
+    assert s.sight() is .Some(v) && v.mix is .Some(m) && m.part == 0.5 && m.leaving && m.clip.path == "a.mp4" && v.clip.path == "b.mp4"
+    // Another click on it changes nothing.
+    s.choose(.Clip, 0)
+    h.frame(s)
+    let a = box_of(s, 1)
+    h.click(mut s, a.x + a.w / 2.0, a.y + a.h / 2.0)
+    assert s.lane == .Join && s.index == 1 && s.undo.len() == undos + 1
+    // Both ends move when one is dragged, and the clips stay as they are.
+    let r = s.reach()
+    h.drag(mut s, a.x + a.w - 2.0, y, a.x + a.w - 2.0 + (0.5 * r.scale).to_f32(), y)
+    assert s.p.joint(1) is .Some(j) && about(j.seconds, 2.0) && s.undo.len() == undos + 2 && s.length == length && s.p.clips[0].end == 5.0
+    let b = box_of(s, 1)
+    // It grows while it is being dragged.
+    s.act(.Strip { grab: .Down { clicks: 1u32 }, x: b.x + b.w - 2.0, y })
+    s.act(.Strip { grab: .Move, x: b.x + b.w + 18.0, y })
+    assert about(box_of(s, 1).w.to_f64(), b.w.to_f64() + 40.0) && s.pull_note() != ""
+    s.act(.Escape)
+    assert about(box_of(s, 1).w.to_f64(), b.w.to_f64())
+    assert about((b.x + b.w / 2.0).to_f64(), (a.x + a.w / 2.0).to_f64())
+    h.drag(mut s, b.x + 2.0, y, b.x - 900.0, y)
+    assert s.p.joint(1) is .Some(j) && j.seconds == 4.0
+    h.key(mut s, .Delete)
+    assert s.p.joint(1) is .None && s.lane == .Clip && s.p.clips.len() == 3
+    s.act(.Undo)
+    assert s.p.joint(1) is .Some(j) && j.seconds == 4.0
+    // Above the block, the edges of the clips still answer.
+    h.frame(s)
+    let (f, q, _) = lanes(s)
+    h.drag(mut s, q.x(4.0) - 4.0, f.lane + 8.0, q.x(3.0) - 4.0, f.lane + 8.0)
+    assert about(s.p.clips[0].end, 4.0) && s.p.joint(1) is .Some(j) && about(j.seconds, 3.0)
+}
+
+test "a transition is added with its key at the nearest cut, and told from a clip everywhere" {
+    let s = joined_app()
+    let h = Hand.new(s)
+    s.act(.Seek { t: 9.5 })
+    h.key(mut s, letter(106u8))
+    assert s.lane == .Join && s.index == 2 && s.p.joint(2) is .Some(_) && s.t == 10.0
+    // What is for clips leaves it alone.
+    let was = s.p.clone()
+    for m in [Msg.Duplicate, Msg.Crop, Msg.Auto, Msg.Rotate { by: 1 }, Msg.Cover { on: true }, Msg.CopyEdit, Msg.ResetEdit, Msg.Earlier, Msg.Later] { s.act(m.clone()); assert s.p == was && !s.crop.on }
+    s.act(.Escape)
+    assert s.lane == .Clip
+    // Split works on the clip under the playhead.
+    s.act(.Join { at: 2 })
+    s.act(.Seek { t: 8.0 })
+    assert s.lane == .Join
+    s.act(.Split)
+    assert s.p.clips.len() == 4 && s.p.joint(2) is .None && s.p.joint(3) is .Some(_)
+    let one = App {}
+    one.append([Clip { path: "a.mp4" }])
+    one.act(.Join { at: 0 })
+    assert one.lane == .Clip && one.note != ""
+}
+
+test "the sidebar changes a transition, one edit at a time" {
+    let s = joined_app()
+    s.act(.Join { at: 1 })
+    let h = Hand.new(s)
+    let n = s.undo.len()
+    s.act(.Blend { kind: .Wipe })
+    s.act(.Way { to: "up" })
+    assert s.undo.len() == n + 2 && s.p.clips[1].join.kind == "wipe" && s.p.clips[1].join.toward() == "up"
+    // Every row is there, and a kind without directions or an edge has none.
+    assert s.dials() == [Dial.Duration, Dial.Soft]
+    s.act(.Turn { dial: .Soft, slide: .Begin { n: 40 } })
+    assert s.sight() is .Some(v) && v.mix is .Some(m) && m.join.soft == 40 && s.p.clips[1].join.soft == 10
+    s.act(.Turn { dial: .Soft, slide: .End })
+    assert s.p.clips[1].join.soft == 40 && s.undo.len() == n + 3
+    s.act(.Number { dial: .Duration, step: .Open })
+    h.frame(s)
+    s.enter_number(.Duration, .Leave)
+    // No longer than the shorter clip.
+    s.act(.Turn { dial: .Duration, slide: .Begin { n: 900 } })
+    s.act(.Turn { dial: .Duration, slide: .End })
+    assert s.p.clips[1].join.seconds == 4.0
+    s.act(.Blend { kind: .Dissolve })
+    assert s.dials() == [Dial.Duration]
+    s.act(.Turn { dial: .Duration, slide: .Begin { n: 150 } })
+    s.act(.Turn { dial: .Duration, slide: .End })
+    s.act(.EveryJoin)
+    assert s.p.clips[2].join == s.p.clips[1].join && s.p.joint(2) is .Some(j) && j.seconds == 1.5
+    s.act(.NoJoins)
+    assert !s.joined() && s.p.era() == 0 && s.lane == .Clip
+    s.act(.Undo)
+    assert s.joined()
+}
+
+test "the pictures of the kinds can be clicked, and the one under the pointer moves" {
+    let s = joined_app()
+    s.act(.Join { at: 1 })
+    let h = Hand.new(s)
+    let a = s.panel() ?? shell.Area { x: 0.0, y: 0.0, w: 0.0, h: 0.0 }
+    // The second picture of the first group lies below the duration, the button and the heading.
+    let (_, each, high) = change_cell(a.w - 32.0)
+    let (x, y) = (a.x + 16.0 + each * 1.5 + 8.0, a.y + HEAD + 44.0 + 38.0 + 27.0 + high / 2.0)
+    h.move_to(mut s, x, y)
+    assert s.peek == .Some(1)
+    h.click(mut s, x, y)
+    assert s.p.clips[1].join.kind == "black"
+    h.move_to(mut s, 300.0, 300.0)
+    assert s.peek is .None
+    assert moving(5, 5) == 0.0 && about(moving(0, 800_000_000), 0.5) && moving(0, 1_700_000_000) == 1.0
+}
+
+test "a transition takes the place of the fades at its cut, and gives them back" {
+    let s = joined_app()
+    s.act(.Turn { dial: .FadeOut, slide: .Begin { n: 100 } })
+    s.act(.Turn { dial: .FadeOut, slide: .End })
+    assert s.dials() == [Dial.Begin, Dial.End, Dial.Speed, Dial.Volume, Dial.FadeIn, Dial.FadeOut]
+    s.act(.Join { at: 1 })
+    s.act(.Seek { t: 3.2 })
+    assert s.sight() is .Some(v) && v.clip.level(3.2) == 1.0
+    s.act(.Escape)
+    s.choose(.Clip, 0)
+    assert s.dials() == [Dial.Begin, Dial.End, Dial.Speed, Dial.Volume, Dial.FadeIn]
+    s.choose(.Join, 1)
+    s.act(.Delete)
+    assert s.p.clips[0].fade_out == 1.0 && s.p.dressed(0).fade_out == 1.0
+}
+
+test "blocks and buttons stay inside the timeline at every size and zoom" {
+    for (w, high) in [(1376.0f32, 862.0f32), (810.0, 565.0), (780.0, 500.0)] { for zoom in [1.0f64, 8.0, 64.0] {
+        let s = joined_app()
+        s.info = ui.WindowInfo { w, h: high }
+        s.act(.Join { at: 1 })
+        s.zoom_to(zoom)
+        let f = s.foot()
+        for i in 1..3u64 { if s.join_box(f, s.reach(), i) is .Some(a) { assert a.y > f.lane + 10.0 && a.y + a.h < f.lane + f.tall && a.w >= 17.0 } }
+        let h = Hand.new(s)
+        h.frame(s)
+    } }
+    // Clips too short to see have no buttons that would cover them.
+    let s = App { info: ui.WindowInfo { w: 780.0, h: 500.0 } }
+    let all: Vec<Clip> = []
+    for _ in 0..90u64 { all.push(Clip { path: "a.mp4" }) }
+    s.append(all)
+    assert s.join_box(s.foot(), s.reach(), 4) is .None
+}

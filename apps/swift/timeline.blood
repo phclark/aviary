@@ -72,6 +72,14 @@ priv fn App.in_row(s: App, y: f32) -> Vec<Spotted> {
 fn App.under(s: App, x: f32, y: f32) -> Option<(Lane, u64, Hold)> {
     let f = s.foot()
     if x < f.pad - OUTSIDE || x > f.end + OUTSIDE { return .None }
+    // A transition lies over the film.
+    for i in 1..std.num.max(1, s.p.clips.len()) {
+        if s.p.joint(i) is .None { continue }
+        let a = s.join_box(f, s.reach(), i) ?? { continue }
+        if y < a.y - 1.0 || y > a.y + a.h + 1.0 || x < a.x - 2.0 || x > a.x + a.w + 2.0 { continue }
+        let edge = std.num.min(EDGE, a.w / 3.0)
+        return .Some((Lane.Join, i, if x - a.x < edge { Hold.TrimStart } else if a.x + a.w - x <= edge { .TrimEnd } else { .Move }))
+    }
     let all = s.in_row(y)
     for k in all {
         if x < k.a || x >= std.num.max(k.b, k.a + 2.0) { continue }
@@ -118,7 +126,7 @@ fn App.landing(s: App) -> Option<u64> {
 /// The project as it would be if the drag ended now. Clips that change places are left where they are.
 fn App.staged(s: App) -> Option<Project> {
     let h = s.pull.hold
-    if !s.pull.moved || !s.any() || !(h == .TrimStart || h == .TrimEnd || h == .Move && s.lane != .Clip) { return .None }
+    if !s.pull.moved || !s.any() || !(h == .TrimStart || h == .TrimEnd || h == .Move && (s.lane == .Track || s.lane == .Text)) { return .None }
     let p = s.p.clone()
     p.pull(s.lane, s.index, h, s.pulled())
     if s.rank() is .Some(to) { let _ = p.edit_text(s.index, .Move { to }) }
@@ -136,6 +144,14 @@ fn Project.pull(mut p: Project, lane: Lane, i: u64, h: Hold, by: f64) {
         }
         t.dark = false
         let _ = p.edit_text(i, .Update { item: move t })
+        return
+    }
+    if lane == .Join {
+        // It stays in the middle over its cut, so both ends move.
+        if h == .Move || i >= p.clips.len() { return }
+        let j = p.joint(i) ?? { return }
+        let most = p.most_join(i)
+        p.clips[i].join.seconds = std.num.clamp(j.seconds + (if h == .TrimStart { 0.0 - by } else { by }) * 2.0, std.num.min(SHORTEST_JOIN, most), most)
         return
     }
     let _ = match h {
@@ -160,6 +176,7 @@ fn App.pull_note(s: App) -> str {
     if s.staged() is .Some(p) {
         if s.pull.hold == .Move { return "from ${plain(hundredth(if s.lane == .Text { p.texts[s.landed()].start } else { p.tracks[s.index].offset }))} s" }
         if s.lane == .Text { return "${plain(hundredth(p.texts[s.index].length))} s" }
+        if s.lane == .Join { return "${plain(hundredth(p.clips[s.index].join.seconds))} s" }
         let c = if s.lane == .Track { p.tracks[s.index].clone() } else { p.clips[s.index].clone() }
         return "${plain(hundredth(c.seconds()))} s${if !c.photo() && c.begin <= 0.0 && c.end >= c.length { ", all of it" } else { "" }}"
     }
@@ -190,6 +207,7 @@ fn App.strip(mut s: App, g: Grab, x: f32, y: f32) {
                 .Some(h) => {
                     s.choose(h.0, h.1)
                     s.seek(r.seconds(x, s.length), false)
+                    if h.0 == .Join { s.to_join() }
                     s.pull = Pull { hold: h.2, from: x, to: x, y0: y, y, at }
                 }
                 // A drag moves the timeline. Only a click that doesn't move goes there, when it is let go.
@@ -244,7 +262,7 @@ priv fn App.drop(mut s: App, h: Hold, by: f64, row: Option<u64>) {
         // The playhead goes along, so that the text is still in the picture.
         let t = s.p.texts[s.index].clone()
         if s.t < t.start || s.t >= t.end() { s.t = std.num.clamp(if h == .TrimEnd { t.end() - 1.0 / FPS } else { t.start }, 0.0, s.length) }
-    } else { s.t = std.num.min(s.start(), s.length) }
+    } else if s.lane == .Join { s.to_join() } else { s.t = std.num.min(s.start(), s.length) }
     s.follow = true
 }
 
@@ -286,5 +304,5 @@ fn App.creep(mut s: App) -> bool {
 /// When the dragged item ends. A moved one counts with the place it is held at, so this only asks about trims.
 priv fn App.last_end(s: App, p: Project) -> f64 {
     if s.pull.hold == .Move { return LONGEST }
-    match s.lane { .Text => p.texts[s.index].end(), .Track => p.tracks[s.index].offset + p.tracks[s.index].seconds(), .Clip => p.starts()[s.index] + p.clips[s.index].seconds() }
+    match s.lane { .Text => p.texts[s.index].end(), .Track => p.tracks[s.index].offset + p.tracks[s.index].seconds(), .Clip => p.starts()[s.index] + p.clips[s.index].seconds(), .Join => 0.0 }
 }

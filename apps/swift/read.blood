@@ -13,9 +13,13 @@ const LARGEST_PHOTO: u64 = 4096
 
 /// The moment in the file shown `t` seconds into the clip. The preview, playback and the exported
 /// movie all ask here, so they show the same picture. Aims at the middle of each movie frame.
-fn Clip.source(c: Clip, t: f64) -> f64 {
-    let k = (std.num.max(t, 0.0) * FPS + HAIR).floor()
-    std.num.clamp(c.begin + (k + 0.5) / FPS * c.rate, c.begin, std.num.max(c.begin, c.end - HAIR))
+///
+/// During a transition a clip is seen for a little longer than its part in use, `past` its ends. Where the
+/// file has no more pictures, the first or last one stays.
+fn Clip.source(c: Clip, t: f64, past: bool = false) -> f64 {
+    let k = (if past { t * FPS + HAIR } else { std.num.max(t, 0.0) * FPS + HAIR }).floor()
+    let (from, to) = if past { (0.0f64, c.length) } else { (c.begin, c.end) }
+    std.num.clamp(c.begin + (k + 0.5) / FPS * c.rate, from, std.num.max(from, to - HAIR))
 }
 
 /// One movie file, holding the picture on screen and the one after it.
@@ -63,7 +67,7 @@ struct Drawn { face: Text, pen: Pen, size: Size, layer: Layer, used: u64 }
 
 /// What a finished picture was made from, apart from the texts on it.
 @derive(Eq)
-struct Under { clip: Clip, size: Size, t: f64, level: f64, fine: bool }
+struct Under { clip: Clip, size: Size, t: f64, level: f64, fine: bool, mix: Option<Mix> }
 
 /// Where a text stands in the picture, in shares of the frame. `i` is its place in the project.
 @derive(Copy, Eq)
@@ -76,8 +80,12 @@ struct Shelf {
     /// The last picture without its texts, so that moving a text or waiting on a photo costs little.
     under: Option<Under> = .None, plain: shell.Pixels = shell.Pixels { w: 0, h: 0, rgba: [] }
     count: u64 = 0
+    /// The reader used last, and one that must be left where it is.
+    last: Option<u64> = .None, busy: Option<u64> = .None
     /// The upright size of the last picture read.
     size: Size = Size { w: 0, h: 0 }
+    /// The two pictures of the last transition, made small, when `pairs` asks for them.
+    pairs: bool = false, pair: Vec<shell.Pixels> = []
 }
 
 const OPEN_FILES: u64 = 4
@@ -123,11 +131,11 @@ fn open_photo(path: str) -> Option<Still> needs { std.sys.Fs, desk.Wic, desk.Ima
 
 /// The finished frame `t` seconds into a clip with the texts that are on it at `at` in the movie, and where
 /// each of those stands.
-fn Shelf.picture(mut s: Shelf, c: Clip, z: Size, t: f64, fine: bool, words: Vec<Word>, at: f64) -> (shell.Pixels, Vec<Spot>) needs { reel.Win, reel.Mac, std.Unsafe, std.sys.Fs, desk.Wic, desk.ImageIO, std.tasks.Tasks } {
+fn Shelf.picture(mut s: Shelf, c: Clip, z: Size, t: f64, fine: bool, words: Vec<Word>, at: f64, mix: Option<Mix> = .None) -> (shell.Pixels, Vec<Spot>) needs { reel.Win, reel.Mac, std.Unsafe, std.sys.Fs, desk.Wic, desk.ImageIO, std.tasks.Tasks } {
     let spots: Vec<Spot> = []
-    if words.len() == 0 && !c.photo() { return (s.frame(c, z, t, fine), move spots) }
-    let key = Under { clip: c.clone(), size: z, t: if c.photo() { 0.0 } else { t }, level: c.level(t), fine }
-    if s.under != .Some(key.clone()) { s.plain = s.frame(c, z, t, fine); s.under = .Some(move key) }
+    if words.len() == 0 && !c.photo() { return (s.scene(c, z, t, fine, mix), move spots) }
+    let key = Under { clip: c.clone(), size: z, t: if c.photo() { 0.0 } else { t }, level: c.level(t), fine, mix: mix.clone() }
+    if s.under != .Some(key.clone()) { s.plain = s.scene(c, z, t, fine, mix); s.under = .Some(move key) }
     let out = shell.Pixels { w: s.plain.w, h: s.plain.h, rgba: s.plain.rgba.clone() }
     for w in words {
         let k = s.letters(w, z)
@@ -167,20 +175,41 @@ priv fn Shelf.faced(mut s: Shelf, p: Pen) -> u64 needs { std.sys.Fs } {
     old
 }
 
-/// The finished frame `t` seconds into a clip, without texts. Black where the file can't be read.
-fn Shelf.frame(mut s: Shelf, c: Clip, z: Size, t: f64, fine: bool) -> shell.Pixels needs { reel.Win, reel.Mac, std.Unsafe, std.sys.Fs, desk.Wic, desk.ImageIO, std.tasks.Tasks } {
-    s.count += 1
+/// Both clips of a transition in one frame, or the only one there is, without texts.
+priv fn Shelf.scene(mut s: Shelf, c: Clip, z: Size, t: f64, fine: bool, mix: Option<Mix>) -> shell.Pixels needs { reel.Win, reel.Mac, std.Unsafe, std.sys.Fs, desk.Wic, desk.ImageIO, std.tasks.Tasks } {
+    let m = match mix { .Some(m) => m.clone(), .None => { s.busy = .None; return s.frame(c, z, t, fine) } }
+    s.busy = .None
+    let mine = s.frame(c, z, t, fine)
+    let size = s.size
+    // The other clip may be from the same file, at another moment. Then it needs a reader of its own.
+    s.busy = s.last
+    let other = s.frame(m.clip, z, m.t, fine, true)
+    s.busy = .None
+    s.size = size
+    let (old, new) = if m.leaving { (move other, move mine) } else { (move mine, move other) }
+    if s.pairs { s.pair = [shell.cover(old, PAIR_W, PAIR_H, 0.0), shell.cover(new, PAIR_W, PAIR_H, 0.0)] }
+    mix_pictures(move old, move new, m.join, m.part, mut s.lab)
+}
+/// The size of the small pictures that the picker of transitions is made from.
+const PAIR_W: u64 = 256
+const PAIR_H: u64 = 160
 
+/// The finished frame `t` seconds into a clip, without texts. Black where the file can't be read.
+fn Shelf.frame(mut s: Shelf, c: Clip, z: Size, t: f64, fine: bool, past: bool = false) -> shell.Pixels needs { reel.Win, reel.Mac, std.Unsafe, std.sys.Fs, desk.Wic, desk.ImageIO, std.tasks.Tasks } {
+    s.count += 1
+    s.last = .None
     if c.photo() {
         let i = s.photo(c.path)
         s.photos[i].used = s.count
         s.size = s.photos[i].still.size()
         return compose(s.photos[i].still, c, z, t, fine, mut s.lab)
     }
-    let i = s.reader(c.path)
+    let at = c.source(t, past)
+    let i = s.reader(c.path, at)
+    s.last = .Some(i)
     s.readers[i].used = s.count
     s.size = Size { w: 0, h: 0 }
-    if s.readers[i].go(c.source(t)) { s.size = s.readers[i].now.size(); compose(s.readers[i].now, c, z, t, fine, mut s.lab) } else { compose(Still {}, c, z, t, fine, mut s.lab) }
+    if s.readers[i].go(at) { s.size = s.readers[i].now.size(); compose(s.readers[i].now, c, z, t, fine, mut s.lab) } else { compose(Still {}, c, z, t, fine, mut s.lab) }
 }
 
 const SAMPLE: f64 = 320.0
@@ -206,8 +235,12 @@ priv fn Shelf.photo(mut s: Shelf, path: str) -> u64 needs { std.Unsafe, std.sys.
     old
 }
 
-priv fn Shelf.reader(mut s: Shelf, path: str) -> u64 needs { reel.Win, reel.Mac, std.Unsafe, std.sys.Fs } {
-    for i in 0..s.readers.len() { if s.readers[i].path == path { return i } }
+/// Whether it can show that moment without starting again elsewhere.
+priv fn Reader.near(r: Reader, t: f64) -> bool { r.has && t + SAME >= r.from && t + SAME < r.now.frame.at + AHEAD }
+
+priv fn Shelf.reader(mut s: Shelf, path: str, t: f64) -> u64 needs { reel.Win, reel.Mac, std.Unsafe, std.sys.Fs } {
+    for i in 0..s.readers.len() { if s.readers[i].path == path && s.busy != .Some(i) && s.readers[i].near(t) { return i } }
+    for i in 0..s.readers.len() { if s.readers[i].path == path && s.busy != .Some(i) { return i } }
     let r = Reader { path: path.clone() }
     if reel.Film.open(path) is .Some(f) { r.film = f; r.live = true }
     if s.readers.len() < OPEN_FILES { s.readers.push(move r); return s.readers.len() - 1 }

@@ -2,7 +2,7 @@
 namespace swift
 
 /// A folder of its own for each test, emptied first.
-priv fn space(name: str) -> str needs { std.sys.Fs } {
+fn space(name: str) -> str needs { std.sys.Fs } {
     let f = "out/tests/${name}/"
     std.sys.Fs.remove_tree(f) ?? ()
     std.sys.Fs.make_dir_all(f) ?? ()
@@ -11,9 +11,9 @@ priv fn space(name: str) -> str needs { std.sys.Fs } {
 
 /// Brightness of frame `n` in the counting movie. Neighbours are at least 42 apart, so the wrong frame
 /// can't pass for a rough one.
-priv fn count_light(n: u64) -> u8 { (20 + n * 7 % 32 * 6).to_u8() }
+fn count_light(n: u64) -> u8 { (20 + n * 7 % 32 * 6).to_u8() }
 
-priv fn counting(path: str, frames: u64) -> bool needs { reel.Win, reel.Mac, std.Unsafe, std.sys.Fs } {
+fn counting(path: str, frames: u64) -> bool needs { reel.Win, reel.Mac, std.Unsafe, std.sys.Fs } {
     if reel.Maker.open(path, 320, 180, 2000) is .Some(o) {
         let m = o
         for n in 0..frames {
@@ -29,7 +29,7 @@ priv fn counting(path: str, frames: u64) -> bool needs { reel.Win, reel.Mac, std
     false
 }
 
-priv fn wav(path: str, seconds: u64, pitch: f64) needs { std.sys.Fs } {
+fn wav(path: str, seconds: u64, pitch: f64) needs { std.sys.Fs } {
     let pairs = seconds * 48000
     let b: Vec<u8> = []
     b.push_bytes(std.bytes.of_str("RIFF").view_of()); b.push_u32_le((36 + pairs * 4).to_u32())
@@ -40,10 +40,10 @@ priv fn wav(path: str, seconds: u64, pitch: f64) needs { std.sys.Fs } {
     std.sys.Fs.write_atomic(path, b.view_of()) ?? ()
 }
 
-priv fn close_to(a: u8, b: u8, off: u64) -> bool { let (x, y) = (a.to_i64(), b.to_i64()); (x - y).abs() <= off.to_i64() }
+fn close_to(a: u8, b: u8, off: u64) -> bool { let (x, y) = (a.to_i64(), b.to_i64()); (x - y).abs() <= off.to_i64() }
 
 /// Average loudness between two moments, in seconds.
-priv fn loudness(pcm: Vec<f32>, from: f64, to: f64) -> f64 {
+fn loudness(pcm: Vec<f32>, from: f64, to: f64) -> f64 {
     let e: f64 = 0.0
     let (a, b) = ((from * 48000.0).to_u64(), (to * 48000.0).to_u64())
     for k in a..b { e += pcm[k * 2].to_f64() * pcm[k * 2].to_f64() }

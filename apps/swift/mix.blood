@@ -1,0 +1,239 @@
+/// The two pictures of a transition made into one. The preview, playback and the exported movie all come
+/// through here. `part` goes from 0, only the old picture, to 1, only the new one.
+namespace swift
+
+fn mix_pictures(move a: shell.Pixels, move b: shell.Pixels, j: Join, part: f64, mut lab: Lab) -> shell.Pixels needs { std.tasks.Tasks } {
+    if part <= 0.0 || a.w != b.w || a.h != b.h || a.w == 0 { return move a }
+    if part >= 1.0 { return move b }
+    let way = j.toward()
+    let e = eased(part)
+    match j.change() {
+        .Dissolve => { dissolve(mut a, b, part); return move a }
+        .Black => if part < 0.5 { fade(mut a, 0xff000000u32, part * 2.0); return move a } else { fade(mut b, 0xff000000u32, 2.0 - part * 2.0); return move b }
+        .White => if part < 0.5 { fade(mut a, 0xffffffffu32, part * 2.0); return move a } else { fade(mut b, 0xffffffffu32, 2.0 - part * 2.0); return move b }
+        .Blur => {
+            let share = eased((part - 0.3) / 0.4)
+            if share >= 1.0 { std.mem.swap(mut a, mut b) } else if share > 0.0 { dissolve(mut a, b, share) }
+            haze(mut a, std.num.min(a.w, a.h).to_f64() * 0.045 * eased(1.0 - (part * 2.0 - 1.0).abs()), mut lab)
+            return move a
+        }
+        .Wipe => { wipe(mut a, b, .Line, way, j.soft, part); return move a }
+        .Open => { wipe(mut a, b, .Ring, "out", j.soft, part); return move a }
+        .Close => { wipe(mut a, b, .Ring, "in", j.soft, part); return move a }
+        .Clock => { wipe(mut a, b, .Hand, way, j.soft, part); return move a }
+        .Doors => { wipe(mut a, b, .Doors, way, j.soft, part); return move a }
+        .Blinds => { wipe(mut a, b, .Slats, way, j.soft, part); return move a }
+        .Slide => laid_over(a, b, way, e, false, true)
+        .Push => laid_over(a, b, way, e, true, true)
+        .Uncover => laid_over(a, b, way, e, true, false)
+        // The new picture goes on growing from where the old one has come to.
+        .ZoomIn => swept(a, b, (2.0f64).pow(e), (2.0f64).pow(e - 1.0), 0.0, 0.0, part)
+        .ZoomOut => swept(a, b, (2.0f64).pow(0.0 - e), (2.0f64).pow(1.0 - e), 0.0, 0.0, part)
+        .Spin => {
+            let turn = std.f64.PI / 2.0 * (if way == "left" { -1.0 } else { 1.0 })
+            let near = 1.0 + 0.5 * (std.f64.PI * e).sin()
+            swept(a, b, near, near, turn * e, turn * (e - 1.0), part)
+        }
+    }
+}
+
+/// Slow at both ends.
+fn eased(t: f64) -> f64 { let x = std.num.clamp(t, 0.0, 1.0); x * x * (3.0 - 2.0 * x) }
+
+priv fn weight(w: f64) -> u32 { (std.num.clamp(w, 0.0, 1.0) * 256.0 + 0.5).to_u32() }
+
+priv fn dissolve(mut a: shell.Pixels, b: shell.Pixels, part: f64) needs { std.tasks.Tasks } {
+    let (w, line, n) = (weight(part), a.w * 4, a.rgba.len())
+    let rows = share(a.h)
+    std.tasks.par_for_chunks_mut(mut a.rgba.items.slice_mut(0, n), rows * line) { chunk, mut to =>
+        let from = b.rgba.view_of()[(chunk * rows * line)..(chunk * rows * line + to.len)]
+        for i in 0..(to.len / 4) { std.bytes.store_u32_le_slice(mut to, i * 4, blended(std.bytes.load_u32_le(to, i * 4), std.bytes.load_u32_le(from, i * 4), w)) }
+    }
+}
+
+/// Toward black or white.
+priv fn fade(mut a: shell.Pixels, color: u32, part: f64) needs { std.tasks.Tasks } {
+    let (w, line, n) = (weight(part), a.w * 4, a.rgba.len())
+    std.tasks.par_for_chunks_mut(mut a.rgba.items.slice_mut(0, n), share(a.h) * line) { _, mut to =>
+        for i in 0..(to.len / 4) { std.bytes.store_u32_le_slice(mut to, i * 4, blended(std.bytes.load_u32_le(to, i * 4), color, w)) }
+    }
+}
+
+/// How many pixels each way a picture is made smaller before a wide blur. Nobody sees the difference, and it
+/// takes a fraction of the time.
+const COARSE: u64 = 4
+
+priv fn haze(mut p: shell.Pixels, sigma: f64, mut lab: Lab) needs { std.tasks.Tasks } {
+    // Making it smaller and larger again blurs by two pixels on its own, which the rest makes up for.
+    if sigma < 4.0 || p.w < 16 || p.h < 16 { darkroom.soften(mut p, sigma.to_f32(), mut lab.room); return }
+    let small = shell.Pixels.new((p.w + COARSE - 1) / COARSE, (p.h + COARSE - 1) / COARSE)
+    let (w, h, line) = (small.w, small.h, p.w * 4)
+    let n = small.rgba.len()
+    let rows = share(h)
+    std.tasks.par_for_chunks_mut(mut small.rgba.items.slice_mut(0, n), rows * w * 4) { chunk, mut to =>
+        for i in 0..(to.len / 4) {
+            let (x, y) = (i % w * COARSE, (chunk * rows + i / w) * COARSE)
+            let (right, low) = (std.num.min(x + COARSE, p.w), std.num.min(y + COARSE, p.h))
+            let sum: [u32; 3] = [0u32, 0u32, 0u32]
+            for v in y..low { for u in x..right { let k = v * line + u * 4; sum[0] = sum[0] + p.rgba[k].to_u32(); sum[1] = sum[1] + p.rgba[k + 1].to_u32(); sum[2] = sum[2] + p.rgba[k + 2].to_u32() } }
+            let count = ((right - x) * (low - y)).to_u32()
+            for c in 0..3u64 { to[i * 4 + c] = ((sum[c] + count / 2u32) / count).to_u8() }
+            to[i * 4 + 3] = 255u8
+        }
+    }
+    let each = COARSE.to_f64()
+    darkroom.soften(mut small, ((sigma * sigma - each).sqrt() / each).to_f32(), mut lab.room)
+    let all = p.rgba.len()
+    let (wide, rows) = (p.w, share(p.h))
+    std.tasks.par_for_chunks_mut(mut p.rgba.items.slice_mut(0, all), rows * line) { chunk, mut to =>
+        for r in 0..(to.len / line) {
+            let y = (chunk * rows + r).to_f32() + 0.5
+            for x in 0..wide {
+                let c = taken(small.rgba.view_of(), w, h, (x.to_f32() + 0.5) / COARSE.to_f32(), y / COARSE.to_f32())
+                std.bytes.store_u32_le_slice(mut to, r * line + x * 4, c | 0xff000000u32)
+            }
+        }
+    }
+}
+
+/// The shapes that a wipe's edge can have.
+@derive(Copy, Eq)
+priv enum Edge { Line, Ring, Hand, Doors, Slats }
+const SLATS: f64 = 8.0
+
+/// Shows `b` where the edge has passed. Each place has a moment between 0 and 1 at which it does.
+priv fn wipe(mut a: shell.Pixels, b: shell.Pixels, edge: Edge, way: str, soft: i64, part: f64) needs { std.tasks.Tasks } {
+    let (w, h, line, n) = (a.w, a.h, a.w * 4, a.rgba.len())
+    let (fw, fh) = (w.to_f32(), h.to_f32())
+    let wide = (soft.to_f64() / 100.0).to_f32()
+    let p = part.to_f32()
+    let down = way == "down" || way == "up"
+    let back = way == "left" || way == "up" || way == "in"
+    let half = (fw * fw + fh * fh).sqrt() / 2.0
+    // The narrowest edge is a pixel and a half, which is just enough to be smooth.
+    let long = match edge { .Line => if down { fh } else { fw }, .Ring => half, .Doors => (if down { fh } else { fw }) / 2.0, .Slats => (if down { fh } else { fw }) / SLATS.to_f32(), .Hand => 1.0f32 }
+    let soft = std.num.max(wide, 1.5 / long)
+    let rows = share(h)
+    std.tasks.par_for_chunks_mut(mut a.rgba.items.slice_mut(0, n), rows * line) { chunk, mut to =>
+        let from = b.rgba.view_of()[(chunk * rows * line)..(chunk * rows * line + to.len)]
+        for r in 0..(to.len / line) {
+            let y = (chunk * rows + r).to_f32() + 0.5
+            for x in 0..w {
+                let (px, py) = (x.to_f32() + 0.5, y)
+                let s = soft
+                let along = if down { py / fh } else { px / fw }
+                let d = match edge {
+                    .Line => along
+                    .Ring => { let (dx, dy) = (px - fw / 2.0, py - fh / 2.0); (dx * dx + dy * dy).sqrt() / half }
+                    .Hand => {
+                        let (dx, dy) = (px - fw / 2.0, py - fh / 2.0)
+                        // At the same width all along the hand, in pixels, when it isn't soft.
+                        s = std.num.max(wide, std.num.min(0.5, 0.25 / std.num.max(0.5, (dx * dx + dy * dy).sqrt())))
+                        let turn = dx.atan2(0.0 - dy) / (2.0 * std.f32.PI)
+                        if turn < 0.0 { turn + 1.0 } else { turn }
+                    }
+                    .Doors => (along - 0.5).abs() * 2.0
+                    .Slats => { let k = along * SLATS.to_f32(); k - k.floor() }
+                }
+                if back { d = 1.0 - d }
+                let share = std.num.clamp((p * (1.0 + s) - d) / s, 0.0, 1.0)
+                if share <= 0.0 { continue }
+                let i = r * line + x * 4
+                std.bytes.store_u32_le_slice(mut to, i, blended(std.bytes.load_u32_le(to, i), std.bytes.load_u32_le(from, i), (share * 256.0 + 0.5).to_u32()))
+            }
+        }
+    }
+}
+
+/// The new picture moving in, the old one moving out, or both. They go in whole pixels.
+priv fn laid_over(a: shell.Pixels, b: shell.Pixels, way: str, e: f64, old: bool, new: bool) -> shell.Pixels needs { std.tasks.Tasks } {
+    let out = shell.Pixels.new(a.w, a.h)
+    let (w, line, n) = (a.w, a.w * 4, a.rgba.len())
+    let down = way == "down" || way == "up"
+    let ahead = way == "right" || way == "down"
+    // The part of the way that the edge between them has gone, counted from the side where the new one comes in.
+    let gone = std.num.min((e * (if down { a.h } else { a.w }).to_f64()).round().to_u64(), if down { a.h } else { a.w })
+    let rows = share(a.h)
+    let (pa, pb) = (a.rgba.view_of(), b.rgba.view_of())
+    std.tasks.par_for_chunks_mut(mut out.rgba.items.slice_mut(0, n), rows * line) { chunk, mut to =>
+        for r in 0..(to.len / line) {
+            let y = chunk * rows + r
+            let row = r * line
+            if down {
+                let fresh = if ahead { y < gone } else { y >= a.h - gone }
+                let from = if fresh {
+                    if !new { y } else if ahead { y + a.h - gone } else { y - (a.h - gone) }
+                } else if !old { y } else if ahead { y - gone } else { y + gone }
+                let _ = std.slice.copy_bytes(mut to[row..(row + line)], (if fresh { pb } else { pa })[(from * line)..((from + 1) * line)])
+                continue
+            }
+            let at = y * line
+            // Where the new picture shows, and how far each has moved.
+            let (x0, x1) = if ahead { (0u64, gone) } else { (w - gone, w) }
+            let new_from = if !new { x0 } else if ahead { w - gone } else { 0u64 }
+            let (o0, o1) = if ahead { (gone, w) } else { (0u64, w - gone) }
+            let old_from = if !old { o0 } else if ahead { 0u64 } else { gone }
+            if x1 > x0 { let _ = std.slice.copy_bytes(mut to[(row + x0 * 4)..(row + x1 * 4)], pb[(at + new_from * 4)..(at + (new_from + x1 - x0) * 4)]) }
+            if o1 > o0 { let _ = std.slice.copy_bytes(mut to[(row + o0 * 4)..(row + o1 * 4)], pa[(at + old_from * 4)..(at + (old_from + o1 - o0) * 4)]) }
+        }
+    }
+    move out
+}
+
+/// Where a place falls in a picture that is repeated in mirror image past its edges.
+@inline(always)
+priv fn mirrored(v: f32, n: f32) -> f32 {
+    let x = v.abs()
+    let x = if x >= n * 2.0 { x - (x / (n * 2.0)).floor() * n * 2.0 } else { x }
+    if x >= n { n * 2.0 - x } else { x }
+}
+
+/// `b` over `a` for a whole pixel at once, in 256ths. Two channels at a time leave room for each other.
+@inline(always)
+priv fn blended(a: u32, b: u32, w: u32) -> u32 {
+    let (even, odd) = (0x00ff00ffu32, 0xff00ff00u32)
+    let x = (((a & even) * (256u32 - w) + (b & even) * w + 0x00800080u32) >> 8u32) & even
+    let y = (((a >> 8u32) & even) * (256u32 - w) + ((b >> 8u32) & even) * w + 0x00800080u32) & odd
+    x | y
+}
+
+/// One pixel out of a picture, between four of its own.
+@inline(always)
+priv fn taken(src: [u8], w: u64, h: u64, x: f32, y: f32) -> u32 {
+    let px = std.num.clamp(mirrored(x, w.to_f32()) - 0.5, 0.0, (w - 1).to_f32())
+    let py = std.num.clamp(mirrored(y, h.to_f32()) - 0.5, 0.0, (h - 1).to_f32())
+    let (ix, iy) = (px.to_u64(), py.to_u64())
+    let (fx, fy) = (((px - ix.to_f32()) * 256.0 + 0.5).to_u32(), ((py - iy.to_f32()) * 256.0 + 0.5).to_u32())
+    let i = (iy * w + ix) * 4
+    let right = if ix + 1 < w { 4u64 } else { 0u64 }
+    let below = if iy + 1 < h { w * 4 } else { 0u64 }
+    blended(
+        blended(std.bytes.load_u32_le(src, i), std.bytes.load_u32_le(src, i + right), fx)
+        blended(std.bytes.load_u32_le(src, i + below), std.bytes.load_u32_le(src, i + below + right), fx)
+        fy
+    )
+}
+
+/// Both pictures larger or smaller and turned around the middle, with one dissolving into the other on the way.
+priv fn swept(a: shell.Pixels, b: shell.Pixels, grow_a: f64, grow_b: f64, turn_a: f64, turn_b: f64, part: f64) -> shell.Pixels needs { std.tasks.Tasks } {
+    let out = shell.Pixels.new(a.w, a.h)
+    let (w, h, line, n) = (a.w, a.h, a.w * 4, a.rgba.len())
+    let (cx, cy) = (w.to_f32() / 2.0, h.to_f32() / 2.0)
+    let (ca, sa) = ((turn_a.cos() / grow_a).to_f32(), (turn_a.sin() / grow_a).to_f32())
+    let (cb, sb) = ((turn_b.cos() / grow_b).to_f32(), (turn_b.sin() / grow_b).to_f32())
+    let mid = weight(eased((part - 0.25) / 0.5))
+    let rows = share(h)
+    let (pa, pb) = (a.rgba.view_of(), b.rgba.view_of())
+    std.tasks.par_for_chunks_mut(mut out.rgba.items.slice_mut(0, n), rows * line) { chunk, mut to =>
+        for r in 0..(to.len / line) {
+            let dy = (chunk * rows + r).to_f32() + 0.5 - cy
+            for x in 0..w {
+                let dx = x.to_f32() + 0.5 - cx
+                let c = if mid == 256u32 { 0u32 } else { taken(pa, w, h, cx + dx * ca + dy * sa, cy + dy * ca - dx * sa) }
+                if mid > 0u32 { c = blended(c, taken(pb, w, h, cx + dx * cb + dy * sb, cy + dy * cb - dx * sb), mid) }
+                std.bytes.store_u32_le_slice(mut to, (r * w + x) * 4, c | 0xff000000u32)
+            }
+        }
+    }
+    move out
+}

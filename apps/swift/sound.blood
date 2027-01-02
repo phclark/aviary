@@ -5,7 +5,21 @@ namespace swift
 const HZ: f64 = 48000.0
 
 /// One stretch of sound in the movie. `from` and `to` count stereo pairs from the start.
-pub struct Part { path: str, from: u64, to: u64, begin: f64, rate: f64, volume: f32, fade_in: f64, fade_out: f64 }
+pub struct Part { path: str, from: u64, to: u64, begin: f64, rate: f64, volume: f32, fade_in: f64, fade_out: f64, come: Swell = Swell {}, go: Swell = Swell {} }
+
+/// How a transition brings a sound in or takes it out: over `len` pairs from `from` on. Two different sounds
+/// keep their loudness together. One that goes on through a split is `even`, and then stays exactly as it was.
+@derive(Copy)
+pub struct Swell { from: u64 = 0, len: u64 = 0, even: bool = false }
+
+/// From 0 to 1, at pair `k`.
+fn Swell.at(s: Swell, k: u64, coming: bool) -> f32 {
+    let x = std.num.clamp((k.to_f64() - s.from.to_f64()) / s.len.to_f64(), 0.0, 1.0)
+    let x = if coming { x } else { 1.0 - x }
+    (if s.even { x } else { (x * std.f64.PI / 2.0).sin() }).to_f32()
+}
+/// Where a file has no more sound to go on with, it ends this gently, in pairs.
+const HEM: u64 = 480
 
 fn parts_of(p: Project) -> Vec<Part> {
     let out: Vec<Part> = []
@@ -13,14 +27,20 @@ fn parts_of(p: Project) -> Vec<Part> {
     let total = starts[starts.len() - 1]
     for k in 0..(p.clips.len() + p.tracks.len()) {
         let track = k >= p.clips.len()
-        let c = if track { p.tracks[k - p.clips.len()].clone() } else { p.clips[k].clone() }
+        let c = if track { p.tracks[k - p.clips.len()].clone() } else { p.dressed(k) }
         let at = if track { c.offset } else { starts[k] }
         if !c.audio || c.photo() || c.volume == 0.0 || at >= total { continue }
         // A track that outlasts the movie fades out where the movie ends.
         let end = std.num.min(at + c.seconds(), total)
+        // During a transition both clips sound, as far as their files go.
+        let (lead, tail, come, go) = (0.0f64, 0.0f64, Swell {}, Swell {})
+        if !track {
+            if p.joint(k) is .Some(j) { lead = std.num.min(j.seconds / 2.0, c.begin / c.rate); come = Swell { from: ((at - j.seconds / 2.0) * HZ).round().to_u64(), len: (j.seconds * HZ).round().to_u64(), even: p.flows(k) } }
+            if p.joint(k + 1) is .Some(j) { tail = std.num.min(j.seconds / 2.0, std.num.max(0.0, c.length - c.end) / c.rate); go = Swell { from: ((end - j.seconds / 2.0) * HZ).round().to_u64(), len: (j.seconds * HZ).round().to_u64(), even: p.flows(k + 1) } }
+        }
         out.push(Part {
-            path: c.path.clone(), from: (at * HZ).round().to_u64(), to: (end * HZ).round().to_u64()
-            begin: c.begin, rate: c.rate, volume: c.volume.to_f32()
+            path: c.path.clone(), from: ((at - lead) * HZ).round().to_u64(), to: ((end + tail) * HZ).round().to_u64(), come, go
+            begin: c.begin - lead * c.rate, rate: c.rate, volume: c.volume.to_f32()
             fade_in: std.num.min(c.fade_in, (end - at) / 2.0), fade_out: std.num.min(c.fade_out, (end - at) / 2.0)
         })
     }
@@ -207,6 +227,8 @@ priv fn Mixer.add(mut m: Mixer, pairs: u64) needs { reel.Win, reel.Mac, std.Unsa
         for k in from..to {
             let t = (k - p.from).to_f64() / HZ
             let gain = p.volume * ramp(t, length - t, p.fade_in, p.fade_out).to_f32()
+            if p.come.len > 0 { gain = gain * p.come.at(k, true) * std.num.min(1.0, (k - p.from + 1).to_f32() / HEM.to_f32()) }
+            if p.go.len > 0 { gain = gain * p.go.at(k, false) * std.num.min(1.0, (p.to - k).to_f32() / HEM.to_f32()) }
             let at = m.voices[i].used
             let o = (k - m.at) * 2
             m.sums[o] = m.sums[o] + m.voices[i].ready[at] * gain

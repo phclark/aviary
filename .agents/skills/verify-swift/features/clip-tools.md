@@ -6,7 +6,7 @@ The sidebar on the right has everything for the selected clip, sound or text. [P
 
 - `tool-tabs` Clip, Picture, Adjust and Styles for a clip. A text or a sound has one page of its own.
 - `tool-speed`, `tool-volume` with a slider. A photo has a duration instead of a speed.
-- `tool-fade` has the seconds to fade in and to fade out, each by itself.
+- `tool-fade` has the seconds to fade in and to fade out, each by itself. At a cut with a [transition](transitions.md) there is none.
 - `tool-text` adds any number of texts, with font, size, bold, italic, underline, strikethrough, color, alignment and fades. Drag one in the picture to place it. Lines show when it is in the middle. A double click starts typing.
 - `tool-resize` sets fit or fill, scale, place and the movie's shape. A button leads to the export window, which has the movie's size in pixels.
 - `tool-number` types the value beside a slider, In and Out too. Enter, Tab and a click elsewhere keep it, Escape doesn't.

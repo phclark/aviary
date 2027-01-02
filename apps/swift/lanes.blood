@@ -20,7 +20,7 @@ fn strip(mut v: ui.View<Msg>, s: App, p: Plan) {
     let x = f.pad + (if p.w > 710.0 { 178.0 } else { 85.0 })
     let some = s.any()
     tool(mut v, s, "split", "Split", x, y, 32.0, "scissors", false, some, .Split)
-    tool(mut v, s, "duplicate", "Duplicate", x + 34.0, y, 32.0, "copy-plus", false, some, .Duplicate)
+    tool(mut v, s, "duplicate", "Duplicate", x + 34.0, y, 32.0, "copy-plus", false, some && s.lane != .Join, .Duplicate)
     tool(mut v, s, "delete", "Delete", x + 68.0, y, 32.0, "trash-2", false, some, .Delete)
     let mid = (p.w / 2.0).round()
     let film = s.p.clips.len() > 0
@@ -96,6 +96,9 @@ fn strip(mut v: ui.View<Msg>, s: App, p: Plan) {
     let now = if staged is .Some(q) { q.clone() } else { s.p.clone() }
     words_on(mut v, s, f, r, now.texts)
     handles(mut v, s, f, r, now)
+    // Over the handles of the clips, which would cover half of them.
+    joins_on(mut v, s, f, r)
+    if s.lane == .Join && !s.playing && s.any() { ends(mut v, s, f, r, now, .Join, s.index, true) }
     if s.pull.hold == .Move && s.lane == .Clip {
         for i in 0..s.p.clips.len() {
             let (a, b) = (std.num.max(r.x(s.starts[i]), f.pad), std.num.min(r.x(s.starts[i + 1]), f.end))
@@ -115,7 +118,7 @@ fn strip(mut v: ui.View<Msg>, s: App, p: Plan) {
     if note != "" {
         let w = note.len().to_f32() * 7.4 + 22.0
         let x = std.num.clamp(s.pull.to - w / 2.0, f.pad, f.end - w)
-        let top = match s.lane { .Text => f.texts - 27.0, .Clip => f.lane - 27.0, .Track => f.low - 27.0 }
+        let top = match s.lane { .Text => f.texts - 27.0, .Clip | .Join => f.lane - 27.0, .Track => f.low - 27.0 }
         shell.fill(mut v, "drag back", shell.Area { x, y: top, w, h: 24.0 }, ui.Style { radius: 8.0, border_w: 1.0, bg: .Some(shell.ink(shell.DARK)), border: .Some(shell.ink(ACCENT)) })
         shell.words(mut v, "drag text", shell.Area { x, y: top, w, h: 24.0 }, note, 13.0, .Semi, shell.ink(shell.TEXT), .Center)
     }
@@ -149,8 +152,8 @@ priv fn words_on(mut v: ui.View<Msg>, s: App, f: Foot, r: Reach, texts: Vec<Text
 /// is where to shorten and lengthen it.
 priv fn handles(mut v: ui.View<Msg>, s: App, f: Foot, r: Reach, p: Project) {
     if s.playing { return }
-    if s.hover is .Some(h) { if s.pull.hold == .None && !(h.0 == s.lane && h.1 == s.index) { ends(mut v, s, f, r, p, h.0, h.1, false) } }
-    if s.any() { ends(mut v, s, f, r, p, s.lane, s.landed(), true) }
+    if s.hover is .Some(h) { if s.pull.hold == .None && h.0 != .Join && !(h.0 == s.lane && h.1 == s.index) { ends(mut v, s, f, r, p, h.0, h.1, false) } }
+    if s.any() && s.lane != .Join { ends(mut v, s, f, r, p, s.lane, s.landed(), true) }
 }
 
 priv fn ends(mut v: ui.View<Msg>, s: App, f: Foot, r: Reach, p: Project, lane: Lane, i: u64, on: bool) {
@@ -165,6 +168,10 @@ priv fn ends(mut v: ui.View<Msg>, s: App, f: Foot, r: Reach, p: Project, lane: L
             if i >= p.texts.len() { return }
             let top = s.text_top(f, i) ?? { return }
             (p.texts[i].start, p.texts[i].end(), top, f.line - 2.0)
+        }
+        .Join => {
+            let a = s.join_box(f, r, i) ?? { return }
+            (r.at(a.x), r.at(a.x + a.w + 2.0), a.y, a.h)
         }
     }
     let (a, b) = (r.x(from), r.x(to) - 2.0)

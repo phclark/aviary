@@ -1,0 +1,109 @@
+/// Transitions: how one clip gives way to the next. A transition belongs to the clip that it brings in, and
+/// lies half before and half after the cut, so that the movie stays as long as it was.
+namespace swift
+
+/// The same names are in project files, so they must not change. Without a `kind` it is a plain cut.
+@derive(std.Json, Eq)
+pub struct Join {
+    kind: str = ""
+    way: str = ""
+    seconds: f64 = 1.0
+    /// How soft the edge is, in percent.
+    soft: i64 = 10
+}
+
+@derive(Copy, Eq)
+pub enum Change { Dissolve, Black, White, Blur, Wipe, Open, Close, Clock, Doors, Blinds, Slide, Push, Uncover, ZoomIn, ZoomOut, Spin }
+
+/// Every kind, its name in files and its name for people.
+const CHANGES: [(Change, str, str); 16] = [
+    (.Dissolve, "dissolve", "Cross dissolve"), (.Black, "black", "Through black"), (.White, "white", "Through white"), (.Blur, "blur", "Blur")
+    (.Wipe, "wipe", "Wipe"), (.Open, "circle-open", "Circle open"), (.Close, "circle-close", "Circle close"), (.Clock, "clock", "Clock wipe"), (.Doors, "doors", "Barn doors"), (.Blinds, "blinds", "Blinds")
+    (.Slide, "slide", "Slide"), (.Push, "push", "Push"), (.Uncover, "uncover", "Uncover"), (.ZoomIn, "zoom-in", "Zoom in"), (.ZoomOut, "zoom-out", "Zoom out"), (.Spin, "spin", "Spin")
+]
+/// The groups of the picker, and where each ends in the list above.
+const FAMILIES: [(str, u64, u64); 3] = [("Fades", 0, 4), ("Shapes", 4, 10), ("Moves", 10, 16)]
+
+const SHORTEST_JOIN: f64 = 0.1
+const LONGEST_JOIN: f64 = 10.0
+const NEW_JOIN: f64 = 1.0
+
+fn Change.id(c: Change) -> str { for k in CHANGES { if k.0 == c { return k.1.clone() } }; "" }
+fn Change.name(c: Change) -> str { for k in CHANGES { if k.0 == c { return k.2.clone() } }; "" }
+/// A kind that a later version made shows as a dissolve.
+fn Join.change(j: Join) -> Change { for k in CHANGES { if k.1 == j.kind { return k.0 } }; .Dissolve }
+fn Join.on(j: Join) -> bool { j.kind != "" }
+
+/// The directions it can have, for files and for people. The first is where it starts out.
+fn Change.ways(c: Change) -> Vec<(str, str)> {
+    match c {
+        .Wipe => [("right", "Right"), ("left", "Left"), ("down", "Down"), ("up", "Up")]
+        .Slide | .Push | .Uncover => [("left", "Left"), ("right", "Right"), ("up", "Up"), ("down", "Down")]
+        .Doors | .Blinds => [("across", "Sideways"), ("down", "Up and down")]
+        .Clock | .Spin => [("right", "Clockwise"), ("left", "Reverse")]
+        _ => []
+    }
+}
+/// Whether its edge can be soft.
+fn Change.edged(c: Change) -> bool { c == .Wipe || c == .Open || c == .Close || c == .Clock || c == .Doors || c == .Blinds }
+/// The direction in use.
+fn Join.toward(j: Join) -> str {
+    let all = j.change().ways()
+    for w in all { if w.0 == j.way { return w.0.clone() } }
+    if all.len() > 0 { all[0].0.clone() } else { "" }
+}
+
+fn Join.settle(mut j: Join) {
+    j.seconds = std.num.clamp(j.seconds, SHORTEST_JOIN, LONGEST_JOIN)
+    j.soft = std.num.clamp(j.soft, 0, 100)
+}
+
+/// The longest that the transition into clip `i` can be. It never takes more than half of a clip, so that two
+/// of them never meet.
+fn Project.most_join(p: Project, i: u64) -> f64 {
+    if i == 0 || i >= p.clips.len() { return 0.0 }
+    std.num.min(LONGEST_JOIN, std.num.min(p.clips[i - 1].seconds(), p.clips[i].seconds()))
+}
+/// The transition into clip `i`, no longer than there is room for. It gets its own length back when the clips
+/// grow again.
+fn Project.joint(p: Project, i: u64) -> Option<Join> {
+    if i == 0 || i >= p.clips.len() { return .None }
+    if !p.clips[i].join.on() { return .None }
+    let j = p.clips[i].join.clone()
+    j.seconds = std.num.min(j.seconds, p.most_join(i))
+    .Some(move j)
+}
+
+/// Clip `i` as the movie shows it. A transition takes the place of the clip's own fade at that end.
+fn Project.dressed(p: Project, i: u64) -> Clip {
+    let c = p.clips[i].clone()
+    if p.joint(i) is .Some(_) { c.fade_in = 0.0 }
+    if p.joint(i + 1) is .Some(_) { c.fade_out = 0.0 }
+    move c
+}
+
+/// The second clip that is in the picture during a transition. `t` counts from its start and can be before it
+/// or after its end. `part` goes from 0 to 1, and `leaving` says that it is the one that goes.
+@derive(Eq)
+pub struct Mix { clip: Clip, t: f64, join: Join, part: f64, leaving: bool }
+
+/// What else is in the picture at `t`, when clip `i` is the one that the movie is at.
+fn Project.mix(p: Project, starts: Vec<f64>, i: u64, t: f64) -> Option<Mix> {
+    // The exact ends belong to one clip alone.
+    let hair = 0.000001
+    if p.joint(i) is .Some(j) {
+        let from = starts[i] - j.seconds / 2.0
+        if t < from + j.seconds - hair { return .Some(Mix { clip: p.dressed(i - 1), t: t - starts[i - 1], part: std.num.clamp((t - from) / j.seconds, 0.0, 1.0), join: move j, leaving: true }) }
+    }
+    if p.joint(i + 1) is .Some(j) {
+        let from = starts[i + 1] - j.seconds / 2.0
+        if t > from + hair { return .Some(Mix { clip: p.dressed(i + 1), t: t - starts[i + 1], part: std.num.clamp((t - from) / j.seconds, 0.0, 1.0), join: move j, leaving: false }) }
+    }
+    .None
+}
+
+/// Whether clip `i` goes on exactly where the one before it stopped, as after a split.
+fn Project.flows(p: Project, i: u64) -> bool {
+    let k = i - 1
+    p.clips[k].path == p.clips[i].path && p.clips[k].rate == p.clips[i].rate && p.clips[k].volume == p.clips[i].volume && (p.clips[i].begin - p.clips[k].end).abs() < 0.001
+}

@@ -13,7 +13,7 @@ const QUEUE: u64 = 6
 
 enum See {
     /// One picture, for a playhead that is standing still.
-    Show { round: u64, clip: Clip, t: f64, size: Size, original: bool, whole: bool = false, words: Vec<Word> = [], at: f64 = 0.0 }
+    Show { round: u64, clip: Clip, t: f64, size: Size, original: bool, whole: bool = false, words: Vec<Word> = [], at: f64 = 0.0, mix: Option<Mix> = .None }
     Play { round: u64, project: Project, from: f64, size: Size, pens: Vec<Pen> = [] }
     /// Stops playing. `close` also lets go of the files.
     Rest { close: bool }
@@ -22,7 +22,7 @@ enum See {
 /// A finished picture. While playing, `at` is when to show it, `i` is its clip and `simple` says that
 /// its detail was left out. Standing still it comes with a small one of the clip without adjustments,
 /// and `took` is how many nanoseconds both needed.
-struct Shot { round: u64, at: f64, i: u64, picture: shell.Pixels, simple: bool = false, whole: bool = false, small: shell.Pixels = shell.Pixels { w: 0, h: 0, rgba: [] }, took: u64 = 0, spots: Vec<Spot> = [] }
+struct Shot { round: u64, at: f64, i: u64, picture: shell.Pixels, simple: bool = false, whole: bool = false, small: shell.Pixels = shell.Pixels { w: 0, h: 0, rgba: [] }, took: u64 = 0, spots: Vec<Spot> = [], pair: Vec<shell.Pixels> = [] }
 
 /// Movie time as heard. `base` is the wall clock's reading, in nanoseconds, when the movie was at 0.
 struct Clock {
@@ -68,11 +68,13 @@ fn watch(inbox: std.sync.Channel<See>, stills: std.sync.Channel<Shot>, shots: st
         }
         match ask {
             .Rest { close } => if close { shelf.clear() }
-            .Show { round, clip, t, size, original, whole, words, at } => {
+            .Show { round, clip, t, size, original, whole, words, at, mix } => {
                 let begun = std.perf.now_ns()
-                let (picture, spots) = shelf.picture(if original { clip.original() } else { clip.clone() }, size, t, false, words, at)
+                shelf.pairs = true
+                shelf.pair = []
+                let (picture, spots) = shelf.picture(if original { clip.original() } else { clip.clone() }, size, t, false, words, at, if original { plain_mix(mix) } else { mix.clone() })
                 let small = shelf.sample(clip, t)
-                let _ = stills.try_send(Shot { round, at: t, i: 0, picture: move picture, whole, small: move small, took: std.perf.now_ns() - begun, spots: move spots })
+                let _ = stills.try_send(Shot { round, at: t, i: 0, picture: move picture, whole, small: move small, took: std.perf.now_ns() - begun, spots: move spots, pair: std.mem.replace(mut shelf.pair, []) })
             }
             .Play { round, project, from, size, pens } => roll(mut shelf, round, project, from, size, pens, inbox, shots, clock)
         }
@@ -88,6 +90,8 @@ fn Clip.simple(c: Clip) -> Clip {
     out.retouch.take(e)
     move out
 }
+/// A transition between the clips as they came.
+priv fn plain_mix(mix: Option<Mix>) -> Option<Mix> { match mix { .Some(m) => { let out = m.clone(); out.clip = m.clip.original(); .Some(move out) }, .None => .None } }
 /// What decides how a photo looks at one moment. As long as it stays the same, so does the picture.
 @derive(Eq)
 struct Seen { i: u64, level: f64, words: Vec<(u64, f64)> }
@@ -97,6 +101,7 @@ fn Seen.of(i: u64, level: f64, words: Vec<Word>, t: f64) -> Seen { let out = See
 const SLOW: f64 = 0.8 / FPS
 
 priv fn roll(mut shelf: Shelf, round: u64, p: Project, from: f64, z: Size, pens: Vec<Pen>, inbox: std.sync.Channel<See>, shots: std.sync.Channel<Shot>, clock: Clock) needs { reel.Win, reel.Mac, std.Unsafe, std.sys.Fs, desk.Wic, desk.ImageIO, std.tasks.Tasks } {
+    shelf.pairs = false
     let starts = p.starts()
     let length = starts[starts.len() - 1]
     let n = (from * FPS + HAIR).floor().to_u64()
@@ -112,15 +117,17 @@ priv fn roll(mut shelf: Shelf, round: u64, p: Project, from: f64, z: Size, pens:
         if clock.time(round) is .Some(now) { if now > t + 0.07 { n = std.num.max(n + 1, (now * FPS).floor().to_u64() + 1); continue } }
         let (i, local) = moment(starts, t)
         n += 1
-        let c = p.clips[i]
+        let c = p.dressed(i)
+        let mix = p.mix(starts, i, t)
         let words = words_at(p.texts, pens, t, length)
-        let now = if c.photo() { Option<Seen>.Some(Seen.of(i, c.level(local), words, t)) } else { Option<Seen>.None }
+        let now = if c.photo() && mix is .None { Option<Seen>.Some(Seen.of(i, c.level(local), words, t)) } else { Option<Seen>.None }
         if now is .Some(_) && now == same { continue }
         same = move now
         let bare = c.simple()
-        let costly = bare != c
+        let costly = bare != c || mix is .Some(m) && m.clip.simple() != m.clip
+        if simple { if mix is .Some(m) { let other = m.clone(); other.clip = m.clip.simple(); mix = .Some(move other) } }
         let begun = std.perf.now_ns()
-        let (picture, spots) = shelf.picture(if simple { bare } else { c.clone() }, z, local, false, words, t)
+        let (picture, spots) = shelf.picture(if simple { bare } else { c.clone() }, z, local, false, words, t, mix)
         if costly && !simple {
             let took = (std.perf.now_ns() - begun).to_f64() / 1.0e9
             pace = if pace == 0.0 { took } else { pace * 0.8 + took * 0.2 }

@@ -50,6 +50,8 @@ pub struct Clip {
     retouch: Retouch = Retouch {}
     /// Where a sound track starts in the movie.
     offset: f64 = 0.0
+    /// How it comes in after the clip before it.
+    join: Join = Join {}
 }
 
 @derive(std.Json, Eq)
@@ -84,6 +86,7 @@ fn Clip.settle(mut c: Clip) {
     c.fade = std.num.clamp(c.fade, 0.0, c.seconds() / 2.0)
     c.fade_in = std.num.clamp(c.fade_in, 0.0, c.seconds() / 2.0)
     c.fade_out = std.num.clamp(c.fade_out, 0.0, c.seconds() / 2.0)
+    c.join.settle()
     let r = c.retouch.clone()
     r.take(c.retouch.edit())
     r.tilt = std.num.clamp(r.tilt, -45.0, 45.0)
@@ -143,6 +146,7 @@ fn Clip.newer(c: Clip) -> bool { c.retouch != (Retouch {}) || c.zoom < 1.0 }
 /// from 2.2 on.
 fn Project.era(p: Project) -> u64 {
     if p.texts.len() > 0 { return 4 }
+    for i in 1..std.num.max(1, p.clips.len()) { if p.clips[i].join.on() { return 4 } }
     for c in p.clips { if c.fade_in != c.fade_out { return 4 } }
     for c in p.tracks { if c.fade_in != c.fade_out { return 4 } }
     for c in p.clips { if c.newer() { return 3 } }
@@ -252,13 +256,19 @@ fn Project.edit(mut p: Project, track: bool, i: u64, move act: Act) -> Option<u6
         .Move { to: t } => {
             let it = items.remove(i) ?? Clip {}
             to = std.num.min(t, items.len())
+            let first = if items.len() > 0 { if i == 0 { items[0].join.clone() } else { Join {} } } else { Join {} }
             items = placed(items, to, move it)
+            // A transition goes along with the clip that it brings in. The one of a clip that is the first now
+            // goes to the clip that was, so that none gets lost.
+            if !track && i == 0 && to > 0 && first.on() { items[to].join = move first }
+            if !track && i > 0 && to == 0 { let lost = items[0].join.clone(); items[1].join = move lost }
         }
         .Update { item } => items[i] = move item
         .Turn { by } => items[i].turn(by)
         .Duplicate => {
             let twin = items[i].clone()
             if track { twin.offset += twin.seconds() }
+            twin.join = Join {}
             items = placed(items, i + 1, move twin)
             to = i + 1
         }
@@ -270,6 +280,7 @@ fn Project.edit(mut p: Project, track: bool, i: u64, move act: Act) -> Option<u6
             // Nobody sees or hears the cut, so only the outer ends fade.
             items[i].fade_out = 0.0
             right.fade_in = 0.0
+            right.join = Join {}
             if track { right.offset += at }
             items = placed(items, i + 1, move right)
             to = i + 1
@@ -283,7 +294,7 @@ fn Project.edit(mut p: Project, track: bool, i: u64, move act: Act) -> Option<u6
         }
         .TrimEnd { by } => if items[i].photo() { items[i].stay(items[i].seconds() + by) } else { items[i].end += by * items[i].rate }
     }
-    if track { p.tracks = move items } else { p.clips = move items }
+    if track { p.tracks = move items } else { p.clips = move items; if p.clips.len() > 0 { p.clips[0].join = Join {} } }
     p.settle()
     .Some(to)
 }

@@ -53,10 +53,11 @@ fn export(o: Order, progress: Progress) -> Made needs { reel.Win, reel.Mac, std.
         if progress.stop.load(.Relaxed) { break }
         let at = n.to_f64() / FPS
         let (i, t) = moment(starts, at)
-        let c = o.project.clips[i]
+        let c = o.project.dressed(i)
+        let both = o.project.mix(starts, i, at)
         let words = words_at(o.project.texts, o.pens, at, length)
-        let now = if c.photo() { Option<Seen>.Some(Seen.of(i, c.level(t), words, at)) } else { Option<Seen>.None }
-        if now is .None || now != kept { let (picture, _) = shelf.picture(c, z, t, true, words, at); raw = nv12(picture); kept = move now }
+        let now = if c.photo() && both is .None { Option<Seen>.Some(Seen.of(i, c.level(t), words, at)) } else { Option<Seen>.None }
+        if now is .None || now != kept { let (picture, _) = shelf.picture(c, z, t, true, words, at, both); raw = nv12(picture); kept = move now }
         let pcm: Vec<f32> = []
         mix.pull(1600, mut pcm)
         ok = m.picture(raw.view_of()) && m.sound(pcm.view_of(), n * 1600)

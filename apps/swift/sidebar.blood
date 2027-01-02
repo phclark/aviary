@@ -17,7 +17,7 @@ fn sidebar(mut v: ui.View<Msg>, s: App) {
         for (side, label, row) in TABS { all.push(shell.Tab<Msg> { label: label.clone(), row: row.clone(), on: s.tab == side, msg: Msg.Show { side, flip: false } }) }
         shell.tabs(mut v, "tabs", all, head, ACCENT)
     } else {
-        let title = if s.lane == .Track { "Sound" } else if s.listing { "Fonts" } else { "Text" }
+        let title = if s.lane == .Track { "Sound" } else if s.lane == .Join { "Transition" } else if s.listing { "Fonts" } else { "Text" }
         shell.words(mut v, "side title", shell.Area { x: a.x + 16.0, y: head.y, w: 100.0, h: head.h }, title, 16.0, .Semi, shell.ink(shell.TEXT), .Left)
         if s.listing { shell.press(mut v, "side done", "Done", shell.Area { x: head.x + head.w - 62.0, y: head.y + 1.0, w: 62.0, h: 30.0 }, 13.0, shell.veil(0xffffff, 0.1), shell.TEXT, .Fonts) }
         else { pressed(mut v, s, "side delete", "Delete", shell.Area { x: head.x + head.w - 84.0, y: head.y + 1.0, w: 84.0, h: 30.0 }, "trash-2", .Delete) }
@@ -143,6 +143,7 @@ priv fn row(mut v: ui.View<Msg>, s: App, r: Row, w: f32, h: f32, top: bool) {
                 shell.words(mut v, "look name ${i}", shell.Area { x: a.x, y: a.y + a.h + 3.0, w: a.w, h: 19.0 }, look.name(), 12.0, .Semi, shell.ink(if lit { ACCENT } else { shell.TEXT }), .Center)
             }
         }
+        .Changes { i } => changes(mut v, s, i, w)
         .Words => {
             let look = v.style(ui.Style {
                 radius: 8.0, border_w: 1.0, font: shell.type_face(13.5, .Semi), color: .Some(shell.ink(shell.TEXT)), pad: ui.Insets { left: 9.0, right: 6.0 }

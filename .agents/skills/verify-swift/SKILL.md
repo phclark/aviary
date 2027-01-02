@@ -52,6 +52,7 @@ $X --home $P/home --do "Try Sample;Seek 7;Split;Set Speed=150;Style Honey;Adjust
 | `Fold Light`, `Fold Color`, `Fold Detail` | Opens or closes that group in Adjust |
 | `Recent 0`, `Remove First` | On the first screen: opens that row, and presses the x of the first one |
 | `Scroll` | Scrolls the sidebar or the first screen's list down |
+| `Kind Wipe`, `Way left`, `Over Spin` | The selected transition: its kind, its direction, and the pointer resting on a kind |
 | `Tile 2`, `Add Selected` | On the All media board, counted from 0 |
 | `Enter`, `Escape`, `Save`, `Discard` | The key, or the answer to a question |
 | `Check Now` | Presses the button of that name in About. Set `AVIARY_UPDATE_URL=http://127.0.0.1:9/list` to see it without an answer |
@@ -60,7 +61,7 @@ $X --home $P/home --do "Try Sample;Seek 7;Split;Set Speed=150;Style Honey;Adjust
 | `Shot name.png` | A picture in the middle of the steps |
 | `State`, `Report` | Prints the project as JSON, or how late pictures came while playing and how many came without detail |
 
-An unknown step prints `No step called …` and ends the run. Other options: files to open, `--size 780x500` for the window, `--export movie.mp4` to write the movie, with `--short 720` for the smaller size, and `--time` to print how long each picture of a paused clip took to make.
+An unknown step prints `No step called …` and ends the run. Other options: files to open, `--size 780x500` for the window, `--export movie.mp4` to write the movie, with `--short 720` for the smaller size, and `--time` to print how long each picture of a paused clip took to make, and each painting of the timeline.
 
 `--do` skips the pointer. Presses, drags and the wheel are proven by `./nest test swift`, whose `pointer_tests.blood` sends them through the drawn window. Add a case there when you change what a press does.
 

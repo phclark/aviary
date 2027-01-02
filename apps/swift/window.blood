@@ -1,7 +1,7 @@
 /// Keeps the pictures the window shows up to date: the movie, its glass, the timeline and icons.
 namespace swift
 
-priv fn put(mut sh: ui.Window, mut id: ui.ImageId, p: shell.Pixels) needs { ui.WindowHost } {
+fn put(mut sh: ui.Window, mut id: ui.ImageId, p: shell.Pixels) needs { ui.WindowHost } {
     if p.w == 0 || p.h == 0 { return }
     id = if id.is_none() { sh.upload_image(p.rgba.view_of(), p.w, p.h) } else { sh.replace_image(id, p.rgba.view_of(), p.w, p.h) }
 }
@@ -20,6 +20,7 @@ fn App.stock(mut s: App, mut sh: ui.Window, folder: str) needs { ui.WindowHost, 
         s.icon(mut sh, folder, "${name} dim", name, 18.0, 0x767a84)
     }
     for (name, rgb) in [("file-plus-2", DEEP), ("folder-open", shell.TEXT)] { s.icon(mut sh, folder, "${name} start", name, 26.0, rgb) }
+    for name in ["plus", "transition"] { s.icon(mut sh, folder, "${name} tiny", name, 12.0, shell.TEXT) }
     for name in ["crop", "trash-2"] { s.icon(mut sh, folder, "${name} mid", name, 16.0, shell.TEXT) }
     for name in ["sun", "palette", "scan"] { s.icon(mut sh, folder, "${name} small", name, 16.0, ACCENT) }
     for name in ["chevron-down", "chevron-right"] { s.icon(mut sh, folder, "${name} small", name, 14.0, shell.TEXT) }
@@ -54,9 +55,11 @@ fn App.sight(s: App) -> Option<Sight> {
     if s.trimming() is .Some(e) { return .Some(Sight { clip: e.0.clone(), t: e.1, size: s.fine(), original: false, words: words_at(texts, pens, e.2, s.length), at: e.2 }) }
     if s.staged() is .Some(p) { texts = p.texts.clone() }
     let i = s.active()
-    let c = s.p.clips[i].clone()
-    if s.lane == .Clip && s.index == i { if s.draft is .Some(d) { c = d.clone() } }
-    .Some(Sight { clip: c, t: s.t - s.starts[i], size: s.fine(), original: s.comparing, words: words_at(texts, pens, s.t, s.length), at: s.t })
+    // The clips as they are being changed, and both of them where one gives way to the next.
+    let p = if s.draft is .Some(_) { s.p.clone() } else { Project {} }
+    if s.draft is .Some(d) { if (s.lane == .Clip || s.lane == .Join) && s.index < p.clips.len() { p.clips[s.index] = d.clone() } }
+    let (c, mix) = if p.clips.len() > 0 { (p.dressed(i), p.mix(s.starts, i, s.t)) } else { (s.p.dressed(i), s.p.mix(s.starts, i, s.t)) }
+    .Some(Sight { clip: c, t: s.t - s.starts[i], size: s.fine(), original: s.comparing, words: words_at(texts, pens, s.t, s.length), at: s.t, mix })
 }
 
 /// The shape the pointer has where the app decides it: arrows over an edge that can be dragged.
@@ -115,6 +118,7 @@ fn App.sync(mut s: App, mut sh: ui.Window, settled: bool) -> bool needs { ui.Win
         if s.shown.trim_key != .Some(key.clone()) { put(mut sh, mut s.shown.trim, s.trimmer(part, w, h)); s.shown.trim_key = .Some(move key); changed = true }
     } } } }
     if s.side() == .Styles && s.beside() { if s.sync_looks(mut sh) { changed = true } }
+    if s.side() == .Join && s.beside() { if s.sync_joins(mut sh) { changed = true } } else { s.peek = .None }
     if s.sync_glass(mut sh, p, f) { changed = true }
     changed
 }

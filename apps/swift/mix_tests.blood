@@ -1,0 +1,148 @@
+/// The pictures of every transition, and which two pictures they are made from.
+namespace swift
+
+/// A picture that gets lighter to the right, in one color.
+priv fn slope(w: u64, h: u64, rgb: [u8; 3]) -> shell.Pixels {
+    let p = shell.Pixels.new(w, h)
+    for i in 0..(w * h) { for k in 0..3u64 { p.rgba[i * 4 + k] = (rgb[k].to_u64() * (i % w + w) / (w * 2)).to_u8() }; p.rgba[i * 4 + 3] = 255u8 }
+    move p
+}
+priv fn flat(w: u64, h: u64, rgb: [u8; 3]) -> shell.Pixels {
+    let p = shell.Pixels.new(w, h)
+    for i in 0..(w * h) { for k in 0..3u64 { p.rgba[i * 4 + k] = rgb[k] }; p.rgba[i * 4 + 3] = 255u8 }
+    move p
+}
+priv fn mixed_at(kind: str, way: str, soft: i64, part: f64) -> shell.Pixels needs { std.tasks.Tasks } {
+    let lab = Lab {}
+    mix_pictures(flat(160, 90, [200u8, 0u8, 0u8]), flat(160, 90, [0u8, 0u8, 200u8]), Join { kind: kind.clone(), way: way.clone(), soft }, part, mut lab)
+}
+/// O for the old picture, N for the new one and - for anything between, at the middle of each of nine fields.
+priv fn fields(p: shell.Pixels) -> str {
+    let out = ""
+    for y in 0..3u64 { for x in 0..3u64 {
+        let i = ((y * 2 + 1) * p.h / 6 * p.w + (x * 2 + 1) * p.w / 6) * 4
+        out = "${out}${if p.rgba[i] > 190u8 && p.rgba[i + 2] < 10u8 { "O" } else if p.rgba[i + 2] > 190u8 && p.rgba[i] < 10u8 { "N" } else { "-" }}"
+    } }
+    move out
+}
+
+priv fn copy(p: shell.Pixels) -> shell.Pixels { shell.Pixels { w: p.w, h: p.h, rgba: p.rgba.clone() } }
+priv fn kinds(p: Project) -> str { let out = ""; for c in p.clips { out = "${out}${c.path}${if c.join.on() { c.join.kind[0..1].clone() } else { "." }} " }; out }
+
+test "every transition begins with the old picture and ends with the new one, and changes evenly" { provide { std.tasks.PoolTasks } {
+    for k in CHANGES {
+        let ways = k.0.ways()
+        if ways.len() == 0 { ways.push(("", "")) }
+        for w in ways {
+            let lab = Lab {}
+            let (a, b) = (slope(64, 36, [250u8, 90u8, 10u8]), slope(64, 36, [10u8, 120u8, 240u8]))
+            let j = Join { kind: k.1.clone(), way: w.0.clone() }
+            assert mix_pictures(copy(a), copy(b), j, 0.0, mut lab).rgba == a.rgba && mix_pictures(copy(a), copy(b), j, 1.0, mut lab).rgba == b.rgba
+            // Right beside both ends hardly anything has changed, so nothing jumps.
+            for (part, like) in [(0.002f64, a.rgba.view_of()), (0.998, b.rgba.view_of())] {
+                let p = mix_pictures(copy(a), copy(b), j, part, mut lab)
+                let off: u64 = 0
+                for i in 0..p.rgba.len() { off += (p.rgba[i].to_i64() - like[i].to_i64()).abs().to_u64() }
+                assert off / (64 * 36) < 9
+                for i in 0..(64 * 36u64) { assert p.rgba[i * 4 + 3] == 255u8 }
+            }
+        }
+    }
+} }
+
+test "each transition goes where its direction says" { provide { std.tasks.PoolTasks } {
+    for kind in ["wipe", "slide", "push", "uncover"] {
+        assert fields(mixed_at(kind, "right", 0, 0.52)) == "NNONNONNO"
+        assert fields(mixed_at(kind, "left", 0, 0.52)) == "ONNONNONN"
+        assert fields(mixed_at(kind, "down", 0, 0.52)) == "NNNNNNOOO"
+        assert fields(mixed_at(kind, "up", 0, 0.52)) == "OOONNNNNN"
+    }
+    assert fields(mixed_at("circle-open", "", 0, 0.3)) == "OOOONOOOO" && fields(mixed_at("circle-close", "", 0, 0.7)) == "NNNNONNNN"
+    assert fields(mixed_at("clock", "right", 0, 0.3)) == "ONNO-NOOO"
+    assert fields(mixed_at("clock", "left", 0, 0.3))[3..4] == "N"
+    assert fields(mixed_at("doors", "across", 0, 0.5)) == "ONOONOONO" && fields(mixed_at("doors", "down", 0, 0.5)) == "OOONNNOOO"
+    assert fields(mixed_at("dissolve", "", 0, 0.5)) == "---------"
+    // In the middle of a fade through black or white there is nothing else.
+    assert mixed_at("black", "", 0, 0.5).rgba[0] == 0u8 && mixed_at("white", "", 0, 0.5).rgba[0] == 255u8
+    // A soft edge has both pictures in it.
+    assert fields(mixed_at("wipe", "right", 100, 0.5)) == "---------"
+} }
+
+test "a push moves both pictures together without a gap" { provide { std.tasks.PoolTasks } {
+    let lab = Lab {}
+    let (a, b) = (slope(100, 20, [200u8, 200u8, 200u8]), slope(100, 20, [200u8, 200u8, 200u8]))
+    let j = Join { kind: "push", way: "left" }
+    let p = mix_pictures(shell.Pixels { w: 100, h: 20, rgba: a.rgba.clone() }, shell.Pixels { w: 100, h: 20, rgba: b.rgba.clone() }, j, 0.5, mut lab)
+    for x in 0..100u64 { assert p.rgba[x * 4] == a.rgba[((x + 50) % 100) * 4] }
+} }
+
+priv fn three() -> Project {
+    Project { clips: [
+        Clip { path: "a", length: 10.0, begin: 1.0, end: 5.0, fade_in: 0.5, fade_out: 0.5 }
+        Clip { path: "b", length: 10.0, begin: 0.25, end: 3.25, fade_in: 0.5, fade_out: 0.5, join: Join { kind: "wipe", seconds: 1.0 } }
+        Clip { path: "c", kind: "photo", audio: false, length: 2.0, end: 2.0, join: Join { kind: "dissolve", seconds: 4.0 } }
+    ] }
+}
+
+test "a transition lies around the cut, and both clips go on past their ends" {
+    let p = three()
+    let starts = p.starts()
+    assert starts[3] == 9.0
+    assert p.mix(starts, 0, 3.49) is .None && p.mix(starts, 1, 4.5) is .None
+    let before = p.mix(starts, 0, 3.75) ?? Mix { clip: Clip {}, t: 9.0, join: Join {}, part: 9.0, leaving: true }
+    assert before.clip.path == "b" && before.t == -0.25 && before.part == 0.25 && !before.leaving
+    let after = p.mix(starts, 1, 4.25) ?? Mix { clip: Clip {}, t: 9.0, join: Join {}, part: 9.0, leaving: false }
+    assert after.clip.path == "a" && after.t == 4.25 && after.part == 0.75 && after.leaving
+    // The files go on there, until they have no more to show.
+    assert about(after.clip.source(after.t, true), 5.25 + 0.5 / 30.0) && about(after.clip.source(after.t), 5.0)
+    assert about(before.clip.source(before.t, true), 0.5 / 30.0) && before.clip.source(-3.0, true) == 0.0
+    // It gives way to short clips, and never fades on top.
+    assert p.joint(2) is .Some(j) && j.seconds == 2.0 && p.clips[2].join.seconds == 4.0
+    assert p.dressed(0).fade_in == 0.5 && p.dressed(0).fade_out == 0.0 && p.dressed(1).fade_in == 0.0 && p.dressed(1).fade_out == 0.0
+    assert p.joint(0) is .None && p.joint(3) is .None
+}
+
+test "both clips sound during a transition, as far as their files go" {
+    let v = parts_of(three())
+    assert v.len() == 2
+    assert v[0].from == 0 && v[0].to == 216000 && v[0].go.from == 168000 && v[0].go.len == 48000 && v[0].come.len == 0 && v[0].fade_out == 0.0
+    // Only a quarter of a second lies before the part of the second clip that is in use.
+    assert v[1].from == 180000 && v[1].begin == 0.0 && v[1].come.from == 168000 && v[1].to == 384000
+    assert v[0].go.at(168000, false) == 1.0 && v[0].go.at(216000, false) < 0.0001
+    let both = v[0].go.at(190000, false) * v[0].go.at(190000, false) + v[1].come.at(190000, true) * v[1].come.at(190000, true)
+    assert (both - 1.0).abs() < 0.0001
+    // A clip that was only split sounds as if it were whole.
+    let q = Project { clips: [Clip { path: "a", length: 9.0, end: 4.0 }, Clip { path: "a", length: 9.0, begin: 4.0, end: 9.0, join: Join { kind: "dissolve" } }] }
+    let w = parts_of(q)
+    assert (w[0].go.at(190000, false) + w[1].come.at(190000, true) - 1.0).abs() < 0.0001
+}
+
+test "transitions stay with the clips that they bring in" {
+    let p = three()
+    assert kinds(p) == "a. bw cd "
+    let q = p.clone()
+    let _ = q.edit(false, 2, .Move { to: 1 })
+    assert kinds(q) == "a. cd bw "
+    // A clip that becomes the first hands its transition to the one that was.
+    let _ = q.edit(false, 2, .Move { to: 0 })
+    assert kinds(q) == "b. aw cd "
+    let _ = q.edit(false, 0, .Move { to: 2 })
+    assert kinds(q) == "a. cd bw "
+    let s = p.clone()
+    let _ = s.edit(false, 1, .Split { at: 1.0 })
+    assert kinds(s) == "a. bw b. cd "
+    let _ = s.edit(false, 1, .Duplicate)
+    assert kinds(s) == "a. bw b. b. cd "
+    let _ = s.edit(false, 1, .Delete)
+    assert kinds(s) == "a. b. b. cd "
+    let _ = s.edit(false, 0, .Delete)
+    let _ = s.edit(false, 0, .Delete)
+    let _ = s.edit(false, 0, .Delete)
+    assert kinds(s) == "c. "
+    // Files of version 2.1 stay what they are, unless there is a transition.
+    assert p.era() == 4 && s.era() == 0
+    let back = read_movie(p.written()) ?? Project {}
+    assert back == p
+    // What a version doesn't know about a plain project it passes over.
+    assert read_movie(s.written().replace("\"shape\"", "\"unheard\":{\"a\":1},\"shape\"")) is .Some(_)
+}

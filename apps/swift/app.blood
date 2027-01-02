@@ -5,15 +5,15 @@ namespace swift
 pub const ACCENT: u32 = 0x70edf5
 const DEEP: u32 = 0x0b2426
 
-/// The three rows of the timeline that hold something, and what an item is.
+/// What an item on the timeline is. A transition goes by the number of the clip that it brings in.
 @derive(Copy, Eq)
-pub enum Lane { Clip, Track, Text }
+pub enum Lane { Clip, Track, Text, Join }
 const SHAPES: [str; 3] = ["Wide", "Portrait", "Square"]
 const COLORS: [str; 8] = ["#ffffff", "#111318", "#ffd84d", "#ff8a4c", "#ff5c7a", "#b38bff", "#70edf5", "#7ee08a"]
 
 /// What the sidebar shows. A clip has the first four as tabs.
 @derive(Copy, Eq)
-pub enum Side { None, Clip, Picture, Adjust, Styles, Text }
+pub enum Side { None, Clip, Picture, Adjust, Styles, Text, Join }
 
 /// Everything a slider can change.
 @derive(Copy, Eq)
@@ -22,6 +22,8 @@ pub enum Dial {
     Tune { key: darkroom.Key }
     /// How strong the look is, and how far the picture in the crop view is straightened.
     Grade, Tilt
+    /// The edge of a transition.
+    Soft
 }
 
 /// The ways a text can be written that are on or off.
@@ -75,6 +77,13 @@ pub enum Msg {
     Turn { dial: Dial, slide: shell.Slide }
     /// The number beside a slider, typed.
     Number { dial: Dial, step: shell.NumberStep }
+    /// Adds a transition into this clip or selects the one there is. 0 is the one nearest to the playhead.
+    Join { at: u64 }
+    Blend { kind: Change }
+    Way { to: str }
+    EveryJoin, NoJoins
+    /// Which kind of transition the pointer is on.
+    Peek { i: Option<u64> }
     AddText
     /// The whole text at once, for checks, and what a key or a paste did to it.
     Write { text: str }
@@ -170,7 +179,11 @@ struct Tile { id: ui.ImageId = ui.ImageId.none(), area: shell.Area = shell.Area 
 
 /// A picture the preview needs. `whole` is the crop view, which shows what the crop leaves out too.
 @derive(Eq)
-struct Sight { clip: Clip, t: f64, size: Size, original: bool, whole: bool = false, words: Vec<Word> = [], at: f64 = 0.0 }
+struct Sight { clip: Clip, t: f64, size: Size, original: bool, whole: bool = false, words: Vec<Word> = [], at: f64 = 0.0, mix: Option<Mix> = .None }
+
+/// What the kinds of transitions were painted from.
+@derive(Eq)
+struct JoinsKey { index: u64, join: Join, pair: u64, media: u64, w: u64, h: u64 }
 
 /// What the looks were painted from.
 @derive(Eq)
@@ -197,6 +210,9 @@ struct Shown {
     /// The clip's own picture, small and without adjustments, for Auto and the looks.
     small: shell.Pixels = shell.Pixels { w: 0, h: 0, rgba: [] }
     looks: Vec<ui.ImageId> = [], looks_key: Option<LooksKey> = .None
+    /// Both clips of the last transition shown, small, which one that was and how many there have been.
+    pair: Vec<shell.Pixels> = [], pair_of: u64 = 0, pairs: u64 = 0
+    joins: Vec<ui.ImageId> = [], joins_key: Option<JoinsKey> = .None
 }
 
 const UNDO: u64 = 80
@@ -223,6 +239,8 @@ struct App {
     field: ui.TextField = ui.TextField {}, typing: bool = false
     fonts: Vec<Family> = [], carry: Option<Carry> = .None
     tint: [f64; 3] = [0.0, 0.0, 1.0]
+    /// The kind of transition under the pointer, and since when.
+    peek: Option<u64> = .None, peeked: u64 = 0
     number: shell.Number<Dial> = shell.no_number<Dial>()
     /// The open group of adjustments, or 3 when all are closed.
     section: u64 = 0
@@ -263,11 +281,11 @@ fn App.selected(s: App) -> Option<Clip> {
     match s.lane {
         .Track => if s.index < s.p.tracks.len() { .Some(s.p.tracks[s.index].clone()) } else { .None }
         .Clip => if s.index < s.p.clips.len() { .Some(s.p.clips[s.index].clone()) } else { .None }
-        .Text => .None
+        .Text | .Join => .None
     }
 }
-/// Whether anything is selected, be it a clip, a sound or a text.
-fn App.any(s: App) -> bool { s.index < (match s.lane { .Clip => s.p.clips.len(), .Track => s.p.tracks.len(), .Text => s.p.texts.len() }) }
+/// Whether anything is selected, be it a clip, a sound, a text or a transition.
+fn App.any(s: App) -> bool { if s.lane == .Join { return s.p.joint(s.index) is .Some(_) }; s.index < (match s.lane { .Clip => s.p.clips.len(), .Track => s.p.tracks.len(), .Text => s.p.texts.len(), .Join => 0 }) }
 /// The selected clip as it looks right now, in the middle of a change.
 fn App.live(s: App) -> Option<Clip> { if s.draft is .Some(d) { return .Some(d.clone()) }; s.selected() }
 fn App.active(s: App) -> u64 { at_time(s.starts, s.t) }
@@ -275,7 +293,7 @@ fn App.start(s: App) -> f64 {
     match s.lane {
         .Track => if s.index < s.p.tracks.len() { s.p.tracks[s.index].offset } else { 0.0 }
         .Text => if s.index < s.p.texts.len() { s.p.texts[s.index].start } else { 0.0 }
-        .Clip => if s.index < s.starts.len() { s.starts[s.index] } else { 0.0 }
+        .Clip | .Join => if s.index < s.starts.len() { s.starts[s.index] } else { 0.0 }
     }
 }
 fn App.known(s: App, path: str) -> Option<u64> { for i in 0..s.media.len() { if s.media[i].item.path == path { return .Some(i) } }; .None }
@@ -365,7 +383,7 @@ fn App.edit(mut s: App, move act: Act) {
     s.apply(move act)
 }
 
-priv fn App.apply(mut s: App, move act: Act) {
+fn App.apply(mut s: App, move act: Act) {
     if s.lane == .Text && !(act is .Shape { .. }) { return }
     let jump = act is .Duplicate | .Delete | .Move { .. } | .TrimStart { .. } | .TrimEnd { .. }
     let before = s.p.clone()
@@ -390,7 +408,7 @@ fn App.finish(mut s: App) {
     // A drag that is still going on must not reach whatever is selected next.
     s.sliding = false
     s.keep_number()
-    match std.mem.replace(mut s.draft, Option<Clip>.None) { .None => (), .Some(c) => if s.selected() is .Some(old) { if old != c { s.apply(.Update { item: c.clone() }) } } }
+    match std.mem.replace(mut s.draft, Option<Clip>.None) { .None => (), .Some(c) => if s.base() is .Some(old) { if old != c { s.apply(.Update { item: c.clone() }) } } }
     match std.mem.replace(mut s.wording, Option<Text>.None) { .None => (), .Some(t) => if s.lane == .Text && s.index < s.p.texts.len() { if s.p.texts[s.index] != t { s.apply_text(.Update { item: t.clone() }) } } }
 }
 /// Whether something is being changed that is no edit yet.
@@ -457,6 +475,7 @@ fn fade_text(v: f64) -> str { if v <= 0.0 { "Off" } else { "${plain(hundredth(v)
 
 fn App.setting(s: App, d: Dial) -> Option<Setting> {
     if s.lane == .Text { return s.text_setting(d) }
+    if s.lane == .Join { return s.join_setting(d) }
     let c = match s.live() { .Some(c) => c.clone(), .None => { return .None } }
     let most = hundredth(c.length)
     let half = std.num.max(1, (c.seconds() * 50.0).to_i64())
@@ -477,7 +496,7 @@ fn App.setting(s: App, d: Dial) -> Option<Setting> {
         .Tune { key } => { let n = c.retouch.edit().values.get(key); Setting { low: key.low(), high: key.high(), value: n, plain: 0, text: key.shown(n), per: if key == .Exposure { 220 } else { 1 }, unit: "" } }
         .Grade => Setting { low: 0, high: 100, value: c.retouch.strength, plain: 100, text: "${c.retouch.strength}%" }
         .Tilt => { let n = (s.crop.tilt * 10.0).round().to_i64(); Setting { low: -450, high: 450, value: n, plain: 0, text: "${if n > 0 { "+" } else { "" }}${plain(n * 10)}°", per: 10, unit: "°" } }
-        .Letters | .Hue | .Depth | .Light => { return .None }
+        .Letters | .Hue | .Depth | .Light | .Soft => { return .None }
     })
 }
 
@@ -517,6 +536,7 @@ priv fn App.dial(mut s: App, d: Dial, n: i64) {
     let set = match s.setting(d) { .Some(v) => move v, .None => { return } }
     let k = std.num.clamp(n, set.low, set.high)
     if s.lane == .Text { s.pause(); s.text_dial(d, k); return }
+    if s.lane == .Join { s.join_dial(d, k); return }
     let c = match s.live() { .Some(c) => c.clone(), .None => { return } }
     s.pause()
     let v = k.to_f64() / 100.0
@@ -537,7 +557,7 @@ priv fn App.dial(mut s: App, d: Dial, n: i64) {
         .Tune { key } => { let e = c.retouch.edit(); e.values = e.values.with(key, k); c.retouch.take(e) }
         .Grade => c.retouch.strength = k
         .Tilt => { s.crop.tilt = k.to_f64() / 10.0; return }
-        .Letters | .Hue | .Depth | .Light => { return }
+        .Letters | .Hue | .Depth | .Light | .Soft => { return }
     }
     c.fade_in = std.num.min(c.fade_in, c.seconds() / 2.0)
     c.fade_out = std.num.min(c.fade_out, c.seconds() / 2.0)
@@ -583,8 +603,8 @@ priv fn App.blocked(s: App, m: Msg) -> bool {
     if s.asking is .Some(_) { return !(m is .Answer { .. } | .Escape | .Enter) }
     if s.sending.open { return !(m is .Escape | .Enter | .Send | .Tall { .. } | .Quality { .. } | .StopMaking | .Quit) }
     if s.loading is .Some(_) { return !(m is .Escape | .Quit | .StopMaking) }
-    if s.crop.on { return m is .Split | .Delete | .Duplicate | .Earlier | .Later | .Step { .. } | .Jump { .. } | .Seek { .. } | .Strip { .. } | .Scroll { .. } | .Stage { .. } | .AddText | .Hover { .. } }
-    if s.board { return m is .Split | .Delete | .Duplicate | .Show { .. } | .Sidebar | .Crop | .Auto | .Play | .Step { .. } | .Jump { .. } | .Strip { .. } | .Stage { .. } | .AddText | .Hover { .. } }
+    if s.crop.on { return m is .Split | .Delete | .Duplicate | .Earlier | .Later | .Step { .. } | .Jump { .. } | .Seek { .. } | .Strip { .. } | .Scroll { .. } | .Stage { .. } | .AddText | .Join { .. } | .Blend { .. } | .Way { .. } | .EveryJoin | .NoJoins | .Peek { .. } | .Hover { .. } }
+    if s.board { return m is .Split | .Delete | .Duplicate | .Show { .. } | .Sidebar | .Crop | .Auto | .Play | .Step { .. } | .Jump { .. } | .Strip { .. } | .Stage { .. } | .AddText | .Join { .. } | .Blend { .. } | .Way { .. } | .EveryJoin | .NoJoins | .Peek { .. } | .Hover { .. } }
     if s.ready() || m is .About { .. } { return false }
     !(m is .Undo | .Redo | .Open | .OpenFolder | .AddAudio | .OpenProject | .New | .Sample | .Resume | .Recent { .. } | .Unlist { .. } | .Scroll { .. } | .Quit | .Restart | .Escape | .StopMaking | .Board | .Mute)
 }
@@ -608,10 +628,10 @@ fn App.go_on(mut s: App, move next: Next) {
 }
 
 fn App.act(mut s: App, move msg: Msg) {
-    if !(msg is .Window { .. } | .Menu { .. } | .Snap | .Hover { .. }) { s.menu = shell.MenuAt {} }
+    if !(msg is .Window { .. } | .Menu { .. } | .Snap | .Hover { .. } | .Peek { .. }) { s.menu = shell.MenuAt {} }
     if s.blocked(msg) { return }
     // Anything else the person does keeps the number they typed.
-    if s.number.on is .Some(_) && !(msg is .Number { .. } | .Window { .. } | .Snap | .Hover { .. }) {
+    if s.number.on is .Some(_) && !(msg is .Number { .. } | .Window { .. } | .Snap | .Hover { .. } | .Peek { .. }) {
         if msg is .Escape { s.number.close(); return }
         s.keep_number()
         if msg is .Enter { return }
@@ -622,7 +642,7 @@ fn App.act(mut s: App, move msg: Msg) {
         if msg == Msg.Crop { return }
     }
     // Everything except playing itself stops the movie first. Only the press itself does something to the picture then.
-    if s.playing && !(msg is .Window { .. } | .Play | .Mute | .Full | .Snap | .StopMaking | .Menu { .. } | .Hover { .. } | .Strip { .. }) { s.pause(); if msg is .Stage { .. } { return } }
+    if s.playing && !(msg is .Window { .. } | .Play | .Mute | .Full | .Snap | .StopMaking | .Menu { .. } | .Hover { .. } | .Peek { .. } | .Strip { .. }) { s.pause(); if msg is .Stage { .. } { return } }
     match msg {
         .Window { info } => s.info = info
         .Grip { step } => {
@@ -650,13 +670,15 @@ fn App.act(mut s: App, move msg: Msg) {
         .Redo => s.history(false)
         .Split => {
             s.finish()
+            // A transition has nothing to split. The clip under the playhead has.
+            if s.lane == .Join { s.fall_back() }
             let at = s.t - s.start()
             let n = s.undo.len()
             if s.lane == .Text { s.edit_text(.Split { at }) } else { s.edit(.Split { at }) }
-            if s.undo.len() == n { s.say("Move the playhead inside the ${match s.lane { .Clip => "clip", .Track => "sound", .Text => "text" }} to split it") }
+            if s.undo.len() == n { s.say("Move the playhead inside the ${match s.lane { .Clip => "clip", .Track => "sound", .Text => "text", .Join => "clip" }} to split it") }
         }
-        .Duplicate => if s.lane == .Text { s.edit_text(.Duplicate) } else { s.edit(.Duplicate) }
-        .Delete => if s.lane == .Text { s.edit_text(.Delete) } else { s.edit(.Delete) }
+        .Duplicate => if s.lane == .Join { return } else if s.lane == .Text { s.edit_text(.Duplicate) } else { s.edit(.Duplicate) }
+        .Delete => if s.lane == .Join { s.cut_join() } else if s.lane == .Text { s.edit_text(.Delete) } else { s.edit(.Delete) }
         // A text moves behind or in front of the next one.
         .Earlier => if s.index > 0 { if s.lane == .Clip { s.edit(.Move { to: s.index - 1 }) } else if s.lane == .Text { s.edit_text(.Move { to: s.index - 1 }) } }
         .Later => if s.lane == .Clip && s.index + 1 < s.p.clips.len() { s.edit(.Move { to: s.index + 1 }) } else if s.lane == .Text { s.edit_text(.Move { to: s.index + 1 }) }
@@ -674,6 +696,12 @@ fn App.act(mut s: App, move msg: Msg) {
         .Turn { dial, slide } => s.turn(dial, slide)
         .Number { dial, step } => s.enter_number(dial, step)
         .AddText => s.add_text()
+        .Join { at } => s.add_join(at)
+        .Blend { kind } => s.rejoin(|mut j| j.kind = kind.id())
+        .Way { to } => s.rejoin(|mut j| j.way = to.clone())
+        .EveryJoin => s.join_all(true)
+        .NoJoins => s.join_all(false)
+        .Peek { i } => { s.peek = i; s.peeked = s.now }
         .Write { .. } | .Typed { .. } | .Style { .. } | .Align { .. } | .Font { .. } | .Paint { .. } => s.write(move msg)
         .Fonts => if s.lane == .Text { s.finish(); s.listing = !s.listing; s.scroll = if s.listing { s.font_row() } else { 0.0 } }
         .Section { i } => { s.section = if s.section == i { 3 } else { i }; s.scroll = 0.0 }
@@ -716,7 +744,7 @@ fn App.act(mut s: App, move msg: Msg) {
             else if s.board { s.board = false }
             else if s.quiet { s.quiet = false }
             else if s.listing { s.listing = false; s.scroll = 0.0 }
-            else if s.lane == .Text { s.finish(); s.fall_back() }
+            else if s.lane == .Text || s.lane == .Join { s.finish(); s.fall_back() }
             else if s.full { s.full = false }
         }
         .Enter => {
@@ -776,14 +804,14 @@ fn App.show(mut s: App, side: Side, flip: bool) {
     s.finish()
     if side == .Text || s.p.clips.len() == 0 && side != .Clip { return }
     if flip && s.open && !s.quiet && s.side() == side { s.open = false; return }
-    if s.lane == .Text || s.lane == .Track && side != .Clip { s.fall_back() }
+    if s.lane == .Text || s.lane == .Join || s.lane == .Track && side != .Clip { s.fall_back() }
     s.tab = side
     s.quiet = false
     s.open = true
     s.scroll = 0.0
 }
 /// What the sidebar has for the selected item.
-fn App.side(s: App) -> Side { if !s.any() { .None } else { match s.lane { .Text => .Text, .Track => .Clip, .Clip => s.tab } } }
+fn App.side(s: App) -> Side { if !s.any() { .None } else { match s.lane { .Text => .Text, .Join => .Join, .Track => .Clip, .Clip => s.tab } } }
 fn App.narrow(s: App) -> bool { s.plan().stage < 425.0 }
 
 fn App.picks(s: App) -> u64 { let n: u64 = 0; for m in s.media { if m.picked { n += 1 } }; n }

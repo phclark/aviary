@@ -1,0 +1,239 @@
+/// Adding, choosing and changing transitions, and where they stand on the timeline.
+namespace swift
+
+/// The transition into clip `i` as it is right now, in the middle of a change.
+fn App.join_at(s: App, i: u64) -> Option<Join> {
+    if s.lane == .Join && s.index == i { if s.staged() is .Some(p) { return p.joint(i) } }
+    if s.lane == .Join && s.index == i && i > 0 && i < s.p.clips.len() {
+        if s.draft is .Some(d) { let j = d.join.clone(); j.seconds = std.num.min(j.seconds, s.p.most_join(i)); return if j.on() { .Some(move j) } else { .None } }
+    }
+    s.p.joint(i)
+}
+/// The selected transition.
+fn App.live_join(s: App) -> Option<Join> { if s.lane == .Join { s.join_at(s.index) } else { .None } }
+
+/// What sliders change: the selected clip or sound, or the clip that holds the selected transition.
+fn App.base(s: App) -> Option<Clip> { if s.lane == .Join { if s.index < s.p.clips.len() { .Some(s.p.clips[s.index].clone()) } else { .None } } else { s.selected() } }
+
+/// The join nearest to the playhead, or nothing with fewer than two clips.
+priv fn App.nearest(s: App) -> Option<u64> {
+    let n = s.p.clips.len()
+    if n < 2 { return .None }
+    let i = s.active()
+    let late = s.t - s.starts[i] > s.starts[i + 1] - s.t
+    .Some(if late { std.num.min(i + 1, n - 1) } else { std.num.max(i, 1) })
+}
+
+/// Selects the transition into clip `i`, or the one nearest to the playhead for 0. Where there is a plain cut
+/// it adds one.
+fn App.add_join(mut s: App, i: u64) {
+    s.pause()
+    s.finish()
+    let k = if i > 0 { i } else { s.nearest() ?? { s.say("A transition needs two clips"); return } }
+    if k >= s.p.clips.len() { return }
+    if s.p.joint(k) is .None {
+        let before = s.p.clone()
+        s.p.clips[k].join = Join { kind: "dissolve", seconds: std.num.min(NEW_JOIN, std.num.max(SHORTEST_JOIN, s.p.most_join(k))) }
+        s.record(move before)
+        s.settle()
+    }
+    s.choose(.Join, k)
+    s.to_join()
+    s.quiet = false
+    s.open = true
+    s.scroll = 0.0
+}
+
+/// Puts the playhead where the selected transition is seen, unless it is there.
+fn App.to_join(mut s: App) {
+    let j = s.live_join() ?? { return }
+    let cut = s.starts[s.index]
+    if (s.t - cut).abs() >= j.seconds / 2.0 { s.t = cut; s.follow = true; s.loose = false }
+}
+
+/// Changes the selected transition as one edit.
+fn App.rejoin(mut s: App, change: |mut Join| -> ()) {
+    s.pause()
+    s.finish()
+    if s.lane != .Join { return }
+    match s.base() { .None => (), .Some(o) => { let c = o.clone(); change(mut c.join); s.apply(.Update { item: move c }) } }
+    s.to_join()
+}
+
+/// Removes the selected transition, which leaves a plain cut.
+fn App.cut_join(mut s: App) { s.rejoin(|mut j| j = Join {}); s.fall_back() }
+
+/// The selected transition, or a dissolve, between all clips, or nothing anywhere.
+fn App.join_all(mut s: App, on: bool) {
+    s.pause()
+    s.finish()
+    let n = s.p.clips.len()
+    if n < 2 { return }
+    let like = if !on { Join {} } else if s.live_join() is .Some(_) { s.p.clips[s.index].join.clone() } else { Join { kind: "dissolve", seconds: NEW_JOIN } }
+    let before = s.p.clone()
+    for i in 1..n { s.p.clips[i].join = like.clone() }
+    if s.p == before { s.say(if on { "Every join has this transition already" } else { "There are no transitions" }); return }
+    s.record(move before)
+    s.settle()
+    s.say(if !on { "All transitions removed" } else if n == 2 { "The join has a transition now" } else { "All ${n - 1} joins have this transition now" })
+}
+
+fn App.join_setting(s: App, d: Dial) -> Option<Setting> {
+    let j = s.live_join() ?? { return .None }
+    let most = std.num.max(hundredth(s.p.most_join(s.index)), 1)
+    .Some(match d {
+        .Duration => { let n = hundredth(j.seconds); Setting { low: std.num.min(10, most), high: most, value: n, plain: std.num.min(100, most), text: "${plain(n)} s", per: 100, unit: "s" } }
+        .Soft => Setting { low: 0, high: 100, value: j.soft, plain: 10, text: "${j.soft}%" }
+        _ => { return .None }
+    })
+}
+
+/// What a slider does to the transition of the clip being changed.
+fn App.join_dial(mut s: App, d: Dial, n: i64) {
+    let c = if s.draft is .Some(c) { c.clone() } else { s.base() ?? { return } }
+    s.pause()
+    match d { .Duration => c.join.seconds = n.to_f64() / 100.0, .Soft => c.join.soft = n, _ => { return } }
+    s.preview(move c)
+    s.to_join()
+}
+
+/// The sidebar for a transition.
+fn App.join_rows(s: App, mut out: Vec<Row>) {
+    let j = s.live_join() ?? { return }
+    let k = j.change()
+    out.push(.Slide { dial: .Duration, name: "Duration", ends: .None })
+    let ways = k.ways()
+    if ways.len() > 0 {
+        let to = j.toward()
+        let all: Vec<(str, bool, Msg)> = []
+        for w in ways { all.push((w.1.clone(), w.0 == to, Msg.Way { to: w.0.clone() })) }
+        out.push(.Chips { all: move all })
+    }
+    if k.edged() { out.push(.Slide { dial: .Soft, name: "Softness", ends: .None }) }
+    if s.p.clips.len() > 2 { out.push(.Press { name: "Use on every join", msg: .EveryJoin, art: "" }) }
+    for i in 0..FAMILIES.len { out.push(.Name { text: FAMILIES[i].0 }); out.push(.Changes { i }) }
+}
+
+/// The pictures of the kinds: how wide and high each is, and how many lie side by side.
+fn change_cell(w: f32) -> (u64, f32, f32) { let each = ((w - 16.0) / 3.0).floor(); (3, each, (each * 0.6).round()) }
+const CHANGE_NAME: f32 = 21.0
+fn changes_tall(i: u64, w: f32) -> f32 { let (n, _, h) = change_cell(w); ((FAMILIES[i].2 - FAMILIES[i].1 + n - 1) / n).to_f32() * (h + CHANGE_NAME) + 4.0 }
+
+fn changes(mut v: ui.View<Msg>, s: App, i: u64, w: f32) {
+    let on = if s.live_join() is .Some(j) { j.change() } else { Change.Dissolve }
+    let (across, each, high) = change_cell(w)
+    for k in FAMILIES[i].1..FAMILIES[i].2 {
+        let n = k - FAMILIES[i].1
+        let c = CHANGES[k]
+        let a = shell.Area { x: (n % across).to_f32() * (each + 8.0), y: 2.0 + (n / across).to_f32() * (high + CHANGE_NAME), w: each, h: high }
+        if k < s.shown.joins.len() { shell.picture(mut v, "kind ${k}", a, s.shown.joins[k]) }
+        let hit = shell.Area { x: a.x - 2.0, y: a.y - 2.0, w: a.w + 4.0, h: a.h + 4.0 }
+        let lit = c.0 == on
+        let edge = v.style(ui.Style {
+            radius: 5.0, border_w: if lit { 2.0 } else { 1.0 }, bg: .Some(ui.Color.clear())
+            border: .Some(if lit { shell.ink(ACCENT) } else { ui.Color.clear() }), hover_border: .Some(if lit { shell.ink(ACCENT) } else { shell.ink(shell.TEXT) })
+        })
+        v.stack("pick kind ${k}", shell.at(hit)) { mut v =>
+            v.button_box("press", "", shell.pt(hit.w), shell.pt(hit.h), edge, .Blend { kind: c.0 })
+            v.describe_label("${c.2}${if lit { ", on" } else { "" }}")
+            // The picture under the pointer moves.
+            v.on_input_masked(ui.InputMask.pointer(), |move ev| match ev.kind {
+                .Move => if s.peek == .Some(k) { ui.Reply<Msg>.Pass } else { .Send(Msg.Peek { i: .Some(k) }) }
+                .Leave => if s.peek == .Some(k) { ui.Reply<Msg>.Send(Msg.Peek { i: .None }) } else { .Pass }
+                _ => .Pass
+            })
+        }
+        shell.words(mut v, "kind name ${k}", shell.Area { x: a.x, y: a.y + a.h + 2.0, w: a.w, h: 16.0 }, c.0.brief(), 10.5, .Semi, shell.ink(if lit { ACCENT } else { shell.TEXT }), .Center)
+    }
+}
+
+/// Its name in the picker, where there is little room under each picture.
+fn Change.brief(c: Change) -> str { match c { .Dissolve => "Dissolve", .Black => "Black", .White => "White", _ => c.name() } }
+/// How far each kind has come in its still picture, so that it can be told from the others.
+fn Change.telling(c: Change) -> f64 { match c { .Black | .White => 0.32, .Blur => 0.42, .Spin => 0.36, .ZoomIn | .ZoomOut => 0.4, .Close => 0.62, .Clock => 0.4, _ => 0.5 } }
+/// How far the picture under the pointer has come. It rests a little at both ends.
+fn moving(since: u64, now: u64) -> f64 { let t = ((now - since) % 1_900_000_000).to_f64() / 1.0e9; std.num.clamp((t - 0.2) / 1.2, 0.0, 1.0) }
+
+/// Where the transition into clip `i` stands on the timeline, along the foot of the film. A plain cut has room
+/// for a button there. Nothing where the clips are too short to see.
+fn App.join_box(s: App, f: Foot, r: Reach, i: u64) -> Option<shell.Area> {
+    if i == 0 || i >= s.p.clips.len() || i + 1 >= s.starts.len() { return .None }
+    let cut = r.x(s.starts[i]) - 1.0
+    let room = std.num.min(r.x(s.starts[i]) - r.x(s.starts[i - 1]), r.x(s.starts[i + 1]) - r.x(s.starts[i]))
+    let h: f32 = if f.tight { 17.0 } else { 20.0 }
+    let w = match s.join_at(i) { .Some(j) => std.num.max((j.seconds * r.scale).to_f32(), std.num.min(h + 2.0, room)), .None => { if room < h * 2.0 { return .None }; h } }
+    if w < 3.0 || cut + w / 2.0 < f.pad || cut - w / 2.0 > f.end { return .None }
+    .Some(shell.Area { x: cut - w / 2.0, y: f.lane + f.tall - h - 3.0, w, h })
+}
+
+/// The transitions on the timeline, and a button at every plain cut.
+fn joins_on(mut v: ui.View<Msg>, s: App, f: Foot, r: Reach) {
+    // While a clip is moved or trimmed, the cuts are not where they were.
+    if s.pull.moved && s.lane == .Clip && (s.pull.hold == .Move || s.pull.hold == .TrimStart || s.pull.hold == .TrimEnd) { return }
+    for i in 1..std.num.max(1, s.p.clips.len()) {
+        let whole = s.join_box(f, r, i) ?? { continue }
+        let x = std.num.max(whole.x, f.pad)
+        let a = shell.Area { x, y: whole.y, w: std.num.min(whole.x + whole.w, f.end) - x, h: whole.h }
+        if a.w < 3.0 { continue }
+        match s.join_at(i) {
+            .Some(j) => {
+                let on = s.lane == .Join && s.index == i
+                let near = s.hover is .Some(h) && h.0 == .Join && h.1 == i
+                shell.fill(mut v, "join ${i}", a, ui.Style { radius: 5.0, border_w: if on { 2.0 } else { 1.0 }, bg: .Some(shell.veil(0x0b2a30, 0.9)), border: .Some(if on { shell.ink(ACCENT) } else { shell.veil(0xffffff, if near { 0.95 } else { 0.6 }) }) })
+                let name = j.change().name()
+                let long = name.len().to_f32() * 6.4 + 34.0
+                let mid = a.x + a.w / 2.0
+                if a.w >= long {
+                    shell.picture(mut v, "join icon ${i}", shell.Area { x: (mid - long / 2.0 + 8.0).round(), y: a.y + ((a.h - 12.0) / 2.0).round(), w: 12.0, h: 12.0 }, s.shown.art.get("transition tiny"))
+                    shell.words(mut v, "join name ${i}", shell.Area { x: mid - long / 2.0 + 24.0, y: a.y, w: long - 26.0, h: a.h }, name, 11.0, .Semi, shell.ink(shell.TEXT), .Left)
+                } else if a.w >= 14.0 { shell.picture(mut v, "join icon ${i}", shell.Area { x: (mid - 6.0).round(), y: a.y + ((a.h - 12.0) / 2.0).round(), w: 12.0, h: 12.0 }, s.shown.art.get("transition tiny")) }
+            }
+            .None => if !s.playing && a.w > whole.w - 1.0 && s.pull.hold == .None {
+                shell.fill(mut v, "cut back ${i}", a, ui.Style { radius: a.h / 2.0, border_w: 1.0, bg: .Some(shell.veil(0x0a1418, 0.82)), border: .Some(shell.veil(0xffffff, 0.55)) })
+                shell.tool(mut v, "cut ${i}", "Add a transition", a, s.shown.art.get("plus tiny"), 12.0, false, ACCENT, .Join { at: i }, "Add Transition")
+            }
+        }
+    }
+}
+
+/// Whether the movie has any transition.
+fn App.joined(s: App) -> bool { for i in 1..std.num.max(1, s.p.clips.len()) { if s.p.clips[i].join.on() { return true } }; false }
+
+/// Paints every kind of transition from the two clips it is between. The one under the pointer moves.
+fn App.sync_joins(mut s: App, mut sh: ui.Window) -> bool needs { ui.WindowHost, std.tasks.Tasks } {
+    let a = match s.panel() { .Some(a) => a, .None => { return false } }
+    let j = s.live_join() ?? { return false }
+    let (_, w, h) = change_cell(a.w - 32.0)
+    j.seconds = 1.0
+    let own = s.shown.pair_of == s.index && s.shown.pair.len() == 2
+    let key = JoinsKey { index: s.index, join: move j, pair: if own { s.shown.pairs } else { 0 }, media: s.media_round, w: (w * s.info.scale).round().to_u64(), h: (h * s.info.scale).round().to_u64() }
+    let fresh = s.shown.joins_key != .Some(key.clone())
+    if !fresh && s.peek is .None && s.peeked == 0 { return false }
+    let ends: Vec<shell.Pixels> = []
+    for k in 0..2u64 {
+        if own { ends.push(shell.cover(s.shown.pair[k], key.w, key.h, 0.0)); continue }
+        // Until the picture with both of them has come, as the clips looked when they were added.
+        if s.known(s.p.clips[s.index + k - 1].path) is .Some(m) { if s.media[m].picture.w > 0 { ends.push(shell.cover(s.media[m].picture, key.w, key.h, 0.0)); continue } }
+        let plain = shell.Pixels.new(key.w, key.h)
+        for i in 0..(key.w * key.h) { plain.rgba[i * 4 + 3] = 255u8 }
+        ends.push(move plain)
+    }
+    let lab = Lab {}
+    for i in 0..CHANGES.len {
+        let on = s.peek == .Some(i)
+        if !fresh && !on && s.peek is .Some(_) { continue }
+        let q = key.join.clone()
+        if q.change() != CHANGES[i].0 { q.way = "" }
+        q.kind = CHANGES[i].1.clone()
+        let part = if on { moving(s.peeked, s.now) } else { CHANGES[i].0.telling() }
+        let pic = mix_pictures(shell.Pixels { w: key.w, h: key.h, rgba: ends[0].rgba.clone() }, shell.Pixels { w: key.w, h: key.h, rgba: ends[1].rgba.clone() }, q, part, mut lab)
+        let out = shell.cover(pic, key.w, key.h, 4.0 * s.info.scale)
+        let id = if i < s.shown.joins.len() { s.shown.joins[i] } else { ui.ImageId.none() }
+        put(mut sh, mut id, out)
+        if i < s.shown.joins.len() { s.shown.joins[i] = id } else { s.shown.joins.push(id) }
+    }
+    // Once more after the pointer has left, so that none stays halfway.
+    if s.peek is .None { s.peeked = 0 }
+    s.shown.joins_key = .Some(move key)
+    true
+}

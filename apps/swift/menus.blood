@@ -8,6 +8,7 @@ fn App.menus(s: App) -> Vec<shell.Menu<Msg>> {
     let any = s.ready()
     let some = s.any() && !s.board && !s.crop.on
     let film = some && s.lane == .Clip
+    let item = some && s.lane != .Join
     // What still works while cropping.
     let pic = s.any() && !s.board && s.lane == .Clip
     let text = s.live_text()
@@ -42,7 +43,7 @@ fn App.menus(s: App) -> Vec<shell.Menu<Msg>> {
         shell.entry("Redo", if mac { shell.Keys.MainShift { ch: key("z") } } else { shell.Keys.Main { ch: key("y") } }, s.redo.len() > 0, Msg.Redo)
         shell.gap<Msg>()
         shell.entry("Split", shell.Keys.Plain { ch: key("s") }, some, Msg.Split)
-        shell.entry("Duplicate", shell.Keys.Main { ch: key("d") }, some, Msg.Duplicate)
+        shell.entry("Duplicate", shell.Keys.Main { ch: key("d") }, item, Msg.Duplicate)
         shell.entry("Delete", shell.Keys.Named { key: .Delete }, some, Msg.Delete)
         shell.gap<Msg>()
         shell.entry("Copy Adjustments", shell.Keys.MainShift { ch: key("c") }, pic, Msg.CopyEdit)
@@ -56,7 +57,11 @@ fn App.menus(s: App) -> Vec<shell.Menu<Msg>> {
     ]
     let clip: Vec<shell.Item<Msg>> = [
         shell.option("Clip Settings", shell.Keys.Plain { ch: key("i") }, clips && !s.crop.on || some, tab == .Clip, Msg.Show { side: .Clip, flip: true })
-        shell.entry("Reset Clip", .None, some && !write, Msg.ResetClip)
+        shell.entry("Reset Clip", .None, item && !write, Msg.ResetClip)
+        shell.gap<Msg>()
+        shell.entry("Add Transition", shell.Keys.Plain { ch: key("j") }, steps && s.p.clips.len() > 1, Msg.Join { at: 0 })
+        shell.entry("Transitions on Every Join", .None, steps && s.p.clips.len() > 1, Msg.EveryJoin)
+        shell.entry("Remove All Transitions", .None, steps && s.joined(), Msg.NoJoins)
         shell.gap<Msg>()
         shell.entry("Add Text", shell.Keys.Plain { ch: key("t") }, steps, Msg.AddText)
         shell.entry("Bring Text Forward", shell.Keys.Main { ch: key("]") }, write && s.index + 1 < s.p.texts.len(), Msg.Later)
@@ -135,5 +140,5 @@ test "every action has a menu row, and no name or shortcut is used twice" {
         assert !used.contains(it.keys.label())
         used.push(it.keys.label())
     } }
-    for need in ["Add Media…", "Add Folder…", "Add Audio…", "Open Project…", "Try Sample", "Resume Draft", "Save Project As…", "Close Project", "Export Video…", "Split", "Clip Settings", "Add Text", "Bold", "Crop", "Resize", "Auto", "Adjust", "Styles", "Sidebar", "Compare with Original", "Previous Clip", "Flip Upside Down", "Match All Clips", "Reset Picture", "All Media", "Full Screen", "Portrait Movie"] { assert labels.contains(need) }
+    for need in ["Add Media…", "Add Folder…", "Add Audio…", "Open Project…", "Try Sample", "Resume Draft", "Save Project As…", "Close Project", "Export Video…", "Split", "Clip Settings", "Add Text", "Add Transition", "Bold", "Crop", "Resize", "Auto", "Adjust", "Styles", "Sidebar", "Compare with Original", "Previous Clip", "Flip Upside Down", "Match All Clips", "Reset Picture", "All Media", "Full Screen", "Portrait Movie"] { assert labels.contains(need) }
 }

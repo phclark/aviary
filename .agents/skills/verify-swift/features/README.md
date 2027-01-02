@@ -6,6 +6,7 @@ What people can do in Swift, and how to prove that it works.
 | --- | --- |
 | [Media](media.md) | Opening files, the sample, the All media board |
 | [Timeline](timeline.md) | Reorder, trim, how long a photo stays, split, zoom, texts, several sounds |
+| [Transitions](transitions.md) | How one clip gives way to the next: 16 kinds, length, direction, softness |
 | [Clip tools](clip-tools.md) | The sidebar: speed, volume, fades, texts, size and place in the frame |
 | [Picture](picture.md) | Crop, straighten, turn, flip, adjust, styles, Auto, copy and reset |
 | [Playback](playback.md) | Play, step, mute, compare, hide, full screen |

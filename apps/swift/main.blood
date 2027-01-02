@@ -45,9 +45,9 @@ test "command-line options are read in any order" {
     assert o.w == 780.0 && o.files == ["a b.mp4", "c.png"] && o.steps == ["Seek 3.2", "Split"] && o.time
 }
 
-const DIALS: [(str, Dial); 15] = [
+const DIALS: [(str, Dial); 16] = [
     ("In", .Begin), ("Out", .End), ("Start", .Start), ("Duration", .Duration), ("Speed", .Speed), ("Volume", .Volume), ("Fade in", .FadeIn), ("Fade out", .FadeOut), ("Text size", .Letters)
-    ("Scale", .Scale), ("Horizontal", .Across), ("Vertical", .Down), ("Hue", .Hue), ("Strength", .Depth), ("Brightness", .Light)
+    ("Scale", .Scale), ("Horizontal", .Across), ("Vertical", .Down), ("Hue", .Hue), ("Strength", .Depth), ("Brightness", .Light), ("Softness", .Soft)
 ]
 
 /// Finds what a check asked for: a menu row by its label, or one of a few others.
@@ -75,7 +75,12 @@ fn App.named(s: App, step: str) -> Vec<Msg> {
         let by = std.num.parse_f64(step[(name.len() + 6)..step.len()]) ?? 0.0
         if s.grip_at(hold) is .Some(at) { return [Msg.Strip { grab: .Down { clicks: 1u32 }, x: at.0, y: at.1 }, Msg.Strip { grab: .Move, x: at.0 + (by * s.reach().scale).to_f32(), y: at.1 }] }
     } }
-    if step.starts_with("Select ") { let part = step.split(" "); if part.len() == 3 { for (name, lane) in [("Clip", Lane.Clip), ("Sound", .Track), ("Text", .Text)] { if part[1] == name { if s.press_at(lane, (part[2].parse_i64() ?? 0).to_u64()) is .Some(at) { return [Msg.Strip { grab: .Down { clicks: 1u32 }, x: at.0, y: at.1 }, Msg.Strip { grab: .Up, x: at.0, y: at.1 }] } } } } }
+    if step.starts_with("Select ") { let part = step.split(" "); if part.len() == 3 { for (name, lane) in [("Clip", Lane.Clip), ("Sound", .Track), ("Text", .Text), ("Transition", .Join)] { if part[1] == name { if s.press_at(lane, (part[2].parse_i64() ?? 0).to_u64()) is .Some(at) { return [Msg.Strip { grab: .Down { clicks: 1u32 }, x: at.0, y: at.1 }, Msg.Strip { grab: .Up, x: at.0, y: at.1 }] } } } } }
+    for i in 0..CHANGES.len {
+        if step == "Kind ${CHANGES[i].2}" { return [Msg.Blend { kind: CHANGES[i].0 }] }
+        if step == "Over ${CHANGES[i].2}" { return [Msg.Peek { i: .Some(i) }] }
+    }
+    if step.starts_with("Way ") { return [Msg.Way { to: step[4..step.len()].clone() }] }
     if step.starts_with("Color ") { return [Msg.Paint { color: step[6..step.len()].clone() }] }
     if step.starts_with("Recent ") { return [Msg.Recent { i: (step[7..step.len()].parse_i64() ?? 0).to_u64() }] }
     if step.starts_with("Tile ") { return [Msg.Tile { i: (step[5..step.len()].parse_i64() ?? 0).to_u64(), clicks: 1u32, extend: false }] }
@@ -93,11 +98,13 @@ priv fn App.press_at(s: App, lane: Lane, i: u64) -> Option<(f32, f32)> {
         .Clip => if i < s.p.clips.len() { .Some((r.x((s.starts[i] + s.starts[i + 1]) / 2.0), f.lane + 8.0)) } else { .None }
         .Track => if i < s.p.tracks.len() { .Some((r.x(s.p.tracks[i].offset + s.p.tracks[i].seconds() / 2.0), f.low + (i - std.num.min(i, s.first(f))).to_f32() * f.each + 5.0)) } else { .None }
         .Text => if i < s.p.texts.len() { .Some((r.x(s.p.texts[i].start + s.p.texts[i].length / 2.0), (s.text_top(f, i) ?? f.texts) + 5.0)) } else { .None }
+        .Join => if s.p.joint(i) is .Some(_) { if s.join_box(f, r, i) is .Some(a) { .Some((a.x + a.w / 2.0, a.y + a.h / 2.0)) } else { .None } } else { .None }
     }
 }
 priv fn App.grip_at(s: App, hold: Hold) -> Option<(f32, f32)> {
     let at = s.press_at(s.lane, s.index) ?? { return .None }
     let r = s.reach()
+    if s.lane == .Join { let a = s.join_box(s.foot(), r, s.index) ?? { return .None }; return .Some((match hold { .TrimStart => a.x + 2.0, .TrimEnd => a.x + a.w - 2.0, _ => at.0 }, at.1)) }
     let long = if s.lane == .Text { s.p.texts[s.index].length } else { (s.selected() ?? Clip {}).seconds() }
     .Some((match hold { .TrimStart => r.x(s.start()) + 3.0, .TrimEnd => r.x(s.start() + long) - 4.0, _ => at.0 }, at.1))
 }
@@ -384,12 +391,14 @@ fn App.save(mut s: App, choose: bool) -> bool needs { std.sys.Fs, desk.Win, desk
         if uses(s.p, path) { s.asking = .Some(.Tell { title: "Choose a different name", text: "${tail(path)} is one of the movie's own files." }); return false }
     }
     if !write_project(path, s.p) { s.asking = .Some(.Tell { title: "The project couldn't be saved", text: "Check that the disk has room and the folder allows changes." }); return false }
+    // Said once, the first time that this file has something in it that older versions don't know.
+    let newer = s.p.era() == 4 && s.kept.era() < 4
     s.path = path.clone()
     s.name = stem(path)
     s.kept = s.p.clone()
     s.jobs.push(.DropDraft)
     s.jobs.push(.Remember { path: path.clone() })
-    s.say("Project saved")
+    if newer { s.say("Project saved. It needs Swift 2.2 or newer, because of its ${if s.joined() { "transitions" } else if s.p.texts.len() > 0 { "texts" } else { "fades" }}."); s.note_until = s.now + 7_000_000_000 } else { s.say("Project saved") }
     true
 }
 
@@ -539,7 +548,7 @@ fn run(k: Desks, mut u: update.Updater, mut bad: bool) -> (bool, str) needs { st
         let dropped = desk.take_drops(d.handle)
         if dropped.len() > 0 && s.asking is .None && !s.sending.open { s.bring(mut d, k, dropped); changed = true }
         loop { if k.found.try_recv() is .Ok(found) { if s.hear(mut d, k, move found) { changed = true } } else { break } }
-        loop { if k.stills.try_recv() is .Ok(shot) { s.shown.got = shot.round; if o.time { say("picture of ${shot.picture.w} by ${shot.picture.h} in ${plain(hundredth(shot.took.to_f64() / 1.0e6))} ms") }; if !s.playing && s.ready() { s.shown.size = Size { w: shot.picture.w, h: shot.picture.h }; s.shown.whole = shot.whole; s.shown.fresh = .Some(move shot.picture); s.shown.small = move shot.small; s.shown.spots = move shot.spots; changed = true } } else { break } }
+        loop { if k.stills.try_recv() is .Ok(shot) { s.shown.got = shot.round; if o.time { say("picture of ${shot.picture.w} by ${shot.picture.h} in ${plain(hundredth(shot.took.to_f64() / 1.0e6))} ms") }; if !s.playing && s.ready() { s.shown.size = Size { w: shot.picture.w, h: shot.picture.h }; s.shown.whole = shot.whole; s.shown.fresh = .Some(move shot.picture); s.shown.small = move shot.small; if shot.pair.len() == 2 { s.shown.pair = move shot.pair; s.shown.pair_of = s.index; s.shown.pairs += 1 }; s.shown.spots = move shot.spots; changed = true } } else { break } }
         loop {
             if k.made.try_recv() is .Ok(m) {
                 s.making = false
@@ -573,7 +582,7 @@ fn run(k: Desks, mut u: update.Updater, mut bad: bool) -> (bool, str) needs { st
             let late = if s.shown.asked is .Some(a) { a != want } else { true }
             if late && (settled || s.shown.asked is .None) {
                 s.shown.sent += 1
-                let _ = k.sees.try_send(.Show { round: s.shown.sent, clip: want.clip.clone(), t: want.t, size: want.size, original: want.original, whole: want.whole, words: want.words.clone(), at: want.at })
+                let _ = k.sees.try_send(.Show { round: s.shown.sent, clip: want.clip.clone(), t: want.t, size: want.size, original: want.original, whole: want.whole, words: want.words.clone(), at: want.at, mix: want.mix.clone() })
                 s.shown.asked = .Some(want.clone())
             } else if s.auto && !late && s.shown.got == s.shown.sent { s.auto_now(); changed = true }
         }
@@ -616,16 +625,17 @@ fn run(k: Desks, mut u: update.Updater, mut bad: bool) -> (bool, str) needs { st
         }
         if changed { r.invalidate(id) }
         let waiting = s.loading is .Some(_) || s.making || d.waves > 0 || s.shown.got != s.shown.sent
-        r.set_idle_wait_ms(if s.playing || s.shown.got != s.shown.sent { 3 } else if waiting || s.typing || s.number.on is .Some(_) || s.pull.moved { 8 } else { 40 })
+        r.set_idle_wait_ms(if s.playing || s.shown.got != s.shown.sent { 3 } else if waiting || s.typing || s.peek is .Some(_) || s.number.on is .Some(_) || s.pull.moved { 8 } else { 40 })
         if d.leaving && !s.making { r.request_quit() }
-        if s.snap && !changed {
+        if s.snap && (!changed || s.peek is .Some(_)) {
             s.snap = false
             snaps += 1
             if o.snap.len() > 0 { let _ = r.with_window(id) { mut sh => let _ = sh.screenshot("${o.snap}${snaps}.png") } }
         }
         // Checks wait until everything asked for has finished and been drawn.
         if hold > 0 { if s.now < hold { continue }; hold = 0 }
-        calm = if (changed && !s.playing) || (waiting && !s.playing) || !settled || s.stale || s.auto { 0 } else { calm + 1 }
+        // A moving picture in the picker never comes to rest.
+        calm = if (changed && !s.playing && s.peek is .None) || (waiting && !s.playing) || !settled || s.stale || s.auto { 0 } else { calm + 1 }
         let checking = o.shot.len() > 0 || o.steps.len() > 0 || o.export.len() > 0 || o.time
         if !checking || calm < 6 || d.leaving { continue }
         calm = 0
