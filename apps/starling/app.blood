@@ -22,7 +22,7 @@ enum Pop {
 
 /// What a number or a name asked for is meant for.
 @derive(Eq)
-enum Aim { Tempo, Bar, Copies, Length, Strength, Blend, Send, Room, Offset, Trim { id: str }, LoopBars, PunchBars, Section { beat: f64 }, TrackName, Preset, Pack, Value { dial: Dial } }
+enum Aim { Tempo, Bar, Copies, Length, Strength, Blend, Send, Room, Offset, Trim { id: str }, LoopBars, PunchBars, Section { beat: f64 }, TrackName, Preset, Pack }
 
 /// What happens once unsaved work has been saved or let go.
 @derive(Eq)
@@ -46,7 +46,7 @@ enum Ask {
 enum Msg {
     Window { info: ui.WindowInfo }, Menu { step: shell.MenuStep }, Pop { pop: Pop, x: f32, y: f32 }, Snap, None
     Touch { t: Touch, x: f32, y: f32, alt: bool, shift: bool }
-    Turn { dial: Dial, slide: shell.Slide }
+    Turn { dial: Dial, slide: shell.Slide }, Number { dial: Dial, step: shell.NumberStep }
     Go { tool: Tool }, Edit { edit: Edit }, Open { edit: Edit }, Expand, Details, Panel { panel: Panel }, Dismiss, Escape, Enter, Page { by: i64 }, ScrollDetails { by: f32 }
     Pick { id: str }, Choose { id: str }, Lane { name: str }, Automate, Write, ClearLane, DropPoint { i: u64 }, Manual { id: str, name: str }, EditLane { id: str, name: str }
     Zoom { by: f64 }, Fit, Quiet, Full, Mute { id: str }, Solo { id: str }, Live { id: str }, Arm { id: str }, Disarm, LiveOff
@@ -122,6 +122,8 @@ struct App {
     say: str = "", say_until: u64 = 0
     /// Tells the second of two presses from a single one.
     doubles: shell.Taps = shell.Taps {}
+    /// The value being typed beside its slider.
+    number: shell.Number<Dial> = shell.no_number<Dial>()
     grab: Grab = .None, wheel_on: u8 = 0, wheel_rest: f64 = 0.0
     deck: Deck = Deck {}
     /// The track as it was before a sound was tried on it.
@@ -182,6 +184,7 @@ fn App.blocked(s: App, m: Msg) -> bool {
 }
 
 fn App.act(mut s: App, move m: Msg) {
+    if s.hold_number(m) { return }
     if s.blocked(m) { if m is .Quit && s.ask is .None { s.closes = true }; return }
     if !(m is .Window { .. } | .Menu { .. } | .Snap | .Pop { .. } | .KeyUp { .. } | .KeysOff | .Touch { .. }) { s.menu = shell.MenuAt {}; s.pop = .None }
     match m {
@@ -192,6 +195,7 @@ fn App.act(mut s: App, move m: Msg) {
         .Snap => s.snap = true
         .Touch { t, x, y, alt, shift } => s.touch(t, x, y, alt, shift)
         .Turn { dial, slide } => s.turn(dial, slide)
+        .Number { dial, step } => s.enter_number(dial, move step)
         .Go { tool } => s.go(tool)
         .Edit { edit } => s.toggle_edit(edit)
         .Open { edit } => s.open(edit)

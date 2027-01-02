@@ -56,6 +56,7 @@ $S --sim --home .work/home --size 1024x700 --do "Example 1;Track 4;Open Notes;Oc
 | `Restore 1` | Opens the first recovery copy |
 | `Click 400 300`, `Menu 400 300` | Presses on the song, notes or mixer at that point, or opens its menu. `Menu` on a clip shows both Split rows |
 | `Yes`, `No`, `Escape` | Answers a question |
+| `Number Cutoff`, `Number Pan Bass`, `Number Tempo` | Opens the number of a slider on screen. `Type 1.2k` writes into it, `Enter` or `Next number` keeps it, and `Escape` leaves it |
 | `Wait 500`, `Shot file.png` | Waits half a second, or takes a picture in between |
 | `Check Now` | Presses the button of that name in About. Set `AVIARY_UPDATE_URL=http://127.0.0.1:9/list` to see it without an answer |
 | `Tip Undo` | Shows the note beside the button with that name, as the pointer would, and keeps it open. Put it last |

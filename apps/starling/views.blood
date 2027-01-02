@@ -259,6 +259,7 @@ fn App.changed(mut s: App) {
 /// Starts over with another song.
 fn App.take(mut s: App, move song: Song, move bank: Bank, path: str) {
     s.let_go()
+    s.number.close()
     s.dismiss_cast()
     let deck = s.deck.fresh()
     s.doc = History { song: move song }
