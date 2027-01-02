@@ -5,6 +5,7 @@
 ///     synth-proof macros           what each macro changes
 ///     synth-proof trims <file>     measures how loud each sound is and writes trims.blood
 ///     synth-proof probe            aliasing and tuning of single notes
+///     synth-proof mark             one number for the exact samples of each sound, as in same_tests.blood
 ///     synth-proof blocks           how long the building blocks take
 ///     synth-proof listen <folder>  short phrases, and one file for each group
 namespace synthproof
@@ -162,7 +163,9 @@ pub fn main() fails { std.sys.IoError } {
         let a = std.perf.now_ns()
         let p = synth.Player.new(1)
         say("new takes ${short((std.perf.now_ns() - a).to_f64() / 1.0e6, 4)} ms")
-        if what == "speed" {
+        if what == "mark" {
+            for s in all { say("    (\"${s.name}\", ${p.fingerprint(s)}u64)") }
+        } else if what == "speed" {
             let rows: Vec<(f64, str)> = []
             let (middles, best): (f64, f64) = (0.0, 0.0)
             for s in all {

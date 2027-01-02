@@ -12,6 +12,8 @@ const NEVER: f64 = -200.0
 
 /// One row of the matrix that does something.
 @derive(Copy) struct Slot { from: u64 = 0, to: u64 = 0, amount: f64 = 0.0, via: u64 = 0, whole: bool = false }
+/// Whether it is the vibrato of the track: an LFO that moves the pitch of everything by a semitone at most.
+fn Slot.trembles(s: Slot) -> bool { s.to == 1 && s.amount.abs() <= 1.0 && (s.from >= 4 && s.from <= 6 || s.via >= 4 && s.via <= 6) }
 
 struct Panel {
     v: Vec<f64>, goal: Vec<f64>, hop: Vec<f64>, left: Vec<u64>, keep: Vec<Keep>

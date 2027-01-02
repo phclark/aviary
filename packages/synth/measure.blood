@@ -2,7 +2,7 @@
 namespace synth
 
 /// One key of a phrase, in samples.
-@derive(Copy) pub struct Stroke { at: u64, long: u64, pitch: i64, velocity: f64 = 0.8 }
+@derive(Copy) pub struct Stroke { at: u64, long: u64, pitch: i64, velocity: f64 = 0.8, touch: tone.Touch = tone.Touch {} }
 
 /// Plays a phrase into memory, left and right in turn. The song runs at `bpm` from its first beat.
 pub fn Player.play(mut p: Player, strokes: [Stroke], bpm: f64, total: u64) -> Vec<f32> {
@@ -13,7 +13,7 @@ pub fn Player.play(mut p: Player, strokes: [Stroke], bpm: f64, total: u64) -> Ve
         p.place(tone.Place { beat: at.to_f64() * bpm / 2880000.0, bpm, running: true })
         // Keys go up before others go down, so a repeated note is struck anew.
         for s in strokes { if s.at + s.long >= at && s.at + s.long < at + n { p.off(s.pitch, s.at + s.long - at) } }
-        for s in strokes { if s.at >= at && s.at < at + n { p.on(s.pitch, s.velocity, 1.0, s.at - at) } }
+        for s in strokes { if s.at >= at && s.at < at + n { p.on(s.pitch, s.velocity, 1.0, s.at - at, s.touch) } }
         p.run(mut out.slice_mut(at * 2, (at + n) * 2))
         at += n
     }
@@ -98,4 +98,28 @@ pub fn tuned_to(s: [f64], hz: f64, size: u64) -> f64 {
     for i in a..b { if s[i] > s[best] { best = i } }
     let (l, m, r) = (db(s[best - 1]), db(s[best]), db(s[best + 1]))
     (best.to_f64() + 0.5 * (l - r) / (l - 2.0 * m + r)) / wide
+}
+
+/// One number for the exact samples of a sound: a chord, notes over others, the wheel, a bend and the end of it
+/// all. FNV-1a over their bits.
+pub fn Player.fingerprint(mut p: Player, preset: tone.Preset) -> u64 {
+    p.hush()
+    for i in 0..COUNT { p.set(i, p.table[i].usual) }
+    for (id, v) in preset.values { if find(p.table.view_of(), id) is .Some(i) { p.set(i, v) } }
+    let h: u64 = 0xcbf29ce484222325
+    let out = [0.0f32; 512]
+    for b in 0..56u64 {
+        p.place(tone.Place { beat: b.to_f64() * 256.0 * 120.0 / 2880000.0, bpm: 120.0, running: true })
+        match b {
+            0 => { for k in [48i64, 55, 64] { p.on(k, 0.7, 1.0, 40) } }
+            16 => { p.off(55, 9); p.off(64, 18); p.on(50, 0.35, 0.8, 200); p.wheel(0.5) }
+            28 => { p.bend(0.6); p.off(50, 30); p.on(60, 1.0, 1.0, 31); p.off(60, 220); p.on(57, 0.15, 1.2, 250) }
+            44 => { p.off(57, 0); p.off(48, 9) }
+            _ => {}
+        }
+        for i in 0..512u64 { out[i] = 0.0 }
+        p.run(mut out[0..512])
+        for i in 0..512u64 { h = (h ^ out[i].to_bits().to_u64()).wrapping_mul(0x100000001b3) }
+    }
+    h
 }

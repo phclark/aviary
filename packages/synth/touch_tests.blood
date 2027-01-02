@@ -1,0 +1,121 @@
+/// What a touch does to one note, measured. The plain one is in `same_tests.blood`.
+namespace synth
+
+/// A sine alone, which has one pitch at every moment.
+const SINE: str = "a_wave=0 f1_type=Off"
+
+@derive(Copy) priv struct Deed { at: u64, pitch: i64, down: bool = true, touch: tone.Touch = tone.Touch {} }
+/// Plays keys into memory in blocks of `size`.
+priv fn Player.deeds(mut p: Player, deeds: [Deed], total: u64, size: u64) -> Vec<f32> {
+    let out = Vec.filled<f32>(total * 2, 0.0)
+    let at: u64 = 0
+    while at < total {
+        let n = std.num.min(size, total - at)
+        for d in deeds { if d.at >= at && d.at < at + n { if d.down { p.on(d.pitch, 0.6, 1.0, d.at - at, d.touch) } else { p.off(d.pitch, d.at - at) } } }
+        p.run(mut out.slice_mut(at * 2, (at + n) * 2))
+        at += n
+    }
+    move out
+}
+/// The pitch of a sine in cents beside a key, from where it crosses zero.
+priv fn beside(pcm: [f32], from: u64, n: u64, pitch: i64) -> f64 {
+    let (first, last, count): (f64, f64, f64) = (-1.0, 0.0, 0.0)
+    for i in from + 1..from + n {
+        let (a, b) = (pcm[i * 2 - 2].to_f64(), pcm[i * 2].to_f64())
+        if a < 0.0 && b >= 0.0 { let t = i.to_f64() - b / (b - a); if first < 0.0 { first = t } else { count += 1.0 }; last = t }
+    }
+    assert count > 0.0
+    cents(48000.0 * count / (last - first), hz_of(pitch))
+}
+priv fn within(what: str, v: f64, low: f64, high: f64) { if !(v >= low && v <= high) { let _ = dbg("${what}: ${v}, not ${low} to ${high}"); assert false } }
+priv fn strength(pcm: [f32], from: u64, n: u64) -> f64 { db(rms(pcm, from, n, 0)) }
+
+test "a note bends by itself, on top of the bend of the track" {
+    let p = Player.new(1)
+    p.dress(SINE)
+    let line = tone.Path.of([(0u64, -3.0f64), (4800, 0.0), (24000, 0.0), (36000, -12.0)])
+    let pcm = p.deeds([Deed { at: 100, pitch: 81, touch: tone.Touch { bend: line } }], 48000, 256)
+    within("the start of a scoop", beside(pcm, 150, 300, 81), -300.0, -270.0)
+    within("the middle of a scoop", beside(pcm, 2300, 400, 81), -155.0, -145.0)
+    within("after it", beside(pcm, 8000, 8000, 81), -0.5, 0.5)
+    within("the end of a fall", beside(pcm, 38000, 8000, 81), -1200.5, -1199.5)
+    p.dress(SINE)
+    p.bend(2.0)
+    let pcm = p.deeds([Deed { at: 0, pitch: 69 }, Deed { at: 0, pitch: 76, touch: tone.Touch { bend: tone.Path.of([(0u64, 1.0f64)]) } }], 24000, 256)
+    for (key, there) in [(71i64, true), (79, true), (78, false)] { assert (tone_at(pcm, 12000, 9600, hz_of(key)) > 0.03) == there }
+}
+
+test "vibrato of one note, and none" {
+    let p = Player.new(1)
+    for (much, low, high) in [(Option<f64>.None, 50.0f64, 62.0f64), (.Some(0.0), 0.0, 1.0), (.Some(80.0), 74.0, 84.0)] {
+        p.dress("$SINE lfo1=Sine/5 lfo1>pitch:0.3st")
+        let pcm = p.deeds([Deed { at: 0, pitch: 93, touch: tone.Touch { vibrato: much } }], 60000, 256)
+        let (a, b): (f64, f64) = (999.0, -999.0)
+        for i in 0..100u64 { let c = beside(pcm, 30000 + i * 240, 480, 93); a = std.num.min(a, c); b = std.num.max(b, c) }
+        within("vibrato from top to bottom", b - a, low, high)
+    }
+}
+
+test "an accent is loud and quick at first, and a soft start is neither" {
+    let p = Player.new(1)
+    let all: Vec<Vec<f32>> = []
+    for hard in [0.0f64, 100.0, -100.0] {
+        p.dress("a_wave=2 f1_type=1 f1_cutoff=1200 amp_attack=30")
+        all.push(p.deeds([Deed { at: 0, pitch: 57, touch: tone.Touch { attack: hard } }], 48000, 256))
+    }
+    let early = strength(all[0], 0, 2400)
+    within("an accent", strength(all[1], 0, 2400) - early, 4.0, 15.0)
+    within("a soft start", strength(all[2], 0, 2400) - early, -30.0, -6.0)
+    for x in all { within("the rest", strength(x, 40000, 7000) - strength(all[0], 40000, 7000), -0.2, 0.2) }
+}
+
+test "a note swells in loudness and tone" {
+    let p = Player.new(1)
+    p.dress("a_wave=2 f1_type=1 f1_cutoff=1000")
+    let line = tone.Path.of([(0u64, 0.0f64), (4800, 0.0), (9600, -18.0), (19200, -18.0), (38400, 6.0)])
+    let pcm = p.deeds([Deed { at: 0, pitch: 45, touch: tone.Touch { swell: line } }], 50000, 256)
+    let f = hz_of(45)
+    let shape = [(tone_at(pcm, at, 2400, f), tone_at(pcm, at, 2400, f * 12.0)) for at in [2000u64, 14000, 44000]]
+    within("quieter", db(shape[1].0 / shape[0].0), -19.0, -17.0)
+    within("louder", db(shape[2].0 / shape[0].0), 5.0, 7.0)
+    assert db(shape[1].1 / shape[0].1) < -24.0 && db(shape[2].1 / shape[0].1) > 8.0
+}
+
+test "a note goes over to another key, also in chords and just after the key went up" {
+    let p = Player.new(1)
+    let slow = "$SINE amp_attack=200 amp_release=100"
+    // A new stroke takes time to come, and a slur is there at once. 400 samples lie between key and key.
+    for play in 0..3u64 { for (join, low, high) in [(tone.Join.New, -60.0f64, -4.0f64), (.Same, -0.3, 0.3), (.Slide, -0.3, 0.3)] { for gap in [0u64, 400] {
+        p.dress("$slow play=$play")
+        let pcm = p.deeds([Deed { at: 0, pitch: 69 }, Deed { at: 24000 - gap, pitch: 69, down: false }, Deed { at: 24000, pitch: 81, touch: tone.Touch { join: .Some(join) } }, Deed { at: 48000, pitch: 81, down: false }], 60000, 256)
+        // With one voice the envelope goes up again from where it was.
+        if join == .New { if play == 0 { within("a new start", db(tone_at(pcm, 24600, 1200, hz_of(81)) / tone_at(pcm, 40000, 1200, hz_of(81))), low, high) } }
+        else { within("$play: the level after the change", strength(pcm, 24600, 2400) - strength(pcm, 40000, 2400), low, high) }
+        if join == .Slide { within("$play: half of the slide", beside(pcm, 25800, 240, 75), -60.0, 60.0) }
+        if join == .Same { within("$play: a slur", beside(pcm, 24100, 600, 81), -3.0, 3.0) }
+        if join != .New { within("no click", leap(pcm, 23500, 30000) / leap(pcm, 40000, 46000), 0.5, 1.3) }
+        within("the end", strength(pcm, 54500, 4000), -300.0, -200.0)
+        assert p.still()
+    } } }
+    // Each note of a chord takes the nearest voice, and none is left over.
+    p.dress(slow)
+    let same = tone.Touch { join: .Some(.Same) }
+    let pcm = p.deeds([Deed { at: 0, pitch: 60 }, Deed { at: 0, pitch: 67 }, Deed { at: 20000, pitch: 69, touch: same }, Deed { at: 20000, pitch: 62, touch: same }, Deed { at: 20000, pitch: 60, down: false }, Deed { at: 20000, pitch: 67, down: false }], 30000, 256)
+    for (key, there) in [(62i64, true), (69, true), (60, false), (67, false)] { assert (tone_at(pcm, 21000, 8000, hz_of(key)) > 0.05) == there }
+}
+
+test "touches are the same in blocks of any size, and hush forgets them" {
+    let p = Player.new(5)
+    let line = tone.Path.of([(0u64, -2.0f64), (3000, 0.0), (9000, 0.0), (12000, -7.0)])
+    let full = tone.Touch { attack: 80.0, vibrato: .Some(60.0), join: .Some(.Slide), bend: line, swell: line }
+    let deeds = [Deed { at: 5, pitch: 50, touch: full }, Deed { at: 901, pitch: 57, touch: tone.Touch { attack: -60.0 } }, Deed { at: 7003, pitch: 55, touch: full }, Deed { at: 7001, pitch: 57, down: false }, Deed { at: 7777, pitch: 50, down: false }, Deed { at: 8100, pitch: 62, touch: full }, Deed { at: 12001, pitch: 62, down: false }]
+    for more in ["", "play=1", "play=2 glide=40", "arp=1 arp_rate=3"] {
+        p.dress("a_unison=3 f1_type=9 f1_cutoff=900 f1_envelope=40 f1_velocity=40 lfo1=Sine/5 lfo1>pitch:0.2st $more")
+        let one = p.deeds(deeds, 16000, 256)
+        for size in [256u64, 37] {
+            p.hush()
+            let two = p.deeds(deeds, 16000, size)
+            for i in 0..one.len() { assert one[i] == two[i] && one[i].abs() < 1.0 }
+        }
+    }
+}

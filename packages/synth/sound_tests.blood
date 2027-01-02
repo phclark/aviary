@@ -5,22 +5,22 @@ namespace synth
 /// A plain start for a measurement: one saw, no filter, no chance, a square envelope.
 const BARE: str = "drift=0 f1_type=Off amp_sustain=100 a_loose=0 velocity=0 amp_attack=0 amp_release=5 level=0 a_level=70"
 
-priv fn Player.dress(mut p: Player, text: str) {
+fn Player.dress(mut p: Player, text: str) {
     p.hush()
     for i in 0..COUNT { p.set(i, p.table[i].usual) }
     p.turn(BARE)
     p.turn(text)
 }
-priv fn Player.turn(mut p: Player, text: str) {
+fn Player.turn(mut p: Player, text: str) {
     let (values, wrong) = read(text, p.table.view_of(), aims().view_of())
     assert wrong.is_empty()
     for (id, v) in values { if find(p.table.view_of(), id) is .Some(i) { p.set(i, v) } }
 }
 priv fn Player.note(mut p: Player, pitch: i64, long: u64, total: u64) -> Vec<f32> { p.play([Stroke { at: 0, long, pitch }], 120.0, total) }
-priv fn hz_of(pitch: i64) -> f64 { 440.0 * std.f64.exp2((pitch - 69).to_f64() / 12.0) }
-priv fn cents(a: f64, b: f64) -> f64 { 1200.0 * std.f64.log2(a / b) }
+fn hz_of(pitch: i64) -> f64 { 440.0 * std.f64.exp2((pitch - 69).to_f64() / 12.0) }
+fn cents(a: f64, b: f64) -> f64 { 1200.0 * std.f64.log2(a / b) }
 /// The strength of one frequency in a stretch of the left side: Goertzel's sum, with a Hann window.
-priv fn tone_at(pcm: [f32], from: u64, n: u64, hz: f64) -> f64 {
+fn tone_at(pcm: [f32], from: u64, n: u64, hz: f64) -> f64 {
     let (a, b): (f64, f64) = (0.0, 0.0)
     for i in 0..n {
         let (s, c) = (TAU * hz / 48000.0 * i.to_f64()).sin_cos()
@@ -30,9 +30,9 @@ priv fn tone_at(pcm: [f32], from: u64, n: u64, hz: f64) -> f64 {
     }
     std.f64.hypot(a, b) * 2.0 / n.to_f64()
 }
-priv fn rms(pcm: [f32], from: u64, n: u64, side: u64) -> f64 { let s: f64 = 0.0; for i in from..from + n { let v = pcm[i * 2 + side].to_f64(); s += v * v }; std.f64.sqrt(s / n.to_f64()) }
+fn rms(pcm: [f32], from: u64, n: u64, side: u64) -> f64 { let s: f64 = 0.0; for i in from..from + n { let v = pcm[i * 2 + side].to_f64(); s += v * v }; std.f64.sqrt(s / n.to_f64()) }
 /// The biggest step between two samples, where a click would show.
-priv fn leap(pcm: [f32], from: u64, to: u64) -> f64 { let m: f64 = 0.0; for i in from + 1..to { m = std.num.max(m, (pcm[i * 2].to_f64() - pcm[i * 2 - 2].to_f64()).abs()) }; m }
+fn leap(pcm: [f32], from: u64, to: u64) -> f64 { let m: f64 = 0.0; for i in from + 1..to { m = std.num.max(m, (pcm[i * 2].to_f64() - pcm[i * 2 - 2].to_f64()).abs()) }; m }
 
 test "the highest notes hold nothing that is not theirs" {
     let p = Player.new(1)
@@ -238,12 +238,14 @@ test "playing asks for no memory, and hush makes it as new" {
     let p = Player.new(3)
     p.dress("a_unison=7 f1_type=10 f1_resonance=60 noise_level=30 m1_from=12 m1_to=1 m1_amount=20 lfo3_shape=5 m2_from=6 m2_to=29 m2_amount=20 drift=50")
     let (a, b) = (Vec.filled<f32>(512 * 20, 0.0), Vec.filled<f32>(512 * 20, 0.0))
+    let line = tone.Path.of([(0u64, -2.0f64), (900, 3.0)])
+    let touch = tone.Touch { attack: 50.0, vibrato: .Some(50.0), join: .Some(.Slide), bend: line, swell: line }
     let before = std.perf.heap_allocs()
     for round in 0..2u64 {
         p.hush()
         for i in 0..20u64 {
             p.place(tone.Place { beat: i.to_f64() * 0.1, bpm: 120.0, running: true })
-            p.on(40 + i.to_i64(), 0.5, 1.0, i * 7)
+            p.on(40 + i.to_i64(), 0.5, 1.0, i * 7, touch)
             if i > 6 { p.off(34 + i.to_i64(), i) }
             if round == 0 { p.run(mut a.slice_mut(i * 512, (i + 1) * 512)) } else { p.run(mut b.slice_mut(i * 512, (i + 1) * 512)) }
         }
@@ -259,6 +261,14 @@ test "playing asks for no memory, and hush makes it as new" {
     for i in 0..a.len() { assert a[i] == b[i] }
 }
 
+/// Every second note is played in a way that nobody would choose.
+fn any_touch(n: u64) -> tone.Touch {
+    if n % 2 == 0 { return tone.Touch {} }
+    let (bend, swell) = (tone.Path.of([]), tone.Path.of([]))
+    for i in 0..8u64 { bend.add(i * 700, sway(n * 31 + i) * 24.0); swell.add(i * 700, sway(n * 37 + i) * 48.0) }
+    tone.Touch { attack: sway(n + 1) * 100.0, vibrato: .Some(chance(n + 2) * 100.0), join: [Option<tone.Join>.None, .Some(.New), .Some(.Same), .Some(.Slide)][mix(n) % 4], bend, swell }
+}
+
 test "no setting breaks the sound" (seed: u64) {
     let p = Player.new(seed)
     let out = Vec.filled<f32>(512, 0.0)
@@ -269,7 +279,7 @@ test "no setting breaks the sound" (seed: u64) {
         for (i, v) in [(VOICES, 16.0f64), (GLIDE, 30.0)] { p.set(i, v) }
         for b in 0..14u64 {
             n += 1
-            if b < 8 { p.on(20 + (chance(n) * 100.0).to_i64(), 1.0, 4.0, b * 20) }
+            if b < 8 { p.on(20 + (chance(n) * 100.0).to_i64(), 1.0, 4.0, b * 20, any_touch(n)) }
             if b > 4 { n += 1; let i = (chance(n) * COUNT.to_f64()).to_u64(); n += 1; p.set(std.num.min(i, COUNT - 1), p.table[std.num.min(i, COUNT - 1)].at(chance(n))) }
             for i in 0..512u64 { out[i] = 0.0 }
             p.run(mut out.slice_mut(0, 512))

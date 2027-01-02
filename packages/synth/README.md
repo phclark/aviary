@@ -26,6 +26,22 @@ Everything in the contract, and for the panel:
 - A change of wave, filter type or another choice while notes sound ducks the sound for 10 ms, so that it doesn't click.
 - Each `Player` has its own tables. Two threads may make one each at the same time, and a third may play them.
 
+## How one note is played
+
+`on` follows these parts of `tone.Touch`:
+
+| Part | Here |
+| --- | --- |
+| `attack` | Up to 100: a faster rise, and for about 50 ms louder (4 dB) and brighter. Down to -100: the rise takes at least 120 ms |
+| `vibrato` | 100 is half a key up and down, 5.4 times a second. It begins after 0.12 s and is whole after 0.45 s. It takes the place of an LFO that moves the pitch by a key or less, so 0 is a still note |
+| `join` | `Same` and `Slide` take over a voice that sounds, or whose key went up within the last 30 ms, without a new start. In a chord each note takes the nearest voice. `Slide` uses the glide of the track, or 80 ms when it has none. `New` starts anew, also in a smooth line |
+| `bend` | On top of the bend of the track. The filters follow as they follow the keys |
+| `swell` | Loudness, and with it the filters and whatever listens to velocity |
+
+- `mute` does nothing, and `About.hears` says so.
+- The arpeggiator gives the touch of a key to each note that it makes from it.
+- Without a touch, each sound gives exactly the samples of Starling 0.2.0. `same_tests.blood` compares them, and `synth-proof mark` prints the sums.
+
 ## The controls
 
 There are 242. `front` marks those that a small panel should show.

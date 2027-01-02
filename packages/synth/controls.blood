@@ -285,7 +285,7 @@ pub fn controls() -> Vec<tone.Control> {
 /// The place of a control in the list.
 pub fn find(all: [tone.Control], id: str) -> Option<u64> { for i in 0..all.len { if all[i].id == id { return .Some(i) } }; .None }
 
-pub fn all() -> Vec<tone.About> { [tone.About { id: "synth", name: "Synth", group: "Synthesizers", hint: "Basses, leads, pads, keys and effects, made from scratch", low: 24, high: 108 }] }
+pub fn all() -> Vec<tone.About> { [tone.About { id: "synth", name: "Synth", group: "Synthesizers", hint: "Basses, leads, pads, keys and effects, made from scratch", low: 24, high: 108, hears: tone.Hears { attack: true, vibrato: true, join: true, bend: true, swell: true } }] }
 
 test "every control is where the engine looks for it" {
     let c = controls()

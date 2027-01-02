@@ -27,10 +27,16 @@ namespace synth
     block: [f32; 4] = [0.0f32; 4]
     /// Where it is in the stretch between two ticks, at its own rate.
     pos: u64 = 0, hz: [f64; 4] = [0.0f64; 4], width: f64 = 0.0
+    /// How this note is played, how many samples ago it began, and how hard it is played right now.
+    touch: tone.Touch = tone.Touch {}, since: f64 = 0.0, push: f64 = 1.0
+    /// When it began and when its key went up, on the clock of the player.
+    began: u64 = 0, freed: u64 = 0
 }
+/// How long a slide takes when the track has no glide of its own, in samples.
+const SLIDE: f64 = 3840.0
 
 /// A note begins. `again` keeps what sounds and only starts the envelopes over.
-fn Voice.begin(mut v: Voice, p: Panel, key: u64, order: u64, pitch: f64, velocity: f64, level: f64, from: f64, seed: u64, again: bool) {
+fn Voice.begin(mut v: Voice, p: Panel, key: u64, order: u64, pitch: f64, velocity: f64, level: f64, from: f64, seed: u64, again: bool, touch: tone.Touch) {
     if !again {
         let was = v.order
         v = Voice {}
@@ -57,20 +63,26 @@ fn Voice.begin(mut v: Voice, p: Panel, key: u64, order: u64, pitch: f64, velocit
     v.order = order
     v.every = if order % 2 == 0 { -1.0 } else { 1.0 }
     for i in 0..3u64 { v.env[i].start() }
-    v.to_key(p, key, pitch, velocity, level)
+    v.to_key(key, pitch, velocity, level, p.v[GLIDE], touch)
+    v.push = loud_of(touch.swell, 0.0)
 }
+/// What decibels at a moment of a line multiply by.
+@inline priv fn loud_of(swell: tone.Path, at: f64) -> f64 { if swell.len() == 0 { 1.0 } else { std.f64.pow(10.0, swell.value(at.to_u64()) / 20.0) } }
 
-/// Moves to another key without a new start.
-fn Voice.to_key(mut v: Voice, p: Panel, key: u64, pitch: f64, velocity: f64, level: f64) {
+/// Moves to another key without a new start. It takes `long` samples to get there.
+fn Voice.to_key(mut v: Voice, key: u64, pitch: f64, velocity: f64, level: f64, long: f64, touch: tone.Touch) {
+    v.touch = touch
+    v.since = 0.0
     v.key = key
     v.down = true
     v.pitch = pitch
     v.velocity = velocity
     v.level = level
-    let long = p.v[GLIDE]
     if long < 1.0 { v.note = pitch } else { v.slide = (pitch - v.note) / long }
 }
 
+/// A note that was let go a moment ago goes on.
+fn Voice.come_back(mut v: Voice, p: Panel) { for i in 0..3u64 { v.env[i].come_back(p.times(i)) } }
 fn Voice.let_go(mut v: Voice) { v.down = false; for i in 0..3u64 { v.env[i].let_go() } }
 
 /// An LFO that follows the song goes two, four or eight times as fast, so that it stays on the grid.
@@ -87,12 +99,28 @@ fn Voice.tick(mut v: Voice, p: Panel, w: Outside, seed: u64, n: u64) {
     let fresh = v.fresh
     v.pos = 0
     v.age += dt
+    v.since += dt
+    // What this note does by itself. A plain touch changes nothing.
+    let hard = v.touch.attack / 100.0
+    let own = if v.touch.bend.len() == 0 { 0.0 } else { v.touch.bend.value(v.since.to_u64()) }
+    let bend = w.bend + own
+    let burst = if hard > 0.0 { hard * (-v.since / 2400.0).exp() * (1.0 - (-v.since / 96.0).exp()) } else { 0.0 }
+    let force = v.velocity
+    let brighter = burst * 14.0
+    if v.touch.swell.len() > 0 {
+        v.push += (loud_of(v.touch.swell, v.since) - v.push) * (if fresh { 1.0 } else { 1.0 - (-dt / 144.0).exp() })
+        force = std.num.clamp(v.velocity * v.push, 0.0, 1.0)
+        brighter += 12.0 * std.f64.log10(std.num.max(v.push, 1.0e-4))
+    } else if v.push != 1.0 {
+        v.push = if (v.push - 1.0).abs() < 1.0e-4 { 1.0 } else { v.push + (1.0 - v.push) * (1.0 - (-dt / 144.0).exp()) }
+    }
 
     // Envelopes. Louder than full is never asked for, so a shorter time is a faster clock.
     let src: [f64; 19] = [0.0f64; 19]
     for i in 0..3u64 {
         let t = p.times(i)
         if i < 2 { t.attack *= haste(v.m, i * 3); t.decay *= haste(v.m, i * 3 + 1); t.release *= haste(v.m, i * 3 + 2) }
+        if i < 2 && hard != 0.0 { t.attack = t.attack * std.f64.exp2(if hard < 0.0 { -1.5 * hard } else { -3.0 * hard }) - std.num.min(hard, 0.0) * 5760.0 }
         // Even the hardest start and end are soft enough not to click.
         if i == 0 { t.attack = std.num.max(t.attack, 12.0); t.release = std.num.max(t.release, 96.0) }
         src[i + 1] = v.env[i].step(t, dt)
@@ -118,7 +146,7 @@ fn Voice.tick(mut v: Voice, p: Panel, w: Outside, seed: u64, n: u64) {
     }
     if p.whole(STEPS + 3) == 0 { v.steps += w.beats * dt / LENGTHS[p.whole(STEPS)] }
     src[7] = stair(p.v.view_of()[STEP..STEP + 16], p.whole(STEPS + 1), p.v[STEPS + 2], if p.whole(STEPS + 3) == 0 { v.steps - 1.0e-9 } else { w.steps })
-    src[8] = v.velocity
+    src[8] = force
     src[9] = std.num.clamp((v.pitch - 60.0) / 36.0, -1.5, 1.5)
     src[10] = w.wheel
     src[11] = std.num.clamp(w.bend / 2.0, -1.0, 1.0)
@@ -130,6 +158,7 @@ fn Voice.tick(mut v: Voice, p: Panel, w: Outside, seed: u64, n: u64) {
     v.m = [0.0f64; 56]
     for i in 0..p.used {
         let s = p.slots[i]
+        if v.touch.vibrato is .Some(_) && s.trembles() { continue }
         let x = s.amount * src[s.from] * (if s.via == 0 { 1.0 } else { src[s.via] })
         v.m[s.to] += if s.whole && p.v[STEPS + 2] < 0.01 { x.round() } else { x }
     }
@@ -145,7 +174,8 @@ fn Voice.tick(mut v: Voice, p: Panel, w: Outside, seed: u64, n: u64) {
         if (v.turns + i * 50) % 220 == 0 { v.goal[i] = sway(v.seed + v.turns * 4 + i) }
         v.wander[i] += (v.goal[i] - v.wander[i]) * dt / 9000.0
     }
-    let all = p.v[TUNE] / 100.0 + p.v[OCTAVE] * 12.0 + v.m[1] + w.bend
+    let tremble = if v.touch.vibrato is .Some(x) { x / 200.0 * vibrato(v.since, v.seed) } else { 0.0 }
+    let all = p.v[TUNE] / 100.0 + p.v[OCTAVE] * 12.0 + v.m[1] + bend + tremble
     for o in 0..3u64 {
         let at = OSC + o * OSC_N
         let base = if p.whole(at + KEYS) == 0 { v.note } else { 60.0 }
@@ -189,7 +219,7 @@ fn Voice.tick(mut v: Voice, p: Panel, w: Outside, seed: u64, n: u64) {
         let (at, a) = (FILTER + i * FILTER_N, AIM_FILTER + i * AIM_FILTER_N)
         let kind = p.whole(at + KIND)
         if kind == 0 { continue }
-        let st = p.v[at + CUTOFF] + p.v[at + TRACK] * (v.note + w.bend - 60.0) + 96.0 * (v.m[a] + std.num.clamp(p.v[at + SWEEP] + v.m[a + 5], -1.0, 1.0) * src[2]) - p.v[at + HIT] * (1.0 - v.velocity) * 60.0 + drift * v.wander[3] * 1.5
+        let st = p.v[at + CUTOFF] + p.v[at + TRACK] * (v.note + bend - 60.0) + 96.0 * (v.m[a] + std.num.clamp(p.v[at + SWEEP] + v.m[a + 5], -1.0, 1.0) * src[2]) - p.v[at + HIT] * (1.0 - force) * 60.0 + drift * v.wander[3] * 1.5 + brighter
         let apart = p.v[at + SPREAD] * 24.0
         let l = edge(st - apart)
         v.filter[i].next(Sift { kind, hz: [l, if apart == 0.0 { l } else { edge(st + apart) }], res: p.v[at + RESONANCE] + v.m[a + 1], drive: p.v[at + DRIVE] + v.m[a + 2], color: p.v[at + COLOR] + v.m[a + 3], mix: p.v[at + MIX] + v.m[a + 4] }, span, fresh)
@@ -200,13 +230,20 @@ fn Voice.tick(mut v: Voice, p: Panel, w: Outside, seed: u64, n: u64) {
 
     if v.dying { v.fade = std.num.max(0.0, v.fade - dt / 192.0) }
     let touch = 1.0 - p.v[OUT] * (1.0 - std.f64.pow(v.velocity, 1.6))
-    let gain = v.env[0].v * touch * v.level * std.num.clamp(1.0 + v.m[AIM_VOLUME], 0.0, 2.0) * v.fade
+    let gain = (v.env[0].v + v.env[0].off) * touch * v.push * (1.0 + 0.6 * burst) * v.level * std.num.clamp(1.0 + v.m[AIM_VOLUME], 0.0, 2.0) * v.fade
     let pan = std.num.clamp(p.v[OUT + 1] + v.m[AIM_PAN], -1.0, 1.0)
     if fresh { v.left.jump(0.0); v.right.jump(0.0) }
     v.left.next(gain * std.f64.sqrt(1.0 - pan), span)
     v.right.next(gain * std.f64.sqrt(1.0 + pan), span)
     v.over = (v.env[0].stage is .Idle) || v.fade <= 0.0
     v.fresh = false
+}
+
+/// A hand that comes in late: still for 0.12 s, whole after 0.45, and about 5.4 times a second.
+priv fn vibrato(since: f64, seed: u64) -> f64 {
+    let t = since / 48000.0 - 0.12
+    if t <= 0.0 { return 0.0 }
+    std.num.min(t / 0.33, 1.0) * (TAU * (5.4 + 0.25 * sway(seed + 31)) * t).sin()
 }
 
 /// Levels feel even when they go by the square.

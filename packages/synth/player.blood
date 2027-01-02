@@ -8,7 +8,7 @@ const EVENTS: u64 = 512
 /// How long the last echo of `Halver` may take.
 const REST: u64 = 480
 
-@derive(Copy) priv struct Event { at: u64, on: bool, pitch: i64, velocity: f64, level: f64 }
+@derive(Copy) priv struct Event { at: u64, on: bool, pitch: i64, velocity: f64, level: f64, touch: tone.Touch = tone.Touch {} }
 
 pub struct Player {
     priv bank: Bank, priv table: Vec<tone.Control>, priv p: Panel, priv voices: Vec<Voice>, priv lines: Vec<f32>, priv desk: Vec<Desk>
@@ -46,11 +46,11 @@ pub fn Player.set(mut p: Player, i: u64, v: f64) {
     if i == ARP { p.switch_arp() }
 }
 
-/// Presses a key `at` samples into the next block.
-pub fn Player.on(mut p: Player, pitch: i64, velocity: f64, level: f64, at: u64) {
+/// Presses a key `at` samples into the next block. `touch` is how this one note is played.
+pub fn Player.on(mut p: Player, pitch: i64, velocity: f64, level: f64, at: u64, touch: tone.Touch = tone.Touch {}) {
     // Some room stays for keys that go up, so that no note hangs.
     if p.events.len() >= EVENTS - KEYS_MOST { return }
-    p.queue(Event { at: p.clock + at, on: true, pitch: std.num.clamp(pitch, 0, 127), velocity: clean(velocity, 1.0), level: clean(level, 4.0) })
+    p.queue(Event { at: p.clock + at, on: true, pitch: std.num.clamp(pitch, 0, 127), velocity: clean(velocity, 1.0), level: clean(level, 4.0), touch: touch.keep() })
 }
 /// Lets go of the oldest key of that pitch.
 pub fn Player.off(mut p: Player, pitch: i64, at: u64) {
@@ -131,9 +131,9 @@ priv fn quiet(mut xs: [f32]) { for i in 0..xs.len { xs[i] = 0.0 } }
 
 // Keys
 
-priv fn Player.press(mut p: Player, pitch: i64, velocity: f64, level: f64) {
+priv fn Player.press(mut p: Player, pitch: i64, velocity: f64, level: f64, touch: tone.Touch) {
     p.ids += 1
-    let k = Key { id: p.ids, pitch, velocity, level }
+    let k = Key { id: p.ids, pitch, velocity, level, touch }
     if !p.keys.add(k) { return }
     if !p.arps { p.strike(k); return }
     if p.keys.keys.len() > 1 || p.next != std.u64.MAX { return }
@@ -172,11 +172,33 @@ priv fn Player.strike(mut p: Player, k: Key) {
     let from = if glides { p.before } else { pitch }
     p.before = pitch
     let n = TICK - p.clock % TICK
+    let slides = k.touch.join is .Some(.Slide)
+    if slides || k.touch.join is .Some(.Same) {
+        // A voice goes over to the new key. Of several it is the one that has the shortest way, and the notes of
+        // a chord each take their own.
+        let (at, least): (u64, f64) = (SEATS, 1.0e9)
+        for i in 0..SEATS {
+            if !p.goes_on(i) || p.p.v[PLAY] >= 1.0 && i != p.lead { continue }
+            let way = (p.voices[i].pitch - pitch).abs()
+            if way < least || way == least && p.voices[i].order > p.voices[at].order { least = way; at = i }
+        }
+        if at < SEATS {
+            if !p.voices[at].down { p.voices[at].come_back(p.p) }
+            if !slides { p.voices[at].note = pitch }
+            p.voices[at].to_key(k.id, pitch, k.velocity, k.level, if slides && p.p.v[GLIDE] < 1.0 { SLIDE } else { p.p.v[GLIDE] }, k.touch)
+            p.voices[at].order = p.count
+            p.voices[at].since = n.to_f64()
+            p.voices[at].began = p.clock
+            return
+        }
+    }
     if p.p.v[PLAY] >= 1.0 && p.lead < SEATS && p.voices[p.lead].alive && !p.voices[p.lead].dying {
-        let smooth = p.p.v[PLAY] == 2.0 && p.voices[p.lead].down
+        let smooth = p.p.v[PLAY] == 2.0 && p.voices[p.lead].down && !(k.touch.join is .Some(.New))
         if !glides { p.voices[p.lead].note = pitch }
-        if smooth { p.voices[p.lead].to_key(p.p, k.id, pitch, k.velocity, k.level) }
-        else { p.voices[p.lead].begin(p.p, k.id, p.count, pitch, k.velocity, k.level, from, p.seed, true) }
+        if smooth { p.voices[p.lead].to_key(k.id, pitch, k.velocity, k.level, p.p.v[GLIDE], k.touch) }
+        else { p.voices[p.lead].begin(p.p, k.id, p.count, pitch, k.velocity, k.level, from, p.seed, true, k.touch) }
+        p.voices[p.lead].since = n.to_f64()
+        p.voices[p.lead].began = p.clock
         return
     }
     let most = if p.p.v[PLAY] >= 1.0 { 1u64 } else { p.p.whole(VOICES) }
@@ -199,11 +221,19 @@ priv fn Player.strike(mut p: Player, k: Key) {
     }
     if p.p.comb[0] { let at = free * LINE * 4; quiet(mut p.lines.slice_mut(at, at + LINE * 2)) }
     if p.p.comb[1] { let at = free * LINE * 4 + LINE * 2; quiet(mut p.lines.slice_mut(at, at + LINE * 2)) }
-    p.voices[free].begin(p.p, k.id, p.count, pitch, k.velocity, k.level, from, p.seed, false)
+    p.voices[free].begin(p.p, k.id, p.count, pitch, k.velocity, k.level, from, p.seed, false, k.touch)
+    p.voices[free].began = p.clock
     let w = p.outside(n)
     p.voices[free].tick(p.p, w, p.seed, n)
     if p.p.v[PLAY] >= 1.0 { p.lead = free }
     if !p.awake { p.wake(n) }
+}
+
+/// Whether another note can take this voice over: it sounds, its key is down or went up within the last
+/// 30 ms, and it did not begin right now.
+priv fn Player.goes_on(p: Player, i: u64) -> bool {
+    let v = p.voices[i]
+    v.alive && !v.dying && v.began != p.clock && (v.down || p.clock - v.freed < 1440)
 }
 
 /// The note of a key ends. With one voice, a key that is still down gets its note back.
@@ -216,11 +246,12 @@ priv fn Player.leave(mut p: Player, id: u64) {
             let k = p.down.keys[n - 1]
             p.before = k.pitch.to_f64()
             if p.p.v[GLIDE] < 1.0 { p.voices[p.lead].note = k.pitch.to_f64() }
-            p.voices[p.lead].to_key(p.p, k.id, k.pitch.to_f64(), p.voices[p.lead].velocity, p.voices[p.lead].level)
+            // Its line of bend and force is over.
+            p.voices[p.lead].to_key(k.id, k.pitch.to_f64(), p.voices[p.lead].velocity, p.voices[p.lead].level, p.p.v[GLIDE], tone.Touch { vibrato: k.touch.vibrato })
             return
         }
     }
-    for v in mut p.voices { if v.alive && v.down && v.key == id { v.let_go() } }
+    for v in mut p.voices { if v.alive && v.down && v.key == id { v.let_go(); v.freed = p.clock } }
 }
 
 priv fn Player.switch_arp(mut p: Player) {
@@ -262,7 +293,7 @@ priv fn Player.arp_turn(mut p: Player) {
         let k = p.keys.keys[order[at]]
         if p.sounding.len() >= KEYS_MOST { continue }
         p.ids += 1
-        p.strike(Key { id: p.ids, pitch: std.num.min(k.pitch + up.to_i64() * 12, 127), velocity: k.velocity, level: k.level })
+        p.strike(Key { id: p.ids, pitch: std.num.min(k.pitch + up.to_i64() * 12, 127), velocity: k.velocity, level: k.level, touch: k.touch })
         p.sounding.push(p.ids)
     }
     // Notes that were to overlap end once the new ones have begun.
@@ -357,7 +388,7 @@ pub fn Player.run(mut p: Player, mut out: [f32]) {
         while used < p.events.len() && p.events[used].at <= p.clock {
             let e = p.events[used]
             used += 1
-            if e.on { p.press(e.pitch, e.velocity, e.level) } else { p.lift(e.pitch) }
+            if e.on { p.press(e.pitch, e.velocity, e.level, e.touch) } else { p.lift(e.pitch) }
         }
         if used > 0 {
             for i in used..p.events.len() { let e = p.events[i]; p.events[i - used] = e }

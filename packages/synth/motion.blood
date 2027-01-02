@@ -3,7 +3,13 @@ namespace synth
 
 @derive(Copy) enum Stage { Idle, Delay, Attack, Hold, Decay, Sustain, Release }
 
-@derive(Copy) struct Env { stage: Stage = .Idle, t: f64 = 0.0, from: f64 = 0.0, v: f64 = 0.0 }
+@derive(Copy) struct Env {
+    stage: Stage = .Idle, t: f64 = 0.0, from: f64 = 0.0, v: f64 = 0.0
+    /// Where it was when the key went up, and how long ago that is in samples.
+    was: Stage = .Idle, was_t: f64 = 0.0, was_from: f64 = 0.0
+    /// What is left of the step after the key came back. It fades.
+    off: f64 = 0.0
+}
 
 /// The times in samples, and how bent the rise and the fall are.
 @derive(Copy) struct Times { delay: f64 = 0.0, attack: f64 = 0.0, hold: f64 = 0.0, decay: f64 = 0.0, sustain: f64 = 0.0, release: f64 = 0.0, rise: f64 = 0.0, fall: f64 = 0.0 }
@@ -15,12 +21,39 @@ fn curve(x: f64, bend: f64) -> f64 {
     (1.0 - (-k * x).exp()) / (1.0 - (-k).exp())
 }
 
-fn Env.start(mut e: Env) { e.stage = .Delay; e.t = 0.0; e.from = e.v }
-fn Env.let_go(mut e: Env) { if !(e.stage is .Idle | .Release) { e.stage = .Release; e.t = 0.0; e.from = e.v } }
+fn Env.start(mut e: Env) { e.v += e.off; e.off = 0.0; e.stage = .Delay; e.t = 0.0; e.from = e.v }
+fn Env.let_go(mut e: Env) {
+    if e.stage is .Idle | .Release { return }
+    e.was = e.stage
+    e.was_t = e.t
+    e.was_from = e.from
+    e.v += e.off
+    e.off = 0.0
+    e.stage = .Release
+    e.t = 0.0
+    e.from = e.v
+}
+/// The key is down again after a moment, as if it had never been up.
+fn Env.come_back(mut e: Env, w: Times) {
+    if !(e.stage is .Release) { return }
+    let now = e.v
+    let gone = e.t
+    e.stage = e.was
+    e.t = e.was_t
+    e.from = e.was_from
+    e.off = 0.0
+    e.off = now - e.step(w, gone)
+}
 
 /// Moves on by `dt` samples and gives the height there. Stages end exactly where they should, also
 /// between two ticks. `down` tells that the key is still pressed.
 fn Env.step(mut e: Env, w: Times, dt: f64) -> f64 {
+    let v = e.walk(w, dt)
+    if e.off == 0.0 { return v }
+    e.off = if e.off.abs() < 1.0e-5 { 0.0 } else { e.off * (-dt / 240.0).exp() }
+    v + e.off
+}
+priv fn Env.walk(mut e: Env, w: Times, dt: f64) -> f64 {
     e.t += dt
     // Every stage but the last can end within one tick.
     for _ in 0..6u64 {

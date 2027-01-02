@@ -1,7 +1,7 @@
 /// The arpeggiator: which notes come next, and when.
 namespace synth
 
-@derive(Copy) struct Key { id: u64 = 0, pitch: i64 = 0, velocity: f64 = 0.0, level: f64 = 0.0 }
+@derive(Copy) struct Key { id: u64 = 0, pitch: i64 = 0, velocity: f64 = 0.0, level: f64 = 0.0, touch: tone.Touch = tone.Touch {} }
 
 const KEYS_MOST: u64 = 64
 
