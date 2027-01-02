@@ -42,6 +42,28 @@ priv fn through_screens(w: f32, high: f32) -> str {
         ("drummer", [.Pick { id: s.doc.song.tracks[0].id.clone() }, .Open { edit: .Clip }]), ("drummer more", [.Beat { step: .More { on: true } }]), ("details", [.Open { edit: .None }, .Details])
         ("mixer", [.Details, .Go { tool: .Mix }]), ("export", [.Go { tool: .Song }, .Panel { panel: .Export }]), ("mastering", [.Dismiss, .Panel { panel: .Mastering }]), ("outputs", [.Dismiss, .Panel { panel: .Outputs }])
     ]
+    walk_screens(mut s, screens)
+}
+/// The same for what only older songs have, and for clips, notes and the headphones.
+priv fn through_old_screens(w: f32, high: f32) -> str {
+    let s = night(w, high)
+    let (keys, sound) = ("", "")
+    for t in s.doc.song.tracks { if t.kind == "Synth" && keys == "" { keys = t.id.clone() }; if t.clips.any({ c => c.audio != "" }) && sound == "" { sound = t.id.clone() } }
+    if keys == "" || sound == "" { return "no track to look at" }
+    let screens: Vec<(str, Vec<Msg>)> = [
+        ("old synth", [.Pick { id: keys.clone() }, .Open { edit: .Instrument }]), ("old effects", [.AddEffect { name: "Reverb" }, .Open { edit: .Chain }])
+        ("recording", [.Pick { id: sound.clone() }, .Open { edit: .Audio }]), ("headphones", [.Open { edit: .None }, .Custom { on: true }, .Panel { panel: .Outputs }])
+    ]
+    let why = walk_screens(mut s, screens)
+    if why != "" { return why }
+    s.act(.Dismiss)
+    s.select(keys, .Some(0))
+    s.open(.Notes)
+    s.note = .Some(0)
+    walk_screens(mut s, [("note", [])])
+}
+priv fn walk_screens(mut s: App, screens: Vec<(str, Vec<Msg>)>) -> str {
+    let (w, high) = (s.info.w, s.info.h)
     let h = Hand.new(s)
     for (name, steps) in screens {
         for m in steps { h.do(mut s, m.clone()) }
@@ -68,6 +90,7 @@ priv fn through_screens(w: f32, high: f32) -> str {
     ""
 }
 test "every number of a large window opens by a click, and Tab goes round" { assert through_screens(1376.0, 862.0) == "" }
+test "the numbers of old songs, clips, notes and headphones open by a click, and Tab goes round" { for (w, high) in [(1376.0f32, 862.0f32), (780.0, 500.0)] { assert through_old_screens(w, high) == "" } }
 test "every number of the smallest window opens by a click, and Tab goes round" { assert through_screens(780.0, 500.0) == "" }
 
 test "a typed number counts with its unit as one step, and no key does anything else meanwhile" {
