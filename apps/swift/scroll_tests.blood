@@ -24,7 +24,7 @@ test "the wheel goes sideways wherever the pointer is, with Shift and with two f
     s.view.zoom = 4.0
     let h = Hand.new(s)
     for (x, y) in spots_on(s) {
-        for (dx, dy, shift, precise) in [(0.0f32, 24.0f32, false, false), (0.0, 24.0, true, false), (24.0, 0.0, false, false), (0.0, 120.0, false, true), (120.0, 3.0, false, true)] {
+        for (dx, dy, shift, precise) in [(0.0f32, click(), false, false), (0.0, click(), true, false), (click(), 0.0, false, false), (0.0, 120.0, false, true), (120.0, 3.0, false, true)] {
             s.view.left = 1.0
             h.frame(s)
             let scale = s.reach().scale
@@ -168,7 +168,7 @@ test "more texts than fit scroll by themselves, and the clips stay in view" {
     let h = Hand.new(s)
     let f = s.foot()
     assert f.rows == 2 && f.lane + f.tall < f.box.y + f.box.h && s.lowest(f) == 6
-    h.roll(mut s, f.pad + 100.0, f.texts + 6.0, 0.0, 24.0, ui.Mods { opt: true }, false)
+    h.roll(mut s, f.pad + 100.0, f.texts + 6.0, 0.0, click(), ui.Mods { opt: true }, false)
     assert s.lowest(f) < 3 && s.view.left == 0.0
     h.roll(mut s, f.pad + 100.0, f.texts + 6.0, 0.0, -60.0, ui.Mods {}, true)
     assert s.lowest(f) > 1 && s.view.left == 0.0

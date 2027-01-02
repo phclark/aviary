@@ -124,10 +124,13 @@ fn strip(mut v: ui.View<Msg>, s: App, p: Plan) {
     }
 }
 
+/// What the toolkit sends for one click of a wheel.
+fn click() -> f32 { if std.os.target() is .MacOs { 40.0 } else { 24.0 } }
+
 /// A turn of the wheel in points. A wheel that clicks goes further than its few points say, and the systems
 /// count them differently. Two fingers go as far as they move.
 priv fn rolled(dx: f32, dy: f32, precise: bool, mods: ui.Mods) -> Grab {
-    let k: f32 = if precise { 1.0 } else if std.os.target() is .MacOs { NOTCH / 40.0 } else { NOTCH / 24.0 }
+    let k: f32 = if precise { 1.0 } else { NOTCH / click() }
     .Wheel { dx: dx * k, dy: dy * k, up: mods.opt, zoom: mods.cmd || mods.ctrl, fine: precise }
 }
 

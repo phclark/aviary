@@ -1,7 +1,7 @@
 /// Swift, the video editor. Blood only.
 Package {
     name: "swift"
-    version: "2.1.0"
+    version: "2.2.0"
     entry: "swift.main"
     ffi: Ffi { windows: Link { ld_flags: ["-Wl,/SUBSYSTEM:WINDOWS"] } }
     deps: [
