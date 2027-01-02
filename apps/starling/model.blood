@@ -76,7 +76,9 @@ pub struct Track {
 @derive(Eq)
 pub struct Song {
     title: str = "Untitled"
+    /// The tempo it starts with. `pulses` has all of its tempos, this one first, or nothing if it keeps to one.
     bpm: f64 = 96.0
+    pulses: Vec<Pulse> = []
     tracks: Vec<Track> = []
     /// `loop` in project files.
     looping: bool = false
@@ -175,11 +177,11 @@ fn Clip.slice(c: Clip, left: f64, right: f64, mut ids: Ids) -> Option<Clip> {
 
 /// Moves one end of `old` by some beats. Notes and samples outside stay, so the other way brings them back.
 /// `frames` is the recording's length.
-fn Clip.resize(mut c: Clip, old: Clip, right: bool, by: f64, spb: f64, frames: u64) {
+fn Clip.resize(mut c: Clip, old: Clip, right: bool, by: f64, w: Course, frames: u64) {
     let least = std.num.min(old.length, 0.0625)
     if right {
         let end = old.length + by
-        if c.audio != "" { end = std.num.min(end, frames.to_f64() / spb - old.offset) }
+        if c.audio != "" { end = std.num.min(end, w.rest(old, frames)) }
         c.length = std.num.max(least, end)
         return
     }
@@ -241,12 +243,6 @@ fn Track.split(mut t: Track, beat: f64, mut ids: Ids, only: Option<u64> = .None)
 /// The interface channel an audio track or a hardware return listens to.
 fn Track.audio_channel(t: Track) -> i64 { if t.kind == "External" { t.return_channel } else { t.channel } }
 
-/// The tempo at a beat.
-fn Song.bpm_at(s: Song, _beat: f64) -> f64 { s.bpm }
-
-/// Samples in a beat.
-fn Song.spb(s: Song) -> f64 { HZ * 60.0 / s.bpm }
-
 fn Song.end(s: Song) -> f64 {
     let out = 0.0
     for t in s.tracks { for c in t.clips { out = std.num.max(out, c.end()) } }
@@ -258,9 +254,14 @@ fn Song.find(s: Song, id: str) -> Option<u64> { for i in 0..s.tracks.len() { if 
 /// Where one recording goes at a new tempo.
 @derive(Copy) priv struct Shift { track: u64, take: bool, i: u64, anchor: f64, start: f64 }
 
-/// Changes the tempo. Notes follow the beats. Recordings keep their speed, and the pieces of one take
-/// stay together.
-fn Song.tempo(mut s: Song, bpm: f64) fails { Trouble } {
+/// Changes the tempo of the whole song.
+fn Song.tempo(mut s: Song, bpm: f64) fails { Trouble } { s.retime(bpm, [])? }
+
+/// Gives the song another tempo, with its changes if it has any. Notes follow the beats. Recordings keep their
+/// speed, and the pieces of one take stay together.
+fn Song.retime(mut s: Song, bpm: f64, pulses: Vec<Pulse>) fails { Trouble } {
+    let (was, now) = (s.course(), Course.of(bpm, pulses))
+    let plain_ = was.plain() && now.plain()
     let ratio = bpm / s.bpm
     let moved: Vec<Shift> = []
     for k in 0..s.tracks.len() {
@@ -275,10 +276,10 @@ fn Song.tempo(mut s: Song, bpm: f64) fails { Trouble } {
             let c = t.clips[i]
             let apart = match end { .Some(e) => (c.start - e).abs() > 1.0e-8, .None => true }
             if apart { anchor = c.anchor ?? c.start }
-            let start = anchor + (c.start - anchor) * ratio
+            let start = if plain_ { anchor + (c.start - anchor) * ratio } else { carried(was, now, anchor, c.start) }
             if end is .Some(e) { if c.start >= e && start < last - 1.0e-8 { fail Trouble { why: "This tempo would overlap recordings. Move the later clip first." } } }
             moved.push(Shift { track: k, take: false, i, anchor, start })
-            last = start + c.length * ratio
+            last = if plain_ { start + c.length * ratio } else { carried(was, now, anchor, c.end()) }
             end = .Some(c.end())
         }
         let placed = moved.len()
@@ -287,19 +288,20 @@ fn Song.tempo(mut s: Song, bpm: f64) fails { Trouble } {
             if c.audio == "" { continue }
             let origin = c.anchor ?? c.start
             for m in first..placed { let on = t.clips[moved[m].i]; if on.start <= c.start && c.start < on.end() { origin = moved[m].anchor; break } }
-            moved.push(Shift { track: k, take: true, i, anchor: origin, start: origin + (c.start - origin) * ratio })
+            moved.push(Shift { track: k, take: true, i, anchor: origin, start: if plain_ { origin + (c.start - origin) * ratio } else { carried(was, now, origin, c.start) } })
         }
     }
     for m in moved {
-        if m.take { s.tracks[m.track].takes[m.i].anchor = .Some(m.anchor); s.tracks[m.track].takes[m.i].start = m.start }
-        else { s.tracks[m.track].clips[m.i].anchor = .Some(m.anchor); s.tracks[m.track].clips[m.i].start = m.start }
-    }
-    for t in mut s.tracks {
-        for c in mut t.clips { if c.audio != "" { c.length *= ratio; c.offset *= ratio } }
-        for c in mut t.takes { if c.audio != "" { c.length *= ratio; c.offset *= ratio } }
+        let c = if m.take { s.tracks[m.track].takes[m.i].clone() } else { s.tracks[m.track].clips[m.i].clone() }
+        c.anchor = .Some(m.anchor)
+        if plain_ { c.start = m.start; c.length *= ratio; c.offset *= ratio } else { c.fit(was, now, m.start) }
+        if m.take { s.tracks[m.track].takes[m.i] = move c } else { s.tracks[m.track].clips[m.i] = move c }
     }
     s.bpm = bpm
+    s.pulses = pulses.clone()
 }
+/// A beat as far in time from an anchor as it was before.
+priv fn carried(was: Course, now: Course, anchor: f64, beat: f64) -> f64 { if beat == anchor { beat } else { std.num.max(0.0, now.beat(now.exact(anchor) + was.exact(beat) - was.exact(anchor))) } }
 
 /// The tracks in the order they have to sound: each before the bus it feeds and the tracks it ducks.
 fn Song.order(s: Song) -> Vec<u64> fails { Trouble } {

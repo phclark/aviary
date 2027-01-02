@@ -29,10 +29,10 @@ pub struct Render { priv score: Score, graph: Graph, list: Vec<Stem> = [], priv 
 fn Render.new(s: Song, bank: Bank, range: Range, cue: Cue, mut ids: Ids, tail: f64 = 3.0, stems: bool = false) -> Render fails { Trouble } {
     exportable(s, cue)?
     let song = s.clone()
-    let (from, to) = (0i64, samples(s.end(), s.spb()) + (tail * HZ).round_ties_even().to_i64())
+    let (from, to) = (0i64, s.course().sample(s.end()) + (tail * HZ).round_ties_even().to_i64())
     if range is .Loop {
-        from = samples(s.loop_in, s.spb())
-        to = samples(s.loop_out, s.spb())
+        from = s.course().sample(s.loop_in)
+        to = s.course().sample(s.loop_out)
         for t in mut song.tracks { let all = std.mem.take(mut t.clips); for c in all { if c.slice(s.loop_in, s.loop_out, mut ids) is .Some(p) { t.clips.push(p.clone()) } } }
     }
     let score = Score.new(song, bank, cue)?

@@ -37,14 +37,14 @@ fn midi_key(name: str) -> str { "midi ${name}" }
 
 fn App.hearing(s: App) -> Hearing {
     let d = s.deck
-    let spb = s.doc.song.spb()
+    let w = s.doc.song.course()
     let p = d.punch ?? (0.0, 0.0)
     let watch = NOWHERE
     if s.edit == .Chain { for i in 0..d.keys.len() { if d.keys[i] == s.selected { watch = i } } }
     Hearing {
         main_level: db(d.main_level).to_f32(), head_level: db(d.head_level).to_f32(), tick: db(d.click_gain).to_f32(), click: d.click, main_click: d.main_click, head_click: d.head_click
         main_off: d.phones_only || d.muted.contains("Main"), head_off: d.paused || d.muted.contains("Headphones"), offset: (d.offset * 48.0).round_ties_even().to_i64()
-        watch, awake: s.cast.all.any({ h => h.shown }), learn: s.learning != "" && s.panel == .Some(.Learn), punching: d.punch is .Some(_), punch_in: samples(p.0, spb), punch_out: samples(p.1, spb)
+        watch, awake: s.cast.all.any({ h => h.shown }), learn: s.learning != "" && s.panel == .Some(.Learn), punching: d.punch is .Some(_), punch_in: w.sample(p.0), punch_out: w.sample(p.1)
     }
 }
 
@@ -256,6 +256,7 @@ fn App.keep_takes(mut s: App, move takes: Vec<Take>, move tags: Vec<str>) {
             let t = move one
             let i = match s.doc.song.find(s.deck.named(t.track)) { .Some(i) => i, .None => continue }
             let c = t.clip.clone()
+            c.onto(s.doc.song.course(), t.spb)
             c.id = s.ids.next()
             if t.pcm.len() > 0 { c.audio = s.ids.next(); s.bank.add(c.audio, Sound { pcm: std.mem.take(mut t.pcm) }) }
             if s.doc.song.tracks[i].drums() { s.doc.song.tracks[i].clips.push(move c); continue }
@@ -301,10 +302,9 @@ fn App.hear(mut s: App, n: News) -> bool {
     }
     s.deck.levels = move now
     if n.round != s.deck.round || !s.deck.playing { return loud }
-    let spb = s.doc.song.spb()
     s.deck.count = n.count
     if n.count > 0 { return true }
-    s.deck.beat = n.at.to_f64() / spb
+    s.deck.beat = s.doc.song.course().beat(n.at.to_f64())
     if s.deck.recording { s.grow_takes(n.elapsed) }
     true
 }
@@ -312,7 +312,8 @@ fn App.hear(mut s: App, n: News) -> bool {
 /// Shows the take as it grows. Each round of the loop or the punch is a take of its own.
 priv fn App.grow_takes(mut s: App, elapsed: i64) {
     s.deck.elapsed = elapsed
-    let long = elapsed.to_f64() / s.doc.song.spb()
+    let w = s.doc.song.course()
+    let long = s.deck.beat - w.beat(w.exact(s.deck.beat) - elapsed.to_f64())
     let (first, to) = (if s.doc.song.looping { s.doc.song.loop_in } else { 0.0 }, s.deck.beat)
     if s.deck.punch is .Some(p) { first = std.num.max(first, p.0); to = std.num.min(to, p.1) }
     let from = std.num.max(first, to - long)

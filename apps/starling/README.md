@@ -66,6 +66,8 @@ Stop playback, recording or Live and finish any active gesture or preview before
 
 Local programs running under your account can access open songs through this connection. An agent can see unsaved material and export a copy. Use trusted clients and check what they send to their model provider. No model is bundled with Starling.
 
+A song can change its tempo, in steps and in ramps that go evenly over the beats. For now an agent sets these changes, and a MIDI file opened as a song brings its own. The number in the header shows the tempo at the playhead. Typing there changes it from the last change before the playhead on. Notes, curves, effects, the click and MIDI clock follow, and recordings keep their speed. Starling 0.2.0 can't open such a song.
+
 ## Your first recording
 
 1. **Choose what to play.** Start with **Play an instrument** for a synth, kit or sampler. Choose **Use audio input** for clean mono Voice, Guitar through an amp, or clean stereo Line. Open **Devices** at the bottom of the rail. Choose Main or Headphones and assign any inputs you’ll use. No microphone opens on startup.
@@ -134,7 +136,7 @@ From the top folder, on Windows with Git and [LLVM](https://releases.llvm.org) 1
 
 ## What it can't do
 
-- It has a fixed 4/4 grid, one tempo for each song, a main mix and one headphone mix. There are no free patch networks, tempo changes, time stretching or MPE editing.
+- It has a fixed 4/4 grid, a main mix and one headphone mix. There are no free patch networks, time stretching or MPE editing.
 - It hosts VST3 plug-ins with up to two channels, and no Audio Units. It doesn't make up for the delay that a plug-in adds, and it can't automate a plug-in's controls.
 - Mastering uses peak and RMS levels, gain and soft saturation. It shows sample peaks. It does not measure peaks between samples, or LUFS.
 - A MIDI file becomes a track for each channel. Starling picks an instrument for it by the program in the file, such as Violin, Electric guitar or a synth sound, and the drum kit for channel 10. Choose another in **Instrument**.

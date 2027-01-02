@@ -85,8 +85,17 @@ fn arrange(original: Song, acts: Vec<Act>, bank: Bank, mut ids: Ids) -> Arranged
                 if title != "" { song.title = title.clone() }
                 if key != "" { for i in 0..12i64 { if key_named(key) == i { song.key = i } } }
                 if scale != "" { song.minor = scale == "minor" }
-                if bpm is .Some(b) { if b != song.bpm { song.tempo(b)? } }
+                if bpm is .Some(b) {
+                    if song.pulses.len() > 0 { fail no("This song changes its tempo. Set all of its tempo points with the operation tempo.") }
+                    if b != song.bpm { song.tempo(b)? }
+                }
                 if sections is .Some(list) { rising([s.at for s in list])?; song.sections = list.clone() }
+                continue
+            }
+            .Tempo { points } => {
+                let was = song.clone()
+                song.set_tempos(points)?
+                if was.pulses != song.pulses && (was.tracks.any { t => t.clips.any { c => c.audio != "" } }) { let _ = warnings.insert("Recordings keep their speed, so they may begin and end at other beats.") }
                 continue
             }
             .Add { ref_, name, kind, instrument, sound, sample } => {
@@ -113,7 +122,7 @@ fn arrange(original: Song, acts: Vec<Act>, bank: Bank, mut ids: Ids) -> Arranged
         let at = match song.find(own) { .Some(i) => i, .None => fail no("Unknown track. Use its ID or a reference from this edit.") }
         let name = song.tracks[at].name.clone()
         let kind = song.tracks[at].kind.clone()
-        let spb = song.spb()
+        let w = song.course()
         match op {
             .RemoveTrack { .. } => {
                 if (refs.any { r => r.0 == called }) { fail no("Omit a new track instead of adding and removing it.") }
@@ -282,7 +291,7 @@ fn arrange(original: Song, acts: Vec<Act>, bank: Bank, mut ids: Ids) -> Arranged
             .Recording { media: which, start, overlap, .. } => {
                 let frames = if kind == "Audio" && media.contains(which) { if bank.find(which) is .Some(i) { bank.lengths[i] } else { 0 } } else { 0 }
                 if frames == 0 { fail no("Choose a recording from this song and an audio track.") }
-                let c = Clip { start, length: frames.to_f64() / spb, audio: which.clone(), id: ids.next() }
+                let c = Clip { start, length: w.beats(start, frames.to_f64()), audio: which.clone(), id: ids.next() }
                 room(song.tracks[at], c, overlap, mut warnings)?
                 song.tracks[at].clips.push(move c)
             }
@@ -315,15 +324,16 @@ fn arrange(original: Song, acts: Vec<Act>, bank: Bank, mut ids: Ids) -> Arranged
                 let c = song.tracks[at].clips[i].clone()
                 if duplicate {
                     c.id = ids.next()
-                    c.start = c.end()
+                    let next = c.end()
+                    c.fit(w, w, next)
                     c.anchor = .None
                     i = song.tracks[at].clips.len()
                     song.tracks[at].clips.push(c.clone())
                 }
-                if start is .Some(v) { c.start = v; c.anchor = .None }
+                if start is .Some(v) { c.fit(w, w, v); c.anchor = .None }
                 if length is .Some(v) {
                     let old = c.clone()
-                    c.resize(old, true, v - old.length, spb, if bank.find(c.audio) is .Some(b) { bank.lengths[b] } else { 0 })
+                    c.resize(old, true, v - old.length, w, if bank.find(c.audio) is .Some(b) { bank.lengths[b] } else { 0 })
                     if (c.length - v).abs() > 1.0e-8 { fail no("Length exceeds the recording or is below the minimum clip duration.") }
                 }
                 if start is .Some(_) || duplicate || length is .Some(_) { room(song.tracks[at], c, overlap, mut warnings)? }

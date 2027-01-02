@@ -63,7 +63,7 @@ test "command-line options are read in any order" {
 fn obey(o: Launch) needs { guests.Mem, guests.WinRoom, guests.MacRoom, std.sys.Process, std.sys.Env, std.tasks.Tasks, std.sys.Fs, std.sys.Stdio, std.sys.Clock, std.sys.Random, std.Unsafe, reel.Win, reel.Mac, jacks.Win, jacks.Mac } fails { Trouble, std.sys.IoError } {
     let ids = Ids.open()
     let (song, bank) = if o.example > 0 && o.example <= EXAMPLES.len { example(o.example - 1, Ids.open()) }
-        else if is_midi(o.file) { (Song { tracks: read_midi(read_file(o.file)?, mut ids)? }, Bank {}) }
+        else if is_midi(o.file) { (read_score(read_file(o.file)?, mut ids)?, Bank {}) }
         else if is_sound(o.file) { recording(o.file, mut ids)? }
         else { open_project(o.file)? }
     if o.save != "" { save_project(o.save, song, bank)? }
@@ -230,9 +230,9 @@ fn App.collect(mut s: App, mut d: Desk, k: Desks, move done: Done) {
             let first = if list.len() > 0 { list[0].id.clone() } else { "" }
             if sampler { for t in list { let t = t.clone(); t.preset("One shot"); s.place(move t) } }
             else if list.len() > 0 {
-                let (beat, spb) = (s.deck.beat, s.doc.song.spb())
+                let (beat, w) = (s.deck.beat, s.doc.song.course())
                 s.begin()
-                for t in list { let t = t.clone(); if t.kind == "Audio" { t.clips[0].start = beat; t.clips[0].length = t.clips[0].length / spb }; s.doc.song.tracks.push(move t) }
+                for t in list { let t = t.clone(); if t.kind == "Audio" { t.clips[0].start = beat; t.clips[0].length = w.beats(beat, t.clips[0].length) }; s.doc.song.tracks.push(move t) }
                 s.end()
                 s.select(first, .None)
                 s.reveal()
@@ -347,7 +347,7 @@ fn App.work(mut s: App, mut d: Desk, k: Desks, move job: Job) needs { std.sys.Fs
         .Play | .Seek => {
             s.feed(mut d, k)
             if s.deck.recording { s.name_tracks(k) }
-            let _ = k.crew.plays.try_send(.Pass { order: .Go { round: s.deck.round, at: samples(s.deck.beat, s.doc.song.spb()), count: s.deck.count, record: s.deck.recording } })
+            let _ = k.crew.plays.try_send(.Pass { order: .Go { round: s.deck.round, at: s.doc.song.course().sample(s.deck.beat), count: s.deck.count, record: s.deck.recording } })
         }
         .Record { on } => if on {
             s.feed(mut d, k)

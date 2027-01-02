@@ -63,7 +63,7 @@ fn Worker.hear(mut w: Worker, move bid: Bid) {
             let i = w.chair(slot)
             if i == NOWHERE { if move singer is .Some(s) { w.chairs.push(Chair { slot, staff: move staff, singer: move s, spare: move pieces, round }) }; return }
             // At another tempo or in another loop the place is another one too, and the engine says where.
-            if w.chairs[i].staff.spb != staff.spb || w.chairs[i].round != round { w.chairs[i].idle = true; w.chairs[i].climbing = false }
+            if w.chairs[i].staff.course != staff.course || w.chairs[i].round != round { w.chairs[i].idle = true; w.chairs[i].climbing = false }
             w.chairs[i].staff = move staff
             w.chairs[i].round = round
             let fresh = false

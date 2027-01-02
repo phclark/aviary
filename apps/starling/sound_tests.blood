@@ -42,7 +42,7 @@ test "the example songs sound as they did in version 0.1.0" {
     provide { std.sys.Host, guests.Mem, guests.WinRoom, guests.MacRoom } {
         for i in 0..3u64 {
             let (s, bank) = example(i, Ids.fixed(i))
-            let from = samples(32.0, s.spb()) / 256 * 256
+            let from = s.course().sample(32.0) / 256 * 256
             let (main, _) = played(Score.new(s, bank, Cue {})?, bank, from, 190)
             assert apart(main, numbers("example${i + 1}.main")?) < NEAR
         }

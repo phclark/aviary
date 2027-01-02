@@ -42,7 +42,27 @@ priv fn of_channel(mut list: Vec<Heard>, channel: u8) -> u64 {
 }
 
 /// Makes a track for every channel that plays notes.
-fn read_midi(b: [u8], mut ids: Ids) -> Vec<Track> fails { Trouble } {
+fn read_midi(b: [u8], mut ids: Ids) -> Vec<Track> fails { Trouble } { let s = read_score(b, mut ids)?; s.tracks.clone() }
+
+/// The tempos of a file, in order and within what Starling plays. Several at one beat leave the last.
+priv fn paced(list: Vec<Pulse>) -> Vec<Pulse> {
+    let all = list.clone()
+    all.sort_by { (x: Pulse, y: Pulse) -> Ordering => by_number(x.at, y.at) }
+    let out: Vec<Pulse> = []
+    for p in all {
+        // Files have whole microseconds for a beat, so 152 comes back as 151.99994.
+        let bpm = std.num.clamp((p.bpm * 100.0).round() / 100.0, SLOWEST, FASTEST)
+        if out.len() > 0 && out[out.len() - 1].at == p.at { let _ = out.try_pop() }
+        // A file without a word about its beginning means 120.
+        if out.len() == 0 && p.at > 0.0 { out.push(Pulse { at: 0.0, bpm: 120.0 }) }
+        if out.len() == 0 || out[out.len() - 1].bpm != bpm { out.push(Pulse { at: p.at, bpm }) }
+    }
+    move out
+}
+
+/// A MIDI file as a song of its own, with its tempos.
+fn read_score(b: [u8], mut ids: Ids) -> Song fails { Trouble } {
+    let pulses: Vec<Pulse> = []
     let s = Scan { to: b.len }
     if s.big(b, 4)? != 0x4d546864 { fail Trouble { why: "This isn't a MIDI file." } }
     let skip = s.big(b, 4)?
@@ -61,13 +81,17 @@ fn read_midi(b: [u8], mut ids: Ids) -> Vec<Track> fails { Trouble } {
         let part = Scan { at: s.at, to: std.num.min(s.at + size, b.len) }
         s.at += size
         if name != 0x4d54726b { continue }
-        read_part(b, move part, ticks.to_f64(), mut out, mut programs, mut ids)?
+        read_part(b, move part, ticks.to_f64(), mut out, mut programs, mut pulses, mut ids)?
     }
     if out.len() == 0 { fail Trouble { why: "No notes in MIDI file." } }
-    move out
+    let list = paced(pulses)
+    let song = Song { tracks: move out }
+    if list.len() > 0 { song.bpm = list[0].bpm }
+    if list.len() > 1 && list.len() <= MOST_PULSES { song.pulses = move list }
+    move song
 }
 
-priv fn read_part(b: [u8], move s: Scan, ticks: f64, mut out: Vec<Track>, mut programs: [i64; 16], mut ids: Ids) fails { Trouble } {
+priv fn read_part(b: [u8], move s: Scan, ticks: f64, mut out: Vec<Track>, mut programs: [i64; 16], mut pulses: Vec<Pulse>, mut ids: Ids) fails { Trouble } {
     let s = move s
     let now: u64 = 0
     let status: u8 = 0
@@ -84,6 +108,7 @@ priv fn read_part(b: [u8], move s: Scan, ticks: f64, mut out: Vec<Track>, mut pr
             let n = s.length(b)?
             if s.at + n > s.to { fail Trouble { why: BROKEN } }
             if kind == 3u8 && name == "" { name = title(b[s.at..s.at + n]) }
+            if kind == 81u8 && n == 3 { let us = b[s.at].to_u64() << 16 | b[s.at + 1].to_u64() << 8 | b[s.at + 2].to_u64(); if us > 0 { pulses.push(Pulse { at: now.to_f64() / ticks, bpm: 60_000_000.0 / us.to_f64() }) } }
             s.at += n
             continue
         }
@@ -146,12 +171,38 @@ priv fn put_part(mut out: std.bytes.Bytes, part: std.bytes.Bytes) { out.push_str
 /// One message and when it is due. Notes end before others begin, and controllers come before notes.
 priv struct Due { tick: i64, rank: i64, bytes: Vec<u8> }
 
+/// The song's tempos as steps, which is all that a MIDI file knows. A ramp gets one for each sixteenth note, as
+/// fast as the ramp is there on average.
+priv fn Song.steps(s: Song) -> Vec<Pulse> {
+    if s.pulses.len() == 0 { return [Pulse { at: 0.0, bpm: s.bpm }] }
+    let w = s.course()
+    let out: Vec<Pulse> = []
+    for i in 0..s.pulses.len() {
+        let p = s.pulses[i]
+        if !p.ramp { out.push(Pulse { at: p.at, bpm: p.bpm }); continue }
+        let long = s.pulses[i + 1].at - p.at
+        let n = (long * 4.0).ceil()
+        for k in 0..n.to_i64() {
+            let (a, b) = (p.at + long * k.to_f64() / n, p.at + long * (k + 1).to_f64() / n)
+            out.push(Pulse { at: a, bpm: (b - a) * HZ * 60.0 / (w.exact(b) - w.exact(a)) })
+        }
+    }
+    move out
+}
+
 /// The whole song as a MIDI file, a track for each track with notes.
 fn write_midi(s: Song) -> Vec<u8> {
     let parts: Vec<std.bytes.Bytes> = []
     let tempo = std.bytes.Bytes.new()
-    let us = (60_000_000.0 / s.bpm).round_ties_even().to_u64()
-    for c in [0u8, 255u8, 81u8, 3u8, (us >> 16 & 255).to_u8(), (us >> 8 & 255).to_u8(), (us & 255).to_u8(), 0u8, 255u8, 47u8, 0u8] { tempo.push_byte(c) }
+    let now: u64 = 0
+    for p in s.steps() {
+        let us = (60_000_000.0 / p.bpm).round_ties_even().to_u64()
+        let tick = (p.at * 480.0).round_ties_even().to_u64()
+        put_length(mut tempo, tick - now)
+        now = tick
+        for c in [255u8, 81u8, 3u8, (us >> 16 & 255).to_u8(), (us >> 8 & 255).to_u8(), (us & 255).to_u8()] { tempo.push_byte(c) }
+    }
+    for c in [0u8, 255u8, 47u8, 0u8] { tempo.push_byte(c) }
     parts.push(move tempo)
     for t in s.tracks {
         let channel = if t.drums() { 9u8 } else { std.num.clamp(t.channel - 1, 0, 15).to_u8() }

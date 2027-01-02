@@ -132,7 +132,7 @@ priv fn relay(mut w: Writer) {
     w.sample(bell, "alloy", "Alloy")
     let halo = w.track("Night pad", "Synth", "Northern air", (-11.0, -4.0, 32.0), [("Chorus", 20.0, 34.0), ("Reverb", 75.0, 23.0)], [("Attack", 28.0), ("Release", 58.0)])
     let up = w.track("Updraft", "Audio", "Sweep", (-13.0, 0.0, 26.0), NO_FX, NO_PARAMS)
-    w.bank.add("rise", Sound { pcm: air((8.0 * w.s.spb()).round_ties_even().to_u64(), true) })
+    w.bank.add("rise", Sound { pcm: air(w.s.course().sample(8.0).to_u64(), true) })
     for bar in [6.0f64, 14.0, 22.0, 30.0, 38.0] { w.s.tracks[up].clips.push(Clip { start: bar * 4.0, length: 8.0, audio: "rise", gain: if bar == 30.0 { 0.0 } else { -6.0 }, id: w.ids.next() }) }
     let id = w.s.tracks[kick].id.clone()
     w.s.tracks[bass].detector = id.clone()
@@ -301,7 +301,7 @@ priv fn tide(mut w: Writer) {
     let reed = w.track("Reed", "Synth", "Soft keys", (-6.0, 18.0, 36.0), [("Delay", 39.0, 19.0), ("Reverb", 54.0, 19.0)], [("Brightness", 56.0), ("Shape", 12.0), ("Motion", 36.0), ("Attack", 6.0), ("Release", 34.0), ("Decay", 11.0)])
     let cloud = w.track("Mist", "Synth", "Northern air", (-15.0, 8.0, 32.0), [("Chorus", 16.0, 26.0)], [("Attack", 54.0), ("Release", 77.0), ("Brightness", 38.0)])
     let surf = w.track("Shoreline", "Audio", "Surf", (-14.0, 0.0, 20.0), NO_FX, NO_PARAMS)
-    w.bank.add("surf", Sound { pcm: air((8.0 * w.s.spb()).round_ties_even().to_u64(), false) })
+    w.bank.add("surf", Sound { pcm: air(w.s.course().sample(8.0).to_u64(), false) })
     for b in [0u64, 3, 9, 12, 14, 20, 22] { w.s.tracks[surf].clips.push(Clip { start: (4 * b).to_f64(), length: 8.0, audio: "surf", gain: if b == 3 || b == 9 || b == 20 { -6.0 } else { -2.0 }, id: w.ids.next() }) }
     w.s.tracks[cloud].automation = [line("Pan", [(0.0, -31.0), (28.0, 34.0), (56.0, -36.0), (82.0, 30.0), (96.0, 0.0)])]
     w.s.tracks[reed].automation = [line("Brightness", [(0.0, 34.0), (26.0, 65.0), (48.0, 40.0), (78.0, 71.0), (93.0, 30.0)])]

@@ -81,7 +81,7 @@ fn beat_view(mut v: ui.View<Msg>, s: App, t: Track, a: shell.Area) {
     let r = a.x + a.w
     if t.instrument == KIT { button(mut v, s, "The kit", r - 176.0, y, 176.0, "Kit  ·  ${t.sound}", "", Look { h: 30.0, tip: "The sound of the kit and of each of its pieces" }, .Open { edit: .Instrument }) }
     let suits = drummer.tempo_for(g.style)
-    if (suits - s.doc.song.bpm).abs() >= 1.0 && a.w >= 600.0 { button(mut v, s, "Tempo of the style", a.x + 278.0, y, 150.0, "Song to ${short_number(suits)} BPM", "", Look { h: 30.0, tip: "This style is at home at ${short_number(suits)} BPM. The song is at ${short_number(s.doc.song.bpm)}" }, .Beat { step: .Tempo }) }
+    if s.doc.song.pulses.len() == 0 && (suits - s.doc.song.bpm).abs() >= 1.0 && a.w >= 600.0 { button(mut v, s, "Tempo of the style", a.x + 278.0, y, 150.0, "Song to ${short_number(suits)} BPM", "", Look { h: 30.0, tip: "This style is at home at ${short_number(suits)} BPM. The song is at ${short_number(s.doc.song.bpm)}" }, .Beat { step: .Tempo }) }
     if f.follow is .Some(r) {
         let name = if s.doc.song.find(g.follow) is .Some(i) { s.doc.song.tracks[i].name.clone() } else { "" }
         button(mut v, s, "Play along with", r.x, r.y + 15.0, r.w, if name == "" { "Plays along with nobody" } else { "Plays along with $name" }, "", Look { menu: true, h: 30.0, on: name != "", tip: "The kick goes with the notes of another track, such as the bass" }, .Pop { pop: .Leader, x: r.x, y: r.y + 32.0 })

@@ -174,7 +174,8 @@ fn App.drag(mut s: App, x: f32, y: f32, alt: bool) {
             if s.at() is .Some(i) {
                 s.doc.begin()
                 let to = std.num.max(0.0, start + by)
-                s.doc.song.tracks[i].clips[clip].start = to
+                let w = s.doc.song.course()
+                s.doc.song.tracks[i].clips[clip].fit(w, w, to)
                 s.doc.song.tracks[i].clips[clip].anchor = .Some(to)
                 s.play_again(i, clip)
             }
@@ -184,9 +185,9 @@ fn App.drag(mut s: App, x: f32, y: f32, alt: bool) {
             if !alt { by = quarter(by) }
             if s.at() is .Some(i) {
                 let frames = if s.bank.find(old.audio) is .Some(k) { s.bank.sounds[k].frames() } else { 0 }
-                let spb = s.doc.song.spb()
+                let w = s.doc.song.course()
                 s.doc.begin()
-                s.doc.song.tracks[i].clips[clip].resize(old, right, by, spb, frames)
+                s.doc.song.tracks[i].clips[clip].resize(old, right, by, w, frames)
                 s.play_again(i, clip)
             }
         }

@@ -61,7 +61,7 @@ pub struct Score {
     parts: Vec<Part> = []
     /// How much later than the song everything is heard, for the slowest chain of effects.
     late: u64 = 0
-    spb: f64, end: i64
+    course: Course, end: i64
     priv gain: f64, priv makeup: f64, priv finish: f64, priv room: f32, priv room_trim: f32, priv custom: bool
     priv units: u64 = 0, priv drums: Vec<f32> = [], priv loop_in: f64 = 0.0, priv loop_out: f64 = 0.0
 }
@@ -94,12 +94,12 @@ priv fn heard(s: Song, order: [u64]) -> Vec<bool> {
 fn Score.new(s: Song, bank: Bank, cue: Cue) -> Score fails { Trouble } {
     let order = s.order()?
     let sounding = heard(s, order)
-    let spb = s.spb()
+    let w = s.course()
     let rank = Vec.filled<u64>(s.tracks.len(), 0)
     for i in 0..order.len() { rank[order[i]] = i }
     let out = Score {
-        spb, end: samples(s.end(), spb), gain: db(s.master), makeup: s.finish_gain, finish: s.finish, room: db(s.room).to_f32()
-        room_trim: if cue.custom { db(knob(s.cue, "room") ?? 0.0).to_f32() } else { 1.0 }, custom: cue.custom, drums: drums(), loop_in: s.loop_in, loop_out: s.loop_out
+        end: w.sample(s.end()), gain: db(s.master), makeup: s.finish_gain, finish: s.finish, room: db(s.room).to_f32()
+        room_trim: if cue.custom { db(knob(s.cue, "room") ?? 0.0).to_f32() } else { 1.0 }, custom: cue.custom, drums: drums(), loop_in: s.loop_in, loop_out: s.loop_out, course: w.clone()
     }
     // The room is unit 0 and comes before every track's own.
     let units: u64 = 1
@@ -140,9 +140,9 @@ fn Score.new(s: Song, bank: Bank, cue: Cue) -> Score fails { Trouble } {
             if p.alone { it.alone = units; units += 1 }
             p.inserts.push(move it)
         }
-        if kind is .Plugin && t.plugin != "" { p.seat = cue.seat(t.id); if p.seat.there() { p.sends = posts_of(t, spb) } }
-        if kind is .Instrument { p.staff = Staff.new(t, spb) }
-        for c in t.clips { if phrase(c, t, p, bank, spb) is .Some(f) { p.phrases.push(move f) } }
+        if kind is .Plugin && t.plugin != "" { p.seat = cue.seat(t.id); if p.seat.there() { p.sends = posts_of(t, w) } }
+        if kind is .Instrument { p.staff = Staff.new(t, w) }
+        for c in t.clips { if phrase(c, t, p, bank, w) is .Some(f) { p.phrases.push(move f) } }
         out.parts.push(move p)
     }
     out.units = units
@@ -150,21 +150,21 @@ fn Score.new(s: Song, bank: Bank, cue: Cue) -> Score fails { Trouble } {
     move out
 }
 
-priv fn phrase(c: Clip, t: Track, p: Part, bank: Bank, spb: f64) -> Option<Phrase> {
+priv fn phrase(c: Clip, t: Track, p: Part, bank: Bank, w: Course) -> Option<Phrase> {
     if c.muted { return .None }
-    let (a, b) = (samples(c.start, spb), samples(c.end(), spb))
+    let (a, b) = (w.sample(c.start), w.sample(c.end()))
     let f = Phrase { from: a, to: b, level: db(c.gain), fade_in: c.fade_in * HZ, fade_out: c.fade_out * HZ, glow: c.expression.clone(), bends: bends(c.controls, t) }
     if c.audio != "" {
         f.recorded = true
         f.sound = bank.find(c.audio) ?? NOWHERE
-        f.skip = samples(c.offset, spb)
+        f.skip = w.skip(c)
         return if f.sound == NOWHERE { .None } else { .Some(move f) }
     }
     if !(p.kind is .Synth | .Kit | .Sampler) || (p.kind is .Sampler && p.sound == NOWHERE) { return .None }
     for n in c.notes {
         if !(0.0 <= n.start && n.start < c.length) { continue }
-        let at = a + samples(n.start, spb)
-        let hold = std.num.max(1, std.num.min(samples(n.length, spb), b - at))
+        let at = w.inside(c.start, n.start)
+        let hold = std.num.max(1, std.num.min(w.held(c.start + n.start, at, n.length), b - at))
         let last = if p.whole { shot_length(bank.lengths[p.sound], p.tone, n.pitch) } else { hold + p.release }
         f.longest = std.num.max(f.longest, last)
         f.hits.push(Hit { at, stop: at + last, hold, pitch: n.pitch, level: n.velocity.to_f64() / 127.0 * f.level })
@@ -296,12 +296,13 @@ fn Score.lasts(s: Score, i: u64, bank: Bank, pitch: i64) -> (i64, i64) {
 }
 
 /// Reads a curve for each sample from `start` on.
-fn trace(points: [Point], start: i64, origin: i64, spb: f64, n: u64, mut out: [f64]) {
-    let first = (start - origin).to_f64() / spb
+fn trace(points: [Point], start: i64, origin: i64, w: Course, n: u64, mut out: [f64]) {
+    let first = w.since(origin, start)
+    let (way, zero) = (w.stride(start), if w.plain() { 0.0 } else { w.beat(origin.to_f64()) })
     let (next, hi): (u64, u64) = (0, points.len)
     while next < hi { let m = (next + hi) / 2; if points[m].at <= first { next = m + 1 } else { hi = m } }
     for i in 0..n {
-        let at = (start - origin + i.to_i64()).to_f64() / spb
+        let at = if w.plain() { (start - origin + i.to_i64()).to_f64() / w.spb } else { way.beat(w, start + i.to_i64()) - zero }
         while next < points.len && points[next].at <= at { next += 1 }
         out[i] = if next == 0 { points[0].v } else if next == points.len { points[next - 1].v } else {
             let (a, b) = (points[next - 1], points[next])
@@ -346,15 +347,15 @@ priv fn sing(p: Part, s: Score, bank: Bank, tone: [f64; 11], start: i64, n: u64,
             let stop = std.num.min(end, h.stop)
             if left >= stop { continue }
             let t = tone
-            let read = std.num.max(start - start % CHUNK.to_i64(), h.at) - f.from
-            for b in f.bends { t[b.control] = curve(b.points, read.to_f64() / s.spb) }
+            let read = std.num.max(start - start % CHUNK.to_i64(), h.at)
+            for b in f.bends { t[b.control] = curve(b.points, s.course.since(f.from, read)) }
             let (i, j) = ((left - start).to_u64() * 2, (stop - start).to_u64() * 2)
             match p.kind {
                 .Synth => {
                     let m: u64 = 0
                     if f.glow.len() > 0 || p.glow.len() > 0 {
                         m = (stop - left).to_u64()
-                        if f.glow.len() > 0 { trace(f.glow, left, f.from, s.spb, m, mut curve_) } else { trace(p.glow, left, 0, s.spb, m, mut curve_) }
+                        if f.glow.len() > 0 { trace(f.glow, left, f.from, s.course, m, mut curve_) } else { trace(p.glow, left, 0, s.course, m, mut curve_) }
                     }
                     play_synth(h, t, p.release, left, curve_[0..m], mut out[i..j])
                 }
@@ -441,7 +442,7 @@ priv fn Graph.chain(mut g: Graph, s: Score, i: u64, slot: u64, place: guests.Pla
                 if split { g.wait_for_each_other(i, slot, part, n); part += 1; join(mut pcm, g.a, g.b, p.blend, n); split = false }
                 if e.seat.there() { lend(e, place, g.until, mut pcm, mut g.wet, n); continue }
                 if at == NOWHERE { continue }
-                if e.gearing.id != "" { let k = g.listen(e, at, n); g.units[at].gear[0].run(e.gearing, e.wet, place.at, s.spb, place.playing, g.side.view_of()[0..k], mut pcm[0..n], mut g.wet, mut g.curve); continue }
+                if e.gearing.id != "" { let k = g.listen(e, at, n); g.units[at].gear[0].run(e.gearing, e.wet, place.at, s.course, place.playing, g.side.view_of()[0..k], mut pcm[0..n], mut g.wet, mut g.curve); continue }
                 insert(mut g.units[at], e, mut pcm, mut g.wet, n)
             }
             _ => {
@@ -449,8 +450,8 @@ priv fn Graph.chain(mut g: Graph, s: Score, i: u64, slot: u64, place: guests.Pla
                 if e.seat.there() { if e.branch is .A { lend(e, place, g.until, mut g.a, mut g.wet, n) } else { lend(e, place, g.until, mut g.b, mut g.wet, n) }; continue }
                 if e.gearing.id != "" {
                     let k = g.listen(e, at, n)
-                    if e.branch is .A { g.units[at].gear[0].run(e.gearing, e.wet, place.at, s.spb, place.playing, g.side.view_of()[0..k], mut g.a.items.slice_mut(0, n), mut g.wet, mut g.curve) }
-                    else { g.units[at].gear[0].run(e.gearing, e.wet, place.at, s.spb, place.playing, g.side.view_of()[0..k], mut g.b.items.slice_mut(0, n), mut g.wet, mut g.curve) }
+                    if e.branch is .A { g.units[at].gear[0].run(e.gearing, e.wet, place.at, s.course, place.playing, g.side.view_of()[0..k], mut g.a.items.slice_mut(0, n), mut g.wet, mut g.curve) }
+                    else { g.units[at].gear[0].run(e.gearing, e.wet, place.at, s.course, place.playing, g.side.view_of()[0..k], mut g.b.items.slice_mut(0, n), mut g.wet, mut g.curve) }
                     continue
                 }
                 if e.branch is .A { insert(mut g.units[at], e, mut g.a, mut g.wet, n) } else { insert(mut g.units[at], e, mut g.b, mut g.wet, n) }
@@ -501,10 +502,10 @@ priv const DECIBEL: f64 = 0.11512925464970228
 
 priv fn Graph.chunk(mut g: Graph, s: Score, bank: Bank, start: i64, n: u64, running: bool, trial: Option<Trial>) needs { guests.Mem, guests.WinRoom, guests.MacRoom } {
     let m = n * 2
-    let place = guests.Place { at: start, spb: s.spb, playing: running, loop_in: s.loop_in, loop_out: s.loop_out, looping: g.looping }
+    let place = guests.Place { at: start, beat: s.course.beat(start.to_f64()), spb: s.course.pace(start), playing: running, loop_in: s.loop_in, loop_out: s.loop_out, looping: g.looping }
     g.ask_players(s, place, start, n, running)
     // A chunk cut short by the device still reads its curves where the whole chunk begins.
-    let beat = (start - start % CHUNK.to_i64()).to_f64() / s.spb
+    let beat = s.course.beat((start - start % CHUNK.to_i64()).to_f64())
     blank(mut g.main, m)
     blank(mut g.cue, m)
     blank(mut g.room, m)
@@ -538,7 +539,7 @@ priv fn Graph.chunk(mut g: Graph, s: Score, bank: Bank, start: i64, n: u64, runn
         if live && !p.alone { add_to(g.lines[i].input, mut dry, m) }
         g.lines[i].waits.enter.run(mut dry[0..m])
         if p.detects && !(p.kind is .Kit && on) { peaks(dry, mut g.lines[i].key, n) }
-        g.fade(p, s.spb, start - p.pace.behind.to_i64(), n)
+        g.fade(p, s.course, start - p.pace.behind.to_i64(), n)
         g.chain(s, i, 0, place, mut dry, m)
         if p.keyed { copy_to(dry, mut g.lines[i].tap, m) }
         g.lines[i].waits.leave.run(mut dry[0..m])
@@ -567,11 +568,11 @@ priv fn Graph.chunk(mut g: Graph, s: Score, bank: Bank, start: i64, n: u64, runn
         if p.silent { continue }
         if p.pace.room > 0 && (p.room.len() > 0 || p.flat.2 != 0.0) {
             for k in 0..m { g.side[k] = dry[k] * p.flat.2.to_f32() }
-            if p.room.len() > 0 { trace(p.room, start - p.pace.behind.to_i64(), 0, s.spb, n, mut g.curve); for k in 0..m { g.side[k] = dry[k] * (g.curve[k / 2] / 100.0).to_f32() } }
+            if p.room.len() > 0 { trace(p.room, start - p.pace.behind.to_i64(), 0, s.course, n, mut g.curve); for k in 0..m { g.side[k] = dry[k] * (g.curve[k / 2] / 100.0).to_f32() } }
             g.lines[i].waits.room.run(mut g.side.items.slice_mut(0, m))
             add_to(g.side, mut g.room, m)
         } else if p.room.len() > 0 {
-            trace(p.room, start - p.pace.behind.to_i64(), 0, s.spb, n, mut g.curve)
+            trace(p.room, start - p.pace.behind.to_i64(), 0, s.course, n, mut g.curve)
             for k in 0..n { let v = (g.curve[k] / 100.0).to_f32(); g.room[k * 2] = g.room[k * 2] + dry[k * 2] * v; g.room[k * 2 + 1] = g.room[k * 2 + 1] + dry[k * 2 + 1] * v }
         } else if p.flat.2 != 0.0 { add_scaled(dry, p.flat.2.to_f32(), mut g.room, m) }
         if p.bus != NOWHERE {
@@ -618,7 +619,7 @@ priv fn finish(mut pcm: [f32], gain: f32, amount: f64, trim: f32) {
 }
 
 /// Works out the track's level on each side for every sample.
-priv fn Graph.fade(mut g: Graph, p: Part, spb: f64, start: i64, n: u64) {
+priv fn Graph.fade(mut g: Graph, p: Part, w: Course, start: i64, n: u64) {
     let (pan, level, _) = p.flat
     if p.pan.len() == 0 && p.level.len() == 0 {
         let l = (std.num.min(1.0, 1.0 - pan) * level).to_f32()
@@ -627,9 +628,9 @@ priv fn Graph.fade(mut g: Graph, p: Part, spb: f64, start: i64, n: u64) {
         return
     }
     if p.pan.len() > 0 {
-        trace(p.pan, start, 0, spb, n, mut g.curve)
+        trace(p.pan, start, 0, w, n, mut g.curve)
         for i in 0..n { let v = g.curve[i] / 100.0; g.fader[i * 2] = std.num.min(1.0, 1.0 - v).to_f32(); g.fader[i * 2 + 1] = std.num.min(1.0, 1.0 + v).to_f32() }
     } else { for i in 0..n { g.fader[i * 2] = std.num.min(1.0, 1.0 - pan).to_f32(); g.fader[i * 2 + 1] = std.num.min(1.0, 1.0 + pan).to_f32() } }
-    if p.level.len() > 0 { trace(p.level, start, 0, spb, n, mut g.curve) }
+    if p.level.len() > 0 { trace(p.level, start, 0, w, n, mut g.curve) }
     for i in 0..n { let v = (if p.level.len() > 0 { db(g.curve[i]) } else { level }).to_f32(); g.fader[i * 2] = g.fader[i * 2] * v; g.fader[i * 2 + 1] = g.fader[i * 2 + 1] * v }
 }

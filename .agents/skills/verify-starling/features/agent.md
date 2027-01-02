@@ -38,6 +38,8 @@ For expression, send a `phrase` with `"bend":[[0,-1],[0.5,0]]` and `"wheel":[[0,
 
 For single notes, send `{"op":"touch","track":…,"clip":…,"notes":[0,[2,4]],"attack":50,"swell":"fp"}`. `read_track` shows `attack` and the points of `swell` on notes 0, 2, 3 and 4, and the plan warns when the track's instrument doesn't follow one of them.
 
+For changes of tempo, send `{"op":"tempo","points":[{"beat":0,"bpm":152},{"beat":16,"bpm":129,"ramp":true},{"beat":32,"bpm":152}]}`. `inspect_song` gives them back with `end_seconds`. In the window, `--do "Seek 24"` shows 140.5 BPM in the header. `save_copy` with `"wav":true,"midi":true` writes a WAV as long as `end_seconds` and its tail, and a MIDI file with a tempo for each sixteenth note of the ramp. `course_tests.blood` proves the times, held notes, recordings and the engine.
+
 `./nest test starling starlingmcp starlingtools agent` proves the rules, the schemas, the limits and who may connect.
 
 For stems, call `save_copy` with `"wav":true,"stems":true,"name":"Draft"`. All files under `stems` are equally long, and their sum is the mix before Main. Call it again with the name alone: `Song.starling` and `Copy.json` are all that is left. A file that another program has open stays until a later copy. Open `Song.starling` of that copy in a window and call `save_copy` with the name again: the answer names `Draft 2`, and the opened copy is unchanged.

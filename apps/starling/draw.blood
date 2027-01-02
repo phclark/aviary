@@ -152,8 +152,9 @@ fn controls(mut v: ui.View<Msg>, s: App) {
     glass(mut v, s, "transport", t, 11.0)
     transport(mut v, s, t.x, h.compact)
     if h.compact { return }
-    if s.number.on == .Some(Dial.Tempo) { value_text(mut v, s, "tempo", .Tempo, t.x + 399.0, y, 70.0, "${short_number(s.doc.song.bpm)} BPM") }
-    else { button(mut v, s, "Tempo", t.x + 321.0, y, 85.0, "${short_number(s.doc.song.bpm)} BPM", "", Look { line: .Some(false), tip: "Change tempo" }, .Number { dial: .Tempo, step: .Open }) }
+    let bpm = "${short_number(s.doc.song.bpm_at(s.deck.beat), if s.doc.song.pulses.len() > 0 { 1 } else { 4 })} BPM"
+    if s.number.on == .Some(Dial.Tempo) { value_text(mut v, s, "tempo", .Tempo, t.x + 399.0, y, 70.0, bpm) }
+    else { button(mut v, s, "Tempo", t.x + 321.0, y, 85.0, bpm, "", Look { line: .Some(false), tip: if s.doc.song.pulses.len() > 0 { "Change the tempo from the last change before the playhead on" } else { "Change tempo" } }, .Number { dial: .Tempo, step: .Open }) }
     button(mut v, s, "Click", t.x + 407.0, y, 65.0, "Click", "", Look { line: .Some(false), on: s.deck.click, tip: "Turn the metronome on or off" }, .Click)
 }
 
@@ -246,7 +247,7 @@ fn App.recorder_text(s: App, compact: bool) -> (str, str) {
     let names = if targets.len() == 0 { "" } else if targets.len() == 1 { targets[0].clone() } else { "${targets[0]} + ${targets.len() - 1}" }
     let punch = if d.punch is .Some(p) { "Punch ${short_number((p.0 / 4.0).floor() + 1.0)}–${short_number(p.1 / 4.0)}" } else { "" }
     let time = clock(d.elapsed.to_f64() / HZ)
-    let label = if d.count > 0 { "Count-in ${(d.count.to_f64() / song.spb()).ceil().to_i64()}" }
+    let label = if d.count > 0 { "Count-in ${(d.count.to_f64() / song.pace(d.beat)).ceil().to_i64()}" }
         else if d.recording { if compact { time.clone() } else { "Recording  ${time}" } }
         else if targets.len() > 0 { if compact { "Armed" } else if kit { "Add hits" } else { "New take" } }
         else { "Record setup" }

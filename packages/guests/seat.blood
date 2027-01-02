@@ -128,6 +128,7 @@ pub fn Seat.ask(s: Seat, notes: [Note], at: Place, pcm: [f32]) needs { Mem, WinR
     set_word(r.at + WHERE + 16, (if at.playing { 1 } else { 0 }) | (if at.looping { 2 } else { 0 }))
     set_real(r.at + WHERE + 24, at.loop_in)
     set_real(r.at + WHERE + 32, at.loop_out)
+    set_real(r.at + WHERE + 40, at.beat)
     let kept = word(d + KEPT)
     if kept > 0 { let _ = Mem.copy(r.at + ASKED_NOTES, d + OWN, kept * 16); set_word(d + KEPT, 0) }
     set_word(r.at + COUNT, kept)
@@ -190,7 +191,7 @@ fn answer(r: Room, mut p: Player, mut notes: Vec<Note>, mut pcm: Vec<f32>) needs
     notes.clear()
     for i in 0..std.num.min(word(r.at + COUNT), MOST_NOTES) { let b = word(r.at + ASKED_NOTES + i * 16 + 8); notes.push(Note { at: std.num.min(word(r.at + ASKED_NOTES + i * 16), n), bytes: [(b & 255).to_u8(), (b >> 8 & 255).to_u8(), (b >> 16 & 255).to_u8()] }) }
     let flags = word(r.at + WHERE + 16)
-    let at = Place { at: word(r.at + WHERE).to_i64(), spb: real(r.at + WHERE + 8), playing: (flags & 1) != 0, looping: (flags & 2) != 0, loop_in: real(r.at + WHERE + 24), loop_out: real(r.at + WHERE + 32) }
+    let at = Place { at: word(r.at + WHERE).to_i64(), spb: real(r.at + WHERE + 8), playing: (flags & 1) != 0, looping: (flags & 2) != 0, loop_in: real(r.at + WHERE + 24), loop_out: real(r.at + WHERE + 32), beat: real(r.at + WHERE + 40) }
     let _ = Mem.get_sound(mut pcm, r.at + PCM, n * 8)
     p.play(notes, at, mut pcm.items.slice_mut(0, n * 2))
     // Nothing that isn't a number may reach the song.

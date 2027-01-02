@@ -1,0 +1,218 @@
+/// Changes of tempo: where the beats fall, and that everything that plays, records and exports agrees on it.
+namespace starling
+
+/// Steps, ramps, and a tempo that jumps where a ramp ends, as the finale of a quartet needs them.
+priv fn finale() -> Vec<Pulse> {
+    [Pulse { at: 0.0, bpm: 152.0 }, Pulse { at: 8.0, bpm: 132.0 }, Pulse { at: 16.0, bpm: 129.0, ramp: true }, Pulse { at: 32.0, bpm: 152.0 }, Pulse { at: 40.0, bpm: 158.0, ramp: true }
+        Pulse { at: 44.0, bpm: 132.0, ramp: true }, Pulse { at: 46.0, bpm: 112.0 }, Pulse { at: 46.0, bpm: 60.0 }]
+}
+priv fn moving(pulses: Vec<Pulse>) -> Course { Course.of(pulses[0].bpm, pulses) }
+
+test "a song with one tempo is worked out as it always was" {
+    for bpm in [96.0f64, 132.0, 107.3] {
+        let w = Course.of(bpm, [])
+        let spb = HZ * 60.0 / bpm
+        let c = Clip { start: 3.3, offset: 1.7, length: 2.9 }
+        for b in [0.0f64, 0.1, 7.77, 1234.5] { assert w.sample(b) == samples(b, spb) && w.beat(b * 1000.0) == b * 1000.0 / spb && w.inside(3.3, b) == samples(3.3, spb) + samples(b, spb) && w.held(3.3, 5, b) == samples(b, spb) }
+        assert w.skip(c) == samples(1.7, spb) && w.pace(99) == spb && w.rest(c, 480000) == 480000.0 / spb - 1.7 && Song { bpm }.seconds(2.0, 6.0) == 4.0 * 60.0 / bpm
+    }
+}
+
+test "beats fall where the tempos say" {
+    let w = moving(finale())
+    assert (w.exact(8.0) / HZ - 8.0 * 60.0 / 152.0).abs() < 1.0e-9 && (w.exact(16.0) / HZ - w.exact(8.0) / HZ - 8.0 * 60.0 / 132.0).abs() < 1.0e-9
+    // A ramp takes 60 · beats / (to - from) · ln(to / from) seconds.
+    for (a, b, from, to) in [(16.0f64, 32.0f64, 129.0f64, 152.0f64), (40.0, 44.0, 158.0, 132.0), (44.0, 46.0, 132.0, 112.0)] {
+        let (long, half) = (60.0 * (b - a) / (to - from), (a + b) / 2.0)
+        assert ((w.exact(b) - w.exact(a)) / HZ - long * (to / from).ln()).abs() < 1.0e-7
+        assert ((w.exact(half) - w.exact(a)) / HZ - long * ((from + to) / 2.0 / from).ln()).abs() < 1.0e-7
+    }
+    assert (w.exact(47.0) - w.exact(46.0) - 48000.0).abs() < 1.0e-6
+    // There and back, before the song too, and one sample after the other as in one look.
+    let last = -1.0e9
+    for k in -40..600i64 { let b = k.to_f64() / 10.0; let at = w.exact(b); assert at > last && (w.beat(at) - b).abs() < 1.0e-9; last = at }
+    let way = w.stride(290000)
+    for at in 290000..330000i64 { assert way.beat(w, at) == w.beat(at.to_f64()) }
+    let s = Song { bpm: 152.0, pulses: finale() }
+    assert s.bpm_at(7.99) == 152.0 && s.bpm_at(8.0) == 132.0 && s.bpm_at(24.0) == 140.5 && s.bpm_at(32.0) == 152.0 && s.bpm_at(45.0) == 122.0 && s.bpm_at(46.0) == 60.0 && s.bpm_at(99.0) == 60.0
+    // A ramp through a whole evening stays small.
+    let long = moving([Pulse { at: 0.0, bpm: 30.0, ramp: true }, Pulse { at: 16384.0, bpm: 300.0 }])
+    assert (long.exact(16384.0) / HZ - 60.0 * 16384.0 / 270.0 * (10.0f64).ln()).abs() < 1.0e-6
+}
+
+test "a list of tempos that can't be played is refused" {
+    assert pulse_trouble(finale()) == "" && pulse_trouble([]) == ""
+    let bad_ones: Vec<Vec<Pulse>> = [[Pulse { at: 1.0, bpm: 90.0 }], [Pulse { at: 0.0, bpm: 29.0 }], [Pulse { at: 0.0, bpm: 90.0, ramp: true }], [Pulse { at: 0.0, bpm: 90.0 }, Pulse { at: 8.0, bpm: 90.0 }, Pulse { at: 4.0, bpm: 90.0 }]
+        [Pulse { at: 0.0, bpm: 90.0 }, Pulse { at: 0.0, bpm: 90.0 }, Pulse { at: 0.0, bpm: 90.0 }], [Pulse { at: 0.0, bpm: 90.0, ramp: true }, Pulse { at: 0.0, bpm: 90.0 }], [Pulse { at: 0.0, bpm: 0.0 / 0.0 }]]
+    for bad in bad_ones { assert pulse_trouble(bad) != "" }
+}
+
+test "a file keeps the tempos, and older Starlings refuse it politely" {
+    let s = Song { bpm: 152.0, pulses: finale() }
+    let text = std.text.from_utf8(encode(s))?
+    assert s.edition() == 3 && text.contains(r#""bpm":152,"tempo":[{"beat":0,"bpm":152},{"beat":8,"bpm":132},{"beat":16,"bpm":129,"ramp":true}"#) && decode(std.bytes.of_str(text))? == s
+    assert Song {}.edition() == 1 && !(std.text.from_utf8(encode(Song {}))?.contains("tempo"))
+    let wrong = (try decode(std.bytes.of_str(text.replace("\"bpm\":152,\"tempo\"", "\"bpm\":151,\"tempo\"")))) is .Err(_)
+    let late = (try decode(std.bytes.of_str(text.replace("{\"beat\":0,", "{\"beat\":1,")))) is .Err(_)
+    assert wrong && late
+}
+
+test "a MIDI file has the tempos as steps and takes as long" {
+    let s = Song { bpm: 152.0, pulses: finale(), tracks: [Track { name: "A", id: "a", kind: "Synth", clips: [Clip { length: 60.0, id: "c", notes: [Note { start: 0.0, pitch: 60, length: 60.0 }] }] }] }
+    let back = read_score(write_midi(s), mut Ids.fixed(1))?
+    let (v, w) = (s.course(), back.course())
+    for b in [8.0f64, 16.0, 20.0, 32.0, 41.3, 46.0, 60.0] { assert (v.exact(b) - w.exact(b)).abs() < HZ * 0.003 }
+    assert back.bpm == 152.0 && back.pulses[1] == Pulse { at: 8.0, bpm: 132.0 } && back.pulses.len() > 80 && back.tracks.len() == 1
+    let steps = Song { bpm: 90.0, pulses: [Pulse { at: 0.0, bpm: 90.0 }, Pulse { at: 6.5, bpm: 47.25 }], tracks: s.tracks.clone() }
+    assert read_score(write_midi(steps), mut Ids.fixed(1))?.pulses == steps.pulses
+    let plain_one = read_score(write_midi(Song { bpm: 107.3, tracks: s.tracks.clone() }), mut Ids.fixed(1))?
+    assert plain_one.bpm == 107.3 && plain_one.pulses.len() == 0
+}
+
+/// The song from its start, in stereo.
+priv fn heard_of(s: Song, bank: Bank, n: u64) -> Vec<f32> needs { guests.Mem, guests.WinRoom, guests.MacRoom } fails { Trouble } {
+    let score = Score.new(s, bank, Cue {})?
+    let g = Graph.new(score)
+    let (a, none) = (Vec.filled<f32>(n * 2, 0.0), Vec.filled<f32>(0, 0.0))
+    g.render(score, bank, 0, true, .None, mut a.items.slice_mut(0, n * 2), mut none)
+    move a
+}
+priv fn tuned(instrument: str, notes: Vec<Note>, length: f64) -> Track {
+    Track { name: "T", id: "t", kind: if instrument == "" { "Synth" } else { "Instrument" }, instrument: instrument.clone(), clips: [Clip { length, id: "c", notes: notes.clone() }] }
+}
+
+test "a held note goes through a step and a ramp as if nothing had happened" { provide { std.sys.Host, guests.Mem, guests.WinRoom, guests.MacRoom } {
+    // Two beats at 120 and two at 60 are as long as six at 120.
+    let step: Vec<Pulse> = [Pulse { at: 0.0, bpm: 120.0 }, Pulse { at: 2.0, bpm: 60.0 }]
+    let ramp: Vec<Pulse> = [Pulse { at: 0.0, bpm: 120.0, ramp: true }, Pulse { at: 4.0, bpm: 60.0 }]
+    for id in ["", "synth", "strings/violin", "strings/acoustic"] { for pulses in [step.clone(), ramp.clone()] {
+        let to = moving(pulses).sample(4.0).to_f64() / 24000.0
+        let a = heard_of(Song { bpm: 120.0, pulses: pulses.clone(), tracks: [tuned(id, [Note { start: 0.0, pitch: 64, length: 4.0 }], 4.0)] }, Bank {}, 100000)?
+        let b = heard_of(Song { bpm: 120.0, tracks: [tuned(id, [Note { start: 0.0, pitch: 64, length: to }], to)] }, Bank {}, 100000)?
+        assert a == b && loudest(a) > 0.01
+    } }
+} }
+
+test "a note's bend and swell follow a step and a ramp in the tempo" {
+    let line = Line8.of([Point { at: 0.5, v: -24.0 }, Point { at: 3.5, v: 0.0 }])
+    let ways: Vec<(Vec<Pulse>, f64)> = [([Pulse { at: 0.0, bpm: 150.0 }, Pulse { at: 9.0, bpm: 50.0 }], 0.01f64), ([Pulse { at: 0.0, bpm: 150.0 }, Pulse { at: 8.5, bpm: 150.0, ramp: true }, Pulse { at: 10.5, bpm: 100.0 }], 0.2), ([Pulse { at: 0.0, bpm: 129.0, ramp: true }, Pulse { at: 32.0, bpm: 152.0 }], 0.1)]
+    for (pulses, most) in ways {
+        let w = moving(pulses)
+        let t = Manner { bend: line, swell: line }.touch(w, 7.25)
+        let at = w.sample(7.25)
+        for k in 0..41u64 {
+            let by = k.to_f64() / 10.0
+            let here = (w.sample(7.25 + by) - at).to_u64()
+            assert (t.swell.value(here) - line.value(by)).abs() < most && (t.bend.value(here) - line.value(by)).abs() < most
+        }
+    }
+    // Without a change inside the note nothing is added.
+    assert Manner { swell: line }.touch(Course.of(90.0, []), 7.25).swell.len() == 2 && Manner { swell: line }.touch(moving([Pulse { at: 0.0, bpm: 90.0 }, Pulse { at: 64.0, bpm: 80.0 }]), 7.25).swell.len() == 2
+}
+
+/// A recording that says where it is: every sample is another number.
+priv fn ruler(n: u64) -> Sound { let s = Sound {}; for i in 0..n { let v = i.to_f32() / 1048576.0; s.pcm.push(v); s.pcm.push(v) }; move s }
+
+test "recordings keep their speed, cut or moved, under any tempo" { provide { std.sys.Host, guests.Mem, guests.WinRoom, guests.MacRoom } {
+    let bank = Bank {}
+    bank.add("a", ruler(200000))
+    let s = Song { bpm: 120.0, tracks: [Track { name: "Take", kind: "Audio", id: "t", clips: [Clip { start: 1.0, length: 8.0, audio: "a", id: "c" }] }] }
+    s.set_tempos([Pulse { at: 0.0, bpm: 120.0 }, Pulse { at: 3.0, bpm: 60.0, ramp: true }, Pulse { at: 7.0, bpm: 90.0 }])?
+    let w = s.course()
+    // Eight beats at 120 were four seconds, and still are.
+    let c = s.tracks[0].clips[0].clone()
+    assert w.sample(c.start) == 24000 && (w.sample(c.end()) - 216000).abs() <= 1 && c.length < 8.0
+    let whole = heard_of(s, bank, 230000)?
+    let ids = Ids.fixed(1)
+    assert s.tracks[0].split(2.3, mut ids) && s.tracks[0].split(4.1, mut ids) && s.tracks[0].clips.len() == 3
+    assert heard_of(s, bank, 230000)? == whole
+    // The whole run of pieces stays together at another tempo.
+    let t = s.clone()
+    t.set_tempos([Pulse { at: 0.0, bpm: 120.0 }, Pulse { at: 2.0, bpm: 200.0 }, Pulse { at: 9.0, bpm: 31.0 }])?
+    let off: f32 = 0.0
+    { let other = heard_of(t, bank, 230000)?; for i in 0..whole.len() { if i / 2 != 24000 && i / 2 < 215990 { off = std.num.max(off, (other[i] - whole[i]).abs()) } } }
+    assert off < 0.00001
+    t.tempo(120.0)?
+    assert t.pulses.len() == 0 && (t.tracks[0].clips[0].start - 1.0).abs() < 1.0e-9 && (t.tracks[0].clips[2].end() - 9.0).abs() < 1.0e-9
+    // Moved to another beat it is as long in time, and its edge finds the end of the recording.
+    let m = c.clone()
+    m.fit(w, w, 4.4)
+    assert ((w.exact(m.end()) - w.exact(m.start)) - 192000.0).abs() < 1.0e-6 && w.skip(m) == 0
+    let old = m.clone()
+    m.resize(old, true, 100.0, w, 200000)
+    assert (w.exact(m.end()) - w.exact(m.start) - 200000.0).abs() < 1.0e-6
+} }
+
+test "a take lies where its notes were played" {
+    let w = moving([Pulse { at: 0.0, bpm: 120.0 }, Pulse { at: 4.0, bpm: 60.0 }])
+    // Played from beat 2 on, where a beat has 24000 samples: after two seconds the song is at beat 5.
+    let c = Clip { start: 2.0, length: 6.0, notes: [Note { start: 1.0, pitch: 60, length: 3.0 }], midi: [Played { at: 4.0, bytes: [176u8, 1u8, 9u8] }] }
+    c.onto(w, 24000.0)
+    assert c.start == 2.0 && (c.length - 4.0).abs() < 1.0e-9 && (c.notes[0].start - 1.0).abs() < 1.0e-9 && (c.notes[0].length - 2.0).abs() < 1.0e-9 && (c.midi[0].at - 3.0).abs() < 1.0e-9
+}
+
+test "the engine plays changes of tempo as an export writes them" { provide { std.sys.Host, std.Unsafe } { provide { guests.Mem, guests.WinRoom, guests.MacRoom, jacks.Win, jacks.Mac } {
+    let (song, bank) = busy()
+    song.set_tempos([Pulse { at: 0.0, bpm: 132.0 }, Pulse { at: 33.0, bpm: 90.0 }, Pulse { at: 34.0, bpm: 90.0, ramp: true }, Pulse { at: 37.0, bpm: 170.0 }])?
+    let n: u64 = 48000 * 3
+    let (main, none) = (Vec.filled<f32>(n * 2, 0.0), Vec.filled<f32>(0, 0.0))
+    let at = song.course().sample(32.0)
+    at -= at % CHUNK.to_i64()
+    { let s = Score.new(song, bank, Cue {})?; let graph = Graph.new(s); graph.render(s, bank, at, true, .None, mut main, mut none) }
+    let g = Rig.new()
+    fill(mut g, move bank)
+    g.jitter = 200
+    g.speaker(MAIN, 64, 48000, 2, jacks.Sim { room: 48000 * 12, late: 300_000 })
+    g.song(song, [], [], [7])
+    g.run(0.3)
+    g.go(at, 0, false)
+    g.run(3.5)
+    let out = g.e.outs[0].jack.sim.played.clone()
+    let first = place_of(out, main, 24000)
+    let worst: f32 = 0.0
+    for i in 480..n * 2 - 4800 { worst = std.num.max(worst, (out[first * 2 + i] - std.num.clamp(main[i], -1.0f32, 1.0f32)).abs()) }
+    assert first > 9600 && worst < 0.00001 && g.e.outs[0].jack.sim.starved == 0 && g.asked == 0
+    // 24 clocks for every beat that went by, each at its moment.
+    let (w, clocks) = (song.course(), [p.at for p in g.posts if p.bytes[0] == 0xF8u8])
+    let beats = w.beat((at + 48000 * 3).to_f64()) - w.beat(at.to_f64())
+    let soon: u64 = 0
+    for c in clocks { if c < clocks[0] + 3_000_000_000 { soon += 1 } }
+    assert (soon.to_f64() - beats * 24.0).abs() < 2.0
+    for k in 1..soon { let gap = (clocks[k] - clocks[k - 1]).to_f64() / 1.0e9; assert gap > 60.0 / 171.0 / 24.0 - 0.0001 && gap < 60.0 / 89.0 / 24.0 + 0.0001 }
+    // Another tempo while it plays: the beat stays.
+    let beat = w.beat(g.e.at.to_f64())
+    try { song.set_tempos([Pulse { at: 0.0, bpm: 60.0 }, Pulse { at: 20.0, bpm: 75.0 }])? } catch { _ => assert false }
+    g.song(song, [], [], [])
+    g.run(0.002)
+    assert (song.course().beat(g.e.at.to_f64()) - beat).abs() < 0.02
+    g.close()
+} } }
+
+test "the tools set the tempos of a song and show them" {
+    let s = violin_song()
+    let told = made(mut s, r#"[{"op":"tempo","points":[{"beat":0,"bpm":152},{"beat":356,"bpm":132},{"beat":620,"bpm":129,"ramp":true},{"beat":636,"bpm":152}]}]"#)
+    let list: Vec<Pulse> = [Pulse { at: 0.0, bpm: 152.0 }, Pulse { at: 356.0, bpm: 132.0 }, Pulse { at: 620.0, bpm: 129.0, ramp: true }, Pulse { at: 636.0, bpm: 152.0 }]
+    assert told.len() > 0 && s.doc.song.pulses == list && s.doc.song.bpm == 152.0
+    assert s.inspect().contains(r#""tempo":[{"beat":0,"bpm":152},{"beat":356,"bpm":132},{"beat":620,"bpm":129,"ramp":true},{"beat":636,"bpm":152}]"#) && s.inspect().contains("end_seconds")
+    assert planned(mut s, r#"[{"op":"song","bpm":100}]"#).contains("operation tempo")
+    assert planned(mut s, r#"[{"op":"tempo","points":[{"beat":4,"bpm":152}]}]"#).contains("beat 0") && planned(mut s, r#"[{"op":"tempo","points":[{"beat":0,"bpm":152,"ramp":true}]}]"#).contains("lead to")
+    assert planned(mut s, r#"[{"op":"tempo","points":[{"beat":0,"bpm":152},{"beat":9,"bpm":152,"ramp":true},{"beat":12,"bpm":80}]}]"#).contains(r#""ramp":true"#)
+    // An fp takes its time from the tempo where its note is.
+    let _ = made(mut s, r#"[{"op":"tempo","points":[{"beat":0,"bpm":60},{"beat":4,"bpm":120}]},{"op":"phrase","track":"v","start":8,"length":4,"allow_overlap":true,"notes":[{"beat":0,"pitch":69,"length":4,"swell":"fp"}]}]"#)
+    let n = s.doc.song.tracks[0].clips[s.doc.song.tracks[0].clips.len() - 1].notes[0]
+    assert n.how.swell.point(1).at == 0.3
+    let _ = made(mut s, r#"[{"op":"tempo","points":[{"beat":0,"bpm":77}]}]"#)
+    assert s.doc.song.pulses.len() == 0 && s.doc.song.bpm == 77.0
+}
+
+test "the number in the header changes the tempo in force at the playhead" {
+    let s = violin_song()
+    s.doc.song.set_tempos([Pulse { at: 0.0, bpm: 100.0 }, Pulse { at: 8.0, bpm: 120.0 }, Pulse { at: 16.0, bpm: 80.0 }])?
+    s.deck.beat = 9.0
+    assert s.dial_value(.Tempo) == 120.0
+    s.use_number(.Tempo, 130.0)
+    assert s.doc.song.pulses[1].bpm == 130.0 && s.doc.song.bpm == 100.0 && s.doc.song.pulses[2].bpm == 80.0 && s.doc.past.len() == 1
+    s.deck.beat = 2.0
+    s.use_number(.Tempo, 90.0)
+    assert s.doc.song.bpm == 90.0 && s.doc.song.pulses[0].bpm == 90.0
+}

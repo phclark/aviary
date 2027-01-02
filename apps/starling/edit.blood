@@ -76,6 +76,12 @@ fn App.new_clip(mut s: App, at: f64) {
     s.open(.Clip)
 }
 
+/// Where `n` copies end that follow one another from a beat on.
+priv fn Clip.run_to(c: Clip, w: Course, at: f64, n: u64) -> f64 {
+    if c.audio == "" || w.plain() { return at + c.length * n.to_f64() }
+    w.beat(w.exact(at) + (w.exact(c.end()) - w.exact(c.start)) * n.to_f64())
+}
+
 fn App.duplicate(mut s: App, n: u64) {
     let p = match s.spot() { .Some(p) => p, .None => { return } }
     let source = s.doc.song.tracks[p.0].clips[p.1].clone()
@@ -83,15 +89,16 @@ fn App.duplicate(mut s: App, n: u64) {
     let clips = s.doc.song.tracks[p.0].clips.clone()
     sort_clips(mut clips)
     // Keeps a repeated phrase together by passing over whatever is in the way.
+    let w = s.doc.song.course()
     for c in clips {
-        if c.start >= at + source.length * n.to_f64() - 1.0e-8 { break }
+        if c.start >= source.run_to(w, at, n) - 1.0e-8 { break }
         at = std.num.max(at, c.end())
     }
     s.begin()
     for k in 0..n {
         let c = source.clone()
         c.id = s.ids.next()
-        c.start = at + k.to_f64() * c.length
+        if w.plain() { c.start = at + k.to_f64() * c.length } else { c.fit(w, w, source.run_to(w, at, k)) }
         c.anchor = .Some(c.start)
         s.doc.song.tracks[p.0].clips.push(move c)
     }
@@ -139,10 +146,10 @@ fn App.to_sampler(mut s: App) {
     let p = match s.spot() { .Some(p) => p, .None => { return } }
     let c = s.doc.song.tracks[p.0].clips[p.1].clone()
     let from = match s.bank.find(c.audio) { .Some(i) => i, .None => { return } }
-    let spb = s.doc.song.spb()
+    let w = s.doc.song.course()
     let all = s.bank.sounds[from].frames()
-    let a = std.num.min(all, samples(c.offset, spb).to_u64())
-    let b = std.num.min(all, a + samples(c.length, spb).to_u64())
+    let a = std.num.min(all, w.skip(c).to_u64())
+    let b = std.num.min(all, a + w.held(c.start, w.sample(c.start), c.length).to_u64())
     let pcm: Vec<f32> = []
     for v in s.bank.sounds[from].pcm.view_of()[a * 2..b * 2] { pcm.push(v) }
     let name = s.ids.next()

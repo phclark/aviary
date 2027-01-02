@@ -4,7 +4,7 @@
 namespace starling
 
 /// One finished pass. Its clip still needs names for itself and its sound.
-struct Take { track: u64, clip: Clip, pcm: Vec<f32> = [], full: bool = false, kit: bool = false }
+struct Take { track: u64, clip: Clip, pcm: Vec<f32> = [], full: bool = false, kit: bool = false, spb: f64 = 0.0 }
 
 /// What others tell the window.
 enum Back {
@@ -56,7 +56,7 @@ priv fn Roll.journal(mut r: Roll, mut j: Reels, back: std.sync.Channel<Back>) ne
             j.tags.push(r.tag.clone())
             std.sys.Fs.make_dir_all(j.folder)?
             let id = if r.track < j.names.len() { j.names[r.track].clone() } else { "" }
-            std.sys.Fs.write("${j.folder}/${r.tag}.json", std.bytes.of_str("[\"${id}\", ${r.start}]"))?
+            std.sys.Fs.write("${j.folder}/${r.tag}.json", std.bytes.of_str("[\"${id}\", ${r.start}, ${r.spb}]"))?
             let fd = std.sys.Fs.open("${j.folder}/${r.tag}.wav", .ReadWriteCreateTrunc)?
             if std.mem.replace(mut r.file, .Some(move fd)) is .Some(old) { std.sys.Fs.close_quiet(move old) }
         }
@@ -88,7 +88,7 @@ priv fn Roll.take(mut r: Roll) -> Option<Take> {
     c.notes.sort_by { (a: Note, b: Note) -> Ordering => by_number(a.start, b.start) }
     if r.pcm.len() > 0 { c.length = (r.pcm.len() / 2).to_f64() / r.spb }
     if c.length <= 0.0 || (r.pcm.len() == 0 && c.notes.len() == 0 && c.expression.len() == 0 && c.controls.len() == 0 && c.midi.len() == 0) { return .None }
-    .Some(Take { track: r.track, clip: move c, pcm: std.mem.take(mut r.pcm), full: r.full })
+    .Some(Take { track: r.track, clip: move c, pcm: std.mem.take(mut r.pcm), full: r.full, spb: r.spb })
 }
 
 /// How many pieces of sound the engine should have at hand: four seconds for each track.

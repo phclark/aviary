@@ -124,7 +124,7 @@ priv fn describe(path: str, name: str) -> str needs { std.sys.Fs, std.sys.Clock 
         let raw = unfinished(folder_of(path)).len()
         let title = song.title.clone()
         if title.len() > 24 { title = shell.short(title, 24) }
-        "${title}   ·   ${at}   ·   ${clock((song.end() * 60.0 / song.bpm).round())}${if raw > 0 { "  +  ${raw} unfinished" } else { "" }}"
+        "${title}   ·   ${at}   ·   ${clock(song.seconds(0.0, song.end()).round())}${if raw > 0 { "  +  ${raw} unfinished" } else { "" }}"
     } catch { _ => name.clone() }
 }
 
@@ -133,11 +133,13 @@ priv fn restore(path: str, mut ids: Ids) -> (Song, Bank) needs { std.sys.Fs } fa
     let (song, bank) = open_project(path)?
     let folder = folder_of(path)
     for name in unfinished(folder) {
-        let start = try { let c = std.json.Cursor.new(read_file("${folder}/${name}.json")?); let _ = c.next_elem()?; (c.next_elem()? ?? c).as_f64()? } catch { _ => -1.0 }
+        let (start, spb): (f64, f64) = try { let c = std.json.Cursor.new(read_file("${folder}/${name}.json")?); let _ = c.next_elem()?; let at = (c.next_elem()? ?? c).as_f64()?; (at, if c.next_elem()? is .Some(v) { v.as_f64()? } else { 0.0 }) } catch { _ => (-1.0, 0.0) }
         if start < 0.0 { continue }
         let pcm = try { read_wave(read_file("${folder}/${name}.wav")?)?.stereo()? } catch { Trouble { .. } => fail Trouble { why: "Keep the recovery folder. Unable to read ${name}.wav." } }
         let key = ids.next()
-        song.tracks.push(Track { name: "Recovered input", kind: "Audio", id: ids.next(), clips: [Clip { start, length: (pcm.len() / 2).to_f64() / song.spb(), audio: key.clone(), id: ids.next() }] })
+        let w = song.course()
+        if !w.plain() && spb > 0.0 { start = w.beat(start * spb) }
+        song.tracks.push(Track { name: "Recovered input", kind: "Audio", id: ids.next(), clips: [Clip { start, length: w.beats(start, (pcm.len() / 2).to_f64()), audio: key.clone(), id: ids.next() }] })
         bank.add(key, Sound { pcm: move pcm })
     }
     (move song, move bank)

@@ -265,19 +265,24 @@ priv fn Engine.send_out(e: Engine, x: Exchange, n: u64, heard: i64) {
             while lo < a.sends.len() && a.sends[lo].at < e.at + n.to_i64() { let _ = x.posts.try_send(Post { to: a.out, bytes: a.sends[lo].bytes, at: heard + sample_time(a.sends[lo].at - e.at) }); lo += 1 }
         }
         if r.clocks.len() == 0 { continue }
-        let apart = r.score.spb / 24.0
-        let k = (e.at.to_f64() / apart).ceil()
-        while k * apart < (e.at + n.to_i64()).to_f64() { for c in r.clocks { let _ = x.posts.try_send(Post { to: c, bytes: [0xF8u8, 0u8, 0u8], at: heard + ((k * apart - e.at.to_f64()) / HZ * 1.0e9).to_i64() }) }; k += 1.0 }
+        // 24 clocks in every beat.
+        let w = r.score.course
+        let k = (w.beat(e.at.to_f64()) * 24.0).floor()
+        while w.exact(k / 24.0) < e.at.to_f64() { k += 1.0 }
+        while w.exact(k / 24.0) < (e.at + n.to_i64()).to_f64() { for c in r.clocks { let _ = x.posts.try_send(Post { to: c, bytes: [0xF8u8, 0u8, 0u8], at: heard + ((w.exact(k / 24.0) - e.at.to_f64()) / HZ * 1.0e9).to_i64() }) }; k += 1.0 }
     }
 }
 
 priv fn Engine.tick(mut e: Engine, from: u64, n: u64) {
-    let spb = e.racks[0].score.spb
+    // Counting in goes at the tempo of the place where the song begins.
+    let spb = e.racks[0].score.course.pace(e.at)
+    let steady = e.count > 0 || e.racks[0].score.course.plain()
+    let way = e.racks[0].score.course.stride(e.at)
     let first = (if e.count > 0 { -e.count } else { e.at }) - e.late()
     for i in 0..n {
         let pos = (first + i.to_i64()).to_f64()
-        let beat = (pos / spb).floor()
-        let at = pos - beat * spb
+        let beat = (if steady { pos / spb } else { way.beat(e.racks[0].score.course, first + i.to_i64()) }).floor()
+        let at = pos - (if steady { beat * spb } else { e.racks[0].score.course.exact(beat) })
         if at > 5000.0 { continue }
         let hz = if (beat / 4.0).floor() * 4.0 == beat { 1400.0 } else { 900.0 }
         let v = (at * std.f64.TAU / HZ * hz).sin().to_f32() * (-at / 230.0).exp().to_f32() * e.h.tick

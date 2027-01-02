@@ -231,7 +231,7 @@ test "a full disk costs the recovery copy, never the take" { provide { std.sys.H
             assert found.len() == 2
             for f in found {
                 let b = std.sys.Fs.read("${folder}/${name}/${f}") ?? []
-                if f.ends_with(".wav") { let n = try { read_wave(b)?.stereo()?.len() / 2 } catch { Trouble { .. } => 0 }; assert n > 60000 && n < 72000 } else { let t = std.text.from_utf8(b) ?? ""; assert t == "[\"voice-id\", 1]" || t == "[\"voice-id\", 1.0]" }
+                if f.ends_with(".wav") { let n = try { read_wave(b)?.stereo()?.len() / 2 } catch { Trouble { .. } => 0 }; assert n > 60000 && n < 72000 } else { let t = std.text.from_utf8(b) ?? ""; assert t == "[\"voice-id\", 1, 48000]" || t == "[\"voice-id\", 1.0, 48000.0]" }
             }
         } else { assert found.len() == 0 }
         g.round += 1

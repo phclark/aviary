@@ -175,7 +175,7 @@ fn App.pop_rows(s: App, pop: Pop) -> Vec<shell.Item<Msg>> {
         }
         .Takes => for k in 0..t.takes.len() { out.push(pick("Take ${k + 1}", k == s.step, Msg.ToStep { i: k })) }
         .Tempo => {
-            out.push(row("Tempo · ${short_number(song.bpm)} BPM…", Msg.Ask { aim: .Tempo }))
+            out.push(row("Tempo · ${short_number(song.bpm_at(s.deck.beat), if song.pulses.len() > 0 { 1 } else { 4 })} BPM…", Msg.Ask { aim: .Tempo }))
             out.push(row("Go to bar…", Msg.Ask { aim: .Bar }))
             out.push(pick("Click", s.deck.click, Msg.Click))
             out.push(next("Recording options…", .Recording))

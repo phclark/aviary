@@ -10,7 +10,7 @@ priv struct Nudge { at: i64, bend: f64, wheel: f64 }
 priv struct Swell { from: i64, to: i64, glow: Vec<Point> = [], bends: Vec<(u64, Vec<Point>)> = [], lean: Vec<Point> = [], push: Vec<Point> = [] }
 
 struct Staff {
-    instrument: str = "", spb: f64 = 24000.0, bpm: f64 = 120.0
+    instrument: str = "", course: Course = Course { spb: 24000.0 }
     notes: Vec<Sung> = [], values: Vec<f64> = []
     priv bends: Vec<(u64, Vec<Point>)> = [], priv swells: Vec<Swell> = [], priv nudges: Vec<Nudge> = []
     /// The longest note, which limits how far back one can have begun.
@@ -18,33 +18,33 @@ struct Staff {
 }
 
 /// Works out what a track has to play.
-fn Staff.new(t: Track, spb: f64) -> Staff {
+fn Staff.new(t: Track, w: Course) -> Staff {
     let controls = instrument_controls(t.instrument)
-    let s = Staff { instrument: t.instrument.clone(), spb, bpm: HZ * 60.0 / spb, values: values_of(controls, t.params) }
+    let s = Staff { instrument: t.instrument.clone(), course: w.clone(), values: values_of(controls, t.params) }
     for l in t.automation { if l.points.len() > 0 { if place_of_control(controls, l.name) is .Some(i) { s.bends.push((i, l.points.clone())) } } }
     for c in t.clips {
         if c.muted { continue }
-        let (a, b) = (samples(c.start, spb), samples(c.end(), spb))
+        let (a, b) = (w.sample(c.start), w.sample(c.end()))
         for n in c.notes {
             if !(0.0 <= n.start && n.start < c.length) { continue }
-            let at = a + samples(n.start, spb)
-            let to = at + std.num.max(1, std.num.min(samples(n.length, spb), b - at))
+            let at = w.inside(c.start, n.start)
+            let to = at + std.num.max(1, std.num.min(w.held(c.start + n.start, at, n.length), b - at))
             s.longest = std.num.max(s.longest, to - at)
-            s.notes.push(Sung { at, to, pitch: n.pitch, velocity: n.velocity.to_f64() / 127.0, level: db(c.gain), touch: n.how.touch(spb) })
+            s.notes.push(Sung { at, to, pitch: n.pitch, velocity: n.velocity.to_f64() / 127.0, level: db(c.gain), touch: n.how.touch(w, c.start + n.start) })
         }
-        let w = Swell { from: a, to: b, glow: c.expression.clone() }
-        for l in c.controls { if l.name == BEND { w.lean = l.points.clone() } else if l.name == WHEEL { w.push = l.points.clone() } }
-        for l in c.controls { if l.points.len() > 0 { if place_of_control(controls, l.name) is .Some(i) { w.bends.push((i, l.points.clone())) } } }
+        let y = Swell { from: a, to: b, glow: c.expression.clone() }
+        for l in c.controls { if l.name == BEND { y.lean = l.points.clone() } else if l.name == WHEEL { y.push = l.points.clone() } }
+        for l in c.controls { if l.points.len() > 0 { if place_of_control(controls, l.name) is .Some(i) { y.bends.push((i, l.points.clone())) } } }
         let (bend, wheel): (f64, f64) = (0.0, 0.0)
         for m in c.midi {
             if m.at < 0.0 || m.at >= c.length { continue }
             // What was written takes the place of what was played.
-            if bend_by(m.bytes) is .Some(v) { bend = if w.lean.len() > 0 { 0.0 } else { v } } else if wheel_by(m.bytes) is .Some(v) { wheel = if w.push.len() > 0 { 0.0 } else { v } } else { continue }
-            s.nudges.push(Nudge { at: a + samples(m.at, spb), bend, wheel })
+            if bend_by(m.bytes) is .Some(v) { bend = if y.lean.len() > 0 { 0.0 } else { v } } else if wheel_by(m.bytes) is .Some(v) { wheel = if y.push.len() > 0 { 0.0 } else { v } } else { continue }
+            s.nudges.push(Nudge { at: w.inside(c.start, m.at), bend, wheel })
         }
         // The next clip begins with both at rest.
         if bend != 0.0 || wheel != 0.0 { s.nudges.push(Nudge { at: b, bend: 0.0, wheel: 0.0 }) }
-        if w.glow.len() > 0 || w.bends.len() > 0 || w.lean.len() > 0 || w.push.len() > 0 { s.swells.push(move w) }
+        if y.glow.len() > 0 || y.bends.len() > 0 || y.lean.len() > 0 || y.push.len() > 0 { s.swells.push(move y) }
     }
     s.notes.sort_by { (x: Sung, y: Sung) -> Ordering => x.at.cmp(y.at) }
     s.nudges.sort_by { (x: Nudge, y: Nudge) -> Ordering => x.at.cmp(y.at) }
@@ -83,11 +83,11 @@ fn Singer.new(instrument: str, seed: u64) -> Singer { Singer { player: Player.ne
 /// Gives the instrument the values that changed.
 fn Singer.turn(mut g: Singer, i: u64, v: f64) { if i < g.set.len() && g.set[i] != v { g.set[i] = v; g.player.set(i, v) } }
 priv fn Singer.turn_all(mut g: Singer, s: Staff, at: i64) {
-    let beat = at.to_f64() / s.spb
+    let beat = s.course.beat(at.to_f64())
     for i in 0..s.values.len() {
         let v = s.values[i]
         for b in s.bends { if b.0 == i { v = curve(b.1, beat) } }
-        for w in s.swells { if w.from <= at && at < w.to { for b in w.bends { if b.0 == i { v = curve(b.1, (at - w.from).to_f64() / s.spb) } } } }
+        for w in s.swells { if w.from <= at && at < w.to { for b in w.bends { if b.0 == i { v = curve(b.1, s.course.since(w.from, at)) } } } }
         g.turn(i, v)
     }
     let (bend, wheel) = s.nudged(at)
@@ -95,7 +95,7 @@ priv fn Singer.turn_all(mut g: Singer, s: Staff, at: i64) {
     wheel = std.num.max(wheel, g.push)
     for w in s.swells {
         if !(w.from <= at && at < w.to) { continue }
-        let beat = (at - w.from).to_f64() / s.spb
+        let beat = s.course.since(w.from, at)
         if w.glow.len() > 0 { wheel = std.num.max(wheel, curve(w.glow, beat) / 100.0) }
         if w.push.len() > 0 { wheel = std.num.max(wheel, curve(w.push, beat) / 100.0) }
         if w.lean.len() > 0 { bend += curve(w.lean, beat) }
@@ -126,7 +126,7 @@ fn Singer.sing(mut g: Singer, s: Staff, at: i64, mut out: [f32]) {
     let n = (out.len / 2).to_i64()
     // A piece that begins inside a chunk still reads its curves where the chunk begins, as everything does.
     g.turn_all(s, at - at % CHUNK.to_i64())
-    g.player.place(tone.Place { beat: at.to_f64() / s.spb, bpm: s.bpm, running: true })
+    g.player.place(tone.Place { beat: s.course.beat(at.to_f64()), bpm: s.course.bpm(at), running: true })
     let (_, k) = s.around(at)
     // In order of time. A key that is struck again is let go first.
     loop {
@@ -151,7 +151,7 @@ fn play_hands(mut g: Singer, s: Staff, mut voices: Vec<Voice>, at: i64, running:
     for i in 0..n * 2 { out[i] = 0.0 }
     if voices.len() == 0 && g.down.len() == 0 && g.player.still() { return false }
     g.turn_all(s, at - at % CHUNK.to_i64())
-    g.player.place(tone.Place { beat: at.to_f64() / s.spb, bpm: s.bpm, running })
+    g.player.place(tone.Place { beat: s.course.beat(at.to_f64()), bpm: s.course.bpm(at), running })
     let i: u64 = 0
     while i < g.down.len() {
         let p = g.down[i].pitch

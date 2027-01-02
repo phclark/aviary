@@ -37,7 +37,7 @@ test "a cut note goes on as it was, without a second accent" {
 }
 
 priv fn sung_from(t: Track, at: i64, n: u64) -> Vec<f32> {
-    let (g, s) = (Singer.new("tiny", 1), Staff.new(t, 24000.0))
+    let (g, s) = (Singer.new("tiny", 1), Staff.new(t, Course.of(120.0, [])))
     let room = Vec.filled<f32>(CHUNK * 2, 0.0)
     g.go(s, at)
     while !g.climb(s, mut room) {}
@@ -177,7 +177,7 @@ priv fn loudness(instrument: str, pitch: i64, how: Manner) -> Vec<f64> {
     for x in instrument_presets(instrument)[0].values { t.params.push(Knob { name: x.0.clone(), v: x.1 }) }
     t.clips[0].notes[0].pitch = pitch
     t.clips[0].notes[0].velocity = 90
-    let (g, s) = (Singer.new(instrument, 1), Staff.new(t, 24000.0))
+    let (g, s) = (Singer.new(instrument, 1), Staff.new(t, Course.of(120.0, [])))
     let out: Vec<f64> = []
     let pcm = Vec.filled<f32>(4800, 0.0)
     for k in 0..12i64 {

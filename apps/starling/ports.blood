@@ -291,7 +291,7 @@ fn App.record(mut s: App) {
     s.dismiss()
     let along = s.deck.playing
     if !along && s.doc.song.looping { s.deck.beat = s.doc.song.loop_in }
-    s.deck.count = if along { 0 } else { samples(s.deck.count_bars.to_f64() * 4.0, s.doc.song.spb()) }
+    s.deck.count = if along { 0 } else { samples(s.deck.count_bars.to_f64() * 4.0, s.doc.song.pace(s.deck.beat)) }
     s.deck.elapsed = 0
     s.deck.takes.clear()
     s.deck.from = .Some(s.deck.beat)

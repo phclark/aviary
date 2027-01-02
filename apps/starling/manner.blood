@@ -44,9 +44,30 @@ fn Line8.later(l: Line8, by: f64) -> Line8 {
 }
 /// The same line over another length.
 fn Line8.over(l: Line8, ratio: f64) -> Line8 { Line8.of([Point { at: p.at * ratio, v: p.v } for p in l.points()]) }
-priv fn Line8.path(l: Line8, spb: f64) -> tone.Path {
+priv fn Line8.path(l: Line8, w: Course, start: f64) -> tone.Path {
     let p = tone.Path.of([])
-    for i in 0..l.len() { let _ = p.add(std.num.max(0, samples(l.point(i).at, spb)).to_u64(), l.point(i).v) }
+    if l.len() == 0 { return p }
+    if w.plain() {
+        for i in 0..l.len() { let _ = p.add(std.num.max(0, samples(l.point(i).at, w.spb)).to_u64(), l.point(i).v) }
+        return p
+    }
+    // The line is straight over the beats and an instrument's is over time, so it gets a corner where the tempo has one.
+    let at = w.sample(start)
+    for i in 0..l.len() { let _ = p.add(std.num.max(0, w.sample(start + l.point(i).at) - at).to_u64(), l.point(i).v) }
+    let knots = [start + x.at for x in l.points()]
+    for beat in w.corners(start + l.point(0).at, start + l.point(l.len() - 1).at) { if p.add(std.num.max(0, w.sample(beat) - at).to_u64(), l.value(beat - start)) { knots.push(beat) } }
+    // In a ramp the line is bent. What places are left go where it leaves the straight way the most.
+    while p.len() < tone.POINTS {
+        knots.sort_by { (a: f64, b: f64) -> Ordering => by_number(a, b) }
+        let (most, mid) = (HZ * 0.002, -1.0f64)
+        for i in 1..knots.len() {
+            let (a, b) = (knots[i - 1], knots[i])
+            let off = (w.exact((a + b) / 2.0) - (w.exact(a) + w.exact(b)) / 2.0).abs()
+            if off > most { most = off; mid = (a + b) / 2.0 }
+        }
+        if mid < 0.0 || !p.add(std.num.max(0, w.sample(mid) - at).to_u64(), l.value(mid - start)) { break }
+        knots.push(mid)
+    }
     p
 }
 
@@ -70,9 +91,9 @@ const LOUDEST: f64 = 12.0
 fn Manner.plain(m: Manner) -> bool { m == Manner {} }
 /// What is left for the second part of a note that is cut `by` beats after its start. Its beginning is over.
 fn Manner.later(m: Manner, by: f64) -> Manner { if by <= 0.0 { m } else { Manner { attack: 0, join: .None, bend: m.bend.later(by), swell: m.swell.later(by), ..m } } }
-/// The same for an instrument, with its lines in samples.
-fn Manner.touch(m: Manner, spb: f64) -> tone.Touch {
-    tone.Touch { attack: m.attack.to_f64(), vibrato: if m.vibrato is .Some(v) { .Some(v.to_f64()) } else { .None }, mute: m.mute.to_f64(), join: m.join, bend: m.bend.path(spb), swell: m.swell.path(spb) }
+/// The same for an instrument, with its lines in samples, for a note that starts at a beat.
+fn Manner.touch(m: Manner, w: Course, start: f64) -> tone.Touch {
+    tone.Touch { attack: m.attack.to_f64(), vibrato: if m.vibrato is .Some(v) { .Some(v.to_f64()) } else { .None }, mute: m.mute.to_f64(), join: m.join, bend: m.bend.path(w, start), swell: m.swell.path(w, start) }
 }
 /// Everything within its range, for a file that somebody else wrote.
 fn Manner.keep(m: Manner) -> Manner {

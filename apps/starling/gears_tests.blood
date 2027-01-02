@@ -78,7 +78,7 @@ priv fn geared_song() -> Song {
 test "playback with slow effects and curves equals an export, and an edit in the middle leaves no trace" { provide { std.sys.Host, std.Unsafe } { provide { guests.Mem, guests.WinRoom, guests.MacRoom, jacks.Win, jacks.Mac } {
     let song = geared_song()
     let (_, bank) = example(0, Ids.fixed(3))
-    let at = samples(32.0, song.spb())
+    let at = song.course().sample(32.0)
     at -= at % CHUNK.to_i64()
     let n: u64 = 48000 * 3
     let (main, none) = (Vec.filled<f32>(n * 2, 0.0), Vec.filled<f32>(0, 0.0))

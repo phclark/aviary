@@ -64,7 +64,7 @@ test "a loop goes round without a gap, and every round sounds like the one befor
     song.looping = true
     song.loop_in = 1.0001
     song.loop_out = 3.0503
-    let (a, b) = (samples(song.loop_in, song.spb()), samples(song.loop_out, song.spb()))
+    let (a, b) = (song.course().sample(song.loop_in), song.course().sample(song.loop_out))
     g.speaker(MAIN, 480, 48000, 2, jacks.Sim { room: 48000 * 12 })
     g.song(song, [], [], [])
     g.run(0.3)
@@ -228,7 +228,7 @@ test "live keys play beside the clips, with the controls of the place where the 
 test "both wheels of a recorded take are played, and the next clip begins with them at rest" {
     let song = tiny_song()
     song.tracks[0].clips = [Clip { start: 1.0, length: 2.0, midi: [Played { at: 0.5, bytes: [0xE0u8, 0u8, 96u8] }, Played { at: 1.0, bytes: [0xB0u8, 1u8, 127u8] }, Played { at: 1.25, bytes: [0xB0u8, 11u8, 9u8] }] }]
-    let s = Staff.new(song.tracks[0], 1000.0)
+    let s = Staff.new(song.tracks[0], Course.of(2880.0, []))
     let want: Vec<(f64, f64)> = [(0.0, 0.0), (0.0, 0.0), (1.0, 0.0), (1.0, 1.0), (1.0, 1.0), (0.0, 0.0)]
     let places: [i64; 6] = [0, 1499, 1500, 2000, 2999, 3000]
     for i in 0..6u64 { assert s.nudged(places[i]) == want[i] }

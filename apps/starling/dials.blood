@@ -68,7 +68,7 @@ fn App.dial_value(s: App, d: Dial) -> f64 {
         .Vibrato => if s.chosen_note() is .Some(n) { (n.how.vibrato ?? -1).to_f64() } else { -1.0 }
         .Mute => if s.chosen_note() is .Some(n) { n.how.mute.to_f64() } else { 0.0 }
         .DotAt | .DotBy => { let (line, i) = (s.strand(), s.dot ?? 0); if i < line.len() { if d == .DotAt { line[i].at } else { line[i].v } } else { 0.0 } }
-        .Tail => s.tail, .Makeup => s.makeup, .Finish => s.finish, .Tick => s.deck.click_gain, .Tempo => song.bpm
+        .Tail => s.tail, .Makeup => s.makeup, .Finish => s.finish, .Tick => s.deck.click_gain, .Tempo => (song.bpm_at(s.deck.beat) * 100.0).round() / 100.0
         .Level { slot } => if slot == "Main" { s.deck.main_level } else { s.deck.head_level }
     }
 }

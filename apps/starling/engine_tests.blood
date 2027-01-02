@@ -87,7 +87,7 @@ test "the engine plays what an export writes, whatever the device asks for" { pr
     let (_, score_bank) = busy()
     let n: u64 = 48000 * 4
     let (main, cue) = (Vec.filled<f32>(n * 2, 0.0), Vec.filled<f32>(n * 2, 0.0))
-    let at = samples(32.0, song.spb())
+    let at = song.course().sample(32.0)
     at -= at % CHUNK.to_i64()
     try { let s = Score.new(song, score_bank, Cue {})?; let graph = Graph.new(s); graph.render(s, score_bank, at, true, .None, mut main, mut cue) } catch { _ => assert false }
     for (block, late) in [(333u64, 0u64), (64u64, 300_000u64), (1024u64, 3_000_000u64)] {
@@ -120,7 +120,7 @@ test "another version of the same song takes over without a trace" { provide { s
         g.speaker(MAIN, 480, 48000, 2, jacks.Sim { room: 48000 * 10 })
         g.song(song, [], [], [])
         g.run(0.3)
-        g.go(samples(32.0, song.spb()), 0, false)
+        g.go(song.course().sample(32.0), 0, false)
         for _ in 0..40u64 { g.run(0.05); if swaps { g.song(song, [], [], []) } }
         assert g.asked == 0
         let now = g.e.outs[0].jack.sim.played.clone()
@@ -191,7 +191,7 @@ test "the cards of the track on show tell how loud each effect is and how far it
     g.speaker(MAIN, 333, 48000, 2, jacks.Sim { room: 48000 * 5 })
     g.song(song, [], [], [])
     g.run(0.2)
-    g.go(samples(32.0, song.spb()), 0, false)
+    g.go(song.course().sample(32.0), 0, false)
     g.run(0.5)
     assert g.cards.len() == 0
     g.order(.Hearing { h: Hearing { main_level: 1.0, head_level: 1.0, head_click: false, watch: 13 } })

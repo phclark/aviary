@@ -9,6 +9,7 @@ pub struct Chosen { places: Option<Vec<(u64, u64)>>, from: f64 = 0.0, to: f64 = 
 /// One change to the song. Empty words and missing numbers leave what was there.
 pub enum Act {
     Setup { title: str, bpm: Option<f64>, key: str, scale: str, sections: Option<Vec<Section>> }
+    Tempo { points: Vec<Pulse> }
     Add { ref_: str, name: str, kind: str, instrument: str, sound: str, sample: str }
     Mix { track: str, name: str, gain: Option<f64>, pan: Option<f64>, mute: Option<bool>, solo: Option<bool>, send: Option<f64>, instrument: str, sound: str, params: Vec<Knob>, pack: str, chain: str, bus: str }
     Insert { track: str, effect: str, amount: Option<f64>, wet: Option<f64>, bypass: Option<bool>, values: Vec<Knob>, follow: str }
@@ -161,6 +162,11 @@ priv fn act_of(n: std.json.DocNode) -> Act {
                 sections = .Some(move all)
             } }
             .Setup { title: text_in(n, "title"), bpm: amount(n, "bpm"), key: text_in(n, "key"), scale: text_in(n, "scale"), sections: move sections }
+        }
+        "tempo" => {
+            let all: Vec<Pulse> = []
+            if n.get("points") is .Some(list) { let it = list.elems(); while it.next(list) is .Some(p) { all.push(Pulse { at: amount(p, "beat") ?? -1.0, bpm: amount(p, "bpm") ?? 0.0, ramp: choice(p, "ramp") ?? false }) } }
+            .Tempo { points: move all }
         }
         "track" => .Add { ref_: text_in(n, "ref"), name: text_in(n, "name"), kind: text_in(n, "kind"), instrument: text_in(n, "instrument"), sound: text_in(n, "sound"), sample: text_in(n, "sample") }
         "mix" => {

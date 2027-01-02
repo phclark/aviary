@@ -192,7 +192,7 @@ priv fn export_panel(mut v: ui.View<Msg>, s: App, f: shell.Area) {
     button(mut v, s, "Loop export", f.x + 162.0, f.y + 27.0, 151.0, "Loop", "", Look { on: s.export_loop, tip: "Loop only" }, .ExportLoop { on: true })
     button(mut v, s, "As mix", end - 260.0, f.y + 27.0, 122.0, "Stereo mix", "", Look { on: !s.export_stems }, .ExportAs { stems: false })
     button(mut v, s, "As stems", end - 130.0, f.y + 27.0, 130.0, "Stems", "", Look { on: s.export_stems, tip: "A file for each track, without mastering. Together they are the mix" }, .ExportAs { stems: true })
-    let seconds = if s.export_loop { (song.loop_out - song.loop_in) * 60.0 / song.bpm } else { song.end() * 60.0 / song.bpm + s.tail }
+    let seconds = if s.export_loop { song.seconds(song.loop_in, song.loop_out) } else { song.seconds(0.0, song.end()) + s.tail }
     text(mut v, "export facts", f.x, f.y + 93.0, "${clock(seconds)}   ·   ${if s.export_stems { "A WAV for each track" } else { "WAV" }}   ·   Stereo   ·   ${if s.export_stems { "32-bit float" } else { "24 bit" }}   ·   48 kHz", 16.0, TEXT, .Left, f.w)
     value_bar(mut v, s, "tail", "Tail · seconds", f.x, f.y + 147.0, f.w, .Tail)
     let y = f.y + std.num.min(205.0, f.h - 95.0)

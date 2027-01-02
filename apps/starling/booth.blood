@@ -22,7 +22,7 @@ const NO_LEAVE: str = "Microphone access is unavailable. In System Settings → 
 const CHANGED: str = "Device changed or disconnected. Refresh devices and choose again."
 
 /// The notes and controllers of an external track, in the order they are sent.
-fn posts_of(t: Track, spb: f64) -> Vec<Sent> {
+fn posts_of(t: Track, w: Course) -> Vec<Sent> {
     let out: Vec<Sent> = []
     let c = channel_byte(t.channel.to_u64())
     for k in t.clips {
@@ -30,12 +30,12 @@ fn posts_of(t: Track, spb: f64) -> Vec<Sent> {
         for m in k.messages() {
             let b = [(m.bytes[0] & 0xF0u8) | c, 0u8, 0u8]
             for i in 1..std.num.min(3, m.bytes.len()) { b[i] = m.bytes[i] }
-            out.push(Sent { at: samples(k.start + m.at, spb), bytes: b })
+            out.push(Sent { at: w.sample(k.start + m.at), bytes: b })
         }
         for n in k.notes {
             if n.start < 0.0 || n.start >= k.length { continue }
-            out.push(Sent { at: samples(k.start + n.start, spb), bytes: [0x90u8 | c, n.pitch.to_u8(), n.velocity.to_u8()] })
-            out.push(Sent { at: samples(std.num.min(k.end(), k.start + n.start + n.length), spb), bytes: [0x80u8 | c, n.pitch.to_u8(), n.velocity.to_u8()] })
+            out.push(Sent { at: w.sample(k.start + n.start), bytes: [0x90u8 | c, n.pitch.to_u8(), n.velocity.to_u8()] })
+            out.push(Sent { at: w.sample(std.num.min(k.end(), k.start + n.start + n.length)), bytes: [0x80u8 | c, n.pitch.to_u8(), n.velocity.to_u8()] })
         }
     }
     // A key that is struck again is let go first.
@@ -49,8 +49,8 @@ priv fn starts(s: Sent) -> u8 { if (s.bytes[0] & 0xF0u8) == 0x90u8 { 1u8 } else 
 fn Rack.new(song: Song, cue: Cue, trial: Option<Trial>, lines: Vec<Listener>, routes: Vec<Route>, clocks: Vec<u64>, bank: Bank, before: Shape) -> Rack fails { Trouble } {
     let score = Score.new(song, bank, cue)?
     let (graph, kin) = Graph.after(score, before)
-    let spb = song.spb()
-    let (a, b) = (samples(song.loop_in, spb), samples(song.loop_out, spb))
+    let w = song.course()
+    let (a, b) = (w.sample(song.loop_in), w.sample(song.loop_out))
     let r = Rack { score: move score, graph: move graph, kin: move kin, routes: routes.clone(), loop_in: a, loop_out: b, looping: song.looping && b > a, trial, clocks: clocks.clone() }
     r.graph.looping = r.looping
     for p in r.score.parts {
@@ -62,7 +62,7 @@ fn Rack.new(song: Song, cue: Cue, trial: Option<Trial>, lines: Vec<Listener>, ro
             e.channel = t.audio_channel().to_u64()
             e.midi = t.channel.to_u64()
             e.mute = t.mute
-            if e.out != NOWHERE { e.sends = posts_of(t, spb) }
+            if e.out != NOWHERE { e.sends = posts_of(t, w) }
         }
         r.ears.push(move e)
     }

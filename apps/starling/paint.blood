@@ -157,14 +157,14 @@ fn Board.wave(mut b: Board, a: shell.Area, half: f32, rgb: u32, peak: |f32, f32|
 }
 
 /// How loud a clip's recording is between two shares of its length.
-fn App.clip_peak(s: App, sound: u64, c: Clip, u: f32, v: f32) -> f32 {
-    let spb = s.doc.song.spb()
-    s.loudest(sound, samples(c.offset + c.length * u.to_f64(), spb), samples(c.offset + c.length * v.to_f64(), spb))
+fn App.clip_peak(s: App, w: Course, sound: u64, c: Clip, u: f32, v: f32) -> f32 {
+    s.loudest(sound, w.reached(c, c.length * u.to_f64()), w.reached(c, c.length * v.to_f64()))
 }
 
 @overflow(wrap)
 fn stamp(mut h: u64, v: u64) { h = (h ^ v) * 0x100000001b3; h = h ^ (h >> 29) }
 fn stamp_f(mut h: u64, v: f64) { stamp(mut h, v.to_bits()) }
+fn stamp_tempo(mut h: u64, s: Song) { stamp_f(mut h, s.bpm); for p in s.pulses { stamp_f(mut h, p.at); stamp_f(mut h, p.bpm); stamp(mut h, if p.ramp { 1 } else { 0 }) } }
 fn stamp_s(mut h: u64, s: str) { stamp(mut h, s.len()); for i in 0..s.len() { stamp(mut h, s.byte(i).to_u64()) } }
 
 const SEED: u64 = 0xcbf29ce484222325
@@ -183,7 +183,7 @@ priv fn stamp_track(mut h: u64, t: Track) {
 /// A number that changes with anything that can be seen of the song.
 priv fn App.song_stamp(s: App) -> u64 {
     let h = SEED
-    stamp_f(mut h, s.doc.song.bpm)
+    stamp_tempo(mut h, s.doc.song)
     for t in s.doc.song.tracks { stamp_track(mut h, t) }
     h
 }
@@ -217,7 +217,7 @@ priv fn App.reach_of(s: App, g: Grid, a: shell.Area) -> (u64, u64) {
 fn App.band_key(s: App, g: Grid, a: shell.Area) -> str {
     let song = s.doc.song
     let h = SEED
-    stamp_f(mut h, song.bpm)
+    stamp_tempo(mut h, song)
     let (from, to) = s.reach_of(g, a)
     for i in from..to { stamp_track(mut h, song.tracks[i]); stamp(mut h, if s.hushed(song.tracks[i]) { 1 } else { 0 }) }
     stamp(mut h, s.waves.len())
@@ -310,7 +310,7 @@ priv fn App.paint_clip(s: App, mut b: Board, g: Grid, i: u64, k: u64, cy: f32, q
     if chosen { b.ring(a.inset(1.0), r - 1.0, VIOLET) }
     if chosen && w >= 16.0 { for edge in [x + 2.0, x + w - 2.0] { b.fill(area(edge - 1.5, cy - 7.0, 3.0, 14.0), 1.0, TEXT, 1.0) } }
     if c.audio != "" {
-        if s.bank.find(c.audio) is .Some(sound) { b.wave(area(x, cy - g.row / 2.0, w, g.row), g.row * 0.41, rgb, |u, v| s.clip_peak(sound, c, u, v)) }
+        if s.bank.find(c.audio) is .Some(sound) { let way = s.doc.song.course(); b.wave(area(x, cy - g.row / 2.0, w, g.row), g.row * 0.41, rgb, |u, v| s.clip_peak(way, sound, c, u, v)) }
         return
     }
     for n in c.notes {
@@ -369,7 +369,7 @@ fn App.over_picture(s: App, a: shell.Area) -> shell.Pixels {
         let from = (c.start * k).to_u64()
         let to = std.num.min((c.end() * k).to_u64() + 1, sum.len())
         if c.audio != "" {
-            if s.bank.find(c.audio) is .Some(sound) { let n = std.num.max(1, to - std.num.min(from, to)).to_f32(); for i in from..to { let u = (i - from).to_f32() / n; sum[i] += s.clip_peak(sound, c, u, u + 1.0 / n) } }
+            if s.bank.find(c.audio) is .Some(sound) { let way = s.doc.song.course(); let n = std.num.max(1, to - std.num.min(from, to)).to_f32(); for i in from..to { let u = (i - from).to_f32() / n; sum[i] += s.clip_peak(way, sound, c, u, u + 1.0 / n) } }
             continue
         }
         for n in c.notes {
@@ -423,7 +423,7 @@ fn App.inner_picture(s: App, a: shell.Area) -> shell.Pixels {
     }
     let c = match s.shown_clip() { .Some(c) => c.clone(), .None => { return move b.p } }
     if c.audio != "" {
-        if s.bank.find(c.audio) is .Some(k) { b.wave(a, a.h * 0.48, VIOLET, |u, v| s.clip_peak(k, c, u, v)) }
+        if s.bank.find(c.audio) is .Some(k) { let way = s.doc.song.course(); b.wave(a, a.h * 0.48, VIOLET, |u, v| s.clip_peak(way, k, c, u, v)) }
     } else { for n in c.notes { b.fill(area(a.x + a.w * (n.start / c.length).to_f32(), a.y + a.h * 0.5 + (60 - n.pitch).to_f32(), a.w * (n.length / c.length).to_f32(), 4.0), 1.0, VIOLET, 1.0) } }
     b.clear()
     move b.p

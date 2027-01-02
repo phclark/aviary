@@ -1,0 +1,192 @@
+/// Where each beat of a song falls in time. A song without changes of tempo has one pace from end to end, and is
+/// worked out exactly as it was before there were any. Nothing here asks for memory once a `Course` is made.
+namespace starling
+
+/// From this beat on the song goes at `bpm`. With `ramp` it changes evenly over the beats, until the next one.
+@derive(Copy, Eq) pub struct Pulse { at: f64, bpm: f64, ramp: bool = false }
+
+const SLOWEST: f64 = 30.0
+const FASTEST: f64 = 300.0
+const MOST_PULSES: u64 = 1000
+/// A ramp is made of pieces of one pace: a sixteenth of a beat each, unless that would be very many.
+priv const PIECE: f64 = 0.0625
+priv const MOST_PIECES: f64 = 4096.0
+
+/// A stretch of one pace: the beat and the sample it begins at, and how long a beat is.
+@derive(Copy, Eq) priv struct Leg { beat: f64, at: f64, spb: f64 }
+@derive(Eq) struct Course { spb: f64, priv legs: Vec<Leg> = [] }
+
+/// How many samples a part of a ramp takes, by Simpson's rule. It needs no logarithm, which could differ from
+/// one computer to another.
+priv fn ramp_time(beats: f64, a: f64, b: f64) -> f64 { beats * HZ * 10.0 * (1.0 / a + 8.0 / (a + b) + 1.0 / b) }
+
+fn Course.of(bpm: f64, list: [Pulse]) -> Course {
+    let out = Course { spb: HZ * 60.0 / bpm }
+    if list.len == 0 { return out }
+    let ramps = 0.0
+    for i in 1..list.len { if list[i - 1].ramp { ramps += list[i].at - list[i - 1].at } }
+    let piece = std.num.max(PIECE, ramps / MOST_PIECES)
+    let at = 0.0
+    for i in 0..list.len {
+        let p = list[i]
+        let long = if i + 1 < list.len { list[i + 1].at - p.at } else { 0.0 }
+        if !p.ramp || long <= 0.0 {
+            out.legs.push(Leg { beat: p.at, at, spb: HZ * 60.0 / p.bpm })
+            at += long * (HZ * 60.0 / p.bpm)
+            continue
+        }
+        let n = (long / piece).ceil()
+        let by = (list[i + 1].bpm - p.bpm) / n
+        for k in 0..n.to_i64() {
+            let a = p.bpm + by * k.to_f64()
+            let took = ramp_time(long / n, a, a + by)
+            out.legs.push(Leg { beat: p.at + long * k.to_f64() / n, at, spb: took / (long / n) })
+            at += took
+        }
+    }
+    move out
+}
+
+fn Course.plain(w: Course) -> bool { w.legs.len() == 0 }
+
+priv fn Course.leg_of_beat(w: Course, beat: f64) -> u64 {
+    let (lo, hi): (u64, u64) = (1, w.legs.len())
+    while lo < hi { let m = (lo + hi) / 2; if w.legs[m].beat <= beat { lo = m + 1 } else { hi = m } }
+    lo - 1
+}
+priv fn Course.leg_at(w: Course, at: f64) -> u64 {
+    let (lo, hi): (u64, u64) = (1, w.legs.len())
+    while lo < hi { let m = (lo + hi) / 2; if w.legs[m].at <= at { lo = m + 1 } else { hi = m } }
+    lo - 1
+}
+
+/// The moment of a beat, in samples.
+fn Course.exact(w: Course, beat: f64) -> f64 {
+    if w.plain() { return beat * w.spb }
+    let l = w.legs[w.leg_of_beat(beat)]
+    l.at + (beat - l.beat) * l.spb
+}
+fn Course.sample(w: Course, beat: f64) -> i64 { w.exact(beat).round_ties_even().to_i64() }
+/// The beat at a moment.
+fn Course.beat(w: Course, at: f64) -> f64 {
+    if w.plain() { return at / w.spb }
+    let l = w.legs[w.leg_at(at)]
+    l.beat + (at - l.at) / l.spb
+}
+
+/// A place in a clip that starts at a beat.
+fn Course.inside(w: Course, start: f64, by: f64) -> i64 { if w.plain() { samples(start, w.spb) + samples(by, w.spb) } else { w.sample(start + by) } }
+/// How many beats have gone by between two moments.
+fn Course.since(w: Course, from: i64, at: i64) -> f64 { if w.plain() { (at - from).to_f64() / w.spb } else { w.beat(at.to_f64()) - w.beat(from.to_f64()) } }
+/// How long a beat is at a moment, in samples, and the tempo there.
+fn Course.pace(w: Course, at: i64) -> f64 { if w.plain() { w.spb } else { w.legs[w.leg_at(at.to_f64())].spb } }
+fn Course.bpm(w: Course, at: i64) -> f64 { HZ * 60.0 / w.pace(at) }
+
+/// How long a note is that starts at a beat, which is `at` in samples.
+fn Course.held(w: Course, start: f64, at: i64, length: f64) -> i64 { if w.plain() { samples(length, w.spb) } else { w.sample(start + length) - at } }
+/// The beats between two others where the tempo changes its way. Places for eight at most.
+fn Course.corners(w: Course, from: f64, to: f64) -> Vec<f64> {
+    let out: Vec<f64> = []
+    for i in 1..w.legs.len() {
+        let (a, b) = (w.legs[i - 1], w.legs[i])
+        if b.beat <= from || b.beat >= to || (out.len() > 0 && out[out.len() - 1] == b.beat) { continue }
+        // Inside a ramp one piece follows the other with hardly a difference. What matters is where it begins and ends.
+        let step = (b.spb / a.spb - 1.0).abs()
+        let before = if i > 1 { (a.spb / w.legs[i - 2].spb - 1.0).abs() } else { 0.0 }
+        let after = if i + 1 < w.legs.len() { (w.legs[i + 1].spb / b.spb - 1.0).abs() } else { 0.0 }
+        if step > 0.02 || (before < 1.0e-12 || after < 1.0e-12) && step > 1.0e-12 { out.push(b.beat) }
+        if out.len() == 8 { break }
+    }
+    move out
+}
+
+/// Where a clip begins in its recording. Recordings keep their speed.
+fn Course.skip(w: Course, c: Clip) -> i64 { if w.plain() { samples(c.offset, w.spb) } else { std.num.max(0, w.sample(c.start) - w.sample(c.start - c.offset)) } }
+/// The place in its recording that a clip has reached some beats after its start.
+fn Course.reached(w: Course, c: Clip, by: f64) -> i64 { if w.plain() { samples(c.offset + by, w.spb) } else { std.num.max(0, w.sample(c.start + by) - w.sample(c.start - c.offset)) } }
+/// How many beats of a recording of `frames` are left from where the clip begins.
+fn Course.rest(w: Course, c: Clip, frames: u64) -> f64 { if w.plain() { frames.to_f64() / w.spb - c.offset } else { w.beat(w.exact(c.start - c.offset) + frames.to_f64()) - c.start } }
+/// How many beats some samples take from a beat on.
+fn Course.beats(w: Course, start: f64, n: f64) -> f64 { if w.plain() { n / w.spb } else { w.beat(w.exact(start) + n) - start } }
+
+/// Reads the beat for one sample after another.
+@derive(Copy) struct Stride { leg: u64 = 0 }
+fn Course.stride(w: Course, at: i64) -> Stride { Stride { leg: if w.plain() { 0 } else { w.leg_at(at.to_f64()) } } }
+fn Stride.beat(mut s: Stride, w: Course, at: i64) -> f64 {
+    if w.plain() { return at.to_f64() / w.spb }
+    while s.leg + 1 < w.legs.len() && w.legs[s.leg + 1].at <= at.to_f64() { s.leg += 1 }
+    let l = w.legs[s.leg]
+    l.beat + (at.to_f64() - l.at) / l.spb
+}
+
+/// The tempo at a beat.
+fn Song.bpm_at(s: Song, beat: f64) -> f64 {
+    let n: u64 = 0
+    while n < s.pulses.len() && s.pulses[n].at <= beat { n += 1 }
+    if n == 0 { return s.bpm }
+    let p = s.pulses[n - 1]
+    if !p.ramp || n == s.pulses.len() { return p.bpm }
+    let to = s.pulses[n]
+    p.bpm + (to.bpm - p.bpm) * (beat - p.at) / (to.at - p.at)
+}
+fn Song.pace(s: Song, beat: f64) -> f64 { let w = s.course(); w.pace(w.sample(beat)) }
+fn Song.course(s: Song) -> Course { Course.of(s.bpm, s.pulses) }
+/// How many seconds lie between two beats.
+fn Song.seconds(s: Song, from: f64, to: f64) -> f64 { if s.pulses.len() == 0 { (to - from) * 60.0 / s.bpm } else { let w = s.course(); (w.exact(to) - w.exact(from)) / HZ } }
+
+/// What is wrong with a list of tempos, or nothing. The first one is where the song starts, and two may share a
+/// beat: a ramp ends at the one before and the song goes on at the other.
+fn pulse_trouble(list: [Pulse]) -> str {
+    if list.len > MOST_PULSES { return "Use up to ${MOST_PULSES} tempo points." }
+    for i in 0..list.len {
+        let p = list[i]
+        if !(p.bpm >= SLOWEST && p.bpm <= FASTEST) { return "A tempo is from 30 to 300 BPM." }
+        if !(p.at >= 0.0 && p.at <= 1.0e6) || i == 0 && p.at != 0.0 { return "The first tempo point belongs at beat 0." }
+        if i > 0 && p.at < list[i - 1].at { return "Put the tempo points in the order of their beats." }
+        if i > 1 && p.at == list[i - 2].at { return "At most two tempo points may share a beat." }
+        if p.ramp && (i + 1 == list.len || list[i + 1].at == p.at) { return "A ramp needs a later tempo point to lead to." }
+    }
+    ""
+}
+
+/// Changes the tempo that holds at a beat: the whole song's, or one of its points.
+fn Song.tempo_at(mut s: Song, beat: f64, bpm: f64) fails { Trouble } {
+    if s.pulses.len() == 0 { s.tempo(bpm)?; return }
+    let list = s.pulses.clone()
+    let k: u64 = 0
+    for i in 0..list.len() { if list[i].at <= beat { k = i } }
+    list[k].bpm = bpm
+    s.retime(list[0].bpm, list)?
+}
+/// Gives the song these tempos in place of its own.
+fn Song.set_tempos(mut s: Song, list: Vec<Pulse>) fails { Trouble } {
+    let why = pulse_trouble(list)
+    if why != "" { fail Trouble { why } }
+    if list.len() == 0 { return }
+    s.retime(list[0].bpm, if list.len() == 1 { [] } else { list.clone() })?
+}
+
+/// A moment of a take, counted from its start in beats of the song.
+priv fn taped(w: Course, from: f64, spb: f64, by: f64) -> f64 { w.beat((from + by) * spb) - w.beat(from * spb) }
+/// A take as it was played, in beats of one length, put where the song has its beats.
+fn Clip.onto(mut c: Clip, w: Course, spb: f64) {
+    if w.plain() { return }
+    let from = c.start
+    let start = w.beat(from * spb)
+    c.length = taped(w, from, spb, c.length)
+    c.notes = [Note { start: taped(w, from, spb, n.start), length: taped(w, from, spb, n.start + n.length) - taped(w, from, spb, n.start), ..n } for n in c.notes]
+    c.expression = [Point { at: taped(w, from, spb, p.at), v: p.v } for p in c.expression]
+    c.controls = [Lane { name: l.name.clone(), points: [Point { at: taped(w, from, spb, p.at), v: p.v } for p in l.points] } for l in c.controls]
+    c.midi = [Played { at: taped(w, from, spb, m.at), bytes: m.bytes.clone() } for m in c.midi]
+    c.start = start
+}
+
+/// Puts a recording at another beat, or the same one at another tempo, without changing what is heard of it.
+fn Clip.fit(mut c: Clip, was: Course, now: Course, start: f64) {
+    if c.audio == "" || was.plain() && was == now { c.start = start; return }
+    let (at, to) = (was.exact(c.start), now.exact(start))
+    let (skip, long) = (at - was.exact(c.start - c.offset), was.exact(c.end()) - at)
+    c.offset = if c.offset == 0.0 { 0.0 } else { std.num.max(0.0, start - now.beat(to - skip)) }
+    c.length = now.beat(to + long) - start
+    c.start = start
+}

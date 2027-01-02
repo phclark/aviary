@@ -12,13 +12,13 @@ fn App.ask_for(mut s: App, aim: Aim) {
     let song = s.doc.song
         let spot = s.spot()
     let ask: Option<Ask> = match aim {
-        .Tempo => .Some(number("Beats per minute", short_number(song.bpm), 30.0, 300.0, aim))
+        .Tempo => .Some(number("Beats per minute", short_number((song.bpm_at(s.deck.beat) * 100.0).round() / 100.0), 30.0, 300.0, aim))
         .Bar => .Some(number("Bar", "${(s.deck.beat / 4.0).to_i64() + 1}", 1.0, 10000.0, aim))
         .Copies => if spot is .Some(_) { .Some(number("Additional copies", "3", 1.0, 128.0, aim)) } else { .None }
         .Length => if spot is .Some(p) {
             let c = song.tracks[p.0].clips[p.1]
             let most = 4096.0
-            if s.bank.find(c.audio) is .Some(k) { most = s.bank.sounds[k].frames().to_f64() / song.spb() - c.offset }
+            if s.bank.find(c.audio) is .Some(k) { most = song.course().rest(c, s.bank.sounds[k].frames()) }
             .Some(number("Length in beats", short_number(c.length, 5), std.num.min(0.0625, most), most, aim))
         } else { .None }
         .Strength => if spot is .Some(_) { .Some(number("Strength % · 1/16 grid", "50", 0.0, 100.0, aim)) } else { .None }
@@ -77,7 +77,7 @@ fn App.use_number(mut s: App, aim: Aim, n: f64) {
         .Tempo => {
             if s.deck.recording { return }
             s.begin()
-            let why = try { s.doc.song.tempo((n * 100.0).round() / 100.0)?; "" } catch { Trouble { why } => why }
+            let why = try { let at = s.deck.beat; s.doc.song.tempo_at(at, (n * 100.0).round() / 100.0)?; "" } catch { Trouble { why } => why }
             if why != "" { s.doc.cancel(); s.fault(why) } else { s.end() }
         }
         .Bar => s.seek((n.trunc() - 1.0) * 4.0)

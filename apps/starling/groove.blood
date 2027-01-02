@@ -47,7 +47,7 @@ fn Song.drummed(s: Song, c: Clip) -> Vec<Note> {
     let g = match c.groove { .Some(g) => g, .None => { return c.notes.clone() } }
     let (lead, bars) = c.bars_of()
     let set = g.settings()
-    set.bpm = s.bpm
+    set.bpm = s.bpm_at(c.start - lead)
     for h in s.heard(g.follow, c.start - lead, bars.to_f64() * 4.0) { set.heard.push(drummer.Accent { beat: h.0, strength: h.1 }) }
     let out: Vec<Note> = []
     for b in drummer.beat(set, bars, g.seed) {
@@ -71,7 +71,7 @@ fn Song.drum(mut s: Song, before: Song) {
             let (lead, bars) = c.bars_of()
             let same = false
             let own = false
-            if old is .Some(o) { for b in before.tracks[o].clips { if b.id == c.id && b.groove == c.groove && b.length == c.length && b.bars_of().0 == lead && s.bpm == before.bpm {
+            if old is .Some(o) { for b in before.tracks[o].clips { if b.id == c.id && b.groove == c.groove && b.length == c.length && b.bars_of().0 == lead && s.bpm_at(c.start - lead) == before.bpm_at(b.start - lead) {
                 same = g.follow == "" || s.heard(g.follow, c.start - lead, bars.to_f64() * 4.0) == before.heard(g.follow, b.start - lead, bars.to_f64() * 4.0)
                 own = same && b.notes != c.notes
             } } }

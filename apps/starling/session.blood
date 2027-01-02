@@ -99,7 +99,7 @@ fn App.serve(mut s: App, k: Knock) -> Served {
         .History { version, undo } => s.turn_back(version, undo)
         .Copy { version, want } => {
             if s.may(version) is .Some(why) { .Err(why.clone()) }
-            else if (want.wave || want.stems) && s.doc.song.end() * 60.0 / s.doc.song.bpm > 3600.0 { .Err("The agent renderer supports up to 60 minutes.") }
+            else if (want.wave || want.stems) && s.doc.song.seconds(0.0, s.doc.song.end()) > 3600.0 { .Err("The agent renderer supports up to 60 minutes.") }
             else { s.session.copying = true; return .Later }
         }
     }

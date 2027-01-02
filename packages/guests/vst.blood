@@ -292,7 +292,7 @@ fn Plug.give(p: Plug, state: [u8]) -> bool needs { Mem, Calls, std.Unsafe } {
 /// A MIDI message at a sample of the block.
 @derive(Copy, Eq) pub struct Note { at: u64, bytes: [u8; 3] }
 /// Where the song is at the beginning of a block.
-@derive(Copy) pub struct Place { at: i64 = 0, spb: f64 = 24000.0, playing: bool = false, loop_in: f64 = 0.0, loop_out: f64 = 0.0, looping: bool = false }
+@derive(Copy) pub struct Place { at: i64 = 0, beat: f64 = 0.0, spb: f64 = 24000.0, playing: bool = false, loop_in: f64 = 0.0, loop_out: f64 = 0.0, looping: bool = false }
 
 priv fn Player.turn(p: Player, id: u32, at: u64, v: f64) needs { Mem } { if id != NOBODY { let q = queue_for(object(p.h, CHANGES), id, 0); if q != 0 { let _ = add_point(q, at.to_u32(), v) } } }
 
@@ -366,7 +366,7 @@ fn Player.play(mut p: Player, notes: [Note], at: Place, mut pcm: [f32]) needs { 
     let _ = Mem.blank(p.planes + 2 * MOST * 4, 0i32, 4 * MOST * 4)
     set_half(p.data + 8, n.to_u32())
     let x = p.data + 96
-    let beat = at.at.to_f64() / at.spb
+    let beat = at.beat
     // Playing, the loop, the beat, the tempo, the bar, the loop's ends and the time signature.
     set_half(x, (if at.playing { 2u32 } else { 0u32 }) | (if at.looping { 4u32 } else { 0u32 }) | 0x3E00u32)
     set_word(x + 16, at.at.to_u64())

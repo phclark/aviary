@@ -296,7 +296,7 @@ priv fn Engine.replace(mut e: Engine, x: Exchange, move rack: Rack) {
         if e.racks.try_remove(0) is .Some(was) {
             let old = move was
             // The tempo may have changed, and the beat should stay.
-            if r.score.spb != old.score.spb { e.at = (e.at.to_f64() / old.score.spb * r.score.spb).round_ties_even().to_i64() }
+            if r.score.course != old.score.course { e.at = r.score.course.sample(old.score.course.beat(e.at.to_f64())) }
             r.graph.carry_on(mut old.graph, r.kin)
             for i in 0..r.ears.len() {
                 let j = if i < r.kin.lines.len() { r.kin.lines[i] } else { NOWHERE }
@@ -321,7 +321,7 @@ priv fn Engine.replace(mut e: Engine, x: Exchange, move rack: Rack) {
             }
             if e.passing { for i in 0..old.ears.len() { if old.ears[i].passing && !(r.ears.any { a => a.key == old.ears[i].key }) { let _ = x.tape.try_send(.End { pass: old.ears[i].pass, length: e.clock - e.origin, full: false, cut: true }) } } }
             // The band goes on with what stays. New tracks, and all of them at another tempo or in another loop, have to be told where.
-            let moved = r.score.spb != old.score.spb || r.looping != old.looping || r.looping && (r.loop_in != old.loop_in || r.loop_out != old.loop_out)
+            let moved = r.score.course != old.score.course || r.looping != old.looping || r.looping && (r.loop_in != old.loop_in || r.loop_out != old.loop_out)
             if e.running { for i in 0..r.score.parts.len() { let slot = r.score.parts[i].slot; if slot != NOWHERE && (moved || r.kin.lines[i] == NOWHERE || old.score.parts[r.kin.lines[i]].slot != slot) { e.again(x, slot, if r.looping && e.at >= r.loop_out { r.loop_in } else { e.at }) } } }
             let _ = x.old.try_send(.Rack { rack: move old })
         }
@@ -368,7 +368,7 @@ fn Engine.begin_pass(mut e: Engine, x: Exchange) {
     e.pass_at = e.at
     e.origin = e.clock
     for r in mut e.racks {
-        let spb = r.score.spb
+        let spb = r.score.course.pace(e.at)
         for a in mut r.ears {
             if !a.armed { continue }
             e.passes += 1

@@ -171,6 +171,7 @@ priv fn Track.said(t: Track) -> Vec<Knob> { [k.clone() for k in t.params if !(is
 
 /// The version its file has: 3 if it uses anything that Starling 0.2.0 would lose, and 2 for 0.1.0.
 fn Song.edition(s: Song) -> u64 {
+    if s.pulses.len() > 0 { return 3 }
     if (s.tracks.any { t => t.newer() || t.clips.any { c => c.drawn() || c.notes.any { n => !n.how.plain() } } || t.takes.any { c => c.drawn() || c.notes.any { n => !n.how.plain() } } }) { return 3 }
     if (s.tracks.any { t => t.instrument != "" || t.kind == "Instrument" || t.groove is .Some(_) || t.clips.any { c => c.groove is .Some(_) } || t.effects.any { e => e.gear != "" } }) { 2 } else { 1 }
 }
@@ -182,6 +183,20 @@ fn encode(s: Song) -> Vec<u8> {
     o.push_str("{\"version\":${s.edition()},\"song\":{")
     p.text(mut o, "title", s.title)
     p.number(mut o, "bpm", s.bpm)
+    if s.pulses.len() > 0 {
+        put_key(mut o, mut p.first, "tempo")
+        o.push_byte(91u8)
+        for i in 0..s.pulses.len() {
+            if i > 0 { o.push_byte(44u8) }
+            let q = Pen {}
+            o.push_byte(123u8)
+            q.number(mut o, "beat", s.pulses[i].at)
+            q.number(mut o, "bpm", s.pulses[i].bpm)
+            if s.pulses[i].ramp { q.yes(mut o, "ramp", true) }
+            o.push_byte(125u8)
+        }
+        o.push_byte(93u8)
+    }
     put_key(mut o, mut p.first, "tracks")
     o.push_byte(91u8)
     for i in 0..s.tracks.len() { if i > 0 { o.push_byte(44u8) }; put_track(mut o, s.tracks[i]) }
@@ -360,6 +375,12 @@ priv fn get_song(c: std.json.Cursor) -> Song fails { std.json.Bad } {
     while c.next_field()? is .Some(f) { let v = f.value; match f.key_str()? {
         "title" => o.title = v.as_str()?
         "bpm" => o.bpm = v.as_f64()?
+        "tempo" => while v.next_elem()? is .Some(e) {
+            let p = Pulse { at: e.field("beat")?.as_f64()?, bpm: e.field("bpm")?.as_f64()? }
+            let x = e
+            while x.next_field()? is .Some(g) { if g.key_str()? == "ramp" { p.ramp = g.value.as_bool()? } }
+            o.pulses.push(p)
+        }
         "tracks" => while v.next_elem()? is .Some(e) { o.tracks.push(get_track(e)?) }
         "loop" => o.looping = v.as_bool()?
         "loop_in" => o.loop_in = v.as_f64()?
@@ -403,6 +424,7 @@ priv fn unknown(t: Track, what: str, name: str) -> Trouble { Trouble { why: "“
 /// Refuses a song that the engine could not play.
 fn Song.check(s: Song) fails { Trouble } {
     if !(s.bpm >= 30.0 && s.bpm <= 300.0) || !(s.loop_in >= 0.0 && s.loop_in < s.loop_out) || s.loop_out - s.loop_in < 0.01 { fail Trouble { why: "Invalid tempo or loop" } }
+    if s.pulses.len() > 0 && (pulse_trouble(s.pulses) != "" || s.pulses[0].bpm != s.bpm) { fail Trouble { why: "Invalid tempo or loop" } }
     for t in s.tracks { t.check()? }
     for t in s.tracks { for list in [t.clips.view_of(), t.takes.view_of()] { for c in list {
         if !(c.length > 0.0) || !(std.num.min(c.start, c.offset) >= 0.0) { fail Trouble { why: "Invalid clip" } }
