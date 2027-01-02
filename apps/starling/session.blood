@@ -116,9 +116,11 @@ priv fn App.plan_edit(mut s: App, version: str, acts: Vec<Act>) -> Result<str, s
     for r in made.refs { refs.put(r.0, agent.quoted(r.1)) }
     let gears = Fields {}
     for r in made.effects { gears.put(r.0, agent.quoted(r.1)) }
+    let sounds = Fields {}
+    for r in made.sounds { sounds.put(r.0, agent.quoted(r.1)) }
     let clips: u64 = 0
     for t in made.song.tracks { clips += t.clips.len() }
-    let said = "{\"proposal\":${agent.quoted(token)},\"version\":${agent.quoted(version)},\"new_tracks\":${refs.json()},\"new_effects\":${gears.json()},\"end_beat\":${plain(made.song.end())},\"tracks\":${made.song.tracks.len()},\"clips\":${clips},\"changes\":${describe_edit(s.doc.song, made.song)},\"warnings\":${array([agent.quoted(w) for w in made.warnings])}}"
+    let said = "{\"proposal\":${agent.quoted(token)},\"version\":${agent.quoted(version)},\"new_tracks\":${refs.json()},\"new_effects\":${gears.json()},\"first_sounds\":${sounds.json()},\"end_beat\":${plain(made.song.end())},\"tracks\":${made.song.tracks.len()},\"clips\":${clips},\"changes\":${describe_edit(s.doc.song, made.song)},\"warnings\":${array([agent.quoted(w) for w in made.warnings])}}"
     s.session.plan = .Some((move token, version.clone(), made.song.clone()))
     .Ok(move said)
 }

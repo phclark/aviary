@@ -9,7 +9,7 @@ priv fn tune_for(id: str, group: str) -> Vec<(f64, f64, i64)> {
         for i in 0..7u64 { out.push((i.to_f64() * 0.5, 0.2, 42)) }
         return out
     }
-    let what = if id == "strings/bass" || id == "strings/upright" || id == "strings/arcobass" { "Bass" } else if id == "strings/violin" { "Bowed" } else if id.starts_with("strings/") && id != "strings/pizzicato" { "Strum" } else if id == "strings/pizzicato" { "Lead" } else { group.clone() }
+    let what = if id == "strings/bass" || id == "strings/upright" || id == "strings/arcobass" || id == "strings/cello" || id == "strings/pluckedcello" { "Bass" } else if id == "strings/violin" || id == "strings/viola" { "Bowed" } else if id.starts_with("strings/") && id != "strings/pizzicato" && id != "strings/pluckedviola" { "Strum" } else if id.starts_with("strings/") { "Lead" } else { group.clone() }
     match what {
         "Bass" => [(0.0, 0.7, 0), (1.0, 0.4, 0), (1.5, 0.4, 4), (2.0, 0.9, 5), (3.0, 0.4, 4), (3.5, 0.4, 2), (4.0, 1.5, 0)]
         "Bowed" => [(0.0, 1.9, 4), (2.0, 0.9, 5), (3.0, 0.9, 7), (4.0, 2.5, 4)]

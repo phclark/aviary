@@ -1,0 +1,157 @@
+/// How single notes are played: kept in files, cut with their notes, handed to the instrument and sent as MIDI.
+namespace starling
+
+priv fn pts(list: [(f64, f64)]) -> Vec<Point> { [Point { at: p.0, v: p.1 } for p in list] }
+priv fn full_manner() -> Manner { Manner { attack: -40, vibrato: .Some(0), mute: 55, join: .Some(.Slide), bend: Line8.of(pts([(0.0, -1.5), (0.1, 0.0), (1.0 / 3.0, 0.1234), (0.5, 0.25), (0.5, 2.0)])), swell: Line8.of(pts([(0.0, 0.0), (0.125, -14.5)])) } }
+priv fn one_note(how: Manner, length: f64, instrument: str) -> Track { Track { name: "Solo", kind: "Instrument", id: "t", instrument: instrument.clone(), clips: [Clip { length, id: "c", notes: [Note { start: 0.0, pitch: 69, length, how }] }] } }
+
+test "a file keeps how each note is played, and plain notes as they always were" {
+    let s = Song { tracks: [one_note(full_manner(), 4.0, "strings/violin")] }
+    s.tracks[0].clips[0].notes.push(Note { start: 2.0, pitch: 70 })
+    let text = std.text.from_utf8(encode(s))?
+    assert s.edition() == 3 && decode(std.bytes.of_str(text))? == s
+    assert text.contains(r#""velocity":96,"attack":-40,"vibrato":0,"mute":55,"join":"slide","bend":[[0,-1.5],[0.1,0],[0.333333"#) && text.contains(r#""swell":[[0,0],[0.125,-14.5]]},{"start":2,"pitch":70,"length":0.25,"velocity":96}]"#)
+    s.tracks[0].clips[0].notes[0].how = Manner {}
+    assert s.edition() == 2 && !(std.text.from_utf8(encode(s))?.contains("attack"))
+    // What Starling 0.2.0 doesn't have makes it version 3 only when it is used.
+    s.tracks[0].params = [Knob { name: "bow", v: 30.0 }, Knob { name: "force", v: 0.0 }]
+    assert s.edition() == 2 && !(std.text.from_utf8(encode(s))?.contains("force"))
+    s.tracks[0].params[1].v = 20.0
+    assert s.edition() == 3 && std.text.from_utf8(encode(s))?.contains("\"force\":20")
+    s.tracks[0].params = []
+    s.tracks[0].automation = [Lane { name: "force", points: pts([(0.0, 0.0)]) }]
+    assert s.edition() == 3
+    s.tracks[0].automation = []
+    s.tracks[0].instrument = "strings/viola"
+    assert s.edition() == 3
+}
+
+test "a cut note goes on as it was, without a second accent" {
+    let t = one_note(Manner { attack: 80, join: .Some(.Same), vibrato: .Some(70), bend: Line8.of(pts([(1.0, 0.0), (3.0, 2.0)])), swell: Line8.of(pts([(0.0, -20.0), (4.0, 0.0)])) }, 4.0, "strings/violin")
+    assert t.split(2.0, mut Ids.fixed(3))
+    let (a, b) = (t.clips[0].notes[0].how, t.clips[1].notes[0].how)
+    assert a.attack == 80 && a.bend.value(1.999) < 1.0 && b.attack == 0 && b.join is .None && b.vibrato == .Some(70)
+    assert b.bend.points() == pts([(0.0, 1.0), (1.0, 2.0)]) && b.swell.points() == pts([(0.0, -10.0), (2.0, 0.0)])
+    // Before its first corner a line waits, and it goes on waiting after the cut.
+    assert Line8.of(pts([(1.0, 3.0), (2.0, 0.0)])).later(0.5).points() == pts([(0.5, 3.0), (1.5, 0.0)])
+}
+
+priv fn sung_from(t: Track, at: i64, n: u64) -> Vec<f32> {
+    let (g, s) = (Singer.new("tiny", 1), Staff.new(t, 24000.0))
+    let room = Vec.filled<f32>(CHUNK * 2, 0.0)
+    g.go(s, at)
+    while !g.climb(s, mut room) {}
+    let out = Vec.filled<f32>(n * 2, 0.0)
+    let k: u64 = 0
+    while k < n { g.sing(s, at + k.to_i64(), mut out[k * 2..(k + CHUNK) * 2]); k += CHUNK }
+    move out
+}
+
+test "a long note that is started in its middle is where its lines are by then" {
+    let how = Manner { bend: Line8.of(pts([(0.0, 0.0), (20.0, 12.0)])), swell: Line8.of(pts([(0.0, 0.0), (11.0, 0.0), (24.0, -24.0)])) }
+    let long = one_note(how, 24.0, "tiny")
+    long.params = [Knob { name: "sink", v: 0.0 }]
+    // Ten seconds into it the run up is over at six, so the note begins there. That is the same as a note cut at six.
+    let cut = long.clone()
+    assert cut.split(12.0, mut Ids.fixed(3))
+    let (a, b) = (sung_from(long, 480000, 2560), sung_from(cut, 480000, 2560))
+    let apart: f32 = 0.0
+    for i in 0..a.len() { apart = std.num.max(apart, (a[i] - b[i]).abs()) }
+    // A cut line is kept to a ten-thousandth of a semitone.
+    assert apart < loudest(a) * 0.01 && loudest(a) > 0.0001
+    // Without its lines it is another sound.
+    assert sung_from(one_note(Manner {}, 24.0, "tiny"), 480000, 2560) != a
+    // Near its start it is played from there.
+    assert sung_from(long, 48128, 2560)[0..512] == sung_from(long, 48128 - 512, 2560)[1024..1536]
+}
+
+test "bends, swells and slurs of single notes go out as MIDI, and a chord stays as it is" {
+    let c = Clip { length: 8.0, notes: [
+        Note { start: 0.0, pitch: 60, length: 1.0, how: Manner { bend: Line8.of(pts([(0.0, -2.0), (0.5, 0.0)])) } }
+        Note { start: 1.0, pitch: 62, length: 1.0, how: Manner { join: .Some(.Same), swell: Line8.of(pts([(0.0, 0.0), (0.5, -12.0)])) } }
+        Note { start: 2.0, pitch: 64, length: 1.0, how: Manner { join: .Some(.Slide) } }, Note { start: 3.0, pitch: 65, length: 1.0 }
+        Note { start: 4.0, pitch: 60, length: 1.0, how: Manner { bend: Line8.of(pts([(0.0, -2.0)])) } }, Note { start: 4.0, pitch: 64, length: 1.0 }
+    ] }
+    let list = c.messages()
+    let bends = [m.clone() for m in list if bend_by(m.bytes) is .Some(_)]
+    assert bends[0].bytes == [0xE0u8, 0u8, 0u8] && bends[bends.len() - 1].at <= 1.0 && bends[bends.len() - 1].bytes == [0xE0u8, 0u8, 64u8] && bends.len() > 20
+    let loud = [m.clone() for m in list if m.bytes[1] == 11u8 && m.bytes[0] == 0xB0u8]
+    assert loud.any({ m => m.at == 1.5 && m.bytes[2] == 64u8 }) && loud[loud.len() - 1].bytes[2] == 127u8 && loud[loud.len() - 1].at == 2.0
+    assert [(m.at, m.bytes[1], m.bytes[2]) for m in list if m.bytes[1] == 68u8 || m.bytes[1] == 65u8] == [(1.0f64, 68u8, 127u8), (2.0, 65u8, 127u8), (3.0, 68u8, 0u8), (3.0, 65u8, 0u8)]
+    // The clip's own bend stays underneath.
+    let d = c.clone()
+    d.controls = [Lane { name: BEND, points: pts([(0.0, 1.0), (8.0, 1.0)]) }]
+    let sum = d.with_notes(d.line(BEND), 0.0, |m| m.bend)
+    assert curve(sum, 0.0) == -1.0 && curve(sum, 0.5) == 1.0 && curve(sum, 6.0) == 1.0
+    assert Track { name: "", clips: [d.clone()] }.span() == 12.0
+}
+
+test "ready-made shapes end at the written pitch or at the end of the note" {
+    for name in BEND_SHAPES { for n in [0.125f64, 1.0, 7.0] {
+        let l = shaped(name, n)
+        let p = l.points()
+        assert p.len() >= 2 && p[0].at == 0.0 && p[p.len() - 1].at <= n
+        if name == "Scoop" || name == "Slide in" || name == "Bend and release" { assert p[p.len() - 1].v == 0.0 } else { assert p[0].v == 0.0 }
+        for i in 1..p.len() { assert p[i - 1].at < p[i].at }
+    } }
+    for name in SWELL_SHAPES { let p = shaped(name, 2.0).points(); assert p.len() >= 2 && p[0].at == 0.0 }
+}
+
+priv fn solo_app() -> App {
+    let s = App {}
+    let notes = [Note { start: k.to_f64() * 0.5, pitch: 69 + k.to_i64(), length: 0.5 } for k in 0..8u64]
+    s.take(Song { bpm: 120.0, tracks: [Track { name: "Solo", kind: "Instrument", instrument: "strings/violin", id: "v", clips: [Clip { length: 4.0, notes: move notes, id: "c" }] }] }, Bank {}, "")
+    s.jobs.clear()
+    move s
+}
+priv fn hands(s: App) -> Vec<Manner> { [n.how for n in s.doc.song.tracks[0].clips[0].notes] }
+
+test "an assistant writes how each note is played, and reads the same back" {
+    let s = solo_app()
+    let note = r#"{"beat":0,"pitch":69,"length":2,"velocity":96,"attack":-20,"vibrato":0,"mute":10,"join":"same","bend":[[0,-1.5],[0.1,0]],"swell":[[0,0],[0.25,-14]]}"#
+    let order = r#"[{"op":"clip","track":"v","clip":"c","replace_notes":[NOTE,{"beat":2,"pitch":70,"length":2,"bend":"Fall","swell":"fp","join":"track"}]}]"#.replace("NOTE", note)
+    let told = planned(mut s, order)
+    let _ = made(mut s, order)
+    let c = s.doc.song.tracks[0].clips[0].clone()
+    assert told.contains("\"notes_with_touch\":{\"before\":null,\"after\":2}") && c.notes[0].how.attack == -20 && c.notes[0].how.vibrato == .Some(0) && c.notes[0].how.join == .Some(tone.Join.Same)
+    assert c.notes[1].how.bend == shaped("Fall", 2.0) && c.notes[1].how.swell == shaped("fp", 2.0) && c.notes[1].how.join is .None
+    let page = said(asked(mut s, r#"{"tool":"read_track","track":"v","clip":"c"}"#))
+    assert page.contains(note) && said(asked(mut s, r#"{"tool":"inspect_song"}"#)).contains(r#""hears":["attack","vibrato","mute","join","bend","swell"]"#)
+    // A new phrase takes them too, in every copy.
+    let _ = made(mut s, r#"[{"op":"phrase","track":"v","start":4,"length":4,"copies":2,"notes":[NOTE]}]"#.replace("NOTE", note))
+    assert s.doc.song.tracks[0].clips[2].notes[0].how == c.notes[0].how && s.doc.song.edition() == 3
+}
+
+priv fn change(rest: str) -> str { "[{\"op\":\"touch\",\"track\":\"v\",\"clip\":\"c\",$rest}]" }
+
+test "one change sets how many notes are played" {
+    let s = solo_app()
+    let _ = made(mut s, change(r#""notes":[0,[2,4]],"attack":50,"length_scale":0.5,"velocity":110"#))
+    let notes = s.doc.song.tracks[0].clips[0].notes.clone()
+    assert [k for k in 0..8u64 if notes[k].how.attack == 50] == [0, 2, 3, 4] && notes[0].length == 0.25 && notes[0].velocity == 110 && notes[1].length == 0.5
+    let _ = made(mut s, change(r#""from":1,"to":2,"swell":"fp","vibrato":20"#))
+    assert [k for k in 0..8u64 if hands(s)[k].swell.len() > 0] == [2, 3] && hands(s)[2].attack == 50
+    let _ = made(mut s, change(r#""low":74,"join":"slide""#))
+    assert [k for k in 0..8u64 if hands(s)[k].join == .Some(tone.Join.Slide)] == [5, 6, 7]
+    // Everything goes back with what stands for nothing.
+    let _ = made(mut s, change(r#""attack":0,"vibrato":null,"join":"track","swell":[]"#))
+    assert !(hands(s).any { m => !m.plain() }) && s.doc.song.edition() == 2
+    let deep = planned(mut s, change(r#""bend":[[0,0],[0.1,1],[0.2,0],[0.3,1],[0.4,0],[0.5,1],[0.6,0],[0.7,1],[0.8,0]]"#))
+    assert deep.contains("at most 8 items")
+    for (rest, why) in [(r#""bend":[[0,25]]"#, "goes from -24 to 24"), (r#""bend":[[1,0],[0,1]]"#, "ascending"), (r#""swell":[[0,13]]"#, "goes from -48 to 12"), (r#""bend":"fp""#, "'Scoop'"), (r#""notes":[8],"attack":1"#, "has 8 notes"), (r#""from":9,"attack":1"#, "No note"), (r#""attack":101"#, "100")] {
+        let t = planned(mut s, change(rest))
+        if !t.contains(why) { assert "$rest: $t" == "" }
+    }
+    let nine = planned(mut s, r#"[{"op":"clip","track":"v","clip":"c","replace_notes":[{"beat":1,"pitch":60,"length":1,"bend":[[0,99]]}]}]"#)
+    assert nine.contains("Note at beat 1: The bend of a note goes from -24 to 24")
+}
+
+test "a plan says what an instrument doesn't follow, and which sound a track got" {
+    let s = solo_app()
+    let order = r#"[{"op":"track","ref":"g","name":"Guitar","kind":"Instrument","instrument":"strings/acoustic"},{"op":"track","ref":"k","name":"Keys","kind":"Instrument"},
+        {"op":"phrase","track":"g","start":0,"length":4,"notes":[{"beat":0,"pitch":52,"length":1,"mute":60}]},{"op":"phrase","track":"k","start":0,"length":4,"notes":[{"beat":0,"pitch":52,"length":1,"mute":60,"swell":"Grow"}]}]"#
+    let told = planned(mut s, order)
+    let _ = made(mut s, order)
+    assert told.contains(r#""first_sounds":{"g":"Front porch","k":""#) && told.contains("Keys plays an instrument that doesn't follow mute, swell of a note") && !told.contains("Guitar plays an instrument")
+    assert (knob(s.doc.song.tracks[1].params, "force") ?? 0.0) > 0.0
+}

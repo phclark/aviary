@@ -13,7 +13,7 @@ const HZ: f64 = 48000.0
 @derive(Eq) pub struct Lane { name: str, points: Vec<Point> = [] }
 @derive(Eq) pub struct Knob { name: str, v: f64 }
 
-@derive(Copy, Eq) pub struct Note { start: f64, pitch: i64, length: f64 = 0.25, velocity: i64 = 96 }
+@derive(Copy, Eq) pub struct Note { start: f64, pitch: i64, length: f64 = 0.25, velocity: i64 = 96, how: Manner = Manner {} }
 /// A controller message as it was played.
 @derive(Eq) pub struct Played { at: f64, bytes: Vec<u8> }
 
@@ -165,7 +165,7 @@ fn Clip.slice(c: Clip, left: f64, right: f64, mut ids: Ids) -> Option<Clip> {
         if !(0.0 <= n.start && n.start < c.length) { continue }
         let t = std.num.max(n.start, skip)
         let length = std.num.min(n.start + n.length, skip + out.length) - t
-        if length > 0.0 { out.notes.push(Note { start: t - skip, length, ..n }) }
+        if length > 0.0 { out.notes.push(Note { start: t - skip, length, how: n.how.later(t - n.start), ..n }) }
     }
     out.expression = cut(c.expression, skip, out.length)
     for l in c.controls { out.controls.push(Lane { name: l.name.clone(), points: cut(l.points, skip, out.length) }) }

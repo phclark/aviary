@@ -11,6 +11,8 @@ priv fn reach(id: str) -> (i64, i64) {
         "strings/arcobass" => (26, 74)
         "strings/banjo" => (48, 86)
         "strings/violin" | "strings/pizzicato" => (53, 103)
+        "strings/viola" => (46, 96)
+        "strings/cello" => (34, 84)
         _ => (0, 127)
     }
 }
@@ -45,8 +47,9 @@ priv fn general(program: i64) -> (str, str, str) {
         38 => (SYNTH, "Rubber Band", "")
         39 => (SYNTH, "Night Bus", "")
         40 | 110 => ("strings/violin", "First chair", "Solo Viola")
-        41 => ("strings/violin", "Darker sister", "Solo Viola")
-        42 | 43 => ("strings/arcobass", "Singing low", "Solo Viola")
+        41 => ("strings/viola", "Inner voice", "Solo Viola")
+        42 => ("strings/cello", "By the window", "Solo Viola")
+        43 => ("strings/arcobass", "Singing low", "Solo Viola")
         44 => ("strings/violin", "Cold air", "Solo Viola")
         45 => ("strings/pizzicato", "Light steps", "Finger Strings")
         46 | 107 => (SYNTH, "Kora Dream", "")

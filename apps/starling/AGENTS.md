@@ -21,6 +21,7 @@ To prove a change in the window, use the [verify-starling](../../.agents/skills/
 | `graph.blood` | The engine: tracks, buses, sends, detectors, both mixes and the finish |
 | `instruments.blood`, `effects.blood`, `noise.blood` | What the tracks are made of |
 | `sounds.blood`, `standin.blood` | The instruments and effects that remember, by id. Only this file knows their packages. They keep to [`packages/tone`](../../packages/tone/README.md) |
+| `manner.blood` | How a single note is played: its touch in the song, ready-made bends and swells, and the hand-over to instruments |
 | `singer.blood`, `band.blood` | Plays a track on such an instrument, and the four threads that do it ahead of time |
 | `gears.blood` | The effects that remember: their curves, what they listen to, and what waits for slower tracks |
 | `render.blood` | Export and the mastering measurements |

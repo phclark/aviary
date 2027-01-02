@@ -60,6 +60,13 @@ priv fn put_clip(mut o: std.bytes.Bytes, c: Clip) {
         q.number(mut o, "pitch", n.pitch.to_f64())
         q.number(mut o, "length", n.length)
         q.number(mut o, "velocity", n.velocity.to_f64())
+        if n.how.plain() { o.push_byte(125u8); continue }
+        if n.how.attack != 0 { q.number(mut o, "attack", n.how.attack.to_f64()) }
+        if n.how.vibrato is .Some(v) { q.number(mut o, "vibrato", v.to_f64()) }
+        if n.how.mute != 0 { q.number(mut o, "mute", n.how.mute.to_f64()) }
+        if n.how.join is .Some(j) { q.text(mut o, "join", join_word(j)) }
+        if n.how.bend.len() > 0 { put_key(mut o, mut q.first, "bend"); put_points(mut o, n.how.bend.points()) }
+        if n.how.swell.len() > 0 { put_key(mut o, mut q.first, "swell"); put_points(mut o, n.how.swell.points()) }
         o.push_byte(125u8)
     }
     o.push_byte(93u8)
@@ -110,7 +117,7 @@ priv fn put_track(mut o: std.bytes.Bytes, t: Track) {
     p.yes(mut o, "solo", t.solo)
     p.text(mut o, "sound", t.sound)
     put_key(mut o, mut p.first, "params")
-    put_knobs(mut o, t.params)
+    put_knobs(mut o, t.said())
     p.text(mut o, "sample", t.sample)
     put_key(mut o, mut p.first, "effects")
     o.push_byte(91u8)
@@ -148,9 +155,23 @@ priv fn put_track(mut o: std.bytes.Bytes, t: Track) {
     o.push_byte(125u8)
 }
 
+/// The instruments, and the controls of instruments, that Starling 0.2.0 doesn't have.
+priv const NEW_STRINGS: [str; 4] = ["strings/viola", "strings/cello", "strings/pluckedviola", "strings/pluckedcello"]
+const NEW_CONTROLS: [str; 2] = ["force", "even"]
+fn is_new_control(name: str) -> bool { NEW_CONTROLS.any { c => c == name } }
+/// True when the track has an instrument or uses a control that Starling 0.2.0 doesn't know.
+priv fn Track.newer(t: Track) -> bool {
+    if t.instrument == "" { return false }
+    if (NEW_STRINGS.any { i => i == t.instrument }) { return true }
+    t.instrument.starts_with("strings/") && (t.params.any { k => is_new_control(k.name) && k.v != 0.0 } || has_force(t.automation) || t.clips.any { c => has_force(c.controls) })
+}
+priv fn has_force(list: [Lane]) -> bool { list.any { l => is_new_control(l.name) && l.points.len() > 0 } }
+/// The values of its controls. One that older versions don't know is only written when it does something.
+priv fn Track.said(t: Track) -> Vec<Knob> { [k.clone() for k in t.params if !(is_new_control(k.name) && k.v == 0.0 && t.instrument.starts_with("strings/") && !(NEW_STRINGS.any { i => i == t.instrument }))] }
+
 /// The version its file has: 3 if it uses anything that Starling 0.2.0 would lose, and 2 for 0.1.0.
 fn Song.edition(s: Song) -> u64 {
-    if (s.tracks.any { t => t.clips.any { c => c.drawn() } || t.takes.any { c => c.drawn() } }) { return 3 }
+    if (s.tracks.any { t => t.newer() || t.clips.any { c => c.drawn() || c.notes.any { n => !n.how.plain() } } || t.takes.any { c => c.drawn() || c.notes.any { n => !n.how.plain() } } }) { return 3 }
     if (s.tracks.any { t => t.instrument != "" || t.kind == "Instrument" || t.groove is .Some(_) || t.clips.any { c => c.groove is .Some(_) } || t.effects.any { e => e.gear != "" } }) { 2 } else { 1 }
 }
 
@@ -221,8 +242,15 @@ priv fn get_note(c: std.json.Cursor) -> Note fails { std.json.Bad } {
         "pitch" => n.pitch = whole(f.value)?
         "length" => n.length = f.value.as_f64()?
         "velocity" => n.velocity = whole(f.value)?
+        "attack" => n.how.attack = std.num.clamp(whole(f.value)?, -100, 100).to_i32()
+        "vibrato" => n.how.vibrato = .Some(std.num.clamp(whole(f.value)?, 0, 100).to_i32())
+        "mute" => n.how.mute = std.num.clamp(whole(f.value)?, 0, 100).to_i32()
+        "join" => n.how.join = join_of(f.value.as_str()?)
+        "bend" => n.how.bend = Line8.of(get_points(f.value)?)
+        "swell" => n.how.swell = Line8.of(get_points(f.value)?)
         _ => ()
     } }
+    n.how = n.how.keep()
     n
 }
 

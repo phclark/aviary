@@ -17,7 +17,7 @@ const SHELVES: [str; 12] = ["All", "Favorites", "Synth", "Keys", "Guitars", "Bas
 
 /// The shelf of a group of the synth besides its own, or nothing.
 priv fn second_shelf(group: str) -> (str, str) { match group { "Keys" | "Organ" | "Bells" => ("Keys", group.clone()), "Bass" => ("Basses", "Synth bass"), "Strings" => ("Strings", "Synth strings"), _ => ("", "") } }
-priv fn shelf_of(family: str) -> str { match family { "Guitars" => "Guitars", "Basses" => "Basses", "Folk" => "Banjo and mandolin", "Bowed" => "Strings", "Drums" => "Drums", _ => "Synth" } }
+priv fn shelf_of(family: str) -> str { match family { "Guitars" => "Guitars", "Basses" => "Basses", "Folk" => "Banjo and mandolin", "Bowed" | "Plucked" => "Strings", "Drums" => "Drums", _ => "Synth" } }
 
 /// A sound as `<instrument>|<preset>`. The instruments of 0.1.0 are `old Synth` and so on.
 fn sound_key(of: str, preset: str) -> str { "$of|$preset" }

@@ -6,6 +6,8 @@ namespace starling
 priv fn Writer.player(mut w: Writer, name: str, instrument: str, sound: str, mix: (f64, f64, f64)) -> u64 {
     let t = Track { name: name.clone(), kind: "Instrument", instrument: instrument.clone(), sound: sound.clone(), id: w.ids.next(), gain: mix.0, pan: mix.1, send: mix.2 }
     for p in instrument_presets(instrument) { if p.name == sound { t.params = knobs_of(instrument_controls(instrument), p) } }
+    // The sounds have got new controls since, and the songs stay as they were.
+    t.params.retain { k => !is_new_control(k.name) }
     for s in suited(instrument, sound) { t.effects.push(geared(s, w.ids.next())) }
     w.s.tracks.push(move t)
     w.s.tracks.len() - 1

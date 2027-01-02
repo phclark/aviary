@@ -2,8 +2,8 @@
 /// that are still being built, and nobody is offered them.
 namespace starling
 
-priv struct Ring_ { pitch: i64 = 0, level: f64 = 0.0, age: i64 = 0, held: bool = false, on: bool = false, fade: f64 = 1.0, turn: f64 = 0.0 }
-priv struct Cue_ { at: u64, pitch: i64, level: f64, down: bool }
+priv struct Ring_ { pitch: i64 = 0, level: f64 = 0.0, age: i64 = 0, held: bool = false, on: bool = false, fade: f64 = 1.0, turn: f64 = 0.0, touch: tone.Touch = tone.Touch {} }
+priv struct Cue_ { at: u64, pitch: i64, level: f64, down: bool, touch: tone.Touch = tone.Touch {} }
 /// A sine for each key. It rises for 5 ms, sinks slowly, and fades for 50 ms.
 struct Tiny { priv keys: Vec<Ring_>, priv soon: Vec<Cue_>, priv sink: f64 = 20.0, priv loud: f64 = 50.0, priv now: f64 = 0.5, priv bend: f64 = 0.0 }
 
@@ -17,7 +17,7 @@ fn tiny_presets() -> Vec<tone.Preset> { [tone.Preset { name: "Plain", group: "Pl
 
 fn Tiny.new() -> Tiny { Tiny { keys: Vec.filled<Ring_>(16, Ring_ {}), soon: Vec.with_capacity<Cue_>(128) } }
 fn Tiny.set(mut p: Tiny, i: u64, v: f64) { if i == 0 { p.sink = v } else if i == 1 { p.loud = v; if p.still() { p.now = v / 100.0 } } }
-fn Tiny.on(mut p: Tiny, pitch: i64, _velocity: f64, level: f64, at: u64) { if p.soon.len() < 128 { p.soon.push(Cue_ { at, pitch, level, down: true }) } }
+fn Tiny.on(mut p: Tiny, pitch: i64, _velocity: f64, level: f64, at: u64, touch: tone.Touch = tone.Touch {}) { if p.soon.len() < 128 { p.soon.push(Cue_ { at, pitch, level, down: true, touch }) } }
 fn Tiny.off(mut p: Tiny, pitch: i64, at: u64) { if p.soon.len() < 128 { p.soon.push(Cue_ { at, pitch, level: 0.0, down: false }) } }
 fn Tiny.bend(mut p: Tiny, semitones: f64) { p.bend = semitones }
 fn Tiny.still(p: Tiny) -> bool { p.soon.len() == 0 && !(p.keys.any { k => k.on }) }
@@ -27,18 +27,18 @@ priv fn Tiny.take(mut p: Tiny, c: Cue_) {
     if !c.down { let (best, age) = (NOWHERE, -1i64); for i in 0..p.keys.len() { let k = p.keys[i]; if k.on && k.held && k.pitch == c.pitch && k.age > age { best = i; age = k.age } }; if best != NOWHERE { p.keys[best].held = false }; return }
     let (best, age) = (0u64, -1i64)
     for i in 0..p.keys.len() { let k = p.keys[i]; if !k.on { best = i; break }; if k.age > age { best = i; age = k.age } }
-    p.keys[best] = Ring_ { pitch: c.pitch, level: c.level, held: true, on: true }
+    p.keys[best] = Ring_ { pitch: c.pitch, level: c.level, held: true, on: true, touch: c.touch }
 }
 
 fn Tiny.run(mut p: Tiny, mut out: [f32]) {
     for i in 0..out.len / 2 {
-        for k in 0..p.soon.len() { if p.soon[k].at == i { let c = p.soon[k]; p.take(Cue_ { at: c.at, pitch: c.pitch, level: c.level, down: c.down }) } }
+        for k in 0..p.soon.len() { if p.soon[k].at == i { let c = p.soon[k]; p.take(Cue_ { at: c.at, pitch: c.pitch, level: c.level, down: c.down, touch: c.touch }) } }
         p.now += std.num.clamp(p.loud / 100.0 - p.now, -0.002, 0.002)
         for j in 0..p.keys.len() {
             if !p.keys[j].on { continue }
             let k = p.keys[j]
-            let hz = 440.0 * std.f64.pow(2.0, (k.pitch.to_f64() - 69.0 + p.bend) / 12.0)
-            let v = (k.turn * std.f64.TAU).sin() * k.level * p.now * 0.25 * std.num.min(1.0, k.age.to_f64() / 240.0) * (-k.age.to_f64() / HZ * p.sink / 10.0).exp() * k.fade
+            let hz = 440.0 * std.f64.pow(2.0, (k.pitch.to_f64() - 69.0 + p.bend + k.touch.bend.value(k.age.to_u64())) / 12.0)
+            let v = (k.turn * std.f64.TAU).sin() * k.level * p.now * 0.25 * std.num.min(1.0, k.age.to_f64() / 240.0) * (-k.age.to_f64() / HZ * p.sink / 10.0).exp() * k.fade * (if k.touch.swell.len() > 0 { db(k.touch.swell.value(k.age.to_u64())) } else { 1.0 })
             out[i * 2] = out[i * 2] + v.to_f32()
             out[i * 2 + 1] = out[i * 2 + 1] + v.to_f32()
             let turn = p.keys[j].turn + hz / HZ

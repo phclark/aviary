@@ -115,7 +115,7 @@ priv fn sounds_json(list: [tone.Preset]) -> str {
 
 /// The new instruments, effects, chains and styles, for the catalog's first page.
 fn newer_json(mut f: Fields) {
-    f.put("players", array({ let all: Vec<str> = []; for a in instruments() { let x = about_json(a); x.put("lowest", "${a.low}"); x.put("highest", "${a.high}"); x.put("sounds", sounds_json(instrument_presets(a.id))); all.push(x.json()) }; move all }))
+    f.put("players", array({ let all: Vec<str> = []; for a in instruments() { let x = about_json(a); x.put("lowest", "${a.low}"); x.put("highest", "${a.high}"); x.put("hears", hears_json(a.hears)); x.put("sounds", sounds_json(instrument_presets(a.id))); all.push(x.json()) }; move all }))
     f.put("effects", array([about_json(a).json() for a in effects.all()]))
     f.put("chains", array(["{\"name\":${told(c.name)},\"group\":${told(c.group)},\"about\":${told(c.hint)}}" for c in effects.chains()]))
     f.put("styles", array(["{\"id\":${told(s.id)},\"name\":${told(s.name)},\"bpm\":${plain(drummer.tempo_for(s.id))},\"players\":${array([told(p.0) for p in drummer.players(s.id)])}}" for s in drummer.styles()]))

@@ -2,7 +2,9 @@
 /// assistant was given with the tools, before anything reaches the song.
 namespace starling
 
-pub struct Blow { at: f64, pitch: i64, length: f64, velocity: i64 = 96 }
+pub struct Blow { at: f64, pitch: i64, length: f64, velocity: i64 = 96, how: Manner = Manner {}, trouble: str = "" }
+/// Which notes of a clip: places in its list from the first to the last one, and the beats and keys they lie in.
+pub struct Chosen { places: Option<Vec<(u64, u64)>>, from: f64 = 0.0, to: f64 = 1.0e9, low: f64 = 0.0, high: f64 = 127.0 }
 
 /// One change to the song. Empty words and missing numbers leave what was there.
 pub enum Act {
@@ -16,6 +18,7 @@ pub enum Act {
     Phrase { track: str, start: f64, length: f64, notes: Vec<Blow>, copies: u64, overlap: bool, curves: Curves }
     Recording { track: str, media: str, start: f64, overlap: bool }
     EditClip { track: str, clip: str, start: Option<f64>, length: Option<f64>, muted: Option<bool>, transpose: i64, notes: Option<Vec<Blow>>, duplicate: bool, overlap: bool, expression: str, curves: Curves }
+    Play { track: str, clip: str, notes: Chosen, wish: Asked, velocity: Option<f64>, scale: Option<f64> }
     RemoveClip { track: str, clip: str }
     RemoveTrack { track: str }
     Automation { track: str, lane: str, points: Vec<Point> }
@@ -76,8 +79,36 @@ priv fn either(n: std.json.DocNode, a: str, b: str) -> str { let first = text_in
 priv fn blows(list: std.json.DocNode) -> Vec<Blow> {
     let out: Vec<Blow> = []
     let it = list.elems()
-    while it.next(list) is .Some(n) { out.push(Blow { at: amount(n, "beat") ?? 0.0, pitch: (amount(n, "pitch") ?? 0.0).to_i64(), length: amount(n, "length") ?? 0.0, velocity: (amount(n, "velocity") ?? 96.0).to_i64() }) }
+    while it.next(list) is .Some(n) {
+        let b = Blow { at: amount(n, "beat") ?? 0.0, pitch: (amount(n, "pitch") ?? 0.0).to_i64(), length: amount(n, "length") ?? 0.0, velocity: (amount(n, "velocity") ?? 96.0).to_i64() }
+        // What is wrong with one note is said when the clip is made.
+        try { b.how = Manner {}.with(wish_in(n), b.length)? } catch { Trouble { why } => b.trouble = why }
+        out.push(move b)
+    }
     move out
+}
+
+priv fn wish_in(n: std.json.DocNode) -> Asked {
+    let nothing = if n.get("vibrato") is .Some(v) { v.is_null() } else { false }
+    Asked { attack: amount(n, "attack"), vibrato: if nothing { .Some(-1.0) } else { amount(n, "vibrato") }, mute: amount(n, "mute"), join: text_in(n, "join"), bend: curve_in(n, "bend"), swell: curve_in(n, "swell"), bend_shape: text_in(n, "bend"), swell_shape: text_in(n, "swell") }
+}
+
+priv fn chosen_in(n: std.json.DocNode) -> Chosen {
+    let c = Chosen { places: .None, from: amount(n, "from") ?? 0.0, to: amount(n, "to") ?? 1.0e9, low: amount(n, "low") ?? 0.0, high: amount(n, "high") ?? 127.0 }
+    if n.get("notes") is .Some(list) { if list.is_array() {
+        let all: Vec<(u64, u64)> = []
+        let it = list.elems()
+        while it.next(list) is .Some(x) {
+            if !x.is_array() { let k = (x.as_f64() ?? 0.0).to_u64(); all.push((k, k)); continue }
+            let (a, b): (f64, f64) = (0.0, 0.0)
+            let both = x.elems()
+            if both.next(x) is .Some(v) { a = v.as_f64() ?? 0.0 }
+            if both.next(x) is .Some(v) { b = v.as_f64() ?? 0.0 }
+            all.push((a.to_u64(), b.to_u64()))
+        }
+        c.places = .Some(move all)
+    } }
+    move c
 }
 
 priv fn knobs_in(n: std.json.DocNode, key: str) -> Vec<Knob> {
@@ -157,6 +188,7 @@ priv fn act_of(n: std.json.DocNode) -> Act {
             notes: if n.get("replace_notes") is .Some(list) { if list.is_array() { .Some(blows(list)) } else { .None } } else { .None }
             duplicate: choice(n, "duplicate") ?? false, overlap, expression: text_in(n, "expression"), curves: curves_in(n)
         }
+        "touch" => .Play { track, clip: text_in(n, "clip"), notes: chosen_in(n), wish: wish_in(n), velocity: amount(n, "velocity"), scale: amount(n, "length_scale") }
         "remove_clip" => .RemoveClip { track, clip: text_in(n, "clip") }
         "remove_track" => .RemoveTrack { track }
         _ => .Automation { track, lane: text_in(n, "lane"), points: curve_in(n, "points") ?? [] }

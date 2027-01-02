@@ -1,0 +1,180 @@
+/// How a single note is played, as a song keeps it: what the hand, the bow or the breath does to this note and to no
+/// other. `packages/tone` says what each part means. Times count in beats from the note's start, so they follow the tempo.
+namespace starling
+
+/// A line through up to eight points. Times are kept in parts of a beat and values in parts of one, both as whole
+/// numbers, so that what was written comes back as it was. It is straight between two points. Two at one time are a jump.
+priv const PARTS: f64 = 960000.0
+priv const GRAIN: f64 = 10000.0
+@derive(Copy, Eq) pub struct Line8 { priv n: u32 = 0, priv at: [u32; 8] = [0u32; 8], priv v: [i32; 8] = [0i32; 8] }
+
+/// Takes points in the order of their time. Of more than eight the rest is left out, so ask `Manner.check` before.
+fn Line8.of(points: [Point]) -> Line8 {
+    let l = Line8 {}
+    for p in points {
+        if l.n.to_u64() == tone.POINTS { break }
+        l.at[l.n.to_u64()] = (std.num.clamp(p.at, 0.0, 4000.0) * PARTS).round().to_u32()
+        l.v[l.n.to_u64()] = (std.num.clamp(p.v, -100.0, 100.0) * GRAIN).round().to_i32()
+        l.n += 1
+    }
+    l
+}
+fn Line8.len(l: Line8) -> u64 { l.n.to_u64() }
+fn Line8.point(l: Line8, i: u64) -> Point { Point { at: l.at[i].to_f64() / PARTS, v: l.v[i].to_f64() / GRAIN } }
+fn Line8.points(l: Line8) -> Vec<Point> { [l.point(i) for i in 0..l.len()] }
+/// Its value at a beat after the note's start, or 0 without a line.
+fn Line8.value(l: Line8, at: f64) -> f64 {
+    let n = l.len()
+    if n == 0 { return 0.0 }
+    let i: u64 = 0
+    while i < n && l.point(i).at <= at { i += 1 }
+    if i == 0 { return l.point(0).v }
+    if i == n { return l.point(n - 1).v }
+    let (a, b) = (l.point(i - 1), l.point(i))
+    a.v + (b.v - a.v) * (at - a.at) / (b.at - a.at)
+}
+/// The line as it goes on `by` beats later, for a note that is cut there.
+fn Line8.later(l: Line8, by: f64) -> Line8 {
+    if l.n == 0 || by <= 0.0 { return l }
+    let out: Vec<Point> = []
+    // Where nothing came before the cut, the line waits at the value of its first point anyway.
+    if l.point(0).at <= by { out.push(Point { at: 0.0, v: l.value(by) }) }
+    for p in l.points() { if p.at > by { out.push(Point { at: p.at - by, v: p.v }) } }
+    Line8.of(out)
+}
+/// The same line over another length.
+fn Line8.over(l: Line8, ratio: f64) -> Line8 { Line8.of([Point { at: p.at * ratio, v: p.v } for p in l.points()]) }
+priv fn Line8.path(l: Line8, spb: f64) -> tone.Path {
+    let p = tone.Path.of([])
+    for i in 0..l.len() { let _ = p.add(std.num.max(0, samples(l.point(i).at, spb)).to_u64(), l.point(i).v) }
+    p
+}
+
+/// How one note is played. Nothing said means: as the track's controls have it.
+@derive(Copy, Eq) pub struct Manner {
+    /// From -100, soft, to 100, a hard accent.
+    attack: i32 = 0
+    /// From 0 to 100. None: as the track has it.
+    vibrato: Option<i32> = .None
+    /// From 0, which rings, to 100, a dead note.
+    mute: i32 = 0
+    join: Option<tone.Join> = .None
+    /// Semitones, and decibels relative to the note's own force.
+    bend: Line8 = Line8 {}, swell: Line8 = Line8 {}
+}
+/// How far a note's own bend and swell go.
+const BENDS: f64 = 24.0
+const QUIETEST: f64 = -48.0
+const LOUDEST: f64 = 12.0
+
+fn Manner.plain(m: Manner) -> bool { m == Manner {} }
+/// What is left for the second part of a note that is cut `by` beats after its start. Its beginning is over.
+fn Manner.later(m: Manner, by: f64) -> Manner { if by <= 0.0 { m } else { Manner { attack: 0, join: .None, bend: m.bend.later(by), swell: m.swell.later(by), ..m } } }
+/// The same for an instrument, with its lines in samples.
+fn Manner.touch(m: Manner, spb: f64) -> tone.Touch {
+    tone.Touch { attack: m.attack.to_f64(), vibrato: if m.vibrato is .Some(v) { .Some(v.to_f64()) } else { .None }, mute: m.mute.to_f64(), join: m.join, bend: m.bend.path(spb), swell: m.swell.path(spb) }
+}
+/// Everything within its range, for a file that somebody else wrote.
+fn Manner.keep(m: Manner) -> Manner {
+    Manner { attack: std.num.clamp(m.attack, -100, 100), vibrato: if m.vibrato is .Some(v) { .Some(std.num.clamp(v, 0, 100)) } else { .None }, mute: std.num.clamp(m.mute, 0, 100), join: m.join, bend: m.bend.within(-BENDS, BENDS), swell: m.swell.within(QUIETEST, LOUDEST) }
+}
+priv fn Line8.within(l: Line8, lo: f64, hi: f64) -> Line8 { Line8.of([Point { at: p.at, v: std.num.clamp(p.v, lo, hi) } for p in l.points()]) }
+
+/// The touch of a note that starts `passed` samples late, because the song was started in its middle.
+fn late_touch(t: tone.Touch, passed: u64) -> tone.Touch { if passed == 0 { t } else { tone.Touch { attack: 0.0, bend: late_path(t.bend, passed), swell: late_path(t.swell, passed), ..t } } }
+priv fn late_path(p: tone.Path, passed: u64) -> tone.Path {
+    let out = tone.Path.of([])
+    if p.len() > 0 && p.point(0).0 <= passed { let _ = out.add(0, p.value(passed)) }
+    for i in 0..p.len() { let (at, v) = p.point(i); if at > passed { let _ = out.add(at - passed, v) } }
+    out
+}
+
+const JOINS: [str; 3] = ["new", "same", "slide"]
+fn join_word(j: tone.Join) -> str { match j { .New => "new", .Same => "same", .Slide => "slide" } }
+fn join_of(word: str) -> Option<tone.Join> { match word { "new" => .Some(.New), "same" => .Some(.Same), "slide" => .Some(.Slide), _ => .None } }
+
+/// What the track's instrument follows of it. Plug-ins and other devices get a bend of up to two semitones and a swell as
+/// MIDI, as long as the note is alone.
+fn Track.hears(t: Track) -> tone.Hears {
+    if t.kind == "Plugin" || t.kind == "External" { return tone.Hears { bend: true, swell: true } }
+    if t.kind == "Instrument" { for a in instruments() { if a.id == t.instrument { return a.hears } } }
+    tone.Hears {}
+}
+fn deaf(h: tone.Hears) -> bool { h == tone.Hears {} }
+/// Its parts by name, for an assistant.
+fn heard_parts(h: tone.Hears) -> Vec<str> { [n.0.clone() for n in [("attack", h.attack), ("vibrato", h.vibrato), ("mute", h.mute), ("join", h.join), ("bend", h.bend), ("swell", h.swell)] if n.1] }
+/// What a note says that an instrument doesn't follow.
+fn Manner.unheard(m: Manner, h: tone.Hears) -> Vec<str> { [n.0.clone() for n in [("attack", m.attack != 0 && !h.attack), ("vibrato", m.vibrato is .Some(_) && !h.vibrato), ("mute", m.mute != 0 && !h.mute), ("join", m.join is .Some(_) && !h.join), ("bend", m.bend.len() > 0 && !h.bend), ("swell", m.swell.len() > 0 && !h.swell)] if n.1] }
+
+/// The ready-made shapes, for a note of some beats.
+const BEND_SHAPES: [str; 5] = ["Scoop", "Fall", "Doit", "Bend and release", "Slide in"]
+const SWELL_SHAPES: [str; 4] = ["fp", "Swell", "Fade away", "Grow"]
+fn shaped(name: str, length: f64) -> Line8 {
+    let (quick, n) = (std.num.min(length * 0.5, 0.25), length)
+    let p: Vec<(f64, f64)> = match name {
+        "Scoop" => [(0.0, -1.5), (quick * 0.5, -0.6), (quick, 0.0)]
+        "Slide in" => [(0.0, -3.0), (quick, 0.0)]
+        "Fall" => [(0.0, 0.0), (n * 0.55, 0.0), (n * 0.8, -1.5), (n, -5.0)]
+        "Doit" => [(0.0, 0.0), (n * 0.55, 0.0), (n * 0.8, 1.0), (n, 4.0)]
+        "Bend and release" => [(0.0, 0.0), (n * 0.2, 2.0), (n * 0.55, 2.0), (n * 0.75, 0.0)]
+        "fp" => [(0.0, 0.0), (quick * 0.5, 0.0), (quick * 1.4, -14.0)]
+        "Swell" => [(0.0, -12.0), (n * 0.5, 0.0), (n, -12.0)]
+        "Fade away" => [(0.0, 0.0), (n * 0.3, 0.0), (n, -30.0)]
+        "Grow" => [(0.0, -15.0), (n, 0.0)]
+        _ => []
+    }
+    Line8.of([Point { at: (x.0 * 1000.0).round() / 1000.0, v: x.1 } for x in p])
+}
+
+/// What someone wants of how notes are played. Nothing said leaves a part as it is. A vibrato below 0 and the join
+/// "track" give it back to the track. A line comes as points or as the name of a ready-made shape.
+pub struct Asked { attack: Option<f64> = .None, vibrato: Option<f64> = .None, mute: Option<f64> = .None, join: str = "", bend: Option<Vec<Point>> = .None, swell: Option<Vec<Point>> = .None, bend_shape: str = "", swell_shape: str = "" }
+
+priv fn wished(what: str, list: [Point], lo: f64, hi: f64) -> Line8 fails { Trouble } {
+    if list.len > tone.POINTS { fail Trouble { why: "The $what of a note takes up to ${tone.POINTS} points, not ${list.len}. Longer curves belong to the clip." } }
+    for i in 0..list.len {
+        if !(list[i].at >= 0.0 && list[i].at <= 1024.0) || i > 0 && list[i].at < list[i - 1].at { fail Trouble { why: "The $what of a note: give the beats after the note's start in ascending order." } }
+        if !(list[i].v >= lo && list[i].v <= hi) { fail Trouble { why: "The $what of a note goes from ${plain(lo)} to ${plain(hi)}." } }
+    }
+    Line8.of(list)
+}
+/// How a note of some beats is played once the wish is granted.
+fn Manner.with(m: Manner, w: Asked, length: f64) -> Manner fails { Trouble } {
+    let out = m
+    if w.attack is .Some(v) { out.attack = v.to_i32() }
+    if w.vibrato is .Some(v) { out.vibrato = if v < 0.0 { .None } else { .Some(v.to_i32()) } }
+    if w.mute is .Some(v) { out.mute = v.to_i32() }
+    if w.join != "" { out.join = join_of(w.join) }
+    if w.bend is .Some(l) { out.bend = wished("bend", l, -BENDS, BENDS)? } else if w.bend_shape != "" { out.bend = shaped(w.bend_shape, length) }
+    if w.swell is .Some(l) { out.swell = wished("swell", l, QUIETEST, LOUDEST)? } else if w.swell_shape != "" { out.swell = shaped(w.swell_shape, length) }
+    out
+}
+
+/// The notes of a clip that no other note sounds with. Only those can bend or swell by MIDI, which moves a whole channel.
+fn Clip.alone(c: Clip, i: u64) -> bool { let a = c.notes[i]; for k in 0..c.notes.len() { let b = c.notes[k]; if k != i && b.start < a.start + a.length - 1.0e-6 && a.start < b.start + b.length - 1.0e-6 { return false } }; true }
+fn Note.end(n: Note) -> f64 { n.start + n.length }
+
+priv fn under(base: [Point], rest: f64, x: f64) -> f64 { if base.len > 0 { curve(base, x) } else { rest } }
+/// A line of the clip with those of its single notes added, for MIDI. At the end of a note it goes back.
+fn Clip.with_notes(c: Clip, base: Vec<Point>, rest: f64, of: fn(Manner) -> Line8) -> Vec<Point> {
+    let at = [k for k in 0..c.notes.len() if c.notes[k].start >= 0.0 && c.notes[k].start < c.length && of(c.notes[k].how).len() > 0 && c.alone(k)]
+    if at.len() == 0 { return base.clone() }
+    at.sort_by { (a: u64, b: u64) -> Ordering => by_number(c.notes[a].start, c.notes[b].start) }
+    let out: Vec<Point> = []
+    let from = 0.0
+    for k in at {
+        let n = c.notes[k]
+        let (l, to) = (of(n.how), std.num.min(c.length, n.end()))
+        for p in base { if p.at >= from && p.at < n.start { out.push(p) } }
+        if n.start > 0.0 { out.push(Point { at: n.start, v: under(base, rest, n.start) }) }
+        let times: Vec<f64> = [n.start, to]
+        for p in l.points() { if n.start + p.at > n.start && n.start + p.at < to { times.push(n.start + p.at) } }
+        for p in base { if p.at > n.start && p.at < to { times.push(p.at) } }
+        times.sort_by { (a: f64, b: f64) -> Ordering => by_number(a, b) }
+        for t in times { out.push(Point { at: t, v: under(base, rest, t) + l.value(t - n.start) }) }
+        out.push(Point { at: to, v: under(base, rest, to) })
+        from = to
+    }
+    for p in base { if p.at >= from { out.push(p) } }
+    move out
+}

@@ -9,6 +9,10 @@ const WHEEL: str = "$$wheel"
 /// How many points a curve may have, and how far a bend goes.
 const MOST_POINTS: u64 = 4096
 const WIDEST: f64 = 12.0
+/// Controllers: how loud, the legato pedal, and portamento.
+const LOUDNESS: u8 = 11u8
+const LEGATO: u8 = 68u8
+const GLIDE: u8 = 65u8
 /// A message holds until the next one. As a curve it stays level until this many beats before that.
 priv const PAUSE: f64 = 0.015625
 
@@ -49,7 +53,7 @@ fn Clip.leaves(c: Clip, w: Curves) -> bool {
     w.bend is .None && c.line(BEND).len() > 0 || w.wheel is .None && c.line(WHEEL).len() > 0 || w.brightness is .None && c.expression.len() > 0 || w.midi is .None && c.rest().len() > 0
         || c.controls.any { l => !l.name.starts_with("$$") && lane(w.controls, l.name) is .None }
 }
-/// True when a clip has a curve that Starling 0.2.0 would pass over.
+/// True when a clip has written curves for the wheels.
 fn Clip.drawn(c: Clip) -> bool { c.controls.any { l => l.name == BEND || l.name == WHEEL } }
 
 /// Refuses corners that are out of order, outside the clip or out of range.
@@ -124,14 +128,34 @@ fn bend_bytes(v: f64, span: f64) -> Vec<u8> { let n = std.num.clamp((v / span * 
 /// how many semitones the other side's wheel bends.
 fn Clip.messages(c: Clip, span: f64 = 2.0) -> Vec<Played> {
     let out: Vec<Played> = []
+    let (bent, swelled) = (c.notes.any { n => n.how.bend.len() > 0 }, c.notes.any { n => n.how.swell.len() > 0 })
     for m in c.midi {
+        if bent && bend_by(m.bytes) is .Some(_) || swelled && m.bytes.len() == 3 && (m.bytes[0] & 0xF0u8) == 0xB0u8 && m.bytes[1] == LOUDNESS { continue }
         if !(0.0 <= m.at && m.at < c.length) || m.bytes.len() == 0 || m.bytes[0] >= 0xF0u8 { continue }
         let wide = if span != 2.0 { bend_by(m.bytes) } else { Option<f64>.None }
         out.push(Played { at: m.at, bytes: if wide is .Some(v) { bend_bytes(v, span) } else { m.bytes.clone() } })
     }
-    if !c.drawn() { return out }
-    if lane(c.controls, BEND) is .Some(l) { for p in stairs(l.points, c.length, span / 8192.0) { out.push(Played { at: p.at, bytes: bend_bytes(p.v, span) }) } }
+    if !c.drawn() && !(c.notes.any { n => !n.how.plain() }) { return out }
+    if bent {
+        let l = c.with_notes(c.line(BEND), 0.0, |m| m.bend)
+        if l.len() > 0 { for p in stairs(l, c.length, span / 8192.0) { out.push(Played { at: p.at, bytes: bend_bytes(p.v, span) }) } }
+    } else if lane(c.controls, BEND) is .Some(l) { for p in stairs(l.points, c.length, span / 8192.0) { out.push(Played { at: p.at, bytes: bend_bytes(p.v, span) }) } }
     if lane(c.controls, WHEEL) is .Some(l) { for p in stairs(l.points, c.length, 100.0 / 127.0) { out.push(Played { at: p.at, bytes: [0xB0u8, 1u8, std.num.clamp((p.v * 1.27).round_ties_even().to_i64(), 0, 127).to_u8()] }) } }
+    if swelled {
+        // Controller 11 can only make notes softer: 127 is the note's own force, and each half of it 12 dB less.
+        let l = c.with_notes([], 0.0, |m| m.swell)
+        if l.len() > 0 { for p in stairs(l, c.length, 0.25) { out.push(Played { at: p.at, bytes: [0xB0u8, LOUDNESS, std.num.clamp((127.0 * std.f64.pow(10.0, p.v / 40.0)).round().to_i64(), 1, 127).to_u8()] }) } }
+    }
+    let held: Option<tone.Join> = .None
+    let order = [k for k in 0..c.notes.len() if c.notes[k].start >= 0.0 && c.notes[k].start < c.length]
+    order.sort_by { (a: u64, b: u64) -> Ordering => by_number(c.notes[a].start, c.notes[b].start) }
+    for k in order {
+        // The legato pedal keeps the stroke, and portamento slides.
+        let j = if c.notes[k].how.join == .Some(tone.Join.New) { Option<tone.Join>.None } else { c.notes[k].how.join }
+        if j == held { continue }
+        for (number, was, now) in [(LEGATO, held is .Some(_), j is .Some(_)), (GLIDE, held == .Some(tone.Join.Slide), j == .Some(tone.Join.Slide))] { if was != now { out.push(Played { at: c.notes[k].start, bytes: [0xB0u8, number, if now { 127u8 } else { 0u8 }] }) } }
+        held = j
+    }
     out.sort_by { (a: Played, b: Played) -> Ordering => by_number(a.at, b.at) }
     move out
 }
@@ -139,7 +163,13 @@ fn Clip.messages(c: Clip, span: f64 = 2.0) -> Vec<Played> {
 /// How far the wheel has to reach for everything a track bends: two semitones, as everywhere, or more.
 fn Track.span(t: Track) -> f64 {
     let far = 0.0
-    for c in t.clips { if lane(c.controls, BEND) is .Some(l) { for p in l.points { far = std.num.max(far, p.v.abs()) } } }
+    for c in t.clips {
+        let lent = 0.0
+        for n in c.notes { for p in n.how.bend.points() { lent = std.num.max(lent, p.v.abs()) } }
+        let most = 0.0
+        if lane(c.controls, BEND) is .Some(l) { for p in l.points { most = std.num.max(most, p.v.abs()) } } else if lent > 0.0 { for p in c.line(BEND) { most = std.num.max(most, p.v.abs()) } }
+        far = std.num.max(far, most + lent)
+    }
     if far <= 2.0 { 2.0 } else if far <= 12.0 { 12.0 } else { 48.0 }
 }
 
