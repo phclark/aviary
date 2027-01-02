@@ -9,8 +9,25 @@ struct Leaf { name: str, controls: Vec<u64>, pic: Pic = .None }
 /// One tab of a panel. The synth's first page and its modulation have a layout of their own.
 struct Page { name: str, parts: Vec<Leaf> }
 
-struct Table { id: str, controls: Vec<tone.Control>, presets: Vec<tone.Preset> = [], pages: Vec<Page> = [], aims: Vec<synth.Aim> = [] }
+struct Table { id: str, controls: Vec<tone.Control>, presets: Vec<tone.Preset> = [], said: Vec<str> = [], pages: Vec<Page> = [], aims: Vec<synth.Aim> = [] }
 struct Atlas { all: Vec<Table> = [] }
+
+/// What a sound of the synth is like, in words that people search for, from where its controls stand.
+fn character(controls: [tone.Control], p: tone.Preset) -> str {
+    let set = [Knob { name: v.0.clone(), v: v.1 } for v in p.values]
+    let v = [now_at(controls, set, id) for id in ["f1_cutoff", "amp_attack", "amp_sustain", "amp_decay", "amp_release", "a_unison", "f1_drive", "push", "a_fm", "noise_level", "drift"]]
+    let out: Vec<str> = []
+    if v[0] < 1500.0 { out.push("warm dark mellow round") } else if v[0] > 6000.0 { out.push("bright open clear") }
+    if v[1] > 200.0 { out.push("slow soft") } else if v[2] < 20.0 && v[3] < 700.0 { out.push("short plucked tight") }
+    if v[4] > 900.0 { out.push("long") }
+    if v[5] >= 4.0 { out.push("wide big thick") }
+    if v[6] + v[7] > 40.0 { out.push("dirty hard fat") }
+    if v[8] > 15.0 { out.push("metallic digital glassy") }
+    if v[9] > 12.0 { out.push("airy noisy") }
+    if v[10] >= 30.0 { out.push("old analog") }
+    std.text.join(out, " ")
+}
+priv fn now_at(controls: [tone.Control], set: [Knob], id: str) -> f64 { knob(set, id) ?? (if place_of_control(controls, id) is .Some(k) { controls[k].usual } else { 0.0 }) }
 
 fn Atlas.find(a: Atlas, id: str) -> Option<view Table> from { a } { for t in a.all { if t.id == id { return .Some(t) } }; .None }
 fn Atlas.learn(mut a: Atlas, id: str) {
@@ -19,7 +36,9 @@ fn Atlas.learn(mut a: Atlas, id: str) {
     if is_instrument(id) {
         let controls = instrument_controls(id)
         let pages = pages_of(id, controls)
-        a.all.push(Table { id: id.clone(), controls: move controls, presets: instrument_presets(id), pages: move pages, aims: if id == SYNTH { synth.aims() } else { [] } })
+        let presets = instrument_presets(id)
+        let said = [if id == SYNTH { character(controls, p) } else { "" } for p in presets]
+        a.all.push(Table { id: id.clone(), controls: move controls, presets: move presets, said: move said, pages: move pages, aims: if id == SYNTH { synth.aims() } else { [] } })
     } else if is_gear(id) {
         let controls = gear_controls(id)
         let pages = pages_of(id, controls)

@@ -3,8 +3,8 @@
 namespace starling
 
 /// Something to choose. `key` tells it from the others. `also` marks one that stands on a second shelf too,
-/// so that All and the search show it once.
-struct Found { key: str, shelf: str, group: str, name: str, hint: str = "", also: bool = false }
+/// so that All and the search show it once. The search also knows what was `said` about it.
+struct Found { key: str, shelf: str, group: str, name: str, hint: str = "", also: bool = false, said: str = "" }
 
 /// What a browser shows. `top` is the first row on show, and `low` the first group.
 struct Finder { find: str = "", shelf: str = "All", group: str = "", top: u64 = 0, low: u64 = 0, at: str = "", rest: f64 = 0.0 }
@@ -32,12 +32,13 @@ fn App.all_sounds(s: App) -> Vec<Found> {
     for a in instruments() {
         let b = match s.atlas.find(a.id) { .Some(b) => b, .None => { continue } }
         let shelf = shelf_of(a.group)
-        for p in b.presets {
+        for i in 0..b.presets.len() {
+            let p = b.presets[i]
             let key = sound_key(a.id, p.name)
             if a.id == SYNTH {
                 let (two, group) = second_shelf(p.group)
                 if two != "" { more.push(Found { key: key.clone(), shelf: two, group, name: p.name.clone(), hint: a.name.clone(), also: true }) }
-                out.push(Found { key, shelf: shelf.clone(), group: p.group.clone(), name: p.name.clone(), hint: p.group.clone() })
+                out.push(Found { key, shelf: shelf.clone(), group: p.group.clone(), name: p.name.clone(), hint: p.group.clone(), said: b.said[i].clone() })
             } else if a.id == KIT { out.push(Found { key, shelf: shelf.clone(), group: p.group.clone(), name: p.name.clone(), hint: "Drum kit  ·  ${p.group}" }) }
             else { out.push(Found { key, shelf: shelf.clone(), group: a.name.clone(), name: p.name.clone(), hint: if p.group != "" && p.group != a.name { "${a.name}  ·  ${p.group}" } else { a.name.clone() } }) }
         }
@@ -51,11 +52,13 @@ fn App.all_sounds(s: App) -> Vec<Found> {
     move out
 }
 
-priv fn Found.fits(f: Found, words: Vec<str>) -> bool { let all = "${f.name} ${f.hint} ${f.group}".lower(); for w in words { if !all.contains(w) { return false } }; true }
+/// How many of the words it goes with.
+priv fn Found.fits(f: Found, words: Vec<str>) -> u64 { let all = "${f.name} ${f.hint} ${f.group} ${f.said}".lower(); let n: u64 = 0; for w in words { if all.contains(w) { n += 1 } }; n }
 
-/// What a browser shows of `all`. A search looks everywhere.
+/// What a browser shows of `all`. A search looks everywhere. When nothing has all the words, it shows what
+/// has the most.
 fn Finder.pick(d: Finder, all: Vec<Found>, stars: Vec<str>) -> Vec<Found> {
-    if d.find.trim() != "" { let words = [w.clone() for w in d.find.lower().split(" ") if w != ""]; return [f.clone() for f in all if !f.also && f.fits(words)] }
+    if d.find.trim() != "" { let words = [w.clone() for w in d.find.lower().split(" ") if w != ""]; let hits = [if f.also { 0u64 } else { f.fits(words) } for f in all]; let most: u64 = 1; for n in hits { most = std.num.max(most, n) }; return [all[i].clone() for i in 0..all.len() if hits[i] == most] }
     if d.shelf == STARS { return [f.clone() for f in all if !f.also && stars.contains(f.key)] }
     [f.clone() for f in all if (if d.shelf == "All" { !f.also } else { f.shelf == d.shelf }) && (d.group == "" || f.group == d.group)]
 }
@@ -240,4 +243,16 @@ test "every shelf has something, the search finds it, and All shows each once" {
     assert Finder { find: "  BANJO " }.pick(all, []).len() == 8 && Finder { find: "zzz" }.pick(all, []).len() == 0
     assert Finder { shelf: "Basses", group: "Upright bass" }.pick(all, []).len() == 8
     assert Finder { shelf: STARS }.pick(all, [sound_key(SYNTH, all[0].name)]).len() == 1
+}
+
+test "a search by what a sound is like finds it, and a word that fits nothing doesn't empty the list" {
+    let s = App {}
+    for a in instruments() { s.atlas.learn(a.id) }
+    let all = s.all_sounds()
+    let warm = Finder { find: "warm pad" }.pick(all, [])
+    assert warm.len() > 3 && !(warm.any { f => !f.group.starts_with("Pad") })
+    assert Finder { find: "banjo" }.pick(all, []).len() > 4
+    let near = Finder { find: "dusty pad" }.pick(all, [])
+    assert near.len() >= warm.len()
+    assert Finder { find: "zzz" }.pick(all, []).len() == 0
 }

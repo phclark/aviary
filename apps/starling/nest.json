@@ -17,6 +17,11 @@
       ["{exe}", "--sim", "--home", "{proof}/home", "--do", "Example 1;Output Main s1;Seek 32;Play;Wait 800;Time;Shot {proof}/playing.png;Pause;Track 4;Open Notes;Shot {proof}/notes.png;Open None;Mix;Shot {proof}/mix.png;Patch;Time", "--shot", "{proof}/patch.png"],
       ["{exe}", "--sim", "--home", "{proof}/home", "--do", "Example 1;Output Main s1;Track 8;Output Input m1;Wait 300;Arm 8;Record;Wait 4000;Shot {proof}/recording.png;Record;Wait 300;Stop;Open Takes;Shot {proof}/take.png;Arm 8;Panel Devices;Blocks", "--shot", "{proof}/devices.png"],
       ["{exe}", "--example", "1", "--pace"],
+      ["{exe}", "--example", "5", "--pace"],
+      ["{exe}", "--example", "4", "--export", "{proof}/porch-light.wav"],
+      ["{exe}", "--example", "5", "--export", "{proof}/paper-satellites.wav"],
+      ["{exe}", "--example", "6", "--export", "{proof}/last-train-home.wav"],
+      ["{exe}", "--sim", "--home", "{proof}/home", "--do", "Example 5;Output Main s1;Track 2;Open Instrument;Seek 64;Play;Wait 800;Shot {proof}/synth.png;Open Chain;Wait 200;Shot {proof}/effects.png;Panel Add effect;Shot {proof}/add-effect.png;Close;Track 1;Open Clip;Shot {proof}/drummer.png;Stop;Panel Sounds", "--shot", "{proof}/sounds.png"],
       ["{exe}", "--sim", "--home", "{proof}/home", "--size", "780x500", "--do", "Example 2;Shot {proof}/small.png;Track 2;Open Instrument;Shot {proof}/small-sound.png;Export Song", "--shot", "{proof}/small-export.png"],
       ["{exe}", "{proof}/night-relay.mid", "--sim", "--home", "{proof}/home", "--size", "1024x700", "--do", "Track Details", "--shot", "{proof}/import.png"]
     ]

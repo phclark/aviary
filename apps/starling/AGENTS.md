@@ -8,7 +8,7 @@ The music editor, in Blood. Run everything from the top folder through `./nest`.
 | Test | `./nest test starling` |
 | Export the examples and a project of version 0.1.0, and photograph the window | `./nest verify starling` |
 | Open the window with simulated devices | `./nest run starling --sim --home .work/home` |
-| Time the engine at four block sizes | `Starling.exe --example 1 --pace`, and `--heavy` for a song three times as full |
+| Time the engine at four block sizes | `Starling.exe --example 5 --pace`, the heaviest example, and `--heavy` for a song three times as full |
 | Package | `./nest package starling` |
 
 To prove a change in the window, use the [verify-starling](../../.agents/skills/verify-starling/SKILL.md) skill.
@@ -31,6 +31,9 @@ To prove a change in the window, use the [verify-starling](../../.agents/skills/
 | `hand.blood`, `dials.blood` | The pointer on the song, notes and faders, and every slider |
 | `menus.blood`, `pops.blood` | The menu bar and the menus that buttons open |
 | `draw.blood`, `mixer.blood`, `editor.blood`, `panels.blood` | The window's controls |
+| `atlas.blood`, `finder.blood`, `choose.blood` | What the window knows of each instrument and effect, the browser for both, and what trying or using one does |
+| `face.blood`, `knobs.blood`, `rack.blood` | The instrument's panel, its controls and modulation, and the row of effects |
+| `groove.blood`, `beat.blood` | The drummer: how his clips get their notes, and his panel |
 | `look.blood`, `paint.blood`, `window.blood` | Colors and icons, the painted song and recordings, and when they are made |
 | `clerk.blood` | Files, imports, exports, recovery and mastering, on a thread of their own |
 | `engine.blood`, `process.blood` | What makes the sound live: the song, outputs, inputs, keys and takes, on one thread |
@@ -65,6 +68,8 @@ To prove a change in the window, use the [verify-starling](../../.agents/skills/
 - Some effects are late by a fixed number of samples. `Score.align` has faster tracks wait, so everything is heard together, and the playhead, the click, MIDI outputs, takes and exports make up for the rest (`Score.late`). A live track waits for nobody.
 - Automation lanes of an effect are named `<effect id>/<control id>`, and `<effect id>/mix` for its blend.
 - The old Synth, Kit, Sampler and effects stay as they are, for the songs that use them. New sounds get ids, and a song with an id or control that this Starling doesn't have is refused by name.
+- A drummer's clip keeps its settings and its notes. `Song.drum` runs at the end of every edit and asks the drummer again only when something he plays by has changed. Notes that were edited by hand lose the settings and stay.
+- The ids of effects are in the names of their lanes. Give a copied effect a new id together with its lanes.
 - A change in sound must be meant. `sound_tests.blood` fails when the mix moves by more than 2e-6 from that of 0.1.0.
 - A plug-in is loaded only after the person chose or reconnected it since the song was opened. Its process must be gone before the updater swaps files, so `hosts` ends before `Updater.close`. The program started with only `--plug-in` serves one plug-in and must not come near the updater or the window.
 - The engine waits for plug-ins for half of a block at most, and then that track is silent for the block.
