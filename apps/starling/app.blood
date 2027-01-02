@@ -41,7 +41,7 @@ enum Ask {
 @derive(Copy, Eq) enum Reply { Yes, No, Cancel }
 
 /// What the pointer does over the window where no button is in its way.
-@derive(Copy, Eq) enum Touch { Down { at: u64 }, Menu, Move, Up, Lost, Wheel { dx: f32, dy: f32 } }
+@derive(Copy, Eq) enum Touch { Down { twice: bool }, Menu, Move, Up, Lost, Wheel { dx: f32, dy: f32 } }
 
 enum Msg {
     Window { info: ui.WindowInfo }, Menu { step: shell.MenuStep }, Pop { pop: Pop, x: f32, y: f32 }, Snap, None
@@ -63,7 +63,7 @@ enum Msg {
     ExportLoop { on: bool }, CheckPeak, WriteFile { midi: bool }, WriteLoud, ShowFolder, Analyze, Compare { on: bool }, CompareKept, KeepMaster
     GetUpdate, RestartUpdate, Visit { url: str }, About { step: shell.AboutStep }, Grip { step: shell.GripStep }
     New, Example { i: u64 }, Browse, Save { choose: bool }, Export, Restore { path: str }, Discard { path: str }, DiscardNow { path: str }, StopWork, Quit
-    Ask { aim: Aim }, Answer { reply: Reply }, Typed { text: str }, Row { i: u64, at: u64 = 0, y: f32 = 0.0 }, Walk { by: i64 }
+    Ask { aim: Aim }, Answer { reply: Reply }, Typed { text: str }, Row { i: u64, clicks: u32 = 0u32 }, Walk { by: i64 }
 }
 
 /// Work for the main loop: everything that asks the system or takes long.
@@ -120,8 +120,8 @@ struct App {
     quiet: bool = false, full: bool = false
     menu: shell.MenuAt = shell.MenuAt {}, pop: Option<Pop> = .None, ask: Option<Ask> = .None
     say: str = "", say_until: u64 = 0
-    /// The last press, and how soon another one makes it a double click.
-    last_tap: Tap = Tap {}, double_time: u64 = 500_000_000
+    /// Tells the second of two presses from a single one.
+    doubles: shell.Taps = shell.Taps {}
     grab: Grab = .None, wheel_on: u8 = 0, wheel_rest: f64 = 0.0
     deck: Deck = Deck {}
     /// The track as it was before a sound was tried on it.
@@ -340,7 +340,7 @@ fn App.act(mut s: App, move m: Msg) {
         .Ask { aim } => s.ask_for(aim)
         .Answer { reply } => s.answer(reply)
         .Typed { text } => s.typed(text)
-        .Row { i, at, y } => if s.taps_twice(at, 0.0, y) { s.answer(.Yes) } else { s.choose_row(i) }
+        .Row { i, clicks } => if clicks == 2u32 { s.answer(.Yes) } else { s.choose_row(i) }
         .Walk { by } => s.walk(by)
     }
 }

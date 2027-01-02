@@ -51,6 +51,8 @@ fn read_midi(b: [u8], mut ids: Ids) -> Vec<Track> fails { Trouble } {
     if ticks == 0 || ticks >= 0x8000 { fail Trouble { why: "Starling can't read MIDI files that are timed in video frames." } }
     s.at = 8 + skip
     let out: Vec<Track> = []
+    // The program of each channel. Some files name it in a part without notes.
+    let programs: [i64; 16] = [-1i64; 16]
     for _ in 0..count {
         if s.at >= b.len { break }
         let name = s.big(b, 4)?
@@ -58,13 +60,13 @@ fn read_midi(b: [u8], mut ids: Ids) -> Vec<Track> fails { Trouble } {
         let part = Scan { at: s.at, to: std.num.min(s.at + size, b.len) }
         s.at += size
         if name != 0x4d54726b { continue }
-        read_part(b, move part, ticks.to_f64(), mut out, mut ids)?
+        read_part(b, move part, ticks.to_f64(), mut out, mut programs, mut ids)?
     }
     if out.len() == 0 { fail Trouble { why: "No notes in MIDI file." } }
     move out
 }
 
-priv fn read_part(b: [u8], move s: Scan, ticks: f64, mut out: Vec<Track>, mut ids: Ids) fails { Trouble } {
+priv fn read_part(b: [u8], move s: Scan, ticks: f64, mut out: Vec<Track>, mut programs: [i64; 16], mut ids: Ids) fails { Trouble } {
     let s = move s
     let now: u64 = 0
     let status: u8 = 0
@@ -106,7 +108,10 @@ priv fn read_part(b: [u8], move s: Scan, ticks: f64, mut out: Vec<Track>, mut id
                 let _ = down.try_remove(i)
                 break
             }
-        } else if kind != 12u8 {
+        } else if kind == 12u8 {
+            // Changes in the middle of a part would need another track, so the first one counts.
+            if !first.contains(channel) && !(down.any { d => d.channel == channel }) { programs[channel.to_u64()] = one.to_i64() }
+        } else {
             let bytes: Vec<u8> = if kind == 13u8 { [status, one] } else { [status, one, two] }
             let k = of_channel(mut heard, channel)
             heard[k].played.push(Played { at: beat, bytes: move bytes })
@@ -117,9 +122,9 @@ priv fn read_part(b: [u8], move s: Scan, ticks: f64, mut out: Vec<Track>, mut id
         let length = 0.0
         for n in h.notes { length = std.num.max(length, n.start + n.length) }
         h.notes.sort_by { (x: Note, y: Note) -> Ordering => by_number(x.start, y.start) }
-        let t = Track { name: if name != "" { name.clone() } else { "Channel ${channel + 1u8}" }, kind: if channel == 9u8 { "Kit" } else { "Synth" }, id: ids.next() }
-        t.preset(if channel == 9u8 { "Studio kit" } else { "Soft keys" })
+        let t = Track { name: if name != "" { name.clone() } else { "Channel ${channel + 1u8}" }, id: ids.next() }
         t.clips.push(Clip { length, notes: h.notes.clone(), midi: h.played.clone(), id: ids.next() })
+        t.suit(programs[channel.to_u64()], channel == 9u8)
         out.push(move t)
     }
 }

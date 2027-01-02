@@ -102,6 +102,7 @@ From the top folder, on Windows with Git and [LLVM](https://releases.llvm.org) 1
 - It has a fixed 4/4 grid, one tempo for each song, a main mix and one headphone mix. There are no free patch networks, tempo changes, time stretching, MPE editing or export of single tracks.
 - It hosts VST3 plug-ins with up to two channels, and no Audio Units. It doesn't make up for the delay that a plug-in adds, and it can't automate a plug-in's controls.
 - Mastering uses peak and RMS levels, gain and soft saturation. It shows sample peaks. It does not measure peaks between samples, or LUFS.
+- A MIDI file becomes a track for each channel. Starling picks an instrument for it by the program in the file, such as Violin, Electric guitar or a synth sound, and the drum kit for channel 10. Choose another in **Instrument**.
 - WAV, AIFF, AU, CAF, FLAC, MP3, M4A, AAC, OGG and Opus files can be imported, and WMA on Windows. On Windows, OGG and Opus need the Web Media Extensions that come with the system.
 
 Try your devices, their delay and what happens when one is unplugged before you rely on Starling for a session. The automated tests use simulated devices.

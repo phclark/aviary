@@ -1,9 +1,6 @@
 /// The pointer over the song, the mixer's faders and the editors, and the sliders everywhere.
 namespace starling
 
-/// The last press of the left button.
-@derive(Copy, Eq) struct Tap { at: u64 = 0, x: f32 = 0.0, y: f32 = 0.0 }
-
 /// What the pointer is holding.
 enum Grab {
     None
@@ -35,23 +32,12 @@ fn App.touch(mut s: App, t: Touch, x: f32, y: f32, alt: bool, shift: bool) {
         .Lost => { s.let_loose(); s.let_go() }
         .Menu => { s.close_menu(); s.context(x, y) }
         .Wheel { dx, dy } => s.roll(x, y, dx, dy, shift)
-        .Down { at } => {
+        .Down { twice } => {
             if s.menu.open is .Some(_) { s.close_menu(); return }
             s.let_loose()
-            let double = s.taps_twice(at, x, y)
-            s.press(x, y, double)
+            s.press(x, y, twice)
         }
     }
-}
-
-/// Whether a press at the time `at` is the second of two. The time between them is the system's own, and a
-/// hand may move a little. A press without a time never counts.
-fn App.taps_twice(mut s: App, at: u64, x: f32, y: f32) -> bool {
-    if at == 0 { return false }
-    let t = s.last_tap
-    let double = t.at != 0 && at >= t.at && at - t.at <= s.double_time && (x - t.x).abs() <= 6.0 && (y - t.y).abs() <= 6.0
-    s.last_tap = if double { Tap {} } else { Tap { at, x, y } }
-    double
 }
 
 fn App.close_menu(mut s: App) { s.menu = shell.MenuAt {}; s.pop = .None }

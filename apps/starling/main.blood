@@ -322,12 +322,13 @@ fn App.work(mut s: App, mut d: Desk, k: Desks, move job: Job) needs { std.sys.Fs
         }
         .SavePreset { name } => if s.at() is .Some(i) {
             let t = s.doc.song.tracks[i].clone()
-            t.clips = []; t.takes = []; t.mute = false; t.solo = false; t.detector = ""; t.bus = ""; t.source = ""; t.midi_out = ""; t.midi_source = ""; t.automation = []
+            t.alone()
             s.supply(mut d, k)
             let _ = k.chores.try_send(.Store { song: Song { tracks: [move t] }, path: "${d.home}Presets/${name}.starling", name })
         }
         .SavePack { name } => if s.at() is .Some(i) {
             let t = Track { name: name.clone(), kind: "Audio", id: s.ids.next(), effects: s.doc.song.tracks[i].effects.clone(), blend: s.doc.song.tracks[i].blend }
+            t.alone()
             let _ = k.chores.try_send(.Store { song: Song { tracks: [move t] }, path: "${d.home}Packs/${name}.starling", name })
         }
         .UsePreset { path } => s.wait_for(mut d, k, "Opening ${stem(path)}", .Preset { path: path.clone(), pack: false })
@@ -463,7 +464,7 @@ fn run(k: Desks, o: Launch, home: str, folder: str, rooms: str, mut u: update.Up
     let sized: (f32, f32, f32) = (0.0, 0.0, 0.0)
     let (sized_at, awake): (u64, u64) = (0, 0)
     let (calm, step, hold): (u64, u64, u64) = (0, 0, 0)
-    s.double_time = desk.double_click_time()
+    s.doubles.limit = desk.double_click_time()
     let bar: Vec<desk.MenuRow> = []
     let bar_msgs: Vec<Option<Msg>> = []
     while r.next(mut s, |s, mut sh| {
@@ -564,7 +565,7 @@ fn run(k: Desks, o: Launch, home: str, folder: str, rooms: str, mut u: update.Up
         // The note beside the button under the pointer.
         if r.find_slot(id) is .Some(at) {
             let leased = r.take_slot(at)
-            if move leased is .Some(w) { let (t, drawn) = s.tips.watch(w.session.scene, s.now, || s.menus()); s.tips = move t; if drawn { changed = true }; r.restore_slot(at, move w) }
+            if move leased is .Some(w) { s.doubles.watch(w.session.scene); let (t, drawn) = s.tips.watch(w.session.scene, s.now, || s.menus()); s.tips = move t; if drawn { changed = true }; r.restore_slot(at, move w) }
         }
         if changed || waking { r.invalidate(id) }
         r.set_idle_wait_ms(if d.timing.left > 0 { 0 } else if s.deck.playing || s.deck.settling || waking || s.tune.len() > 0 { 4 } else if s.deck.live.len() > 0 || s.held.len() > 0 || s.taps.len() > 0 { 12 } else if s.busy is .Some(_) || !settled { 8 } else { 40 })
@@ -589,7 +590,7 @@ fn run(k: Desks, o: Launch, home: str, folder: str, rooms: str, mut u: update.Up
             if name.starts_with("Drag ") {
                 let part = name.split(" ")
                 let (x, y) = ((std.num.parse_f64(part[1]) ?? 0.0).to_f32(), (std.num.parse_f64(part[2]) ?? 0.0).to_f32())
-                s.act(.Touch { t: .Down { at: 0 }, x, y, alt: true, shift: false })
+                s.act(.Touch { t: .Down { twice: false }, x, y, alt: true, shift: false })
                 d.timing = Timing { left: 400, drag: .Some((x, y)) }
                 continue
             }
@@ -651,7 +652,7 @@ fn App.named_step(s: App, name: str) -> Vec<Msg> {
         "Escape" => return [Msg.Escape]
         "Check" => if name == "Check Now" { return [Msg.About { step: .Look }] }
         "Close" => return [Msg.Dismiss]
-        "Click" => if part.len() == 3 { let (x, y) = ((std.num.parse_f64(part[1]) ?? 0.0).to_f32(), n.to_f32()); return [Msg.Touch { t: .Down { at: 0 }, x, y, alt: false, shift: false }, Msg.Touch { t: .Up, x, y, alt: false, shift: false }] }
+        "Click" => if part.len() == 3 { let (x, y) = ((std.num.parse_f64(part[1]) ?? 0.0).to_f32(), n.to_f32()); return [Msg.Touch { t: .Down { twice: false }, x, y, alt: false, shift: false }, Msg.Touch { t: .Up, x, y, alt: false, shift: false }] }
         "Menu" => if part.len() == 3 { return [Msg.Touch { t: .Menu, x: (std.num.parse_f64(part[1]) ?? 0.0).to_f32(), y: n.to_f32(), alt: false, shift: false }] }
         "Bar" => return [Msg.Menu { step: .Toggle { i } }]
         "Mix" => if part.len() == 2 { return [Msg.Go { tool: .Mix }, Msg.Touch { t: .Wheel { dx: 0.0, dy: 0.0 - n.to_f32() }, x: s.info.w / 2.0, y: s.info.h / 2.0, alt: false, shift: false }] }

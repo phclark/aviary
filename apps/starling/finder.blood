@@ -9,7 +9,7 @@ struct Found { key: str, shelf: str, group: str, name: str, hint: str = "", also
 /// What a browser shows. `top` is the first row on show, and `low` the first group.
 struct Finder { find: str = "", shelf: str = "All", group: str = "", top: u64 = 0, low: u64 = 0, at: str = "", rest: f64 = 0.0 }
 
-enum Look_ { Find { text: str }, Shelf { name: str }, Group { name: str }, Roll { by: f64, groups: bool }, Pick { key: str, at: u64 = 0, y: f32 = 0.0 }, Renew, Chains, Star { key: str }, Next { by: i64 }, Use, Phrase }
+enum Look_ { Find { text: str }, Shelf { name: str }, Group { name: str }, Roll { by: f64, groups: bool }, Pick { key: str, clicks: u32 = 0u32 }, Renew, Chains, Star { key: str }, Next { by: i64 }, Use, Phrase }
 
 const STARS: str = "Favorites"
 const MINE: str = "My sounds"
@@ -126,9 +126,10 @@ fn finder_view(mut v: ui.View<Msg>, s: App, a: shell.Area) {
             let style = v.style(ui.Style { radius: 7.0, bg: .Some(if on { shell.veil(VIOLET, 0.2) } else { ui.Color.clear() }), hover_bg: .Some(shell.veil(0xffffff, 0.1)) })
             let key = f.key.clone()
             v.stack("found $i", shell.at(area(r.x, r.y, r.w - 30.0, r.h))) { mut v =>
+                let (own, twice) = (v.scope_id().child("press"), s.doubles)
                 v.button_box("press", "", shell.pt(r.w - 30.0), shell.pt(r.h), style, .Look { step: .Pick { key: key.clone() } })
                 v.describe_label("${f.name}, ${f.hint}${if on { ", on" } else { "" }}")
-                v.on_input_masked(ui.InputMask.of(.Down), |move ev| if ev.kind is .Down { .. } { ui.Reply<Msg>.Send(Msg.Look { step: .Pick { key: key.clone(), at: ev.time_ns, y: ev.y } }) } else { ui.Reply<Msg>.Pass })
+                v.on_input_masked(ui.InputMask.of(.Down), |move ev| if ev.kind is .Down { clicks: n, .. } { ui.Reply<Msg>.Send(Msg.Look { step: .Pick { key: key.clone(), clicks: twice.clicks(own, ev, n) } }) } else { ui.Reply<Msg>.Pass })
             }
             let y = r.y + r.h / 2.0
             let name_w = std.num.min(v.measure_text(f.name, shell.type_face(13.0, .Semi)) + 14.0, if sounds { r.w * 0.55 } else { 150.0 })
@@ -207,10 +208,10 @@ fn App.look_around(mut s: App, step: Look_) {
             if sounds { s.sounds = d.clone(); s.try_entry(d.at) } else { s.fx = d.clone() }
             return
         }
-        .Pick { key, at, y } => {
+        .Pick { key, clicks } => {
             // A press comes first as the pointer going down, and again when it is let go.
-            if at == 0 && d.at == key { return }
-            let double = s.taps_twice(at, 1.0, y) && d.at == key
+            if clicks == 0u32 && d.at == key { return }
+            let double = clicks == 2u32 && d.at == key
             d.at = key.clone()
             if sounds { s.sounds = move d; if double { s.use_entry(key) } else { s.try_entry(key) } } else { s.fx = move d; if double { s.use_effect(key) } }
             return

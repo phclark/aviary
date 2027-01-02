@@ -221,15 +221,16 @@ fn track_line(mut v: ui.View<Msg>, key: str, x: f32, y: f32, w: f32, r: shell.Ra
 
 /// Makes an area answer for a slider whose line starts `pad` points in from both sides. A drag is one
 /// edit, a double click gives back the usual value, and arrow keys step by one.
-fn slide(mut v: ui.View<Msg>, key: str, label: str, a: shell.Area, pad: f32, r: shell.Range, d: Dial, note: str = "") {
+fn slide(mut v: ui.View<Msg>, key: str, label: str, a: shell.Area, pad: f32, r: shell.Range, d: Dial, twice: shell.Taps, note: str = "") {
     let clear = v.style(ui.Style { bg: .Some(ui.Color.clear()) })
     v.stack(key, shell.at(a)) { mut v =>
+        let own = v.scope_id().child("press")
         v.button_box("press", "", shell.pt(a.w), shell.pt(a.h), clear, .Turn { dial: d.clone(), slide: .Step { by: 1 } })
         v.describe_label(label)
         v.describe_range(r.value.to_f32(), r.low.to_f32(), r.high.to_f32(), true, true)
         if note != "" { shell.hint(mut v, note) }
         v.on_input_masked(ui.InputMask.of(.Down), |move ev| {
-            if ev.kind is .Down { clicks: n, .. } { if n == 2u32 { return ui.Reply<Msg>.Send(Msg.Turn { dial: d.clone(), slide: .Reset }) } }
+            if ev.kind is .Down { clicks: n, .. } { if twice.clicks(own, ev, n) == 2u32 { return ui.Reply<Msg>.Send(Msg.Turn { dial: d.clone(), slide: .Reset }) } }
             ui.Reply<Msg>.Pass
         })
         v.on_drag(|ev: ui.DragEvent| -> Option<Msg> {
@@ -252,7 +253,7 @@ fn value_bar(mut v: ui.View<Msg>, s: App, key: str, name: str, x: f32, y: f32, w
     text(mut v, "${key} name", x, y - 10.0, name, 13.0, TEXT, .Left, w - 42.0)
     text(mut v, "${key} value", x + w, y - 10.0, if caption.len() > 0 { caption.clone() } else { short_number(s.dial_value(d)) }, 13.0, VIOLET, .Right)
     track_line(mut v, key, x, y + 8.0, w, r)
-    slide(mut v, key, name, area(x - 3.0, y - 21.0, w + 6.0, 40.0), 3.0, r, d)
+    slide(mut v, key, name, area(x - 3.0, y - 21.0, w + 6.0, 40.0), 3.0, r, d, s.doubles)
 }
 
 /// A number the way people write it: no trailing zeros and at most `places` after the point.

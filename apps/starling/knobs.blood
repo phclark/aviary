@@ -67,7 +67,7 @@ fn knob_cell(mut v: ui.View<Msg>, s: App, t: Track, b: Table, values: [f64], a: 
     // One that goes both ways fills from its middle.
     let line = if c.low < 0.0 && c.high > 0.0 && c.curve == .Even { shell.Range { low: -notch_of(c, 0.0), high: r.high - notch_of(c, 0.0), value: r.value - notch_of(c, 0.0) } } else { r }
     track_line(mut v, key, a.x, ly, w, line)
-    slide(mut v, key, "$name, $said", area(a.x - 4.0, a.y + 1.0, a.w + 8.0, a.h - 2.0), 4.0, r, d, c.hint)
+    slide(mut v, key, "$name, $said", area(a.x - 4.0, a.y + 1.0, a.w + 8.0, a.h - 2.0), 4.0, r, d, s.doubles, c.hint)
 }
 
 /// The picture's own dark ground with the picture on it, which `App.sync` painted.

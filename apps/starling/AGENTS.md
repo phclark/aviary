@@ -17,7 +17,7 @@ To prove a change in the window, use the [verify-starling](../../.agents/skills/
 | --- | --- |
 | `model.blood` | The song, its edits and undo |
 | `file.blood` | `.starling` projects. Version 1 is the format of 0.1.0. A song with anything newer is version 2, which 0.1.0 refuses |
-| `midi.blood`, `wave.blood` | MIDI files, uncompressed sound files, and other sample rates |
+| `midi.blood`, `imported.blood`, `wave.blood` | MIDI files and the instruments they get, uncompressed sound files, and other sample rates |
 | `graph.blood` | The engine: tracks, buses, sends, detectors, both mixes and the finish |
 | `instruments.blood`, `effects.blood`, `noise.blood` | What the tracks are made of |
 | `sounds.blood`, `standin.blood` | The instruments and effects that remember, by id. Only this file knows their packages. They keep to [`packages/tone`](../../packages/tone/README.md) |
@@ -42,7 +42,7 @@ To prove a change in the window, use the [verify-starling](../../.agents/skills/
 | `plugs.blood` | Plug-ins as the window sees them: what the song uses, what is loaded, and when a changed state goes into the song |
 | `listening.blood` | The outputs and levels that this computer keeps |
 | `session.blood` | The open song as assistants see it, and the thread that holds the connection |
-| `orders.blood`, `arrange.blood`, `describe.blood` | What assistants may ask for, the edits that come of it, and the answers |
+| `orders.blood`, `arrange.blood`, `assist.blood`, `describe.blood` | What assistants may ask for, the edits that come of it, and the answers |
 | `tools`, `helper` | The tools' descriptions, and the program StarlingMCP that assistants start |
 | `renewal.blood` | Newer versions, and what is left to do after the step from 0.1.0 |
 | `pace.blood` | Times the engine |

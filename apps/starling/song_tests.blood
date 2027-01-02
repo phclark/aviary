@@ -115,6 +115,8 @@ test "a damaged or foreign project is refused" {
     }
 }
 
+priv fn hexed(c: u8) -> u8 { if c >= 97u8 { c - 87u8 } else { c - 48u8 } }
+
 test "notes survive a MIDI file" {
     let t = Track { name: "Lead", id: "t", clips: [Clip { start: 2.0, length: 4.0, notes: [Note { start: 0.0, pitch: 60, length: 1.0, velocity: 90 }, Note { start: 1.5, pitch: 64, length: 2.0, velocity: 33 }] }] }
     let b = write_midi(Song { bpm: 120.0, tracks: [move t] })
@@ -122,6 +124,13 @@ test "notes survive a MIDI file" {
     assert back.len() == 1 && back[0].name == "Lead"
     let notes = [(back[0].clips[0].start + n.start, n.pitch, n.length, n.velocity) for n in back[0].clips[0].notes]
     assert notes == [(2.0, 60i64, 1.0, 90i64), (3.5, 64i64, 2.0, 33i64)]
+    assert back[0].instrument == SYNTH && back[0].sound == "Felt Hour"
+    // A violin named in a part of its own, and drums on the tenth channel.
+    let parts = ["4d54726b 00000007 00c028 00ff2f00", "4d54726b 00000015 00903c50 00993640 8360803c00 00893600 00ff2f00"]
+    let file = "4d546864 00000006 0001 0002 01e0 ${parts[0]} ${parts[1]}".replace(" ", "")
+    let bytes: Vec<u8> = [hexed(file.byte(i * 2)) * 16u8 + hexed(file.byte(i * 2 + 1)) for i in 0..file.len() / 2]
+    let two = read_midi(bytes, mut Ids.fixed(1))?
+    assert two.len() == 2 && two[0].instrument == "strings/violin" && two[1].instrument == KIT && two[1].clips[0].notes[0].pitch == 54
     for n in 0..b.len() { let _ = try read_midi(b.view_of()[0..n], mut Ids.fixed(1)) }
     assert refused((try read_midi(std.bytes.of_str("not midi"), mut Ids.fixed(1))))
 }

@@ -181,6 +181,14 @@ test "a card turns, switches and carries its effect, and the row rolls" {
         h.drag(mut s, k.x + 4.0, k.y + k.h * 0.6, k.x + k.w * 0.8, k.y + k.h * 0.6)
         assert s.doc.past.len() == steps + 1 && s.doc.song.tracks[i].effects[2].params.len() == 1
         h.do(mut s, .Undo)
+        // Two slow presses give back the usual value.
+        h.drag(mut s, k.x + 4.0, k.y + k.h * 0.6, k.x + k.w * 0.8, k.y + k.h * 0.6)
+        let moved = s.doc.song.tracks[i].effects[2].params.clone()
+        h.click(mut s, k.x + k.w * 0.8, k.y + k.h * 0.6)
+        h.time += 420_000_000
+        h.press(mut s, k.x + k.w * 0.8 + 2.0, k.y + k.h * 0.6)
+        assert moved.len() == 1 && s.doc.song.tracks[i].effects[2].params != moved
+        while s.doc.past.len() > steps { h.do(mut s, .Undo) }
         // By its name it is carried in front of the one before it, and back with one step.
         h.drag(mut s, c.area.x + 80.0, c.area.y + 19.0, d.area.x + 20.0, c.area.y + 30.0)
         assert order_of(s) == "equalizer compressor hall delay" && s.step == 2 && s.doc.past.len() == steps + 1
