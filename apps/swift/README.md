@@ -7,11 +7,13 @@ A video editor for Windows 10 and later and Apple Silicon Macs. It is written in
 - Change speed and volume, and choose how many seconds a clip takes to fade in and to fade out. Photos have a duration instead of a speed. Speech and music keep their pitch at any speed.
 - Crop, straighten, turn or flip any video or photo. **Resize** sets its size and place in the frame, and makes the movie wide, portrait or square.
 - Adjust light, color and detail, start from a style, or press U for automatic light and color. They are the tools of [Kestrel](../kestrel), and the same values give the same picture. Copy the adjustments of one clip to another, or to all of them.
-- Add any number of texts. They have their own layer on the timeline, where you move and resize them like clips. Drag a text in the picture to place it and double-click it to type. Choose its font, size, color, bold, italic, underline, strikethrough, alignment and fades.
+- Add any number of texts. Each has its own row on the timeline, where you move and resize it like a clip. Drag it to a higher row to put it in front. Drag a text in the picture to place it and double-click it to type. Choose its font, size, color, bold, italic, underline, strikethrough, alignment and fades.
 - Lay several sounds under the picture. Each has its own row, position, trim, volume and fade.
 - Export an MP4 at 720p or 1080p. The Export window shows the length and an estimated size first.
 
-Space plays, H hides the controls and B the sidebar. Every action is in the menus with its key. Your original files are never changed.
+Space plays, H hides the controls and B the sidebar. Every action is in the menus with its key. Click a number in the sidebar to type it. Your original files are never changed.
+
+On the timeline, the wheel scrolls, and with Ctrl or Command it zooms at the pointer. Drag the ruler to move the timeline, or drag anywhere with the middle button. Click the ruler to go there, and drag the white handle to scrub.
 
 ## Projects
 

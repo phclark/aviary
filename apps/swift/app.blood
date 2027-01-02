@@ -50,7 +50,7 @@ pub enum Ask {
 pub enum Reply { Yes, No, Cancel }
 
 @derive(Copy, Eq)
-pub enum Grab { Down { clicks: u32 }, Move, Up, Menu, Wheel { dx: f32, dy: f32, shift: bool } }
+pub enum Grab { Down { clicks: u32 }, Move, Up, Menu, Middle, Wheel { dx: f32, dy: f32, up: bool, zoom: bool, fine: bool } }
 
 @derive(Eq)
 pub enum Msg {
@@ -149,12 +149,13 @@ enum Job {
 struct Media { item: Clip, picture: shell.Pixels, size: Size = Size { w: 0, h: 0 }, art: ui.ImageId = ui.ImageId.none(), peaks: Vec<f32> = [], picked: bool = false }
 
 @derive(Copy, Eq)
-pub enum Hold { None, Seek, Move, TrimStart, TrimEnd }
+pub enum Hold { None, Seek, Move, TrimStart, TrimEnd, Pan, Bar, TextBar, TrackBar }
 
 /// A press on the timeline that hasn't been let go. `at` is the moment that was taken hold of. `moved` says
-/// that it is a drag, and `more` how far past its end the timeline has been pulled.
+/// that it is a drag, and `more` how far past its end the timeline has been pulled. When the view itself is
+/// dragged, `at` is its left end at the start and `row` the first row of texts or sounds.
 @derive(Copy)
-struct Pull { hold: Hold = .None, from: f32 = 0.0, to: f32 = 0.0, at: f64 = 0.0, moved: bool = false, more: f64 = 0.0 }
+struct Pull { hold: Hold = .None, from: f32 = 0.0, to: f32 = 0.0, y0: f32 = 0.0, y: f32 = 0.0, at: f64 = 0.0, row: u64 = 0, middle: bool = false, moved: bool = false, more: f64 = 0.0 }
 
 /// A text in the picture that is being dragged: where the press was, where the text was and the room it
 /// took. The guides show while it sits exactly in the middle.
@@ -234,7 +235,7 @@ struct App {
     skipping: bool = false
     quiet: bool = false, comparing: bool = false, full: bool = false, muted: bool = false
     playing: bool = false, round: u64 = 0
-    view: View = View {}, follow: bool = false, pull: Pull = Pull {}, crept: u64 = 0, hover: Option<(Lane, u64, Hold)> = .None
+    view: View = View {}, follow: bool = false, loose: bool = false, pull: Pull = Pull {}, crept: u64 = 0, climbed: u64 = 0, hover: Option<(Lane, u64, Hold)> = .None
     media: Vec<Media> = [], media_round: u64 = 0
     menu: shell.MenuAt = shell.MenuAt {}
     asking: Option<Ask> = .None
@@ -252,7 +253,7 @@ struct App {
 
 fn App.say(mut s: App, text: str) { s.note = text.clone(); s.note_until = s.now + 3_000_000_000 }
 fn App.ready(s: App) -> bool { s.begun || s.p.clips.len() + s.p.tracks.len() > 0 }
-fn App.plan(s: App) -> Plan { plan(s.info.w, s.info.h, s.quiet, rows_in(text_rows(s.p.texts))) }
+fn App.plan(s: App) -> Plan { plan(s.info.w, s.info.h, s.quiet, s.p.texts.len()) }
 fn App.foot(s: App) -> Foot { foot(s.plan(), s.p.tracks.len()) }
 fn App.unsaved(s: App) -> bool { s.ready() && s.p != s.kept }
 fn App.still(s: App) -> bool { s.ready() && !s.playing && !s.board }
@@ -333,6 +334,7 @@ fn App.seek(mut s: App, t: f64, select: bool) {
     if select { s.finish() }
     s.t = std.num.clamp(t, 0.0, s.length)
     s.follow = true
+    s.loose = false
     // A selected sound or text stays selected, so that it can be split where the playhead goes.
     if select && s.lane == .Clip && s.p.clips.len() > 0 { s.choose(.Clip, s.active()) }
 }
@@ -620,7 +622,7 @@ fn App.act(mut s: App, move msg: Msg) {
         if msg == Msg.Crop { return }
     }
     // Everything except playing itself stops the movie first. Only the press itself does something to the picture then.
-    if s.playing && !(msg is .Window { .. } | .Play | .Mute | .Full | .Snap | .StopMaking | .Menu { .. } | .Hover { .. }) { s.pause(); if msg is .Stage { .. } { return } }
+    if s.playing && !(msg is .Window { .. } | .Play | .Mute | .Full | .Snap | .StopMaking | .Menu { .. } | .Hover { .. } | .Strip { .. }) { s.pause(); if msg is .Stage { .. } { return } }
     match msg {
         .Window { info } => s.info = info
         .Grip { step } => {
@@ -655,8 +657,9 @@ fn App.act(mut s: App, move msg: Msg) {
         }
         .Duplicate => if s.lane == .Text { s.edit_text(.Duplicate) } else { s.edit(.Duplicate) }
         .Delete => if s.lane == .Text { s.edit_text(.Delete) } else { s.edit(.Delete) }
-        .Earlier => if s.lane == .Clip && s.index > 0 { s.edit(.Move { to: s.index - 1 }) }
-        .Later => if s.lane == .Clip && s.index + 1 < s.p.clips.len() { s.edit(.Move { to: s.index + 1 }) }
+        // A text moves behind or in front of the next one.
+        .Earlier => if s.index > 0 { if s.lane == .Clip { s.edit(.Move { to: s.index - 1 }) } else if s.lane == .Text { s.edit_text(.Move { to: s.index - 1 }) } }
+        .Later => if s.lane == .Clip && s.index + 1 < s.p.clips.len() { s.edit(.Move { to: s.index + 1 }) } else if s.lane == .Text { s.edit_text(.Move { to: s.index + 1 }) }
         .Show { side, flip } => s.show(side, flip)
         .Sidebar => { s.finish(); let was = s.open && !s.quiet; s.quiet = false; s.open = !was }
         .Crop => { s.finish(); s.quiet = false; if s.lane == .Clip { s.open_crop() } }
@@ -691,6 +694,8 @@ fn App.act(mut s: App, move msg: Msg) {
             s.comparing = false
             if s.t >= s.length - 0.01 { s.t = 0.0 }
             s.playing = true
+            s.loose = false
+            s.follow = true
             s.jobs.push(.Play)
         }
         .Step { by } => { let k = (s.t * FPS + HAIR).floor() + by.to_f64(); s.seek(std.num.min(k / FPS, std.num.max(0.0, s.length - HAIR)), true) }

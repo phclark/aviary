@@ -19,7 +19,7 @@ To prove a change in the window, use the [verify-swift](../../.agents/skills/ver
 | `app.blood` | The state, and `App.act`, which every click, key and menu row goes through |
 | `menus.blood` | The one list of menus. It feeds the Windows bar, the Mac's menu bar and every shortcut |
 | `words.blood`, `texts.blood`, `fonts.blood` | The texts over the movie, writing and dragging them, and finding this computer's fonts |
-| `timeline.blood` | What a press, a drag and the wheel do on the timeline |
+| `timeline.blood`, `scroll.blood` | What a press and a drag do on the timeline, and everything that scrolls or zooms it |
 | `plan.blood`, `panel.blood` | Where everything goes, for every window size, and what each tab of the sidebar holds |
 | `draw.blood`, `sidebar.blood`, `lanes.blood`, `sheets.blood`, `film.blood` | Drawing only. `film.blood` paints the timeline as one picture |
 | `start.blood` | The first screen: New project, Open project, and the recent ones |

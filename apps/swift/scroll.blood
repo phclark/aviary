@@ -1,0 +1,140 @@
+/// Scrolling the timeline: the wheel, a drag on the ruler or on empty room, the middle button, two fingers
+/// and the slim bars. Every place on the timeline answers them in the same way.
+namespace swift
+
+/// How near to the playhead's handle a press on the ruler takes hold of it, in points.
+const HANDLE: f32 = 8.0
+/// How far a click of the wheel goes, in points.
+const NOTCH: f32 = 120.0
+
+/// The farthest the left end goes: past the end of the movie, until half of what shows is empty. So there is
+/// always room to work behind the last clip.
+fn App.farthest(s: App) -> f64 { std.num.max(0.0, s.span() - s.reach().span * 0.5) }
+
+/// Says that the person moved the view. While the movie plays it stays there, even when the playhead is out
+/// of sight.
+priv fn App.wander(mut s: App) { s.loose = s.playing }
+
+/// Moves the view sideways by points of the window.
+fn App.slide_by(mut s: App, points: f32) {
+    let r = s.reach()
+    s.view.left = std.num.clamp(r.left + points.to_f64() / r.scale, 0.0, s.farthest())
+    s.wander()
+}
+
+/// Moves the texts or the sounds up and down by points, a whole row at a time.
+fn App.climb(mut s: App, lane: Lane, points: f32) {
+    let f = s.foot()
+    let tall = if lane == .Text { f.line } else { f.each }
+    s.view.slip += points
+    let n = (s.view.slip / tall).trunc()
+    if n == 0.0 { return }
+    s.view.slip -= n * tall
+    s.climb_to(lane, (if lane == .Text { s.lowest(f).to_i64() } else { s.first(f).to_i64() }) + (if lane == .Text { 0.0 - n } else { n }).to_i64())
+}
+priv fn App.climb_to(mut s: App, lane: Lane, row: i64) {
+    let f = s.foot()
+    if lane == .Text { s.view.up = std.num.clamp(row, 0, std.num.max(0, s.p.texts.len().to_i64() - f.rows.to_i64())).to_u64() }
+    else { s.view.first = std.num.clamp(row, 0, std.num.max(0, s.p.tracks.len().to_i64() - f.seen.to_i64())).to_u64() }
+}
+
+/// Zooms and keeps the moment under `x` where it is.
+fn App.zoom_at(mut s: App, by: f64, x: f32) {
+    let f = s.foot()
+    let at = s.reach().at(std.num.clamp(x, f.pad, f.end))
+    s.view.zoom = std.num.clamp(s.view.zoom * by, 1.0, 64.0)
+    let r = s.reach()
+    s.view.left = std.num.clamp(at - (std.num.clamp(x, f.pad, f.end) - f.pad).to_f64() / r.scale, 0.0, if s.view.zoom <= 1.0 { 0.0 } else { s.farthest() })
+    s.wander()
+}
+
+/// A turn of the wheel or two fingers, in points. It goes sideways wherever the pointer is. `up` asks for the
+/// rows instead, and `fine` says that two fingers can mean up and down themselves.
+fn App.roll(mut s: App, dx: f32, dy: f32, up: bool, zoom: bool, fine: bool, x: f32, y: f32) {
+    let f = s.foot()
+    let lane = if y >= f.low { Lane.Track } else { Lane.Text }
+    let more = if lane == .Track { s.p.tracks.len() > f.seen } else { s.p.texts.len() > f.rows }
+    if zoom { s.zoom_at((1.3f64).pow(0.0 - (dy + dx).to_f64() / NOTCH.to_f64()), x); return }
+    if up { s.climb(lane, if dy != 0.0 { dy } else { dx }); return }
+    if fine && more && y >= f.texts && !(y >= f.lane && y < f.low) && dy.abs() > dx.abs() { s.climb(lane, dy); return }
+    s.slide_by(if dx.abs() > dy.abs() { dx } else { dy })
+}
+
+/// The bar below the timeline, when there is more than fits: its handle, and how many seconds its whole
+/// length stands for.
+fn App.bar(s: App) -> Option<(shell.Area, f64)> {
+    let (f, r) = (s.foot(), s.reach())
+    let all = std.num.max(s.span(), r.left + r.span)
+    if r.span >= all - 0.0001 { return .None }
+    let wide = f.end - f.pad
+    let w = std.num.max(28.0, wide * (r.span / all).to_f32())
+    .Some((shell.Area { x: f.pad + (wide - w) * (r.left / (all - r.span)).to_f32(), y: f.box.y + f.box.h - 5.0, w, h: 3.0 }, all))
+}
+/// The one beside the texts or the sounds.
+fn App.side_bar(s: App, lane: Lane) -> Option<shell.Area> {
+    let f = s.foot()
+    let (n, seen, top, tall, first) = if lane == .Text {
+        let n = s.p.texts.len()
+        (n, f.rows, f.texts, f.line * f.rows.to_f32() - 2.0, n - std.num.min(n, s.lowest(f) + f.rows))
+    } else { (s.p.tracks.len(), f.seen, f.low, f.each * f.seen.to_f32() - 3.0, s.first(f)) }
+    if n <= seen { return .None }
+    let h = std.num.max(12.0, tall * seen.to_f32() / n.to_f32())
+    .Some(shell.Area { x: f.pad - 8.0, y: top + (tall - h) * first.to_f32() / (n - seen).to_f32(), w: 3.0, h })
+}
+
+/// What a press on the ruler, a bar or empty room takes hold of.
+fn App.hold_at(s: App, x: f32, y: f32) -> Hold {
+    let f = s.foot()
+    if y >= f.box.y + f.box.h - 8.0 && s.bar() is .Some(_) { return .Bar }
+    if x < f.pad - 3.0 {
+        if y >= f.texts && y < f.lane && s.side_bar(.Text) is .Some(_) { return .TextBar }
+        if y >= f.low && s.side_bar(.Track) is .Some(_) { return .TrackBar }
+    }
+    if y < f.texts && (x - s.reach().x(s.t)).abs() <= HANDLE { .Seek } else { .Pan }
+}
+
+/// Follows a drag that scrolls.
+fn App.haul(mut s: App) {
+    let p = s.pull
+    let f = s.foot()
+    match p.hold {
+        .Pan => {
+            s.view.left = std.num.clamp(p.at - (p.to - p.from).to_f64() / s.reach().scale, 0.0, s.farthest())
+            // The middle button takes the rows along as well.
+            if p.middle {
+                let n = ((p.y - p.y0) / f.line).round().to_i64()
+                if p.y0 >= f.low { s.climb_to(.Track, p.row.to_i64() - ((p.y - p.y0) / f.each).round().to_i64()) } else { s.climb_to(.Text, p.row.to_i64() + n) }
+            }
+        }
+        .Bar => if s.bar() is .Some((a, all)) {
+            let room = f.end - f.pad - a.w
+            if room > 0.5 { s.view.left = std.num.clamp(p.at + (p.to - p.from).to_f64() / room.to_f64() * (all - s.reach().span), 0.0, s.farthest()) }
+        }
+        .TextBar | .TrackBar => {
+            let lane = if p.hold == .TextBar { Lane.Text } else { Lane.Track }
+            let a = s.side_bar(lane) ?? { return }
+            let text = lane == .Text
+            let (n, seen, tall) = if text { (s.p.texts.len(), f.rows, f.line * f.rows.to_f32() - 2.0) } else { (s.p.tracks.len(), f.seen, f.each * f.seen.to_f32() - 3.0) }
+            let by = ((p.y - p.y0) / std.num.max(1.0, tall - a.h) * (n - seen).to_f32()).round().to_i64()
+            s.climb_to(lane, if text { p.row.to_i64() - by } else { p.row.to_i64() + by })
+        }
+        _ => ()
+    }
+    s.wander()
+}
+
+/// Where the rows stand now, for a drag that moves them.
+fn App.row_now(s: App, track: bool) -> u64 { let f = s.foot(); if track { s.first(f) } else { s.lowest(f) } }
+
+/// What the note of the ruler says, in pairs: what happens, and how.
+fn App.ruler_note(s: App) -> Vec<(str, str)> {
+    let mac = std.os.target() is .MacOs
+    let main = if mac { "⌘" } else { "Ctrl" }
+    let out: Vec<(str, str)> = [
+        ("Move the playhead", "Click, or ← →"), ("Scrub", "Drag the white handle"), ("Move the timeline", "Drag, or middle button anywhere")
+        ("Scroll", if mac { "Two fingers, or wheel" } else { "Wheel" }), ("Zoom", "${main} and wheel, or = −"), ("Show everything", "0")
+    ]
+    let f = s.foot()
+    if s.p.texts.len() > f.rows || s.p.tracks.len() > f.seen { out.push(("Rows up and down", if mac { "⌥ and wheel, or two fingers" } else { "Alt and wheel" })) }
+    move out
+}

@@ -45,6 +45,7 @@ fn App.apply_text(mut s: App, move act: TextAct) {
             if show && s.any() { s.t = std.num.min(s.start(), s.length) }
             s.follow = true
             s.match_tint()
+            s.reveal()
         }
     }
 }
@@ -184,7 +185,7 @@ fn App.stage_press(mut s: App, g: Grab, x: f32, y: f32) {
         }
         .Move => s.carry_to(x, y)
         .Up => { let moved = if s.carry is .Some(c) { c.moved } else { false }; s.carry = .None; if moved { s.finish() } }
-        .Wheel { .. } => ()
+        .Wheel { .. } | .Middle => ()
     }
 }
 

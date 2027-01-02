@@ -59,6 +59,8 @@ fn App.menus(s: App) -> Vec<shell.Menu<Msg>> {
         shell.entry("Reset Clip", .None, some && !write, Msg.ResetClip)
         shell.gap<Msg>()
         shell.entry("Add Text", shell.Keys.Plain { ch: key("t") }, steps, Msg.AddText)
+        shell.entry("Bring Text Forward", shell.Keys.Main { ch: key("]") }, write && s.index + 1 < s.p.texts.len(), Msg.Later)
+        shell.entry("Send Text Back", shell.Keys.Main { ch: key("[") }, write && s.index > 0, Msg.Earlier)
         shell.option("Bold", shell.Keys.Main { ch: key("b") }, write, write && t.bold, Msg.Style { mark: .Bold })
         shell.option("Italic", shell.Keys.Main { ch: key("i") }, write, write && t.italic, Msg.Style { mark: .Italic })
         shell.option("Underline", shell.Keys.Main { ch: key("u") }, write, write && t.underline, Msg.Style { mark: .Underline })

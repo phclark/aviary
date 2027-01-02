@@ -1,0 +1,205 @@
+/// Scrolling and the rows of texts, with real pointer input through the drawn window.
+namespace swift
+
+/// The sample with as many texts, all at the start, named a, b, c and so on.
+fn stacked(n: u64) -> App {
+    let s = sample_app()
+    s.seek(0.0, true)
+    for i in 0..n { s.act(.AddText); s.act(.Write { text: "abcdefgh"[i..(i + 1)].clone() }) }
+    s.finish()
+    s.typing = false
+    move s
+}
+fn order(s: App) -> str { let out = ""; for t in s.p.texts { out = "${out}${t.words}" }; out }
+/// Every kind of place the pointer can be over: buttons, ruler, text, clip, sound, empty room and the buttons
+/// at the end of each lane.
+fn spots_on(s: App) -> [(f32, f32); 9] {
+    let (f, _r, y) = lanes(s)
+    let x = f.pad + 400.0
+    [(f.pad + 300.0, f.row), (688.0, f.row), (x, f.top + 9.0), (f.pad + 60.0, f.texts + 6.0), (x, y), (x, f.low + 8.0), (f.end - 40.0, f.low + 8.0), (f.end + 15.0, y), (f.pad - 6.0, y)]
+}
+
+test "the wheel goes sideways wherever the pointer is, with Shift and with two fingers too" {
+    let s = stacked(1)
+    s.view.zoom = 4.0
+    let h = Hand.new(s)
+    for (x, y) in spots_on(s) {
+        for (dx, dy, shift, precise) in [(0.0f32, 24.0f32, false, false), (0.0, 24.0, true, false), (24.0, 0.0, false, false), (0.0, 120.0, false, true), (120.0, 3.0, false, true)] {
+            s.view.left = 1.0
+            h.frame(s)
+            let scale = s.reach().scale
+            h.roll(mut s, x, y, dx, dy, ui.Mods { shift }, precise)
+            // One click of the wheel and 120 points of two fingers go equally far.
+            let went = (s.view.left - 1.0) * scale
+            assert went > 110.0 && went < 205.0 && s.view.zoom == 4.0 && s.lane == .Text
+        }
+        // Many small steps add up.
+        s.view.left = 1.0
+        h.frame(s)
+        let scale = s.reach().scale
+        for _ in 0..40u64 { h.roll(mut s, x, y, 0.0, 1.5, ui.Mods {}, true) }
+        assert ((s.view.left - 1.0) * scale - 60.0).abs() < 1.0
+        h.roll(mut s, x, y, 0.0, -9000.0, ui.Mods {}, true)
+        assert s.view.left == 0.0
+    }
+}
+
+test "Ctrl or Command and the wheel zoom at the pointer" {
+    let s = stacked(1)
+    let h = Hand.new(s)
+    for (x, y) in spots_on(s) {
+        if x > s.foot().end || x < s.foot().pad { continue }
+        s.view.zoom = 3.0
+        s.view.left = 2.0
+        h.frame(s)
+        let at = s.reach().at(x)
+        h.roll(mut s, x, y, 0.0, -48.0, ui.Mods { cmd: true }, false)
+        assert s.view.zoom > 4.0 && (s.reach().at(x) - at).abs() < 0.001
+        h.roll(mut s, x, y, 0.0, 480.0, ui.Mods { ctrl: true }, false)
+        assert s.view.zoom == 1.0 && s.view.left == 0.0
+    }
+}
+
+test "a drag on the ruler or on empty room moves the timeline, and the middle button does anywhere" {
+    let s = stacked(1)
+    s.view.zoom = 4.0
+    s.view.left = 4.0
+    let h = Hand.new(s)
+    let (f, r, y) = lanes(s)
+    let (t, n) = (s.t, s.undo.len())
+    h.drag(mut s, f.pad + 500.0, f.top + 9.0, f.pad + 300.0, f.top + 9.0)
+    assert about(s.view.left, 4.0 + 200.0 / r.scale) && s.t == t && s.pull.hold == .None
+    h.drag(mut s, f.pad + 300.0, f.texts + 6.0, f.pad + 500.0, f.texts + 6.0)
+    assert about(s.view.left, 4.0) && s.t == t
+    // Over a clip and a sound, and nothing is selected, moved or sought by it.
+    for at in [y, f.low + 8.0, f.texts + 6.0, f.top + 9.0] {
+        h.time += 1_000_000_000
+        h.move_to(mut s, f.pad + 300.0, at)
+        h.send(mut s, .Down { x: f.pad + 300.0, y: at }, .Middle, false)
+        for i in 1..6u64 { h.move_to(mut s, f.pad + 300.0 + i.to_f32() * 20.0, at) }
+        assert about(s.view.left, 4.0 - 100.0 / r.scale)
+        h.send(mut s, .Up { x: f.pad + 400.0, y: at }, .Middle, false)
+        // Once it is let go, the pointer moves nothing.
+        h.move_to(mut s, f.pad + 600.0, at)
+        assert about(s.view.left, 4.0 - 100.0 / r.scale) && s.lane == .Text && s.t == t && s.undo.len() == n
+        s.view.left = 4.0
+        h.frame(s)
+    }
+    // The start is a wall, and the end leaves half of the view empty.
+    h.drag(mut s, f.pad + 100.0, f.top + 9.0, f.end, f.top + 9.0)
+    h.drag(mut s, f.pad + 100.0, f.top + 9.0, f.end, f.top + 9.0)
+    assert s.view.left == 0.0
+    for _ in 0..8u64 { h.drag(mut s, f.end, f.top + 9.0, f.pad, f.top + 9.0) }
+    assert s.view.left == s.farthest() && about(s.reach().left + s.reach().span * 0.5, s.span())
+}
+
+test "the slim bar shows when there is more than fits, and can be dragged" {
+    let s = sample_app()
+    let h = Hand.new(s)
+    assert s.bar() is .None && s.side_bar(.Text) is .None
+    s.act(.Zoom { by: 4.0 })
+    s.view.left = 0.0
+    h.frame(s)
+    let Option.Some(b) = s.bar() else { assert false; return }
+    h.drag(mut s, b.0.x + 10.0, b.0.y + 1.0, b.0.x + 110.0, b.0.y + 1.0)
+    let Option.Some(c) = s.bar() else { assert false; return }
+    assert (c.0.x - b.0.x - 100.0).abs() < 1.5 && s.t == 1.0
+}
+
+test "while the movie plays, the view stays where the person scrolled it until the playhead comes by" {
+    let s = sample_app()
+    s.view.zoom = 5.0
+    let h = Hand.new(s)
+    let (f, r, y) = lanes(s)
+    s.act(.Play)
+    assert s.playing && !s.loose
+    h.roll(mut s, r.x(1.0), y, 0.0, 240.0, ui.Mods {}, false)
+    assert s.playing && s.loose && s.view.left > 2.0
+    let left = s.view.left
+    h.drag(mut s, f.pad + 500.0, f.top + 9.0, f.pad + 400.0, f.top + 9.0)
+    assert s.playing && s.loose && s.view.left > left
+    // A click on the ruler is a reason to go there.
+    h.click(mut s, f.pad + 500.0, f.top + 9.0)
+    assert !s.playing && !s.loose
+}
+
+test "every text has a row of its own, and a new one goes on top" {
+    let s = stacked(3)
+    // These don't even overlap in time.
+    for i in 0..3u64 { s.choose(.Text, i); s.act(.Turn { dial: .Duration, slide: .Step { by: -300 } }); s.act(.Turn { dial: .Start, slide: .Step { by: i.to_i64() * 200 } }); s.finish() }
+    let f = s.foot()
+    assert f.rows == 3
+    for i in 0..3u64 { assert s.text_top(f, i) == .Some(f.texts + (2 - i).to_f32() * f.line) }
+    let words = words_at(s.p.texts, pens_of(s.p.texts, []), 0.5, 10.0)
+    assert words.len() == 1 && order(s) == "abc"
+}
+
+test "a text dragged to another row changes its place in front or behind, in one edit" {
+    let s = stacked(4)
+    let h = Hand.new(s)
+    let (f, r, _y) = lanes(s)
+    let n = s.undo.len()
+    let y = f.texts + 8.0
+    // The top one, d, down by two rows.
+    h.drag(mut s, r.x(1.0), y, r.x(1.0) + 2.0, y + f.line * 2.0)
+    assert order(s) == "adbc" && s.index == 1 && s.undo.len() == n + 1 && s.p.texts[1].start == 0.0
+    let all = words_at(s.p.texts, pens_of(s.p.texts, []), 0.5, 10.0)
+    assert all[3].text.words == "c"
+    // And back up, later in time as well.
+    h.drag(mut s, r.x(1.0), y + f.line * 2.0, r.x(3.0), y)
+    assert order(s) == "abcd" && about(s.p.texts[3].start, 2.0) && s.undo.len() == n + 2
+    s.act(.Undo)
+    assert order(s) == "adbc"
+    // A shaky hand doesn't change the order, and Escape leaves everything.
+    h.frame(s)
+    h.drag(mut s, r.x(1.0), y, r.x(2.0), y + 5.0)
+    assert order(s) == "adbc" && about(s.p.texts[3].start, 1.0)
+    // The menu does the same, and stops at the ends.
+    for _ in 0..5u64 { s.act(.Earlier) }
+    assert order(s) == "cadb" && s.index == 0 && s.lane == .Text
+    s.act(.Later)
+    assert order(s) == "acdb" && s.index == 1
+}
+
+test "more texts than fit scroll by themselves, and the clips stay in view" {
+    let s = stacked(8)
+    s.info = ui.WindowInfo { w: 780.0, h: 500.0 }
+    s.reveal()
+    let h = Hand.new(s)
+    let f = s.foot()
+    assert f.rows == 2 && f.lane + f.tall < f.box.y + f.box.h && s.lowest(f) == 6
+    h.roll(mut s, f.pad + 100.0, f.texts + 6.0, 0.0, 24.0, ui.Mods { opt: true }, false)
+    assert s.lowest(f) < 3 && s.view.left == 0.0
+    h.roll(mut s, f.pad + 100.0, f.texts + 6.0, 0.0, -60.0, ui.Mods {}, true)
+    assert s.lowest(f) > 1 && s.view.left == 0.0
+    s.view.up = 6
+    h.frame(s)
+    let Option.Some(b) = s.side_bar(.Text) else { assert false; return }
+    h.drag(mut s, b.x + 1.0, b.y + 2.0, b.x + 1.0, b.y + 90.0)
+    assert s.lowest(f) == 0
+    // Selecting one brings its row back.
+    s.choose(.Text, 7)
+    assert s.text_top(f, 7) == .Some(f.texts)
+    // A text held above the rows keeps climbing.
+    s.choose(.Text, 0)
+    h.frame(s)
+    let r = s.reach()
+    h.time += 1_000_000_000
+    h.move_to(mut s, r.x(1.0), f.texts + f.line + 6.0)
+    h.send(mut s, .Down { x: r.x(1.0), y: f.texts + f.line + 6.0 }, .Left, false)
+    h.move_to(mut s, r.x(1.0), f.texts - 10.0)
+    s.now = 1_000_000_000
+    for _ in 0..20u64 { s.now += 170_000_000; let _ = s.creep() }
+    h.send(mut s, .Up { x: r.x(1.0), y: f.texts - 10.0 }, .Left, false)
+    assert order(s) == "bcdefgha" && s.index == 7
+}
+
+test "both halves of a split text and a copy stay beside it in the order" {
+    let s = stacked(3)
+    s.choose(.Text, 0)
+    s.seek(1.5, false)
+    s.act(.Split)
+    assert order(s) == "aabc" && s.index == 1 && s.p.texts[1].start == 1.5
+    s.act(.Duplicate)
+    assert order(s) == "aaabc" && s.index == 2
+}

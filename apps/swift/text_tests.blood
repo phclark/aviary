@@ -56,7 +56,6 @@ test "texts show in their own time, over each other in order, and fade on their 
         assert out == want
     }
     assert p.texts[0].level(1.5) == 0.5 && p.texts[0].level(2.9) == 1.0
-    assert text_rows(p.texts) == [0u64, 1, 2] && rows_in(text_rows(p.texts)) == 3
 }
 
 test "texts stay at their own time when the clips beneath them change" {

@@ -18,7 +18,8 @@ struct Plan {
 /// `rows` is how many rows of texts the movie has.
 fn plan(w: f32, h: f32, quiet: bool, rows: u64) -> Plan {
     let tight = w < 930.0 || h < 680.0
-    let seen = std.num.clamp(rows, 1, if tight { 2 } else { 3 })
+    // Every text has a row. A taller window has room for more of them.
+    let seen = std.num.clamp(rows, 1, if tight { if h < 540.0 { 2 } else { 3 } } else if h < 760.0 { 3 } else if h < 840.0 { 4 } else { 5 })
     let line: f32 = if tight { 18.0 } else { 21.0 }
     let foot: f32 = if quiet { 0.0 } else { (if tight { 156.0 } else { 208.0 }) + seen.to_f32() * line + 4.0 }
     let stage = h - foot
@@ -73,19 +74,20 @@ fn foot(p: Plan, tracks: u64) -> Foot {
     }
 }
 
-/// How the timeline is scrolled and magnified. `first` is the sound track on top, and `up` the row of texts
-/// right above the film.
+/// How the timeline is scrolled and magnified. `first` is the sound track on top, `up` the row of texts
+/// right above the film, and `slip` what is left of a scroll that was less than a row.
 @derive(Copy)
-struct View { zoom: f64 = 1.0, left: f64 = 0.0, first: u64 = 0, up: u64 = 0 }
+struct View { zoom: f64 = 1.0, left: f64 = 0.0, first: u64 = 0, up: u64 = 0, slip: f32 = 0.0 }
 
 /// The visible stretch of the movie, in seconds, and points per second.
 @derive(Copy)
 struct Reach { left: f64, span: f64, scale: f64, pad: f64 }
 
-/// `length` is what fits at once without magnifying, and `more` what can be scrolled to after it.
+/// `length` is what fits at once without magnifying. The view goes on past it until half of it is empty, and
+/// by `more` after that.
 fn reach(v: View, f: Foot, length: f64, more: f64 = 0.0) -> Reach {
     let span = std.num.max(0.08, length / v.zoom)
-    Reach { left: std.num.clamp(v.left, 0.0, std.num.max(0.0, length + more - span)), span, scale: (f.end - f.pad).to_f64() / span, pad: f.pad.to_f64() }
+    Reach { left: std.num.clamp(v.left, 0.0, std.num.max(0.0, length + more - span * 0.5)), span, scale: (f.end - f.pad).to_f64() / span, pad: f.pad.to_f64() }
 }
 fn Reach.x(r: Reach, t: f64) -> f32 { (r.pad + (t - r.left) * r.scale).to_f32() }
 /// The moment at a place, also before the start and after the end.
@@ -106,9 +108,9 @@ test "the timeline maps time to places and back" {
     let r = reach(View { zoom: 4.0, left: 10.0 }, f, 40.0)
     assert r.span == 10.0 && (r.seconds(r.x(13.0), 40.0) - 13.0).abs() < 0.001
     assert r.x(10.0) == f.pad && (r.x(20.0) - f.end).abs() < 0.01 && r.step() == 1.0
-    // The view never runs past the end.
-    assert reach(View { zoom: 4.0, left: 99.0 }, f, 40.0).left == 30.0
-    assert reach(View { zoom: 4.0, left: 99.0 }, f, 40.0, 5.0).left == 35.0
+    // The view goes past the end until half of it is empty.
+    assert reach(View { zoom: 4.0, left: 99.0 }, f, 40.0).left == 35.0
+    assert reach(View { zoom: 4.0, left: 99.0 }, f, 40.0, 5.0).left == 40.0
 }
 
 /// The All media board.

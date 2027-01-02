@@ -75,6 +75,9 @@ powershell -NoProfile -ExecutionPolicy Bypass -File .agents/skills/verify-swift/
 | Step | Does |
 | --- | --- |
 | `down x y`, `move x y`, `up x y` | The mouse, in pixels of the window's inside. The window is 1376 by 862 points: multiply by the display's scale |
+| `click x y` | A single click, far enough from the next one in time |
+| `mdown x y`, `mup x y` | The middle button, with `move` between |
+| `wheel x y -120`, `hwheel x y 120` | One click of the wheel down, or to the right, at that place |
 | `key 32` | A key by its Windows code: 32 Space, 13 Enter, 27 Escape, 46 Delete, 120 F9 |
 | `type some words` | Text, sent as characters. Click the field first |
 | `dialog C:\full\path.mp4`, `dialog cancel` | Waits for a system dialog and answers it |
