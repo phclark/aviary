@@ -12,8 +12,8 @@ fn ready_player(id: str, values: [(str, f64)]) -> Player {
     move p
 }
 /// What a few notes sound like, in the middle between the sides.
-fn sound(id: str, values: [(str, f64)], notes: [Note], moves: [Move], seconds: f64) -> Vec<f64> {
-    let p = ready_player(id, values)
+fn sound(id: str, values: [(str, f64)], notes: [Note], moves: [Move], seconds: f64) -> Vec<f64> { let p = ready_player(id, values); played(mut p, notes, moves, seconds) }
+fn played(mut p: Player, notes: [Note], moves: [Move], seconds: f64) -> Vec<f64> {
     let n = (seconds * HZ).to_u64()
     let pcm = Vec.filled<f32>(n * 2, 0.0)
     let at: u64 = 0
@@ -135,9 +135,9 @@ fn ears(x: [f64], from: f64, seconds: f64) -> f64 {
     4.0 * (p / n.to_f64()).log10() + 6.0 * (q / n.to_f64()).log10()
 }
 test "neighbouring keys are equally loud, soft or hard" {
-    for id in IDS { for v in [0.45f64, 0.8] {
+    for id in IDS { let p = ready_player(id, DRY); for v in [0.45f64, 0.8] {
         let (row, k): (Vec<f64>, i64) = ([], 24)
-        while k <= 104 { row.push(ears(sound(id, DRY, [Note { pitch: k, velocity: v }], [], 0.55), 0.02, 0.5)); k += 2 }
+        while k <= 104 { row.push(ears(played(mut p, [Note { pitch: k, velocity: v }], [], 0.55), 0.02, 0.5)); p.hush(); k += 2 }
         for i in 2..row.len() - 2 {
             let around = (row[i - 2] + row[i - 1] + row[i + 1] + row[i + 2]) / 4.0
             if (row[i] - around).abs() > 4.0 { wrong("${id} ${24 + 2 * i} at ${v} is ${row[i] - around} dB off its neighbours") }

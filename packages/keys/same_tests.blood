@@ -1,0 +1,16 @@
+/// Every computer plays the same samples. These sums were made on Windows. A change that is meant to be heard changes them, and
+/// then they are made again: the test prints what it found.
+namespace keys
+
+@overflow(wrap) fn sum_of(x: [f32]) -> u64 { let h: u64 = 0xcbf29ce484222325; for v in x { h = (h ^ v.to_bits().to_u64()) * 0x100000001b3 }; h }
+
+test "the sound is the same on every computer" {
+    for (id, soft, known) in [("grand", 0.0f64, 4609547913480993913u64), ("grand", 100.0, 12931611642370328587), ("uprightpiano", 0.0, 16393668235167091840), ("uprightpiano", 100.0, 7293545263342092516)] {
+        let p = ready_player(id, [("soft", soft), ("pedal", 50.0)])
+        for i in 0..22u64 { p.on(21 + 4 * i.to_i64(), 0.1 + 0.04 * i.to_f64(), 1.0, i * 11) }
+        let x = blocks(mut p, 9600, [256])
+        for i in 0..22u64 { p.off(21 + 4 * i.to_i64(), i * 7) }
+        x.append_cloned(blocks(mut p, 9600, [256]))
+        if sum_of(x) != known { wrong("${id} with soft ${soft} gives ${sum_of(x)}") }
+    }
+}
