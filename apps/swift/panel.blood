@@ -10,6 +10,8 @@ enum Row {
     /// The whole file with handles on the part in use.
     Film
     Slide { dial: Dial, name: str, ends: Option<(str, str)> }
+    /// A number without a slider.
+    Value { dial: Dial, name: str }
     Press { name: str, msg: Msg, art: str }
     /// Names, whether each is chosen and what it does.
     Chips { all: Vec<(str, bool, Msg)> }
@@ -53,7 +55,7 @@ fn App.rows(s: App) -> Vec<Row> {
             let track = s.lane == .Track
             if !c.photo() { out.push(.Film) }
             if track { out.push(slide(.Start, "Starts at")) }
-            out.push(if c.photo() { slide(.Duration, "On screen for") } else { Row.Slide { dial: .Speed, name: "Speed", ends: .Some(("0.5×", "2×")) } })
+            out.push(if c.photo() { Row.Value { dial: .Duration, name: "Duration" } } else { Row.Slide { dial: .Speed, name: "Speed", ends: .Some(("0.5×", "2×")) } })
             if c.audio { out.push(slide(.Volume, "Volume")) }
             out.push(slide(.FadeIn, "Fade in"))
             out.push(slide(.FadeOut, "Fade out"))
@@ -119,7 +121,7 @@ priv fn App.text_rows_of(s: App, mut out: Vec<Row>) {
     out.push(slide(.FadeOut, "Fade out"))
     out.push(note("Seconds to appear and to vanish."))
     out.push(slide(.Start, "Starts at"))
-    out.push(slide(.Duration, "On screen for"))
+    out.push(.Value { dial: .Duration, name: "Duration" })
     out.push(.Name { text: "Any color" })
     out.push(slide(.Hue, "Hue"))
     out.push(slide(.Depth, "Strength"))
@@ -138,7 +140,7 @@ fn Row.tall(r: Row, s: App) -> f32 {
     let tight = s.narrow()
     match r {
         .Samples => { let (across, _, h) = s.sample_cell(s.plan().side.w - 32.0); (h + 29.0) * (6 / across).to_f32() + 6.0 }
-        .Section { .. } => 41.0, .Film => if tight { 63.0 } else { 81.0 }, .Slide { ends, .. } => if ends is .Some(_) { 66.0 } else { 44.0 }, .Press { .. } | .Chips { .. } | .Font => 38.0
+        .Section { .. } => 41.0, .Film => if tight { 63.0 } else { 81.0 }, .Slide { ends, .. } => if ends is .Some(_) { 66.0 } else { 44.0 }, .Press { .. } | .Chips { .. } | .Font => 38.0, .Value { .. } => 34.0
         .Marks { .. } => 40.0, .Words => 44.0, .Colors => 36.0, .Name { .. } => 27.0, .Note { .. } => 17.0, .Choice { .. } => CHOICE
     }
 }
@@ -149,7 +151,7 @@ priv fn App.typable(s: App) -> Vec<(Dial, f32, f32)> {
     let y: f32 = 0.0
     for r in s.rows() {
         let h = r.tall(s)
-        match r { .Film => { out.push((.Begin, y, h)); out.push((.End, y, h)) }, .Slide { dial, .. } => out.push((dial, y, h)), _ => () }
+        match r { .Film => { out.push((.Begin, y, h)); out.push((.End, y, h)) }, .Slide { dial, .. } | .Value { dial, .. } => out.push((dial, y, h)), _ => () }
         y += h
     }
     move out

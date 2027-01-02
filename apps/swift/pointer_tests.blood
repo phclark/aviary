@@ -204,17 +204,18 @@ test "typing a text never sets off a shortcut" {
     assert s.p.clips.len() == 3 && s.p.texts[0].words.len() == 5
 }
 
-test "a press on the picture hides the controls, and one on a panel never does" {
+test "no press ever hides the controls, and one on the picture brings hidden ones back" {
     let s = sample_app()
     let h = Hand.new(s)
     let Option.Some(a) = s.panel() else { assert false; return }
     h.click(mut s, a.x + 6.0, a.y + a.h - 5.0)
     h.click(mut s, s.plan().icons.x + 1.0, s.plan().icons.y + 3.0)
     assert !s.quiet && s.side() == .Clip
+    for _ in 0..2u64 { h.click(mut s, 600.0, 300.0); assert !s.quiet && s.panel() is .Some(_) }
+    h.key(mut s, letter('h'))
+    assert s.quiet && s.panel() is .None
     h.click(mut s, 600.0, 300.0)
-    assert s.quiet
-    h.click(mut s, 600.0, 300.0)
-    assert !s.quiet
+    assert !s.quiet && s.lane == .Clip && s.panel() is .Some(_)
 }
 
 test "a tall panel scrolls under the pointer in a small window" {
@@ -271,7 +272,7 @@ test "every icon button has a note with the shortcut of its menu row" {
     let h = Hand.new(s)
     let all = shell.hints(h.scene)
     let menus = s.menus()
-    for want in [("Undo", shell.Keys.Main { ch: key("z") }), ("Split", shell.Keys.Plain { ch: key("s") }), ("Duplicate", shell.Keys.Main { ch: key("d") }), ("Fit timeline", shell.Keys.Plain { ch: key("0") }), ("Play", shell.Keys.Named { key: .Space }), ("Add media", shell.Keys.Main { ch: key("o") }), ("Add text", shell.Keys.Plain { ch: key("t") }), ("Hide sidebar", shell.Keys.Plain { ch: key("b") })] {
+    for want in [("Undo", shell.Keys.Main { ch: key("z") }), ("Split", shell.Keys.Plain { ch: key("s") }), ("Duplicate", shell.Keys.Main { ch: key("d") }), ("Fit timeline", shell.Keys.Plain { ch: key("0") }), ("Play", shell.Keys.Named { key: .Space }), ("Add media", shell.Keys.MainShift { ch: key("i") }), ("Add text", shell.Keys.Plain { ch: key("t") }), ("Hide sidebar", shell.Keys.Plain { ch: key("b") })] {
         let found = false
         for n in all { if n.0 == want.0 { found = true; assert (shell.keys_of(menus, n.1) ?? "") == want.1.label() } }
         assert found
@@ -597,7 +598,7 @@ test "a click on a text selects it, a double click starts typing, and a click be
     h.click(mut s, a.x + 30.0, a.y + a.h * 0.8)
     assert s.lane == .Clip && !s.quiet && !s.typing
     h.click(mut s, a.x + 30.0, a.y + a.h * 0.8)
-    assert s.quiet
+    assert s.lane == .Clip && !s.quiet
 }
 
 test "an edge in the timeline shows arrows, and dragging a photo's edge changes how long it stays" {

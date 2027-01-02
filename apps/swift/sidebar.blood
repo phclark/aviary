@@ -72,6 +72,11 @@ priv fn row(mut v: ui.View<Msg>, s: App, r: Row, w: f32, h: f32, top: bool) {
                 shell.words(mut v, "high", shell.Area { x: w - 60.0, y: 44.0, w: 60.0, h: 18.0 }, e.1, 11.0, .Medium, shell.ink(shell.TEXT), .Right)
             }
         }
+        .Value { dial, name } => {
+            let n = match s.setting(dial) { .Some(n) => move n, .None => { return } }
+            shell.words(mut v, "name", shell.Area { x: 0.0, y: 2.0, w: w - 80.0, h: 24.0 }, name, 13.0, .Semi, shell.ink(shell.TEXT), .Left)
+            number(mut v, s, "value", name, shell.Area { x: w - 87.0, y: 2.0, w: 80.0, h: 24.0 }, dial, n.text, true)
+        }
         .Press { name, msg, art } => {
             let area = shell.Area { x: 0.0, y: 4.0, w, h: 30.0 }
             if art == "" { shell.press(mut v, "press", name, area, 13.0, shell.veil(0xffffff, 0.07), shell.TEXT, msg.clone()) } else { pressed(mut v, s, "press", name, area, art, msg.clone()) }
@@ -165,7 +170,7 @@ priv fn row(mut v: ui.View<Msg>, s: App, r: Row, w: f32, h: f32, top: bool) {
 }
 
 /// The value of a slider. A click makes it a field.
-fn number(mut v: ui.View<Msg>, s: App, key: str, label: str, a: shell.Area, dial: Dial, shown: str) { shell.number(mut v, key, label, a, s.number, dial, shown, ACCENT, |move step| Msg.Number { dial, step: move step }) }
+fn number(mut v: ui.View<Msg>, s: App, key: str, label: str, a: shell.Area, dial: Dial, shown: str, boxed: bool = false) { shell.number(mut v, key, label, a, s.number, dial, shown, ACCENT, |move step| Msg.Number { dial, step: move step }, boxed) }
 
 /// A button with its picture before its name.
 fn pressed(mut v: ui.View<Msg>, s: App, key: str, label: str, a: shell.Area, art: str, move msg: Msg) {

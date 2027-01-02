@@ -76,7 +76,7 @@ fn strip(mut v: ui.View<Msg>, s: App, p: Plan) {
     let side = f.end + 15.0
     let high = f.line * f.rows.to_f32()
     tool(mut v, s, "add text", "Add text", side, f.texts + high / 2.0, std.num.min(30.0, high + 2.0), "type", false, s.p.clips.len() > 0, .AddText, "Add Text")
-    tool(mut v, s, "add media", "Add media", side, f.lane + f.tall / 2.0, 30.0, "plus", false, true, .Open, "Open Media…")
+    tool(mut v, s, "add media", "Add media", side, f.lane + f.tall / 2.0, 30.0, "plus", false, true, .Open, "Add Media…")
     tool(mut v, s, "add audio", "Add audio", side, f.low + f.each * f.seen.to_f32() / 2.0 - 1.0, 30.0, "music-2", false, true, .AddAudio, "Add Audio…")
     let staged = s.staged()
     let now = if staged is .Some(q) { q.clone() } else { s.p.clone() }

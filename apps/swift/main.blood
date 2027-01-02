@@ -392,8 +392,8 @@ fn App.save(mut s: App, choose: bool) -> bool needs { std.sys.Fs, desk.Win, desk
 
 fn App.work(mut s: App, mut d: Desk, k: Desks, move job: Job) needs { std.sys.Fs, std.Unsafe, desk.Win, desk.Mac, desk.WinLaunch, desk.MacLaunch } {
     match job {
-        .Open => s.bring(mut d, k, desk.open_files("Open media", media_files(), true))
-        .OpenFolder => if desk.open_folder("Open a folder of media") is .Some(path) { s.bring(mut d, k, [path.clone()]) }
+        .Open => s.bring(mut d, k, desk.open_files("Add media", media_files(), true))
+        .OpenFolder => if desk.open_folder("Add a folder of media") is .Some(path) { s.bring(mut d, k, [path.clone()]) }
         .AddAudio => s.bring(mut d, k, desk.open_files("Add audio", kind_files("Audio", SOUNDS), true))
         .OpenProject => { let got = desk.open_files("Open project", kind_files("Swift projects", PROJECTS), false); if got.len() > 0 { s.leave(.Open { path: got[0].clone() }) } }
         .Load { path } => s.load(mut d, k, path, false)

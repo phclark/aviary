@@ -40,7 +40,7 @@ $X --home $P/home --do "Try Sample;Seek 7;Split;Set Speed=150;Style Honey;Adjust
 | Any menu row, such as `Split`, `Rotate Right` or `Portrait Movie` | The row's action. A row with a check mark, such as `Clip Settings` or `Sidebar`, hides what already shows. `Play` is called `Pause` while the movie plays |
 | `Menu Clip` | Opens that menu, so the picture shows it |
 | `Seek 3.2` | Moves the playhead to that second and selects the clip there |
-| `Set Speed=150` | Moves a slider. In, Out, Start, Fade in and Fade out are in hundredths of a second, Duration in tenths. The others, in the numbers shown: Speed, Volume, Text size, Scale, Horizontal, Vertical, Hue, Strength, Brightness |
+| `Set Speed=150` | Moves a slider. In, Out, Start, Duration, Fade in and Fade out are in hundredths of a second. The others, in the numbers shown: Speed, Volume, Text size, Scale, Horizontal, Vertical, Hue, Strength, Brightness |
 | `Number Speed` | Opens the value beside that slider as a field, as a click on it does. The names are those of `Set`, and `Straighten` |
 | `Adjust Contrast=18` | Moves a slider in Adjust, by its name there. Exposure is in hundredths of a stop |
 | `Style Honey`, `Style Strength=50` | Chooses a style for the selected clip, and its strength |
@@ -66,7 +66,7 @@ An unknown step prints `No step called …` and ends the run. Other options: fil
 
 ### Dialogs and real keys, on Windows
 
-`Open Media…`, `Save Project As…` and the Export button open the system's own dialogs. [drive.ps1](drive.ps1) starts Swift, sends it mouse and key messages and answers those dialogs.
+`Add Media…`, `Save Project As…` and the Export button open the system's own dialogs. [drive.ps1](drive.ps1) starts Swift, sends it mouse and key messages and answers those dialogs.
 
 ```sh
 powershell -NoProfile -ExecutionPolicy Bypass -File .agents/skills/verify-swift/drive.ps1 -Exe "$X" -AppArgs "--home $P/home --snap $P/snap \"$P/home/sample/Morning Lake.mp4\"" -Steps "wait 2000;key 73;wait 500;key 120;close"

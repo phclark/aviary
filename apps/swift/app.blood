@@ -447,6 +447,9 @@ fn App.append(mut s: App, items: Vec<Clip>) {
 /// reads, `per` how many steps make 1 and `unit` what it counts.
 struct Setting { low: i64, high: i64, value: i64, plain: i64, text: str, per: i64 = 1, unit: str = "%" }
 
+/// The longest a photo or text can be typed, an hour in hundredths of a second.
+const MOST_TYPED: i64 = 360000
+
 fn hundredth(v: f64) -> i64 { (v * 100.0).round().to_i64() }
 fn fade_text(v: f64) -> str { if v <= 0.0 { "Off" } else { "${plain(hundredth(v))} s" } }
 
@@ -459,7 +462,7 @@ fn App.setting(s: App, d: Dial) -> Option<Setting> {
         .Begin => Setting { low: 0, high: most, value: hundredth(c.begin), plain: 0, text: clock(c.begin), per: 100, unit: "s" }
         .End => Setting { low: 0, high: most, value: hundredth(c.end), plain: most, text: clock(c.end), per: 100, unit: "s" }
         .Start => Setting { low: 0, high: hundredth(std.num.max(std.num.max(s.length, c.offset), 1.0)), value: hundredth(c.offset), plain: 0, text: "${plain(hundredth(c.offset))} s", per: 100, unit: "s" }
-        .Duration => { let n = (c.seconds() * 10.0).round().to_i64(); Setting { low: 1, high: std.num.max(300, n), value: n, plain: 50, text: "${plain(hundredth(c.seconds()))} s" } }
+        .Duration => Setting { low: 10, high: std.num.max(MOST_TYPED, hundredth(c.seconds())), value: hundredth(c.seconds()), plain: 500, text: "${plain(hundredth(c.seconds()))} s", per: 100, unit: "s" }
         .Speed => Setting { low: 50, high: 200, value: hundredth(c.rate), plain: 100, text: "${plain(hundredth(c.rate))}×", per: 100, unit: "×" }
         .Volume => Setting { low: 0, high: 200, value: hundredth(c.volume), plain: 100, text: "${hundredth(c.volume)}%" }
         .FadeIn => Setting { low: 0, high: half, value: hundredth(c.fade_in), plain: 0, text: fade_text(c.fade_in), per: 100, unit: "s" }
@@ -519,7 +522,7 @@ priv fn App.dial(mut s: App, d: Dial, n: i64) {
         .Begin => c.begin = std.num.clamp(v, 0.0, c.end - 0.04)
         .End => c.end = std.num.clamp(if k == set.high { c.length } else { v }, c.begin + 0.04, c.length)
         .Start => c.offset = v
-        .Duration => c.stay(k.to_f64() / 10.0)
+        .Duration => c.stay(v)
         .Speed => c.rate = v
         .Volume => c.volume = v
         .FadeIn => c.fade_in = v
