@@ -1,6 +1,6 @@
 /// The hammer: what its felt does to the strings in the few milliseconds that it touches them. The felt is a spring that
-/// gets harder the more it is pressed, so a hard blow is short and bright and a soft one long and round. A. Chaigne and
-/// A. Askenfelt, "Numerical simulations of piano strings", JASA 95, 1994.
+/// gets harder the more it is pressed, so a hard blow is short and bright and a soft one long and round. Its law is
+/// the one in the table of Chabassier, Chaigne and Joly that `makes.blood` names.
 namespace keys
 
 /// Most samples a blow lasts, 8.5 ms, and the steps of its calculation.
@@ -21,7 +21,8 @@ fn speed_of(velocity: f64) -> f64 {
 /// how many samples it lasts. `hard` makes the felt harder. `strings` is how many it hits. `work` has room for 2 STEPS numbers.
 ///
 /// For the hammer, the string is something that gives way in proportion to the force, and sends it back from both ends
-/// a little later: D. Hall, "Piano string excitation in the case of small hammer mass", JASA 79(1), 1986.
+/// a little later. D. Hall describes these waves in "The hammer and the string", Five lectures on the acoustics of the piano,
+/// KTH 1990.
 fn Wire.strike(w: Wire, v: f64, hard: f64, strings: f64, mut out: [f64], mut work: [f64]) -> u64 {
     let over: u64 = if w.f < 130.0 { 2 } else if w.f < 1000.0 { 4 } else { 8 }
     let dt = 1.0 / (HZ * over.to_f64())

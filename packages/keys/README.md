@@ -58,8 +58,8 @@ A soundboard answers some notes much more than others. A piano maker spends week
 
 | | Velocity 0.45 | Velocity 0.8 |
 | --- | --- | --- |
-| Grand | 0.8 dB, worst 1.9 dB | 0.6 dB, worst 2.6 dB |
-| Upright | 0.9 dB, worst 4.1 dB | 0.6 dB, worst 2.8 dB |
+| Grand | 0.8 dB, worst 2.0 dB | 0.6 dB, worst 2.7 dB |
+| Upright | 0.9 dB, worst 4.3 dB | 0.6 dB, worst 2.8 dB |
 
 This leaves out C8, which has no neighbours above it and is up to 7 dB softer than B7. Over the whole keyboard the level stays within about 4 dB up to C6. Then it falls, by 7 dB at C7 and about 15 dB at B7, as it does on real pianos: those notes are gone before they get loud, and as loud as the others they would be all crack. `sound_tests.blood` guards this.
 
@@ -83,27 +83,33 @@ The sources stand beside the numbers.
 | --- | --- | --- |
 | Grand: strings and hammers | Length, steel, copper, hammer and felt of five keys from D♯1 to C♯5 and G6, by Chabassier, Chaigne and Joly, 2013 | The lowest and the highest key. At G6 our felt is 3.5 times as hard and the hammer 0.5 g lighter than in their table: with their numbers soft notes up there lost their fundamental |
 | Upright | | All of it. We found no published table |
-| Velocity | The hammer's speed for each velocity, by Goebl and Bresin, 2003, and the fastest that pianists reach, by Askenfelt and Jansson, 1990 | |
+| Velocity | The hammer's speed for each velocity, by Goebl and Bresin, 2003, and the fastest that pianists reach, by Askenfelt and Jansson, KTH 1990 | |
 | Felt | It gets harder with force, from the same table | How much it lags behind |
-| Two strings and more | How they share a note, by Weinreich, 1977 | How far apart they are tuned, and how hard the bridge is to move at each key. That is set by how long notes last |
-| Soundboard | How many resonances there are and how much they lose, by Boutillon and Ege, 2013 | Where each one lies is chance. How loud they are in each range |
-| Sound along the string | Where it lies and that it is about 20 dB below its neighbours in a loud E1, by Conklin, 1990 and 1999 | The same strength for all keys |
+| Two strings and more | How they share a note, by Weinreich, KTH 1990 | How far apart they are tuned, how unevenly the hammer hits them, and how hard the bridge is to move at each key. That is set by how long notes last |
+| Soundboard | How many resonances there are and how much they lose, by Boutillon and Ege, 2013, on an upright | Where each one lies is chance. How loud they are in each range |
+| Sound along the string | Where it lies and that it is about 20 dB below its neighbours in a loud E1, by Conklin, KTH 1990 | The same strength for all keys |
+| Stretched tuning | Octaves whose partials meet, by the law of Fletcher, 1964. The result looks like Railsback's curve as Jaatinen and others show it, 2019 | Which partials meet in the bass |
 | Dampers, noises, half pedal, soft felt | | All of it |
+
+We opened all of these. "KTH 1990" is [Five lectures on the acoustics of the piano](https://www.speech.kth.se/music/5_lectures/). Boutillon and Ege is [arXiv 1305.3057](https://arxiv.org/abs/1305.3057). We could not get Railsback's own paper, so we name the one that shows his curve.
 
 ## Measured
 
 | | Real pianos | Grand | Upright |
 | --- | --- | --- | --- |
-| First partial of D♯4, at first | 8 dB a second (Weinreich) | 7.2 | 7.2 |
-| The same later | less than 2 dB a second | 3.6 | 3.6 |
-| Time until G4 is 20 dB softer | 0.7 s, a small upright (Wogram, 1990) | 1.5 s | 1.2 s |
-| F♯4 | 3.5 s | 2.0 s | 2.5 s |
-| A4 | 2.3 s | 1.8 s | 1.4 s |
-| C3 | 3.8 s | 2.4 s | 2.7 s |
-| D3 | 3.4 s | 4.5 s | 2.6 s |
+| First partial of D♯4, at first | 8 dB a second, with one of its three strings sounding (Weinreich) | 6.4 | 7.5 |
+| The same later | less than 2 dB a second | 1.8 | 0.9 |
+| Time until C3 is 20 dB softer | 3.8 s, a small upright (Wogram, KTH 1990) | 2.8 s | 3.9 s |
+| D3 | 3.4 s | 6.7 s | 3.2 s |
+| C4 | 1.7 s | 3.6 s | 5.0 s |
+| D4 | 3.3 s | 3.9 s | 4.1 s |
+| F♯4 | 3.5 s | 2.0 s | 3.5 s |
+| G4 | 0.7 s | 1.9 s | 1.8 s |
+| A4 | 2.3 s | 4.2 s | 1.4 s |
+| First partial of all keys from G♯2 to E5, at first and later | | 6.1 and 2.3 dB a second | 7.8 and 2.4 |
 | Hammer on the strings, lowest key to highest | 4 ms to less than 1 ms (Askenfelt and Jansson) | 4.4 to 0.5 ms | |
 
-Real pianos differ this much from key to key too. Ours vary less, and the slow part of a note fades somewhat faster than Weinreich's.
+Real pianos differ this much from key to key too. Between the fast and the slow part a note may dip and come back, by 2 to 3 dB on average and by 9 dB at most, because the strings then swing against each other.
 
 Time for 256 samples on one core of a desktop computer with Windows. 256 samples last 5.3 ms.
 

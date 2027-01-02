@@ -92,7 +92,8 @@ fn Make.wire(m: Make, key: u64) -> Wire {
     let heavy = 7850.0 * PI * core * core / 4.0 * wrap
     let speed = 2.0 * length * f
     let pull = heavy * speed * speed
-    // H. Fletcher, "Normal vibration frequencies of a stiff piano string", JASA 36, 1964. Only the core is stiff.
+    // H. Fletcher, "Normal vibration frequencies of a stiff piano string", JASA 36(1), 1964. Only the core
+    // is stiff: he found that copper adds only about 7 %.
     let b_ = PI * PI * PI * 2.0e11 * core * core * core * core / (64.0 * pull * length * length)
     Wire {
         f, b: b_, z: heavy * speed, n: if key.to_i64() <= m.single { 1 } else if key.to_i64() <= m.double { 2 } else { 3 }
@@ -106,8 +107,8 @@ fn mid(a: f64, b: f64, x: f64) -> f64 { a * ((b / a).ln() * x).exp() }
 
 /// A little wider than pure octaves, because the partials of a low string lie too high for the strings above it: a tuner makes
 /// them meet. In the middle and above, the second partial of a key meets the first of the key an octave up. In the bass it is
-/// a higher one, `meets`, and half of that. What comes out is the curve of O. Railsback, "Scale temperament as applied to piano tuning", JASA 9,
-/// 1938. `much` is 1 for that and 0 for a tuning without it.
+/// a higher one, `meets`, and half of that. What comes out is like the curve that is named after O. Railsback, as it is shown by
+/// J. Jaatinen, J. Pätynen and K. Alho, JASA 146(5), 2019. `much` is 1 for that and 0 for a tuning without it.
 fn stretch(mut wires: [Wire], meets: f64, much: f64) {
     let cents: [f64; 128] = [0.0f64; 128]
     // The middle octave up to A4 takes an even share of its own width.

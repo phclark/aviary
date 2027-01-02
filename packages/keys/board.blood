@@ -1,7 +1,7 @@
 /// The soundboard: many resonances that the strings push through the bridges, and above them a board so dense with
 /// resonances that it only colours. Their spacing and damping are those of real boards, and where each one lies is chance.
-/// X. Boutillon and K. Ege, "Vibroacoustics of the piano soundboard", J. Sound and Vibration 332, 2013, count about 0.05 to
-/// 0.06 of them in each Hz, with losses near 2 %.
+/// X. Boutillon and K. Ege, "Vibroacoustics of the piano soundboard", J. Sound and Vibration 332(18), 2013, arXiv 1305.3057,
+/// found on an upright that there come to be about 0.06 of them in each Hz, and that they lose 2 %, give or take 1 %.
 namespace keys
 
 const TICK: u64 = 32

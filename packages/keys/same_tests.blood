@@ -5,7 +5,7 @@ namespace keys
 @overflow(wrap) fn sum_of(x: [f32]) -> u64 { let h: u64 = 0xcbf29ce484222325; for v in x { h = (h ^ v.to_bits().to_u64()) * 0x100000001b3 }; h }
 
 test "the sound is the same on every computer" {
-    for (id, soft, known) in [("grand", 0.0f64, 4609547913480993913u64), ("grand", 100.0, 12931611642370328587), ("uprightpiano", 0.0, 16393668235167091840), ("uprightpiano", 100.0, 7293545263342092516)] {
+    for (id, soft, known) in [("grand", 0.0f64, 2165096312254267671u64), ("grand", 100.0, 5922988115882957080), ("uprightpiano", 0.0, 6852992293006420707), ("uprightpiano", 100.0, 12537853094583809246)] {
         let p = ready_player(id, [("soft", soft), ("pedal", 50.0)])
         for i in 0..22u64 { p.on(21 + 4 * i.to_i64(), 0.1 + 0.04 * i.to_f64(), 1.0, i * 11) }
         let x = blocks(mut p, 9600, [256])

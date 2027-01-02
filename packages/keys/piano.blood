@@ -341,8 +341,8 @@ fn Piano.run(mut p: Piano, pos: u64, n: u64, ask: Ask, mut l: [f64], mut r: [f64
         }
         if key.growls {
             // A string that swings far is stretched twice in each swing. That sends a sound along it, which rings where the
-            // string is as long as its waves, and puts a growl of its own into loud bass notes. H. Conklin, "Generation of partials
-            // due to nonlinear mixing in a stringed instrument", JASA 105(1), 1999.
+            // string is as long as its waves, and puts a growl of its own into loud bass notes. H. Conklin, "Piano design factors",
+            // KTH 1990, shows it in an E1, 20 dB below the partials beside it.
             let a = TAU * p.wires[i + FIRST].along / HZ
             let fade = 1.0 - 0.011 * a
             let (c, d) = (2.0 * fade * a.cos(), -fade * fade)

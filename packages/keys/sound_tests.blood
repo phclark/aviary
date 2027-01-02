@@ -150,7 +150,8 @@ test "neighbouring keys are equally loud, soft or hard" {
 }
 
 test "a note fades fast at first and slowly later" {
-    // G. Weinreich measured about 8 dB a second at the start of D#4, and less than a quarter of it later.
+    // G. Weinreich measured about 8 dB a second at the start of a D#4, with one of its strings sounding, and less than
+    // a quarter of it later.
     for id in IDS { for k in [51i64, 56, 63, 68] {
         let x = sound(id, DRY, [Note { pitch: k }], [], 5.2)
         let (first, later) = ((loud_at(x, 0.1) - loud_at(x, 0.9)) / 0.8, (loud_at(x, 3.0) - loud_at(x, 5.0)) / 2.0)
