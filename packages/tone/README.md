@@ -10,7 +10,7 @@ pub fn controls() -> Vec<tone.Control>      // in the order of the panel; an ind
 pub fn presets() -> Vec<tone.Preset>
 pub fn Player.new(seed: u64) -> Player      // sets all memory aside
 pub fn Player.set(mut p: Player, i: u64, v: f64)
-pub fn Player.on(mut p: Player, pitch: i64, velocity: f64, level: f64, at: u64)
+pub fn Player.on(mut p: Player, pitch: i64, velocity: f64, level: f64, at: u64, touch: tone.Touch = tone.Touch {})
 pub fn Player.off(mut p: Player, pitch: i64, at: u64)
 pub fn Player.bend(mut p: Player, semitones: f64)
 pub fn Player.wheel(mut p: Player, v: f64)   // 0 to 1
@@ -24,9 +24,29 @@ A family with several instruments takes the id of one in `controls`, `presets` a
 
 - `velocity` goes from 0 to 1 and may change the tone. `level` is the loudness of the clip, from 0 to 4, and must not.
 - `at` is a sample inside the next `run`.
+- `touch` is how this one note is played. See below.
 - `off` lets go of the oldest key of that pitch that is still down. A second `on` of a pitch that is down is allowed.
 - An instrument is never late: it has no latency.
 - The synth also gives `wave(values: [f64], oscillator: u64, phase: f64) -> f64` and `response(values: [f64], hz: f64) -> f64` in dB, for its pictures.
+
+### How one note is played
+
+`tone.Touch` says what the hand, the bow or the breath does to one note. An instrument that leaves it out is fine. `About.hears` names the parts that it follows.
+
+| Part | Values | Meaning |
+|---|---|---|
+| `attack` | -100 to 100, usually 0 | A soft start, or a hard accent |
+| `vibrato` | none, or 0 to 100 | None keeps the track's setting |
+| `mute` | 0 to 100 | 0 rings, about 50 is damped, 100 is a dead note |
+| `join` | none, `New`, `Same`, `Slide` | What happens when another note still sounds. None keeps the track's Overlapping notes |
+| `bend` | up to 8 points: samples, semitones from -24 to 24 | On top of the track's bend |
+| `swell` | up to 8 points: samples, dB from -48 to 12 | How hard the note is played as it goes on, relative to its own force |
+
+- A plain touch gives exactly the samples that the note had without one.
+- Points count from the note's start, and a slur or slide starts a note too. Lines are straight between points, and the ends are held: a bend from the written pitch begins with a point at 0 semitones.
+- `swell` changes how hard the note is played, so the tone follows and not only the loudness. Strings that only ring don't follow it, except in a tremolo.
+- Notes that sound together each have their own touch.
+- A `Touch` has a fixed size and needs no memory. Call `keep` on it once in `on`: then every number is in its range.
 
 ## An effect
 

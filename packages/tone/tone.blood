@@ -67,6 +67,8 @@ pub struct About {
     wet: f64 = 100.0
     /// The lowest and the highest key that suit an instrument.
     low: i64 = 0, high: i64 = 127
+    /// What an instrument follows of the touch of a single note.
+    hears: Hears = Hears {}
 }
 
 /// Where the song is at the first sample of the next block. `running` is off while only live
