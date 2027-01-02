@@ -47,6 +47,7 @@ $S --sim --home .work/home --size 1024x700 --do "Example 1;Track 4;Open Notes;Oc
 | `Panel Sounds`, `Panel Add effect`, `Panel Add track` | Opens the browser for sounds or effects, or the kinds of tracks |
 | `Shelf Strings`, `Look warm pad` | Chooses a shelf of the browser, or searches |
 | `Try strings/violin\|First chair`, `Use fx\|compressor` | Tries a sound, or takes a sound or effect. `Use chain\|Lead voice` adds a chain |
+| `Touch Stroke`, also `Bend`, `Swell`, `Clip` | Opens that page beside open notes. `Select All Notes` chooses them, `Mark Slur` and `Shape Scoop` press a button there, and `Point 1` goes to the next point of the curve |
 | `Tab Modulation`, `Part 2` | Opens a tab of the instrument's panel, and the next part of a tab |
 | `All 2` | Shows all controls of the track's second effect |
 | `Add Drummer`, `Beat jazz`, `Beat Player 2`, `Beat More`, `Beat Take`, `Beat Notes`, `Beat Piece toms` | Adds a drummer, and presses what its panel has |
