@@ -18,8 +18,8 @@ impl std.Eq for Stroke { fn eq(_a: Stroke, _b: Stroke) -> bool { false } }
 @derive(Eq)
 pub enum NumberStep { Open, Typed { what: Stroke }, Keep, Leave, Next { back: bool } }
 
-/// The value being typed, if any. `held` says that the keyboard has been put in its field.
-pub struct Number<K> { on: Option<K> = .None, form: Form = Form { low: 0, high: 0, value: 0 }, first: str = "", field: ui.TextField = ui.TextField {}, held: bool = false }
+/// The value being typed, if any. `held` is the field that got the keyboard.
+pub struct Number<K> { on: Option<K> = .None, form: Form = Form { low: 0, high: 0, value: 0 }, first: str = "", field: ui.TextField = ui.TextField {}, held: Option<ui.Id> = .None }
 
 /// What an app's own starts as.
 pub fn no_number<K>() -> Number<K> { Number<K> {} }
@@ -64,10 +64,10 @@ pub fn Number.open<K>(mut n: Number<K>, move key: K, form: Form) {
     n.field = ui.TextField {}
     n.field.set(n.first)
     n.field.select_all()
-    n.held = false
+    n.held = .None
     n.on = .Some(key)
 }
-pub fn Number.close<K>(mut n: Number<K>) { n.on = .None; n.held = false }
+pub fn Number.close<K>(mut n: Number<K>) { n.on = .None; n.held = .None }
 pub fn Number.typed<K>(mut n: Number<K>, what: Stroke) { if n.on is .Some(_) { let _ = n.field.apply_change(what.change) } }
 
 /// Closes the field. Gives back whose it was and how many steps the value moves, if it does.
@@ -87,9 +87,10 @@ pub enum Watched { Same, Drawn, Done }
 /// else or when it has gone.
 pub fn Number.watch<K, Msg>(mut n: Number<K>, mut scene: ui.Scene<Msg>) -> Watched {
     if n.on is .None { return .Same }
-    let id = open_field(scene) ?? { return if n.held { .Done } else { .Same } }
-    if n.held { return if scene.eph.focus != id { .Done } else { .Same } }
-    n.held = true
+    let id = open_field(scene) ?? { return if n.held is .Some(_) { .Done } else { .Same } }
+    // After Tab the field before this one is still on screen until the next frame.
+    if n.held == .Some(id) { return if scene.eph.focus != id { .Done } else { .Same } }
+    n.held = .Some(id)
     let _ = scene.eph.focus_to(id)
     .Drawn
 }
