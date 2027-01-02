@@ -1,6 +1,6 @@
 # strings
 
-Guitars, basses, mandolin, banjo and violin, worked out while they play. There are no recordings in it: each string is a wave that runs back and forth, and each body is a set of resonances, both with the numbers of real instruments. It keeps the [contract](../tone/README.md) of Starling's instruments and adds one function:
+Guitars, basses, mandolin, banjo, violin, viola and cello, worked out while they play. There are no recordings in it: each string is a wave that runs back and forth, and each body is a set of resonances, both with the numbers of real instruments. It keeps the [contract](../tone/README.md) of Starling's instruments and adds one function:
 
 ```blood
 pub fn all() -> Vec<tone.About>
@@ -22,7 +22,11 @@ The steps of `suggests` name effects and controls of the effects package. This p
 | `mandolin` | Mandolin with four pairs of strings, and tremolo | 55 to 93 |
 | `banjo` | Five-string banjo in open G | 50 to 86 |
 | `violin` | Violin, bowed | 55 to 100 |
+| `viola` | Viola, bowed | 48 to 93 |
+| `cello` | Cello, bowed | 36 to 81 |
 | `pizzicato` | Violin, plucked | 55 to 93 |
+| `pluckedviola` | Viola, plucked | 48 to 88 |
+| `pluckedcello` | Cello, plucked | 36 to 76 |
 
 ## How it plays
 
@@ -33,12 +37,28 @@ The steps of `suggests` name effects and controls of the effects package. This p
 - The wheel brings in vibrato, or tremolo on mandolin and banjo. Under the bow it makes a note louder and brighter.
 - Keys outside the instrument still sound: its strings are then longer or shorter than they could be.
 
+## One note and its touch
+
+`Player.on` takes a `tone.Touch` last. Each string has the touch of its own note.
+
+| Part | Bowed | Plucked |
+| --- | --- | --- |
+| `attack` | A quick pull, a push of up to 5 dB and some grain, over after a tenth of a second. Below 0 the bow comes to speed slowly | A harder pick that digs in and lets go sooner, or the flesh of the finger |
+| `vibrato` | How far the finger sways. It still waits as long as **Vibrato delay** says | The same |
+| `mute` | A finger lies on the string and takes a part of every turn. At 100 it is the scratch of the hair | The palm: at 50 a low string rings for about 0.3 s, at 100 it only knocks |
+| `join` | A new stroke, the same stroke, or a slide. A note that begins within 30 ms of the end of the last one can still be joined to it | A new pluck, a hammer-on, or a slide |
+| `bend` | The finger slides | The finger pulls the string |
+| `swell` | The bow goes faster and weighs more, so the tone follows. What is beyond a bow is left to the loudness | Only the strokes of a tremolo follow, so basses and plucked violins ignore it |
+
+**Force** sets how much brighter and rougher hard playing gets. At 0 every sound is as it was in version 0.2.0, sample for sample, and `same_tests.blood` checks that against stored sums. The presets have more of it. Under the bow a loud note gets a sharper corner, more weight and grain. On other strings the pick gets sharper, the string starts more out of tune, and from a hard stroke on it rattles on the frets.
+
 ## Where things are
 
 | File | Holds |
 | --- | --- |
 | `player.blood` | Keys, chords, controls and the clock |
 | `hand.blood` | Which string a note goes to |
+| `feel.blood` | What a touch means for the hands |
 | `pluck.blood`, `line.blood` | Plucked strings |
 | `arco.blood`, `bow.blood` | The bow and the string under it |
 | `pickup.blood`, `body.blood` | What is heard of the strings |
@@ -47,7 +67,15 @@ The steps of `suggests` name effects and controls of the effects package. This p
 
 ## Measured
 
-`sound_tests.blood` compares what comes out with published measurements: pitch, decay, stiffness, and how soon a bow makes a steady note. `play_tests.blood` covers the contract.
+`sound_tests.blood` compares what comes out with published measurements: pitch, decay, stiffness, how soon a bow makes a steady note, and how much brighter a hard stroke is. `touch_tests.blood` measures each part of a touch, and `play_tests.blood` covers the contract.
+
+J. Meyer measured five violins from pp to ff. The middle of the spectrum rose by a little more than a whole tone for most, and by more than a fourth for one. In semitones, from velocity 0.2 to 1 over two octaves and a half:
+
+| Force | Violin | Viola | Cello | Bowed bass |
+| --- | --- | --- | --- | --- |
+| 0 | 2.5 | 2.5 | 2.9 | 1.3 |
+| 50 | 5.4 | 5.5 | 6.9 | 4.6 |
+| 100 | 8.2 | 8.1 | 10.7 | 7.9 |
 
 Time for 256 samples of a chord over all strings, on one core of a desktop computer with Windows. 256 samples last 5.3 ms.
 
@@ -55,7 +83,7 @@ Time for 256 samples of a chord over all strings, on one core of a desktop compu
 | --- | --- | --- |
 | Acoustic guitar | 0.04 ms | 0.10 ms, with twelve strings |
 | Electric guitar | 0.04 ms | 0.09 ms |
-| Violin, all four strings at once | 0.09 ms | 0.10 ms |
+| Violin, viola and cello, all four strings at once | 0.10 ms | 0.11 ms |
 | The others | 0.03 to 0.06 ms | 0.03 to 0.08 ms |
 
 `tools/strings-proof` measures this again with `speed`, and writes sound files with `render` and `demo`.

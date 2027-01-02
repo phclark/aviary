@@ -8,20 +8,22 @@ const WAITING: u64 = 256
 const NEVER: u64 = 0xffffffffffffffff
 const NOBODY: u64 = 99
 
-@derive(Copy) struct Event { at: u64 = 0, down: bool = false, pitch: i64 = 0, velocity: f64 = 0.0, level: f64 = 1.0 }
+@derive(Copy) struct Event { at: u64 = 0, down: bool = false, pitch: i64 = 0, velocity: f64 = 0.0, level: f64 = 1.0, touch: tone.Touch = tone.Touch {} }
 /// A key that is down, and the string it got. `string` is NOBODY once another note took that string.
-@derive(Copy) struct Key { down: bool = false, pitch: i64 = 0, string: u64 = 99, under: u64 = 99, order: u64 = 0, velocity: f64 = 0.0, level: f64 = 1.0 }
+@derive(Copy) struct Key { down: bool = false, pitch: i64 = 0, string: u64 = 99, under: u64 = 99, order: u64 = 0, velocity: f64 = 0.0, level: f64 = 1.0, touch: tone.Touch = tone.Touch {} }
 
 pub struct Player {
     priv id: str, priv seed: u64
     priv map: Vec<u64>, priv controls: Vec<tone.Control>
     /// Where the controls stand, and where they are going.
-    priv now: [f64; 38], priv to: [f64; 38]
+    priv now: [f64; 39], priv to: [f64; 39]
     priv make: Make, priv kind: u64 = 0, priv open: [i64; 6] = [0i64; 6]
     priv chance: Chance
     priv clock: u64 = 0
     priv events: Vec<Event>, priv waiting: u64 = 0
     priv keys: Vec<Key>, priv order: u64 = 0
+    /// The string whose key went up last, and when.
+    priv freed: u64 = 99, priv freed_at: u64 = 0
     priv hand: f64 = 2.0, priv stroke: bool = false, priv struck: u64 = 0
     priv bent: f64 = 0.0, priv bend_to: f64 = 0.0, priv wheel: f64 = 0.0, priv wheel_to: f64 = 0.0
     priv place: tone.Place = tone.Place {}, priv placed: u64 = 0, priv next_pick: u64 = 0xffffffffffffffff, priv up: bool = false
@@ -50,7 +52,7 @@ pub fn Player.new(id: str, seed: u64) -> Player {
     let list = panel(id)
     let m = make(id, 0)
     let p = Player {
-        id: id.clone(), seed, map: [x.0 for x in list], controls: controls(id), now: [0.0f64; 38], to: [0.0f64; 38], make: m
+        id: id.clone(), seed, map: [x.0 for x in list], controls: controls(id), now: [0.0f64; 39], to: [0.0f64; 39], make: m
         chance: Chance { s: seed }, events: Vec.filled<Event>(WAITING, Event {}), keys: Vec.filled<Key>(KEYS, Key {})
         mem: zeros(if m.bowed { LONG * 2 * 6 } else { LONG * 6 * 8 }), wires: Vec.filled<Wire>(6, Wire {}), lines: Vec.filled<Line>(if m.bowed { 1 } else { 48 }, Line {})
         bows: Vec.filled<Bow>(6, Bow {}), arcs: Vec.filled<Arc>(6, Arc {}), halve1: Halver.new(), halve2: Halver.new(), bodies: []
@@ -59,7 +61,7 @@ pub fn Player.new(id: str, seed: u64) -> Player {
     for (k, usual, _) in list { p.now[k] = usual; p.to[k] = usual }
     if m.heard is .Body { for kind in 0..(if id == "acoustic" { 3u64 } else { 1u64 }) { p.bodies.push(Body.new(box_of(id, kind), 20 + id.len())) } }
     for i in 0..p.lines.len() { p.lines[i].base = i * LONG }
-    for i in 0..6u64 { p.bows[i].base = i * LONG * 2; p.bows[i].fine = if id == "violin" { 4 } else { 2 } }
+    for i in 0..6u64 { p.bows[i].base = i * LONG * 2; p.bows[i].fine = m.fine }
     p.fit()
     move p
 }
@@ -83,8 +85,8 @@ pub fn Player.set(mut p: Player, i: u64, v: f64) {
     if k == KIND || k == TUNING { if p.silent { p.fit() } else { p.refit = true } }
 }
 
-pub fn Player.on(mut p: Player, pitch: i64, velocity: f64, level: f64, at: u64) {
-    p.wait(Event { at: p.clock + at, down: true, pitch: std.num.clamp(pitch, 0, 127), velocity: tame(velocity, 1.0), level: tame(level, 4.0) })
+pub fn Player.on(mut p: Player, pitch: i64, velocity: f64, level: f64, at: u64, touch: tone.Touch = tone.Touch {}) {
+    p.wait(Event { at: p.clock + at, down: true, pitch: std.num.clamp(pitch, 0, 127), velocity: tame(velocity, 1.0), level: tame(level, 4.0), touch: touch.keep() })
 }
 pub fn Player.off(mut p: Player, pitch: i64, at: u64) { p.wait(Event { at: p.clock + at, pitch: std.num.clamp(pitch, 0, 127) }) }
 fn tame(v: f64, high: f64) -> f64 { if v >= 0.0 { std.num.min(v, high) } else { 0.0 } }
@@ -128,6 +130,8 @@ pub fn Player.hush(mut p: Player) {
     p.placed = 0
     p.waiting = 0
     p.order = 0
+    p.freed = NOBODY
+    p.freed_at = 0
     p.hand = 2.0
     p.stroke = false
     p.struck = 0
@@ -242,8 +246,12 @@ priv fn Player.lift(mut p: Player, pitch: i64) -> bool {
     if back < KEYS {
         p.keys[back].string = s
         let k = p.keys[back]
-        if p.make.bowed { p.slur(s, k.pitch, k.velocity, k.level) } else { p.hammer(s, k.pitch, k.velocity * 0.8, k.level) }
-    } else if p.make.bowed { p.lift_bow(s) } else { p.damp(s) }
+        if p.make.bowed { p.slur(s, k.pitch, k.velocity, k.level, resting(k.touch)) } else { p.hammer(s, k.pitch, k.velocity * 0.8, k.level, resting(k.touch)) }
+    } else {
+        p.freed = s
+        p.freed_at = p.clock
+        if p.make.bowed { p.lift_bow(s) } else { p.damp(s) }
+    }
     true
 }
 
@@ -251,7 +259,7 @@ priv fn Player.lift(mut p: Player, pitch: i64) -> bool {
 priv fn Player.holds(mut p: Player, s: u64, e: Event) {
     for i in 0..KEYS { if p.keys[i].down && p.keys[i].string == s { p.keys[i].string = NOBODY; p.keys[i].under = s } }
     for i in 0..KEYS { if !p.keys[i].down {
-        p.keys[i] = Key { down: !e.down, pitch: e.pitch, string: s, order: p.order, velocity: e.velocity, level: e.level }
+        p.keys[i] = Key { down: !e.down, pitch: e.pitch, string: s, order: p.order, velocity: e.velocity, level: e.level, touch: e.touch }
         p.order += 1
         return
     } }
@@ -265,13 +273,18 @@ priv fn Player.chord(mut p: Player, notes: [Event; 6], n: u64) {
     for s in 0..p.make.n { b.rings[s] = p.sounds(s); b.pitch[s] = p.wires[s].key }
     let pitches: [i64; 6] = [0i64; 6]
     for i in 0..n { pitches[i] = notes[i].pitch }
+    // A note that asks to go on with the last one may also follow it without a gap, or nearly.
+    let over = p.overlaps(notes[0].touch)
+    let asks = goes_on(notes[0].touch)
+    if asks && latest == NOBODY && p.freed < 6 && p.clock - p.freed_at < 1440 && p.sounds(p.freed) { latest = p.freed }
+    let joins = latest < 6 && over > 0.0 && (asks || p.clock - p.wires[latest].began > 1200)
     // One note over another stays on its string when the player wants it to and the hand can reach it.
-    if n == 1 && latest < 6 && p.to[OVERLAP] > 0.0 && p.clock - p.wires[latest].began > 1200 {
+    if n == 1 && joins {
         let far = (pitches[0] - p.wires[latest].key).abs()
-        let reach = if p.make.smooth && !p.make.bowed { 5 } else if p.to[OVERLAP] > 1.0 { 12 } else { 7 }
+        let reach = if p.make.smooth && !p.make.bowed { 5 } else if over > 1.0 { 12 } else { 7 }
         if far > 0 && far <= reach && pitches[0] >= p.open[latest] {
             p.holds(latest, notes[0])
-            if p.make.bowed { p.slur(latest, pitches[0], notes[0].velocity, notes[0].level) } else { p.hammer(latest, pitches[0], notes[0].velocity, notes[0].level) }
+            if p.make.bowed { p.slur(latest, pitches[0], notes[0].velocity, notes[0].level, notes[0].touch) } else { p.hammer(latest, pitches[0], notes[0].velocity, notes[0].level, notes[0].touch) }
             if notes[0].down { if p.make.bowed { p.lift_bow(latest) } else { p.damp(latest) } }
             p.hand += ((pitches[0] - p.open[latest]).to_f64() - 1.5 - p.hand) * 0.3
             return
@@ -283,10 +296,9 @@ priv fn Player.chord(mut p: Player, notes: [Event; 6], n: u64) {
     if count > 0.0 { p.hand += (std.num.max(0.0, sum / count - 1.5) - p.hand) * 0.6 }
     if p.make.bowed {
         // A new stroke goes the other way. One that follows without a gap is only a turn of the bow.
-        let joined = latest < 6 && p.to[OVERLAP] > 0.0 && p.clock - p.wires[latest].began > 1200
-        if !joined { p.down_bow = !p.down_bow }
-        for i in 0..n { p.holds(at[i], notes[i]); p.stroke_bow(at[i], notes[i], joined); if notes[i].down { p.arcs[at[i]].brief = true } }
-        if joined { for s in 0..p.make.n { if s != at[0] && b.held[s] >= 0 { let free = true; for i in 0..n { if at[i] == s { free = false } }; if free { p.lift_bow(s) } } } }
+        if !joins { p.down_bow = !p.down_bow }
+        for i in 0..n { p.holds(at[i], notes[i]); p.stroke_bow(at[i], notes[i], joins); if notes[i].down { p.arcs[at[i]].brief = true } }
+        if joins { for s in 0..p.make.n { if s != at[0] && b.held[s] >= 0 { let free = true; for i in 0..n { if at[i] == s { free = false } }; if free { p.lift_bow(s) } } } }
         return
     }
     let up = match p.to[STROKE].to_u64() { 0 => false, 1 => true, _ => n > 1 && p.clock - p.struck < 24000 && p.struck > 0 && !p.stroke }
@@ -299,7 +311,7 @@ priv fn Player.chord(mut p: Player, notes: [Event; 6], n: u64) {
         p.holds(at[i], notes[i])
         // The pick meets the first strings of a stroke a little harder.
         let v = notes[i].velocity * (if n > 1 { 1.0 - 0.04 * j.to_f64() - (if up { 0.06 } else { 0.0 }) } else { 1.0 })
-        p.wires[at[i]].cue = Cue { due: p.clock + time.round().to_u64(), pitch: pitches[i], velocity: v, level: notes[i].level, up, brief: notes[i].down }
+        p.wires[at[i]].cue = Cue { due: p.clock + time.round().to_u64(), pitch: pitches[i], velocity: v, level: notes[i].level, up, brief: notes[i].down, touch: notes[i].touch }
     }
     p.next_pick = NEVER
 }

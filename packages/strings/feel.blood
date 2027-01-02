@@ -1,0 +1,35 @@
+/// How one note is played: what its touch means for the bow, the pick and the hands. With a plain touch and Force at 0
+/// nothing here changes a single sample.
+namespace strings
+
+/// What the track's Overlapping notes say, unless the note itself says more: 0 a new stroke, 1 the same, 2 a slide.
+fn Player.overlaps(p: Player, t: tone.Touch) -> f64 {
+    match t.join { .Some(.New) => 0.0, .Some(.Same) => 1.0, .Some(.Slide) => 2.0, .None => p.to[OVERLAP] }
+}
+/// Whether the note itself asks to go on with the last one.
+fn goes_on(t: tone.Touch) -> bool { match t.join { .Some(.Same) => true, .Some(.Slide) => true, _ => false } }
+
+/// What stays of a touch when the finger comes back to a note after another one was played over it.
+fn resting(t: tone.Touch) -> tone.Touch { tone.Touch { vibrato: t.vibrato, mute: t.mute } }
+
+/// How much more a muted string loses, in the unit of `palm`. Half of the way is the side of the hand on the bridge, where
+/// a low string still has a pitch for a quarter of a second. At the end the fingers lie on it, and it only knocks.
+fn dulls(mute: f64) -> f64 { if mute <= 0.0 { 0.0 } else { 12.0 * (std.f64.pow(40.0, mute / 100.0) - 1.0) / 39.0 } }
+
+/// How loud a bowed string is for a force from 0 to 1, as `bow_tick` has it: the speed of the bow times what dynamics add.
+/// `pushed` turns it around: which force is `db` louder than `force`, and the rest that no bow can give.
+fn pushed(force: f64, db: f64) -> (f64, f64) {
+    if db == 0.0 { return (force, 1.0) }
+    let want = (0.14 + 0.36 * force) * (0.35 + 0.65 * force) * gain(db)
+    let (a, b, c) = (0.234f64, 0.217f64, 0.049f64)
+    let f = std.num.clamp(((b * b - 4.0 * a * (c - std.num.max(want, c))).sqrt() - b) / (2.0 * a), 0.0, 1.5)
+    (f, want / ((0.14 + 0.36 * f) * (0.35 + 0.65 * f)))
+}
+
+/// How much harder than its own force the bow plays a note now, in dB: its swell, and the push of an accent, which is over
+/// after about a tenth of a second.
+fn Arc.pushes(a: Arc, since: u64) -> f64 {
+    let db = a.touch.swell.value(since)
+    if a.touch.attack > 0.0 { db += 0.05 * a.touch.attack * (-since.to_f64() / 5300.0).exp() }
+    db
+}

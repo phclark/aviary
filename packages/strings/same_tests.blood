@@ -1,0 +1,90 @@
+/// Songs made with 0.2.0 have to sound as they did. So each of its sounds plays a phrase without any touch and with
+/// every newer control at its usual value, and the sum of all samples is compared with the one that 0.2.0 gave.
+namespace strings
+
+/// FNV-1a over the bits of the samples.
+@overflow(wrap) fn sum_of(pcm: [f32]) -> u64 {
+    let h: u64 = 0xcbf29ce484222325
+    for v in pcm { h = (h ^ v.to_bits().to_u64()) * 0x100000001b3 }
+    h
+}
+
+/// Chords, notes over others, short ones, a bend, the wheel and the end of it all.
+fn phrase(id: str, preset: str) -> u64 {
+    let p = Player.new(id, 20)
+    for one in presets(id) { if one.name == preset { for (name, v) in one.values { for i in 0..p.controls.len() { if p.controls[i].id == name { p.set(i, v) } } } } }
+    for name in NEWER { for i in 0..p.controls.len() { if p.controls[i].id == name { p.set(i, p.controls[i].usual) } } }
+    let keys = grip(id)
+    let out = Vec.filled<f32>(0, 0.0)
+    p.place(tone.Place { beat: 0.0, bpm: 120.0, running: true })
+    for k in keys { p.on(k, 0.7, 1.0, 40) }
+    out.append_cloned(blocks(mut p, 4864, [256]))
+    for i in 1..keys.len() { p.off(keys[i], i * 9) }
+    p.on(keys[0] + 2, 0.35, 0.8, 200)
+    p.wheel(0.5)
+    out.append_cloned(blocks(mut p, 5120, [256]))
+    p.bend(0.6)
+    p.off(keys[0] + 2, 30)
+    p.on(keys[1] + 5, 1.0, 1.0, 31)
+    p.off(keys[1] + 5, 220)
+    p.on(keys[1] + 1, 0.15, 1.2, 250)
+    out.append_cloned(blocks(mut p, 5120, [256]))
+    p.off(keys[1] + 1, 0)
+    p.off(keys[0], 9)
+    out.append_cloned(blocks(mut p, 2560, [256]))
+    sum_of(out)
+}
+/// Controls that came after 0.2.0.
+const NEWER: [str; 1] = ["force"]
+
+/// What 0.2.0 gave. These numbers never change: a sound that differs is a mistake in the new code.
+const SUMS: [(str, str, u64); 80] = [
+    ("acoustic", "Front porch", 544189393288824508u64), ("acoustic", "Campfire", 4548812848497817986u64)
+    ("acoustic", "Wide country", 16828543321162898774u64), ("acoustic", "Small parlor", 11616584073468971950u64)
+    ("acoustic", "Years on the wall", 10405533257421481872u64), ("acoustic", "Steady palm", 7048172557002031764u64)
+    ("acoustic", "Evening nylon", 17716299862843244308u64), ("acoustic", "Courtyard", 5400620163175691015u64)
+    ("acoustic", "Silver twelve", 3409417974342608400u64), ("acoustic", "Open sky", 14227717108643401761u64)
+    ("acoustic", "Dew", 15463532460053919259u64), ("acoustic", "Slow glide", 12700248950626261666u64)
+    ("electric", "Clear morning", 2501865906487620923u64), ("electric", "Late lounge", 12599892344434187363u64)
+    ("electric", "Dust road", 8848089684513591885u64), ("electric", "Soft hands", 2835707638827633497u64)
+    ("electric", "Tight palm", 2006617877650772047u64), ("electric", "Quick scratch", 17212490157938129383u64)
+    ("electric", "Heavy drop", 17698629742334819671u64), ("electric", "Long lead", 10343904104923000323u64)
+    ("electric", "Bending steel", 447512355886731301u64), ("electric", "Small bells", 15754494438852978179u64)
+    ("bass", "Steady fingers", 4222747346618447427u64), ("bass", "Flat and warm", 3916945437104548967u64)
+    ("bass", "Deep floor", 14534344897183905713u64), ("bass", "Back pickup", 16195597393683477553u64)
+    ("bass", "Plain pick", 17613128238179750527u64), ("bass", "Muted pick", 2303900457460677449u64)
+    ("bass", "Thumb and pop", 11072694365256871077u64), ("bass", "Sliding low", 16606251214937712567u64)
+    ("bass", "Down to B", 8073348621508355867u64), ("upright", "Late set", 11156682605395277003u64)
+    ("upright", "Walking home", 7721412951253507572u64), ("upright", "Slow ballad", 6374421363946299285u64)
+    ("upright", "Growling wood", 2026852240973424130u64), ("upright", "Old and dark", 13498685055743787776u64)
+    ("upright", "Dance hall", 10852160455642746852u64), ("upright", "Short and dry", 14219317382864128364u64)
+    ("upright", "Giant", 3516033867525378260u64), ("arcobass", "Singing low", 10575491905388127243u64)
+    ("arcobass", "Lone voice", 2613894591330933208u64), ("arcobass", "Plain section", 5463193806772765117u64)
+    ("arcobass", "Short strokes", 17089100619803400937u64), ("arcobass", "Dark bed", 4060511020482652124u64)
+    ("arcobass", "Ground drone", 14138106493137530811u64), ("arcobass", "Rust", 6864440582793986612u64)
+    ("arcobass", "Under cloth", 15951830755034893839u64), ("mandolin", "Bright reel", 8354300138134619084u64)
+    ("mandolin", "Evening tremolo", 80954613010365130u64), ("mandolin", "Quick shimmer", 7915911068535857742u64)
+    ("mandolin", "In step", 4503868447987990295u64), ("mandolin", "Off-beat chop", 13517599266028548176u64)
+    ("mandolin", "Ringing pairs", 4904673926543531223u64), ("mandolin", "Old walnut", 4166577337157849454u64)
+    ("mandolin", "Larger cousin", 7502426235729214502u64), ("banjo", "Rolling on", 1638969652653010177u64)
+    ("banjo", "Ringing rolls", 17176174349803940507u64), ("banjo", "Sharp bridge", 160423524292818186u64)
+    ("banjo", "Open back", 16300878043131541497u64), ("banjo", "High valley", 5239573121259050883u64)
+    ("banjo", "Cloth in the head", 9129582022720350990u64), ("banjo", "Fast strummer", 3296835060722329365u64)
+    ("banjo", "Tin kettle", 7435708332404104686u64), ("violin", "First chair", 7817011028463434967u64)
+    ("violin", "Warm and close", 4810901307665465291u64), ("violin", "Burning bright", 5310522659325088479u64)
+    ("violin", "Long slides", 7279925205400816993u64), ("violin", "Barn dance", 10490484022887595435u64)
+    ("violin", "Plain tune", 11651423883526192021u64), ("violin", "Over the fingerboard", 2782745087064299482u64)
+    ("violin", "With the mute", 303737545512375587u64), ("violin", "Cold air", 11770937466843574617u64)
+    ("violin", "Darker sister", 18032779932898115718u64), ("pizzicato", "Light steps", 11080481597719295647u64)
+    ("pizzicato", "Round and warm", 14646411913920212962u64), ("pizzicato", "Dry and quick", 8031830243443157035u64)
+    ("pizzicato", "Snap", 5504502803474431787u64), ("pizzicato", "Rolled chords", 10440638237186073990u64)
+    ("pizzicato", "Long ring", 2472552047554949674u64), ("pizzicato", "Little box", 10342445446984019379u64)
+]
+
+/// The sounds of some instruments, so that several tests can share the work.
+fn same(ids: Vec<str>) {
+    for (id, name, sum) in SUMS { if (ids.any { x => x == id }) { if phrase(id, name) != sum { wrong("${name} of ${id} is not what it was in 0.2.0") } } }
+}
+test "guitars sound as in 0.2.0" { same(["acoustic", "electric"]) }
+test "basses sound as in 0.2.0" { same(["bass", "upright", "arcobass"]) }
+test "mandolin, banjo and violins sound as in 0.2.0" { same(["mandolin", "banjo", "violin", "pizzicato"]) }

@@ -5,7 +5,8 @@ namespace stringsproof
 /// A phrase. Each voice is a row of notes: `64` for a key or `40+47+52` for a chord, then `:` and its length in
 /// beats, 1 when it is left out. `!90` after that is its velocity in percent, and it stays for what follows. `~` in
 /// front ties it to the next note, which begins before it ends. `-` is a rest, and `|` ends a bar. After `_`
-/// notes ring until their bar ends, as they do under fingers that hold a chord.
+/// notes ring until their bar ends, as they do under fingers that hold a chord. `{attack=80,mute=50}` is the touch of
+/// the one note or chord that follows, written as for `render`.
 struct Phrase {
     name: str, id: str, preset: str = "", bpm: f64
     voices: Vec<str>
@@ -69,6 +70,22 @@ fn phrases() -> Vec<Phrase> {
         Phrase { name: "9 violin, plucked", id: "pizzicato", preset: "Light steps", bpm: 126.0, voices: [
             "!70 67 !56 71+74 71+74 | !70 62 !56 72+78 72+78 | !70 67 !56 71+74 74+79 | !72 79:.5 78:.5 76:.5 74:.5 72:.5 71:.5 | !70 69 !56 72+76 72+76 | !72 62 !60 72+78 69 | !74 67 71 74 | !76 55+62+71+79:3"
         ] }
+        // All own, to hear the touches.
+        Phrase { name: "10 viola", id: "viola", preset: "Inner voice", bpm: 84.0, voices: [
+            "!56 {attack=-60,swell=0/-10;0.9/2} ~60:2 ~62:.5 ~63:.5 {vibrato=70} 67:1.5 -:.5 | {attack=90} 55:.25 {attack=90} 55:.25 {attack=90} 62:.5 {swell=0/3;0.1/3;0.25/-9;1.2/-3} 63:2 | !62 {join=slide} 68:1 {join=same} 67:.5 {join=same} 65:.5 {vibrato=80,swell=0/0;0.7/3;2/-24} 60:3"
+        ] }
+        Phrase { name: "11 cello", id: "cello", preset: "By the window", bpm: 76.0, voices: [
+            "!58 ~43:1.5 ~45:.5 ~46:.5 ~50:.5 {vibrato=75,swell=0/-3;0.8/3;1.5/-6} 55:2 | !66 {attack=100} 38:.3 -:.2 {attack=100} 38:.3 -:.2 {attack=60} 50:.5 {attack=60} 48:.5 | !60 {swell=0/4;0.12/4;0.3/-10;1.4/0} 46:2 {join=slide,vibrato=60} 57:1 {join=same} 55:1 | !50 {swell=0/0;1.5/-20} 43:3"
+        ] }
+        Phrase { name: "11b plucked cello", id: "pluckedcello", preset: "Evening walk", bpm: 104.0, voices: [
+            "!70 36 43 48 46 | 43 {bend=0/0;0.12/-2} 50 48 {mute=60} 46:.5 {mute=100} 46:.5 | !76 41 48 53 {join=slide} 55 | !84 {attack=70} 36+43+52+60:3"
+        ] }
+        Phrase { name: "12 electric guitar, a solo", id: "electric", preset: "Long lead", bpm: 92.0, voices: [
+            "!76 {bend=0/0;0.1/0;0.28/2,vibrato=0} 64:1 {attack=60} 67:.5 {join=same} 64:.5 {vibrato=90,bend=0/0;0.08/1} 62:1.5 {mute=100} 62:.25 {mute=100} 62:.25 | {bend=0/2;0.3/2;0.6/0} 64:1 {join=same} 62:.5 59:.5 {join=slide} 57:.5 !84 {attack=90,vibrato=100} 59:3.5"
+        ] }
+        Phrase { name: "12b electric guitar, palm and scratch", id: "electric", preset: "Heavy drop", bpm: 120.0, voices: [
+            "!80 {mute=45,attack=40} 40+47:.5 {mute=45} 40+47:.25 {mute=45} 40+47:.25 {mute=45,attack=40} 40+47:.5 43+50:.5 {mute=45} 40+47:.5 {mute=100} 52+57+62:.25 {mute=100} 52+57+62:.25 45+52:1 | {mute=45,attack=40} 40+47:.5 {mute=45} 40+47:.5 {mute=100} 52+57+62:.25 {mute=100} 52+57+62:.25 {mute=45} 40+47:.5 !92 {attack=100} 40+47+52:5 -:2"
+        ] }
     ]
 }
 
@@ -80,6 +97,7 @@ fn notes_of(f: Phrase) -> (Vec<Ask>, f64) {
     for v in f.voices {
         let (rings, bar): (bool, u64) = (false, 0)
         let (beat, velocity): (f64, f64) = (0.0, 0.7)
+        let touch = tone.Touch {}
         for w in v.split(" ") {
             if w == "" { continue }
             if w == "|" || w == "_" {
@@ -90,6 +108,7 @@ fn notes_of(f: Phrase) -> (Vec<Ask>, f64) {
                 continue
             }
             if w.starts_with("!") { velocity = number(w[1..w.len()]) / 100.0; continue }
+            if w.starts_with("{") { touch = touch_of(w[1..w.len() - 1]); continue }
             let tied = w.starts_with("~")
             let a = w.replace("~", "").split(":")
             let long = if a.len() > 1 { number(a[1]) } else { 1.0 }
@@ -97,10 +116,11 @@ fn notes_of(f: Phrase) -> (Vec<Ask>, f64) {
                 let down = late(beat, f.swing) * 60.0 / f.bpm
                 let up = late(beat + long, f.swing) * 60.0 / f.bpm + (if tied { 0.04 } else { -0.015 })
                 for k in a[0].split("+") {
-                    asks.push(Ask { at: (down * 48000.0).round().to_u64(), kind: 1, pitch: number(k).to_i64(), v: velocity })
+                    asks.push(Ask { at: (down * 48000.0).round().to_u64(), kind: 1, pitch: number(k).to_i64(), v: velocity, touch })
                     asks.push(Ask { at: (up * 48000.0).round().to_u64(), kind: 0, pitch: number(k).to_i64() })
                 }
             }
+            touch = tone.Touch {}
             beat += long
         }
         end = std.num.max(end, beat * 60.0 / f.bpm)

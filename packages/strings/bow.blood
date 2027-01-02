@@ -37,6 +37,8 @@ const TURNS: f64 = 1.3
     loud: f64 = 1.0, loud_step: f64 = 0.0
     /// How sharp the corner of the wave is when it gets to the bridge: a one-pole low-pass.
     sharp: f64 = 1.0, round: f64 = 0.0
+    /// How much more the bridge gets of what lies above a place, under a heavy bow.
+    edge: f64 = 0.0, body: f64 = 0.0, split: f64 = 0.05
 }
 
 /// Four-point Lagrange weights for a delay of 1 + x samples.
@@ -57,6 +59,7 @@ fn Bow.run(mut b: Bow, mut mem: [f64], mut out: [f64], n: u64) {
     let (p, q) = (b.base, b.base + LONG)
     let c = b.chance
     let (sharp, round, breath) = (b.sharp, b.round, b.breath)
+    let (edge, body, split) = (b.edge, b.body, b.split)
     let (wn, wb) = ((nut - 1.0).floor(), (bridge - 1.0).floor())
     let (cn, cb) = (short_weights(nut - 1.0 - wn), short_weights(bridge - 1.0 - wb))
     let (gn, gb) = (wn.to_u64(), wb.to_u64())
@@ -107,7 +110,8 @@ fn Bow.run(mut b: Bow, mut mem: [f64], mut out: [f64], n: u64) {
         mem[q + w] = a + pull
         mem[p + w] = d + pull
         round += (at_bridge - round) * sharp
-        out[i] += (round + grain * breath * speed * (if slips { 1.0 } else { 0.3 })) * loud
+        body += (round - body) * split
+        out[i] += (round + (round - body) * edge + grain * breath * speed * (if slips { 1.0 } else { 0.3 })) * loud
         w = (w + 1) & MASK
     }
     b.clock += n
@@ -124,6 +128,7 @@ fn Bow.run(mut b: Bow, mut mem: [f64], mut out: [f64], n: u64) {
     b.chance = c
     b.turn = turn
     b.round = round
+    b.body = body
 }
 
 /// Tunes the string to `f` with the bow at the part `place` of its length, at once or over `over` turns.

@@ -1,0 +1,114 @@
+/// How a single note is played: what a hand, a bow or a breath does to this note and to no other.
+/// A `Touch` is a small value of fixed size. It can be copied in real time and never asks for memory.
+namespace tone
+
+/// The most points of a line.
+pub const POINTS: u64 = 8
+
+/// A line through points: samples after the note's start, and a value. It is straight between two points.
+/// Before the first point it has the first value, and after the last one it holds the last.
+/// Two points at the same sample are a jump. Without points there is no line.
+@derive(Copy) pub struct Path { priv n: u32 = 0, priv at: [u32; 8] = [0u32; 8], priv v: [f32; 8] = [0.0f32; 8] }
+
+/// Takes the first eight points, in the order of their time.
+pub fn Path.of(points: [(u64, f64)]) -> Path {
+    let p = Path {}
+    for x in points { p.add(x.0, x.1) }
+    p
+}
+/// Adds a point, behind those of the same time. False when the line is full or the value isn't a number.
+pub fn Path.add(mut p: Path, at: u64, v: f64) -> bool {
+    if p.n.to_u64() == POINTS || !(v.abs() < 1.0e9) { return false }
+    let t = std.num.min(at, 0xffff_ffffu64).to_u32()
+    let i = p.n.to_u64()
+    while i > 0 && p.at[i - 1] > t { p.at[i] = p.at[i - 1]; p.v[i] = p.v[i - 1]; i -= 1 }
+    p.at[i] = t
+    p.v[i] = v.to_f32()
+    p.n += 1
+    true
+}
+pub fn Path.len(p: Path) -> u64 { p.n.to_u64() }
+/// One of its points.
+pub fn Path.point(p: Path, i: u64) -> (u64, f64) { if i < p.len() { (p.at[i].to_u64(), p.v[i].to_f64()) } else { (0u64, 0.0) } }
+/// The value at a sample after the note's start, or 0 when there is no line.
+pub fn Path.value(p: Path, at: u64) -> f64 {
+    let n = p.len()
+    if n == 0 { return 0.0 }
+    let i: u64 = 0
+    while i < n && p.at[i].to_u64() <= at { i += 1 }
+    if i == 0 { return p.v[0].to_f64() }
+    if i == n { return p.v[n - 1].to_f64() }
+    let (a, b) = (p.at[i - 1].to_f64(), p.at[i].to_f64())
+    let (x, y) = (p.v[i - 1].to_f64(), p.v[i].to_f64())
+    x + (y - x) * (at.to_f64() - a) / (b - a)
+}
+/// The sample from which its value stays the same.
+pub fn Path.end(p: Path) -> u64 { if p.n == 0 { 0 } else { p.at[p.len() - 1].to_u64() } }
+fn Path.within(p: Path, low: f64, high: f64) -> Path {
+    let out = p
+    for i in 0..p.len() { out.v[i] = std.num.clamp(p.v[i].to_f64(), low, high).to_f32() }
+    out
+}
+
+/// What happens to a note that begins while another one sounds.
+@derive(Copy, Eq) pub enum Join {
+    /// A new stroke, pluck or tongue.
+    New
+    /// The same stroke goes on: a slur, or a hammer-on.
+    Same
+    /// The same stroke goes on, and the pitch slides.
+    Slide
+}
+
+/// How one note is played. Without anything said, it is played as the track's controls say.
+@derive(Copy) pub struct Touch {
+    /// From -100, a soft start, over 0, the usual one, to 100, a hard accent.
+    attack: f64 = 0.0
+    /// From 0 to 100. None: as the track has it.
+    vibrato: Option<f64> = .None
+    /// 0 rings, about 50 is damped by the palm, and 100 is dead: a knock with hardly a pitch.
+    mute: f64 = 0.0
+    /// None: as the track's Overlapping notes has it.
+    join: Option<Join> = .None
+    /// Semitones on top of the track's bend, from -24 to 24.
+    bend: Path = Path {}
+    /// How hard the note is played as it goes on: decibels from -48 to 12, relative to its own force.
+    /// Bow or breath follow, so the tone changes with it. A string that only rings can't follow.
+    swell: Path = Path {}
+}
+
+/// The same touch with everything in its range. Instruments call this once, in `on`.
+pub fn Touch.keep(t: Touch) -> Touch {
+    Touch {
+        attack: if t.attack.abs() <= 100.0 { t.attack } else if t.attack > 0.0 { 100.0 } else if t.attack < 0.0 { -100.0 } else { 0.0 }
+        vibrato: if t.vibrato is .Some(v) { .Some(percent(v)) } else { .None }
+        mute: percent(t.mute), join: t.join, bend: t.bend.within(-24.0, 24.0), swell: t.swell.within(-48.0, 12.0)
+    }
+}
+fn percent(v: f64) -> f64 { if v >= 0.0 { std.num.min(v, 100.0) } else { 0.0 } }
+
+/// Whether nothing is said about the note.
+pub fn Touch.plain(t: Touch) -> bool { t.attack == 0.0 && t.vibrato is .None && t.mute == 0.0 && t.join is .None && t.bend.n == 0 && t.swell.n == 0 }
+
+/// Which parts of a touch an instrument follows, in all or some of its settings.
+@derive(Copy, Eq) pub struct Hears { attack: bool = false, vibrato: bool = false, mute: bool = false, join: bool = false, bend: bool = false, swell: bool = false }
+
+test "a line goes straight from point to point and holds its ends" {
+    let p = Path.of([(100u64, 0.0f64), (300, 2.0), (200, 1.0), (300, -1.0), (700, 1.0)])
+    assert p.len() == 5 && p.end() == 700
+    assert p.value(0) == 0.0 && p.value(150) == 0.5 && p.value(299) < 2.0 && p.value(299) > 1.98
+    assert p.value(300) == -1.0 && p.value(500) == 0.0 && p.value(700) == 1.0 && p.value(9_999_999_999) == 1.0
+    assert Path {}.value(5) == 0.0
+    let full = Path.of([(i, i.to_f64()) for i in 0..20u64])
+    assert full.len() == POINTS && full.value(50) == 7.0 && full.point(3) == (3u64, 3.0f64)
+    let q = Path {}
+    assert !q.add(0, 0.0 / 0.0) && !q.add(0, 1.0 / 0.0) && q.len() == 0
+}
+
+test "a touch stays in its range" {
+    assert Touch {}.plain() && Touch {}.keep().plain()
+    let t = Touch { attack: 1.0e9, vibrato: .Some(-5.0), mute: 0.0 / 0.0, join: .Some(.Slide), bend: Path.of([(0u64, 99.0f64)]), swell: Path.of([(0u64, 30.0f64), (10, -99.0)]) }.keep()
+    assert !t.plain() && t.attack == 100.0 && t.mute == 0.0 && t.join == .Some(Join.Slide)
+    assert (t.vibrato ?? 1.0) == 0.0 && t.bend.value(0) == 24.0 && t.swell.value(0) == 12.0 && t.swell.value(10) == -48.0
+    assert Touch { attack: 0.0 / 0.0 }.keep().attack == 0.0 && Touch { attack: -101.0 }.keep().attack == -100.0
+}

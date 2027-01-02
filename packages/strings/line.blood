@@ -47,6 +47,9 @@ fn stage_late(k: f64, w: f64) -> f64 { 1.0 - 2.0 * std.f64.atan2(k * w.sin(), 1.
     hold: f64 = 1.0, grip: f64 = 0.0
     /// How far it is out of tune on purpose, in cents, and how far it can swing before it meets the frets.
     off: f64 = 0.0, fret: f64 = 0.0
+    /// How much it rattles there. A string that lies against a fret for a moment meets it many times, which sends a short
+    /// burst of noise along the string, once in every turn.
+    rattle: f64 = 0.0, chance: Chance = Chance {}
 }
 
 /// How stiff a line has to be so that partial `n` lies at n * sqrt(1 + b n n). The coefficient comes from
@@ -113,6 +116,7 @@ fn Line.run(mut l: Line, mut mem: [f64], push: [f64], part: f64, mut out: [f64],
     let (w, d, step, low, hold) = (l.w, l.d, l.step, l.low, l.hold)
     let (g, a, grip) = (l.loss.g, l.loss.a, l.grip)
     let (k, stages, fret) = (l.k, l.m, l.fret)
+    let (rattle, chance) = (l.rattle, l.chance)
     let s = l.s
     let whole = (d - 2.0).floor()
     let c = weights(d - 2.0 - whole)
@@ -143,7 +147,11 @@ fn Line.run(mut l: Line, mut mem: [f64], push: [f64], part: f64, mut out: [f64],
         }
         y += push[i] * part
         // A string that swings too far hits the frets. E. Rank and G. Kubin, "A waveguide model for slapbass synthesis", 1997.
-        if fret > 0.0 && y.abs() > fret { y = std.f64.copysign(fret + (y.abs() - fret) * 0.35, y) }
+        if fret > 0.0 && rattle == 0.0 && y.abs() > fret { y = std.f64.copysign(fret + (y.abs() - fret) * 0.35, y) }
+        if rattle > 0.0 {
+            let over = y.abs() - fret
+            if over > 0.0 { y = std.f64.copysign(fret + over * (0.6 + rattle * chance.even()), y) }
+        }
         mem[base + w] = y
         out[i] += y * loud
         w = (w + 1) & MASK
@@ -156,6 +164,7 @@ fn Line.run(mut l: Line, mut mem: [f64], push: [f64], part: f64, mut out: [f64],
     l.low = low
     l.hold = hold
     l.s = s
+    l.chance = chance
 }
 
 /// Forgets all that moves in it.

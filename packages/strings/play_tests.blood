@@ -2,7 +2,7 @@
 /// notes share the strings.
 namespace strings
 
-const IDS: [str; 9] = ["acoustic", "electric", "bass", "upright", "arcobass", "mandolin", "banjo", "violin", "pizzicato"]
+const IDS: [str; 13] = ["acoustic", "electric", "bass", "upright", "arcobass", "mandolin", "banjo", "violin", "viola", "cello", "pizzicato", "pluckedviola", "pluckedcello"]
 /// A chord that each of them can play.
 fn grip(id: str) -> Vec<i64> {
     match id {
@@ -10,6 +10,10 @@ fn grip(id: str) -> Vec<i64> {
         "bass" | "upright" | "arcobass" => [33, 40, 47]
         "banjo" => [50, 55, 59, 62, 67]
         "violin" => [62, 71]
+        "viola" => [55, 64]
+        "cello" => [43, 52]
+        "pluckedviola" => [48, 55, 64, 72]
+        "pluckedcello" => [36, 43, 52, 60]
         _ => [55, 62, 71, 79]
     }
 }
@@ -286,7 +290,7 @@ test "hammer-ons, harmonics, tunings and the twelve strings are where they belon
     if c.abs() > 2.0 { wrong("hammer-on: ${c} cents") }
     assert level(x, 0.6, 9600, hertz(64.0)) < level(x, 0.6, 9600, hertz(66.0)) - 30.0
     // Slides arrive too, on strings and under the bow.
-    for id in ["electric", "upright", "violin", "arcobass"] {
+    for id in ["electric", "upright", "violin", "viola", "cello", "arcobass"] {
         let k = grip(id)[1] + 1
         let x = sound(id, [("loose", 0.0), ("vibrato", 0.0), ("overlap", 2.0), ("slide", 120.0)], [Note { pitch: k }, Note { pitch: k + 5, from: 0.5 }], 1.6)
         let c = cents(x, 0.85, hertz(k.to_f64() + 5.0), 9600)
