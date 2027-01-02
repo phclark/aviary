@@ -1,6 +1,6 @@
 /// Project files. A `.starling` file is a ZIP archive with `project.json`, each recording as a 48 kHz float
-/// WAV file, and the file each recording came from. Version 1 is the format of every Starling so far, so
-/// older and newer versions open each other's projects.
+/// WAV file, and the file each recording came from. A song that uses nothing newer than Starling 0.1.0 is
+/// written as version 1, which that one opens. Any other is version 2, which it refuses.
 namespace starling
 
 priv const LIMITS: zip.Options = zip.Options { max_entries: 20_000, max_archive_bytes: 16_000_000_000, max_entry_bytes: 8_000_000_000, max_inflated_bytes: 16_000_000_000, max_inflate_bytes: 8_000_000_000 }
@@ -24,6 +24,24 @@ priv struct Pen { first: bool = true }
 priv fn Pen.number(mut p: Pen, mut o: std.bytes.Bytes, name: str, v: f64) { put_key(mut o, mut p.first, name); put_number(mut o, v) }
 priv fn Pen.text(mut p: Pen, mut o: std.bytes.Bytes, name: str, v: str) { put_key(mut o, mut p.first, name); put_text(mut o, v) }
 priv fn Pen.yes(mut p: Pen, mut o: std.bytes.Bytes, name: str, v: bool) { put_key(mut o, mut p.first, name); put_bool(mut o, v) }
+
+priv fn put_groove(mut o: std.bytes.Bytes, mut p: Pen, groove: Option<Groove>) {
+    let g = match groove { .Some(g) => g, .None => { return } }
+    put_key(mut o, mut p.first, "groove")
+    let q = Pen {}
+    o.push_byte(123u8)
+    q.text(mut o, "style", g.style)
+    q.number(mut o, "player", g.player.to_f64())
+    q.number(mut o, "seed", g.seed.to_f64())
+    put_key(mut o, mut q.first, "settings")
+    put_knobs(mut o, g.knobs)
+    put_key(mut o, mut q.first, "off")
+    o.push_byte(91u8)
+    for i in 0..g.off.len() { if i > 0 { o.push_byte(44u8) }; put_text(mut o, g.off[i]) }
+    o.push_byte(93u8)
+    q.text(mut o, "follow", g.follow)
+    o.push_byte(125u8)
+}
 
 priv fn put_clip(mut o: std.bytes.Bytes, c: Clip) {
     let p = Pen {}
@@ -68,6 +86,7 @@ priv fn put_clip(mut o: std.bytes.Bytes, c: Clip) {
     }
     o.push_byte(93u8)
     p.text(mut o, "id", c.id)
+    put_groove(mut o, mut p, c.groove)
     o.push_byte(125u8)
 }
 
@@ -107,6 +126,7 @@ priv fn put_track(mut o: std.bytes.Bytes, t: Track) {
         q.text(mut o, "plugin", e.plugin)
         q.text(mut o, "state", e.state)
         q.text(mut o, "id", e.id)
+        if e.gear != "" { q.text(mut o, "gear", e.gear); put_key(mut o, mut q.first, "params"); put_knobs(mut o, e.params); q.text(mut o, "key", e.key) }
         o.push_byte(125u8)
     }
     o.push_byte(93u8)
@@ -122,14 +142,19 @@ priv fn put_track(mut o: std.bytes.Bytes, t: Track) {
     p.number(mut o, "return_channel", t.return_channel.to_f64())
     p.text(mut o, "plugin", t.plugin)
     p.text(mut o, "state", t.state)
+    if t.instrument != "" { p.text(mut o, "instrument", t.instrument) }
+    put_groove(mut o, mut p, t.groove)
     o.push_byte(125u8)
 }
+
+/// The version its file has: 2 if it uses anything that Starling 0.1.0 would lose.
+fn Song.edition(s: Song) -> u64 { if (s.tracks.any { t => t.instrument != "" || t.kind == "Instrument" || t.groove is .Some(_) || t.clips.any { c => c.groove is .Some(_) } || t.effects.any { e => e.gear != "" } }) { 2 } else { 1 } }
 
 /// The song as `project.json`.
 fn encode(s: Song) -> Vec<u8> {
     let o = std.bytes.Bytes.new()
     let p = Pen {}
-    o.push_str("{\"version\":1,\"song\":{")
+    o.push_str("{\"version\":${s.edition()},\"song\":{")
     p.text(mut o, "title", s.title)
     p.number(mut o, "bpm", s.bpm)
     put_key(mut o, mut p.first, "tracks")
@@ -197,6 +222,21 @@ priv fn get_note(c: std.json.Cursor) -> Note fails { std.json.Bad } {
     n
 }
 
+priv fn get_groove(c: std.json.Cursor) -> Groove fails { std.json.Bad } {
+    let o = Groove {}
+    let c = c
+    while c.next_field()? is .Some(f) { let v = f.value; match f.key_str()? {
+        "style" => o.style = v.as_str()?
+        "player" => o.player = std.num.clamp(whole(v)?, 0, 99).to_u64()
+        "seed" => o.seed = std.num.max(0, whole(v)?).to_u64()
+        "settings" => o.knobs = get_knobs(v)?
+        "off" => while v.next_elem()? is .Some(e) { o.off.push(e.as_str()?) }
+        "follow" => o.follow = v.as_str()?
+        _ => ()
+    } }
+    move o
+}
+
 priv fn get_clip(c: std.json.Cursor) -> Clip fails { std.json.Bad } {
     let o = Clip {}
     let c = c
@@ -219,6 +259,7 @@ priv fn get_clip(c: std.json.Cursor) -> Clip fails { std.json.Bad } {
             while list.next_elem()? is .Some(b) { bytes.push(std.num.clamp(whole(b)?, 0, 255).to_u8()) }
             o.midi.push(Played { at: e.index(0)?.as_f64()?, bytes: move bytes })
         }
+        "groove" => o.groove = .Some(get_groove(v)?)
         "id" => o.id = v.as_str()?
         _ => ()
     } }
@@ -237,6 +278,9 @@ priv fn get_effect(c: std.json.Cursor) -> Effect fails { std.json.Bad } {
         "plugin" => o.plugin = v.as_str()?
         "state" => o.state = v.as_str()?
         "id" => o.id = v.as_str()?
+        "gear" => o.gear = v.as_str()?
+        "params" => o.params = get_knobs(v)?
+        "key" => o.key = v.as_str()?
         _ => ()
     } }
     move o
@@ -271,6 +315,8 @@ priv fn get_track(c: std.json.Cursor) -> Track fails { std.json.Bad } {
         "return_channel" => o.return_channel = whole(v)?
         "plugin" => o.plugin = v.as_str()?
         "state" => o.state = v.as_str()?
+        "instrument" => o.instrument = v.as_str()?
+        "groove" => o.groove = .Some(get_groove(v)?)
         _ => ()
     } }
     move o
@@ -303,9 +349,29 @@ priv fn get_song(c: std.json.Cursor) -> Song fails { std.json.Bad } {
     move o
 }
 
+priv const LATER: str = "This song was made with a newer Starling. Update Starling to open it."
+
+/// Refuses sounds and controls that this Starling doesn't have, by name: they would be lost without a word.
+priv fn Track.check(t: Track) fails { Trouble } {
+    for e in t.effects {
+        if e.gear == "" { continue }
+        if !is_gear(e.gear) { fail unknown(t, "effect", e.gear) }
+        let controls = gear_controls(e.gear)
+        for k in e.params { if place_of_control(controls, k.name) is .None { fail unknown(t, "control", "${e.gear} ${k.name}") } }
+        for l in t.automation { if l.name.starts_with("${e.id}/") && l.name != gear_lane(e.id, "mix") && !(controls.any { c => l.name == gear_lane(e.id, c.id) }) { fail unknown(t, "control", "${e.gear} ${l.name.replace("${e.id}/", "")}") } }
+    }
+    if t.kind != "Instrument" { return }
+    if !is_instrument(t.instrument) { fail unknown(t, "instrument", t.instrument) }
+    let controls = instrument_controls(t.instrument)
+    for k in t.params { if place_of_control(controls, k.name) is .None { fail unknown(t, "control", k.name) } }
+}
+
+priv fn unknown(t: Track, what: str, name: str) -> Trouble { Trouble { why: "“${t.name}” uses the ${what} “${name}”, which this Starling doesn't have. Update Starling to open the song." } }
+
 /// Refuses a song that the engine could not play.
 fn Song.check(s: Song) fails { Trouble } {
     if !(s.bpm >= 30.0 && s.bpm <= 300.0) || !(s.loop_in >= 0.0 && s.loop_in < s.loop_out) || s.loop_out - s.loop_in < 0.01 { fail Trouble { why: "Invalid tempo or loop" } }
+    for t in s.tracks { t.check()? }
     for t in s.tracks { for list in [t.clips.view_of(), t.takes.view_of()] { for c in list {
         if !(c.length > 0.0) || !(std.num.min(c.start, c.offset) >= 0.0) { fail Trouble { why: "Invalid clip" } }
         for m in c.midi { if !is_expression(m.bytes) { fail Trouble { why: "Unexpected MIDI event" } } }
@@ -317,7 +383,9 @@ fn Song.check(s: Song) fails { Trouble } {
 fn decode(text: [u8]) -> Song fails { Trouble } {
     let s = try {
         let c = std.json.Cursor.new(text)
-        if c.field("version")?.as_f64()? != 1.0 { fail Trouble { why: "Unknown Starling project version." } }
+        let version = c.field("version")?.as_f64()?
+        if version > 2.0 { fail Trouble { why: LATER } }
+        if version != 1.0 && version != 2.0 { fail Trouble { why: "Unknown Starling project version." } }
         get_song(c.field("song")?)?
     } catch { std.json.Bad { .. } => fail Trouble { why: "This project's contents can't be read." }, Trouble { why } => fail Trouble { why } }
     s.check()?

@@ -1,0 +1,7 @@
+/// Starling's synthesizer: three oscillators with unison, two filters, a modulation matrix, an
+/// arpeggiator and its library of sounds.
+Package {
+    name: "synth"
+    version: "0.1.0"
+    deps: [Dep { name: "tone" }]
+}

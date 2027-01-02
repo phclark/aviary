@@ -1,0 +1,232 @@
+/// What the window knows about each instrument and effect: its controls, its sounds and the pages of its
+/// panel. Each is looked up once and then kept, because some have hundreds of controls.
+namespace starling
+
+/// A picture on a panel. `which` is the first, second or third of its kind.
+@derive(Copy, Eq) enum Pic { None, Wave { which: u64 }, Filter { which: u64 }, Envelope { which: u64 }, Lfo { which: u64 }, Steps, Response }
+/// Controls that belong together, by their places in the list.
+struct Leaf { name: str, controls: Vec<u64>, pic: Pic = .None }
+/// One tab of a panel. The synth's first page and its modulation have a layout of their own.
+struct Page { name: str, parts: Vec<Leaf> }
+
+struct Table { id: str, controls: Vec<tone.Control>, presets: Vec<tone.Preset> = [], said: Vec<str> = [], pages: Vec<Page> = [], aims: Vec<synth.Aim> = [] }
+struct Atlas { all: Vec<Table> = [] }
+
+/// What a sound of the synth is like, in words that people search for, from where its controls stand.
+fn character(controls: [tone.Control], p: tone.Preset) -> str {
+    let set = [Knob { name: v.0.clone(), v: v.1 } for v in p.values]
+    let v = [now_at(controls, set, id) for id in ["f1_cutoff", "amp_attack", "amp_sustain", "amp_decay", "amp_release", "a_unison", "f1_drive", "push", "a_fm", "noise_level", "drift"]]
+    let out: Vec<str> = []
+    if v[0] < 1500.0 { out.push("warm dark mellow round") } else if v[0] > 6000.0 { out.push("bright open clear") }
+    if v[1] > 200.0 { out.push("slow soft") } else if v[2] < 20.0 && v[3] < 700.0 { out.push("short plucked tight") }
+    if v[4] > 900.0 { out.push("long") }
+    if v[5] >= 4.0 { out.push("wide big thick") }
+    if v[6] + v[7] > 40.0 { out.push("dirty hard fat") }
+    if v[8] > 15.0 { out.push("metallic digital glassy") }
+    if v[9] > 12.0 { out.push("airy noisy") }
+    if v[10] >= 30.0 { out.push("old analog") }
+    std.text.join(out, " ")
+}
+priv fn now_at(controls: [tone.Control], set: [Knob], id: str) -> f64 { knob(set, id) ?? (if place_of_control(controls, id) is .Some(k) { controls[k].usual } else { 0.0 }) }
+
+fn Atlas.find(a: Atlas, id: str) -> Option<view Table> from { a } { for t in a.all { if t.id == id { return .Some(t) } }; .None }
+fn Atlas.learn(mut a: Atlas, id: str) {
+    if id == "" || a.find(id) is .Some(_) { return }
+    if id == DRUMMER { a.all.push(Table { id: id.clone(), controls: drummer.dials() }); return }
+    if is_instrument(id) {
+        let controls = instrument_controls(id)
+        let pages = pages_of(id, controls)
+        let presets = instrument_presets(id)
+        let said = [if id == SYNTH { character(controls, p) } else { "" } for p in presets]
+        a.all.push(Table { id: id.clone(), controls: move controls, presets: move presets, said: move said, pages: move pages, aims: if id == SYNTH { synth.aims() } else { [] } })
+    } else if is_gear(id) {
+        let controls = gear_controls(id)
+        let pages = pages_of(id, controls)
+        a.all.push(Table { id: id.clone(), controls: move controls, presets: gear_presets(id), pages: move pages })
+    }
+}
+
+const MAIN_PAGE: str = "Main"
+const MOVES_PAGE: str = "Modulation"
+
+priv fn group_part(controls: [tone.Control], group: str, pic: Pic = .None) -> Leaf { Leaf { name: group.clone(), controls: [i for i in 0..controls.len if controls[i].group == group], pic } }
+priv fn groups_in(controls: [tone.Control]) -> Vec<str> { let out: Vec<str> = []; for c in controls { if !out.contains(c.group) { out.push(c.group.clone()) } }; move out }
+
+/// How the controls are spread over tabs. Every control is on one of them.
+fn pages_of(id: str, controls: [tone.Control]) -> Vec<Page> {
+    let front = Leaf { name: MAIN_PAGE, controls: [i for i in 0..controls.len if controls[i].front] }
+    let out: Vec<Page> = []
+    if id == SYNTH {
+        out.push(Page { name: MAIN_PAGE, parts: [move front] })
+        out.push(Page { name: "Oscillators", parts: [group_part(controls, "Oscillator A", .Wave { which: 0 }), group_part(controls, "Oscillator B", .Wave { which: 1 }), group_part(controls, "Oscillator C", .Wave { which: 2 }), group_part(controls, "Sub and noise", .Wave { which: 3 })] })
+        out.push(Page { name: "Filters", parts: [group_part(controls, "Filter 1", .Filter { which: 0 }), group_part(controls, "Filter 2", .Filter { which: 1 })] })
+        out.push(Page { name: "Envelopes", parts: [group_part(controls, "Amp envelope", .Envelope { which: 0 }), group_part(controls, "Filter envelope", .Envelope { which: 1 }), group_part(controls, "Free envelope", .Envelope { which: 2 })] })
+        out.push(Page { name: "LFOs", parts: [group_part(controls, "LFO 1", .Lfo { which: 0 }), group_part(controls, "LFO 2", .Lfo { which: 1 }), group_part(controls, "LFO 3", .Lfo { which: 2 })] })
+        out.push(Page { name: "Steps", parts: [Leaf { name: "Steps", controls: [i for i in 0..controls.len if controls[i].group == "Steps" && !controls[i].id.starts_with("step_")], pic: .Steps }] })
+        out.push(Page { name: MOVES_PAGE, parts: [] })
+        out.push(Page { name: "Voices", parts: [group_part(controls, "Voices"), group_part(controls, "Arpeggiator"), group_part(controls, "Output"), group_part(controls, "Macros")] })
+    } else if id == KIT {
+        out.push(Page { name: MAIN_PAGE, parts: [move front] })
+        out.push(Page { name: "Kit and room", parts: [Leaf { name: "Kit and room", controls: [i for i in 0..controls.len if controls[i].group == "Kit" || controls[i].group == "Room"] }] })
+        out.push(Page { name: "Pieces", parts: [group_part(controls, g) for g in groups_in(controls) if g != "Kit" && g != "Room"] })
+    } else if is_instrument(id) {
+        out.push(Page { name: MAIN_PAGE, parts: [move front] })
+        for g in groups_in(controls) { out.push(Page { name: g.clone(), parts: [group_part(controls, g)] }) }
+    } else {
+        // An effect shows all it has at once, the important ones first.
+        let all = front.controls.clone()
+        for i in 0..controls.len { if !controls[i].front { all.push(i) } }
+        out.push(Page { name: MAIN_PAGE, parts: [Leaf { name: MAIN_PAGE, controls: move all, pic: if id == "equalizer" || id == "filter" || id == "tilt" { .Response } else { .None } }] })
+    }
+    move out
+}
+
+test "every control of every instrument and effect is on a page" {
+    let a = Atlas {}
+    for i in instruments() { a.learn(i.id) }
+    for g in gears() { a.learn(g.id) }
+    assert a.all.len() == instruments().len() + gears().len()
+    for t in a.all {
+        for k in 0..t.controls.len() {
+            let c = t.controls[k]
+            // Steps are drawn as bars, and the matrix as sentences.
+            if t.id == SYNTH && (c.group == "Matrix" || c.id.starts_with("step_")) { continue }
+            assert t.pages.any { p => p.parts.any { q => q.controls.contains(k) } }
+        }
+    }
+}
+
+/// A number with three digits that count, and no more.
+priv fn three(v: f64) -> f64 {
+    if v == 0.0 { return 0.0 }
+    let size = v.abs().log10().floor()
+    if size >= 2.0 { let k = std.f64.pow(10.0, size - 2.0).round(); return (v / k).round() * k }
+    let k = std.f64.pow(10.0, 2.0 - std.num.max(size, -2.0)).round()
+    (v * k).round() / k
+}
+
+/// The nearest value that reads well, so that songs keep short numbers.
+fn tidy(c: tone.Control, v: f64) -> f64 {
+    if c.choices.len() > 0 || c.step > 0.0 { return c.keep(v) }
+    c.keep(match c.unit { "%" | "cents" => v.round(), "dB" | "st" => (v * 10.0).round() / 10.0, _ => three(v) })
+}
+
+/// A value the way people say it.
+fn spoken(c: tone.Control, v: f64) -> str {
+    let n = c.keep(v)
+    if c.choices.len() > 0 { let i = n.to_u64(); return if i < c.choices.len() { c.choices[i].clone() } else { "" } }
+    match c.unit {
+        "Hz" => if n >= 1000.0 { "${short_number(three(n) / 1000.0, 2)} kHz" } else { "${short_number(three(n), 2)} Hz" }
+        "ms" => if n >= 1000.0 { "${short_number(three(n) / 1000.0, 2)} s" } else { "${short_number(three(n), 2)} ms" }
+        "s" => "${short_number(three(n), 2)} s"
+        "%" => "${n.round().to_i64()}%"
+        "dB" => "${if n > 0.0 { "+" } else { "" }}${short_number(n, 1)} dB"
+        "st" | "oct" | "cents" => "${if n > 0.0 { "+" } else { "" }}${short_number(n, 1)} ${c.unit}"
+        ":1" => "${short_number(three(n), 2)} : 1"
+        "" => short_number(three(n), 2)
+        _ => "${short_number(three(n), 2)} ${c.unit}"
+    }
+}
+
+test "values read well and stay short" {
+    let hz = tone.Control { id: "a", name: "A", group: "", low: 20.0, high: 20000.0, unit: "Hz", curve: .Bent }
+    assert spoken(hz, 1234.0) == "1.23 kHz" && spoken(hz, 98.76) == "98.8 Hz" && tidy(hz, 12345.6) == 12300.0 && tidy(hz, 98.765) == 98.8
+    let ms = tone.Control { id: "a", name: "A", group: "", high: 20000.0, unit: "ms" }
+    assert spoken(ms, 2500.0) == "2.5 s" && spoken(ms, 3.0) == "3 ms" && tidy(ms, 0.123456) == 0.123 && tidy(ms, 0.0) == 0.0
+    let db = tone.Control { id: "a", name: "A", group: "", low: -24.0, high: 24.0, unit: "dB" }
+    assert spoken(db, 3.04) == "+3 dB" && spoken(db, -6.25) == "-6.3 dB"
+    let way = tone.Control { id: "a", name: "A", group: "", high: 2.0, choices: ["Off", "Low", "High"] }
+    assert spoken(way, 1.4) == "Low" && tidy(way, 1.6) == 2.0
+}
+
+/// How many stops a slider has, and the value at one of them.
+fn notches(c: tone.Control) -> i64 { if c.choices.len() > 1 { c.choices.len().to_i64() - 1 } else if c.step > 0.0 { std.num.max(1, ((c.high - c.low) / c.step).round().to_i64()) } else { 1000 } }
+fn notch_of(c: tone.Control, v: f64) -> i64 { let n = notches(c); if n == 1000 && c.step == 0.0 { (c.share(v) * 1000.0).round().to_i64() } else { ((c.keep(v) - c.low) / (c.high - c.low) * n.to_f64()).round().to_i64() } }
+fn at_notch(c: tone.Control, i: i64) -> f64 { let n = notches(c); if n == 1000 && c.step == 0.0 { tidy(c, c.at(i.to_f64() / 1000.0)) } else { c.keep(c.low + (c.high - c.low) * i.to_f64() / n.to_f64()) } }
+
+test "a slider with stops lands on them, and every stop leads back to itself" {
+    let oct = tone.Control { id: "a", name: "A", group: "", low: -3.0, high: 3.0, step: 1.0 }
+    assert notches(oct) == 6 && at_notch(oct, 2) == -1.0 && notch_of(oct, -1.0) == 2
+    let hz = tone.Control { id: "a", name: "A", group: "", low: 20.0, high: 20000.0, unit: "Hz", curve: .Bent }
+    // At its very bottom a bent one rises by less than a number shows.
+    for i in 60..1001i64 { assert (notch_of(hz, at_notch(hz, i)) - i).abs() <= 3 }
+}
+
+/// The instrument and effects of every track are known before anything asks for them.
+fn App.know_controls(mut s: App) {
+    s.atlas.learn(DRUMMER)
+    for i in 0..s.doc.song.tracks.len() {
+        let id = s.doc.song.tracks[i].instrument.clone()
+        s.atlas.learn(id)
+        for k in 0..s.doc.song.tracks[i].effects.len() { let g = s.doc.song.tracks[i].effects[k].gear.clone(); s.atlas.learn(g) }
+    }
+}
+
+/// Whether the track has an instrument of its own, old or new.
+fn Track.plays(t: Track) -> bool { t.kind == "Instrument" || controls_of(t.kind).len() > 0 }
+/// Whether its keys are drums.
+fn Track.drums(t: Track) -> bool { t.kind == "Kit" || t.kind == "Instrument" && t.instrument == KIT }
+/// What a track is called that got no name: a synth after its sound, and anything else after what it is.
+fn Track.usual_name(t: Track) -> str { if t.kind == "Instrument" && t.instrument != SYNTH { instrument_name(t.instrument) } else { t.sound.clone() } }
+/// What it plays with, such as “Violin · Solo”.
+fn Track.voice_name(t: Track) -> str { if t.kind == "Instrument" && t.instrument != SYNTH { "${instrument_name(t.instrument)}  ·  ${t.sound}" } else { t.sound.clone() } }
+/// The icon of a track.
+fn Track.face(t: Track) -> str { if t.kind != "Instrument" { t.kind.clone() } else if t.instrument == KIT { "Kit" } else if t.instrument == SYNTH { "Synth" } else { "music-2" } }
+
+/// A control of the chosen track: of its instrument, or of one of its effects.
+fn App.control_of(s: App, d: Dial) -> Option<tone.Control> {
+    let t = match s.at() { .Some(i) => s.doc.song.tracks[i], .None => { return .None } }
+    match d {
+        .Ctl { id } => if s.atlas.find(t.instrument) is .Some(b) { if place_of_control(b.controls, id) is .Some(k) { return .Some(b.controls[k].clone()) } }
+        .Beat { id } => if s.groove() is .Some(g) { if s.atlas.find(DRUMMER) is .Some(b) { if place_of_control(b.controls, id) is .Some(k) {
+            // What is usual depends on the style.
+            let c = b.controls[k].clone()
+            c.usual = drummer.usual(g.style)[k]
+            return .Some(move c)
+        } } }
+        .Gear { fx, id } => for e in t.effects { if e.id == fx { if s.atlas.find(e.gear) is .Some(b) { if place_of_control(b.controls, id) is .Some(k) { return .Some(b.controls[k].clone()) } } } }
+        _ => ()
+    }
+    .None
+}
+
+/// What a control is called. The synth's macros have a name in every sound.
+fn control_title(t: Track, c: tone.Control) -> str {
+    if t.instrument == SYNTH && c.group == "Macros" { let names = synth.macros(t.sound); for i in 0..names.len() { if c.id == "macro_${i + 1}" && names[i] != "" { return names[i].clone() } } }
+    // Every piece of the kit has a level and a tuning of its own.
+    if t.instrument == KIT && c.group != "Kit" && c.group != "Room" { return "${c.group} ${c.name.lower()}" }
+    c.name.clone()
+}
+
+/// The effect and the control that a lane such as `<effect>/<control>` names.
+fn lane_parts(name: str) -> Option<(str, str)> { let k = match try name.find("/") { .Ok(k) => k, .Err(_) => { return .None } }; .Some((name[0..k].clone(), name[k + 1..name.len()].clone())) }
+
+/// The control an automation lane moves, or nothing for level, pan, room and the old instruments.
+fn App.lane_control(s: App, t: Track, name: str) -> Option<tone.Control> {
+    if lane_parts(name) is .Some(p) {
+        let (fx, id) = p
+        for e in t.effects { if e.id == fx {
+            if id == "mix" { return .Some(tone.Control { id: "mix", name: "Mix", group: "", high: 100.0, usual: 100.0, unit: "%" }) }
+            if s.atlas.find(e.gear) is .Some(b) { if place_of_control(b.controls, id) is .Some(i) { return .Some(b.controls[i].clone()) } }
+        } }
+        return .None
+    }
+    if t.kind != "Instrument" { return .None }
+    if s.atlas.find(t.instrument) is .Some(b) { if place_of_control(b.controls, name) is .Some(i) { return .Some(b.controls[i].clone()) } }
+    .None
+}
+/// What a lane is called, such as “Cutoff” or “Delay · Repeats”.
+fn App.lane_title(s: App, t: Track, name: str) -> str {
+    let c = match s.lane_control(t, name) { .Some(c) => c, .None => { return name.clone() } }
+    if lane_parts(name) is .Some(p) { for e in t.effects { if e.id == p.0 { return "${e.name} · ${c.name}" } } }
+    control_title(t, c)
+}
+/// Where a value is between the lane's bottom and top, and back.
+fn App.lane_share(s: App, t: Track, name: str, v: f64) -> f64 { if s.lane_control(t, name) is .Some(c) { return c.share(v) }; let (low, high) = lane_range(name); (v - low) / (high - low) }
+fn App.lane_value(s: App, t: Track, name: str, share: f64) -> f64 { if s.lane_control(t, name) is .Some(c) { return tidy(c, c.at(share)) }; let (low, high) = lane_range(name); share * (high - low) + low }
+/// What a control is set to when nothing automates it.
+fn App.resting(s: App, t: Track, name: str) -> f64 {
+    let c = match s.lane_control(t, name) { .Some(c) => c, .None => { return match name { "Level" => t.gain, "Pan" => t.pan, "Room" => t.send, _ => knob(t.params, name) ?? 0.0 } } }
+    if lane_parts(name) is .Some(p) { for e in t.effects { if e.id == p.0 { return if c.id == "mix" { e.wet } else { knob(e.params, c.id) ?? c.usual } } } }
+    knob(t.params, c.id) ?? c.usual
+}

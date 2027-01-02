@@ -16,7 +16,7 @@ fn Deck.listening(d: Deck) -> str {
     if d.main != .Auto { out = "${out}, \"main_way\": \"${if d.main == .Usual { "system" } else { "none" }}\"" }
     for k in d.kept { out = "${out}, ${quoted(k.slot)}: [${quoted(k.name)}, ${quoted(k.host)}, ${k.inputs}, ${k.outputs}]" }
     let ids = std.text.join(["${quoted(k.slot)}: ${quoted(k.id)}" for k in d.kept if k.id != ""], ", ")
-    "${out}, \"midi\": [${listed(d.kept_midi)}], \"private_only\": ${d.phones_only}, \"muted\": [${listed(muted)}], \"ids\": {${ids}}}"
+    "${out}, \"midi\": [${listed(d.kept_midi)}], \"private_only\": ${d.phones_only}, \"muted\": [${listed(muted)}], \"stars\": [${listed(d.stars)}], \"ids\": {${ids}}}"
 }
 
 /// Reads the file. What is missing or makes no sense stays as it was.
@@ -44,6 +44,7 @@ fn Deck.recall(mut d: Deck, text: [u8]) {
                     d.kept.push(move k)
                 }
                 "midi" => while v.next_elem()? is .Some(e) { let n = e.as_str()?; if n != "" { d.kept_midi.push(move n) } }
+                "stars" => while v.next_elem()? is .Some(e) { let n = e.as_str()?; if n != "" && !d.stars.contains(n) { d.stars.push(move n) } }
                 "muted" => while v.next_elem()? is .Some(e) { let n = e.as_str()?; if (n == "Main" || n == "Headphones") && !d.muted.contains(n) { d.muted.push(move n) } }
                 "ids" => while v.next_field()? is .Some(g) { ids.push((g.key_str()?, g.value.as_str()?)) }
                 _ => ()

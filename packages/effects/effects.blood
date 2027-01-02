@@ -1,0 +1,365 @@
+/// The front of the package: every effect by its id, and the unit that runs one.
+namespace effects
+
+@derive(Copy, Eq) priv enum Kind { None, Equalizer, Filter, Tilt, Compressor, Limiter, Gate, Deesser, Transients, Saturation, Overdrive, Fuzz, Crusher, Amplifier, Room, Hall, Plate, Spring, Delay, Chorus, Flanger, Phaser, Tremolo, Autopan, Vibrato, Rotary, Pitch, Widener }
+
+/// Everything known about an effect besides its controls.
+priv struct Fact { kind: Kind, id: str, name: str, group: str, wet: f64 = 100.0, late: u64 = 0, key: bool = false, was: str = "", hint: str }
+
+const FACTS: [Fact; 27] = [
+    Fact { kind: .Equalizer, id: "equalizer", name: "Equalizer", group: "Tone", was: "High pass", hint: "Five bands and two cuts to shape the sound" }
+    Fact { kind: .Filter, id: "filter", name: "Filter", group: "Tone", key: true, was: "Tone", hint: "A filter that moves by itself or with the playing" }
+    Fact { kind: .Tilt, id: "tilt", name: "Tilt", group: "Tone", hint: "Brighter or darker with one control" }
+    Fact { kind: .Compressor, id: "compressor", name: "Compressor", group: "Dynamics", key: true, was: "Compressor", hint: "Evens out loud and quiet, or ducks under another track" }
+    Fact { kind: .Limiter, id: "limiter", name: "Limiter", group: "Dynamics", late: LIMITER_LATE, hint: "Louder, with a ceiling that nothing gets through" }
+    Fact { kind: .Gate, id: "gate", name: "Gate", group: "Dynamics", key: true, hint: "Silence between the notes" }
+    Fact { kind: .Deesser, id: "deesser", name: "De-esser", group: "Dynamics", key: true, hint: "Softens sharp S sounds and cymbals" }
+    Fact { kind: .Transients, id: "transients", name: "Transient shaper", group: "Dynamics", hint: "More or less snap and ring on drums and plucks" }
+    Fact { kind: .Saturation, id: "saturation", name: "Saturation", group: "Drive", late: DRIVE_LATE, was: "Drive", hint: "Warmth and density, from tape to hard edges" }
+    Fact { kind: .Overdrive, id: "overdrive", name: "Overdrive", group: "Drive", late: DRIVE_LATE, hint: "A singing edge for guitars and keys" }
+    Fact { kind: .Fuzz, id: "fuzz", name: "Fuzz", group: "Drive", late: DRIVE_LATE, hint: "Thick, torn and loud" }
+    Fact { kind: .Crusher, id: "crusher", name: "Crusher", group: "Drive", late: DRIVE_LATE, hint: "Fewer bits and a lower sample rate" }
+    Fact { kind: .Amplifier, id: "amplifier", name: "Amplifier", group: "Drive", late: DRIVE_LATE, hint: "Guitar and bass amplifiers with their cabinets" }
+    Fact { kind: .Room, id: "room", name: "Room", group: "Space", wet: 20.0, hint: "A small real space around the sound" }
+    Fact { kind: .Hall, id: "hall", name: "Hall", group: "Space", wet: 20.0, was: "Reverb", hint: "A large space with a long, smooth tail" }
+    Fact { kind: .Plate, id: "plate", name: "Plate", group: "Space", wet: 20.0, hint: "Dense and bright, for voices and snares" }
+    Fact { kind: .Spring, id: "spring", name: "Spring", group: "Space", wet: 25.0, hint: "The twang inside a guitar amplifier" }
+    Fact { kind: .Delay, id: "delay", name: "Delay", group: "Space", wet: 25.0, was: "Delay", hint: "Echoes in time with the song" }
+    Fact { kind: .Chorus, id: "chorus", name: "Chorus", group: "Movement", was: "Chorus", hint: "Several voices out of one" }
+    Fact { kind: .Flanger, id: "flanger", name: "Flanger", group: "Movement", hint: "A metallic sweep, like a jet" }
+    Fact { kind: .Phaser, id: "phaser", name: "Phaser", group: "Movement", hint: "A soft, hollow sweep" }
+    Fact { kind: .Tremolo, id: "tremolo", name: "Tremolo", group: "Movement", hint: "The level goes up and down" }
+    Fact { kind: .Autopan, id: "autopan", name: "Auto-pan", group: "Movement", hint: "The sound goes from side to side" }
+    Fact { kind: .Vibrato, id: "vibrato", name: "Vibrato", group: "Movement", hint: "The pitch goes up and down" }
+    Fact { kind: .Rotary, id: "rotary", name: "Rotating speaker", group: "Movement", late: ROTARY_LATE, hint: "Turning speakers for organs and guitars" }
+    Fact { kind: .Pitch, id: "pitch", name: "Pitch shift", group: "Pitch and stereo", late: PITCH_LATE, hint: "Higher or lower at the same speed, with a second voice" }
+    Fact { kind: .Widener, id: "widener", name: "Widener", group: "Pitch and stereo", hint: "Wider or narrower, with steady lows" }
+]
+
+priv fn fact(id: str) -> Fact { for f in FACTS { if f.id == id { return f.clone() } }; Fact { kind: .None, id: "", name: "", group: "", hint: "" } }
+
+pub fn all() -> Vec<tone.About> { [tone.About { id: f.id.clone(), name: f.name.clone(), group: f.group.clone(), hint: f.hint.clone(), wet: f.wet } for f in FACTS] }
+/// True for the effects that can react to another track.
+pub fn hears_key(effect: str) -> bool { for f in FACTS { if f.id == effect { return f.key } }; false }
+/// The effect to use today in place of one of the first seven, by its old name. Empty for other names.
+pub fn heir(old: str) -> str { for f in FACTS { if f.was == old && old != "" { return f.id.clone() } }; "" }
+
+pub fn controls(effect: str) -> Vec<tone.Control> {
+    match fact(effect).kind {
+        .None => []
+        .Equalizer => equalizer_controls()
+        .Filter => filter_controls()
+        .Tilt => tilt_controls()
+        .Compressor => compressor_controls()
+        .Limiter => limiter_controls()
+        .Gate => gate_controls()
+        .Deesser => deesser_controls()
+        .Transients => transients_controls()
+        .Saturation => saturation_controls()
+        .Overdrive => overdrive_controls()
+        .Fuzz => fuzz_controls()
+        .Crusher => crusher_controls()
+        .Amplifier => amplifier_controls()
+        .Room => reverb_controls("room")
+        .Hall => reverb_controls("hall")
+        .Plate => reverb_controls("plate")
+        .Spring => reverb_controls("spring")
+        .Delay => delay_controls()
+        .Chorus => chorus_controls()
+        .Flanger => flanger_controls()
+        .Phaser => phaser_controls()
+        .Tremolo => tremolo_controls()
+        .Autopan => autopan_controls()
+        .Vibrato => vibrato_controls()
+        .Rotary => rotary_controls()
+        .Pitch => pitch_controls()
+        .Widener => widener_controls()
+    }
+}
+
+/// Values of every control, in order, for a preset or a step of a chain.
+pub fn values_of(effect: str, named: [(str, f64)]) -> Vec<f64> {
+    let list = controls(effect)
+    [value_of(c, named) for c in list]
+}
+priv fn value_of(c: tone.Control, named: [(str, f64)]) -> f64 { for n in named { if n.0 == c.id { return c.keep(n.1) } }; c.usual }
+
+/// How loud an effect lets a tone of `hz` through, in dB, where that is all it does.
+pub fn response(effect: str, values: [f64], hz: f64) -> Option<f64> {
+    match effect {
+        "equalizer" => if values.len < 18 { .None } else { .Some(equalizer_response(values, hz)) }
+        "filter" => if values.len < 12 { .None } else { .Some(filter_response(values, hz)) }
+        "tilt" => if values.len < 3 { .None } else { .Some(tilt_response(values, hz)) }
+        _ => .None
+    }
+}
+
+/// How long a choice takes to fade out, and again to come back.
+const DIP: f64 = 240.0
+/// Then it stays down this long, so that what the change stirs up is over.
+const REST: u64 = 384
+/// Choices that change nothing at once, so the sound can go on.
+const SMOOTH: [str; 7] = ["speed", "detector", "peaks", "time", "wave", "guard", "listen"]
+const LONG_AGO: u64 = 1u64 << 40
+
+/// One effect with its memory. Only the part its kind uses holds any, so moving a unit is cheap.
+pub struct Unit {
+    priv kind: Kind = .None, priv late: u64 = 0, priv list: Vec<tone.Control> = []
+    /// Where each control should be, where it is, and both as places on its slider.
+    priv goal: Vec<f64> = [], priv now: Vec<f64> = [], priv goal_at: Vec<f64> = [], priv now_at: Vec<f64> = [], priv live: Vec<bool> = []
+    priv moving: bool = false, priv fresh: bool = true
+    /// Samples until the next step, since the last place, and since anything sounded.
+    priv wait: u64 = 0, priv since: u64 = 0, priv still: u64 = LONG_AGO
+    priv dip: f64 = 1.0, priv dipping: bool = false, priv rest: u64 = 0
+    priv at: tone.Place = tone.Place {}
+    priv taken: f64 = 0.0
+    priv buf: Vec<f64> = [], priv key: Vec<f64> = []
+    priv equalizer: Vec<Equalizer> = [], priv filter: Vec<Sweeper> = [], priv tilt: Vec<Tilt> = [], priv compressor: Vec<Compressor> = [], priv limiter: Vec<Limiter> = [], priv gate: Vec<Gate> = []
+    priv deesser: Vec<Deesser> = [], priv transients: Vec<Shaper> = [], priv saturation: Vec<Saturation> = [], priv overdrive: Vec<Overdrive> = [], priv fuzz: Vec<Fuzz> = [], priv crusher: Vec<Crusher> = []
+    priv amplifier: Vec<Amplifier> = [], priv hall: Vec<Hall> = [], priv plate: Vec<Plate> = [], priv spring: Vec<Spring> = [], priv delay: Vec<Delay> = [], priv chorus: Vec<Chorus> = []
+    priv flanger: Vec<Flanger> = [], priv phaser: Vec<Phaser> = [], priv tremolo: Vec<Tremolo> = [], priv autopan: Vec<Autopan> = [], priv vibrato: Vec<Vibrato> = [], priv rotary: Vec<Rotary> = []
+    priv pitch: Vec<Pitch> = [], priv widener: Vec<Widener> = []
+}
+
+priv fn smooth(id: str) -> bool { for s in SMOOTH { if s == id { return true } }; false }
+
+pub fn Unit.new(effect: str) -> Unit {
+    let f = fact(effect)
+    let u = Unit { kind: f.kind, late: f.late, list: controls(effect), buf: Vec.filled<f64>(STEP * 2, 0.0), key: Vec.filled<f64>(STEP * 2, 0.0) }
+    for c in u.list {
+        u.goal.push(c.usual)
+        u.now.push(c.usual)
+        u.goal_at.push(c.share(c.usual))
+        u.now_at.push(c.share(c.usual))
+        u.live.push(c.choices.len() == 0 || smooth(c.id))
+    }
+    match u.kind {
+        .None => ()
+        .Equalizer => u.equalizer.push(Equalizer {})
+        .Filter => u.filter.push(Sweeper {})
+        .Tilt => u.tilt.push(Tilt {})
+        .Compressor => u.compressor.push(Compressor {})
+        .Limiter => u.limiter.push(Limiter.new())
+        .Gate => u.gate.push(Gate {})
+        .Deesser => u.deesser.push(Deesser {})
+        .Transients => u.transients.push(Shaper {})
+        .Saturation => u.saturation.push(Saturation.new())
+        .Overdrive => u.overdrive.push(Overdrive.new())
+        .Fuzz => u.fuzz.push(Fuzz.new())
+        .Crusher => u.crusher.push(Crusher.new())
+        .Amplifier => u.amplifier.push(Amplifier.new())
+        .Room => u.hall.push(Hall.new(false))
+        .Hall => u.hall.push(Hall.new(true))
+        .Plate => u.plate.push(Plate.new())
+        .Spring => u.spring.push(Spring.new())
+        .Delay => u.delay.push(Delay.new())
+        .Chorus => u.chorus.push(Chorus.new())
+        .Flanger => u.flanger.push(Flanger.new())
+        .Phaser => u.phaser.push(Phaser {})
+        .Tremolo => u.tremolo.push(Tremolo {})
+        .Autopan => u.autopan.push(Autopan {})
+        .Vibrato => u.vibrato.push(Vibrato.new())
+        .Rotary => u.rotary.push(Rotary.new())
+        .Pitch => u.pitch.push(Pitch.new())
+        .Widener => u.widener.push(Widener.new())
+    }
+    move u
+}
+
+pub fn Unit.set(mut u: Unit, i: u64, v: f64) {
+    if i >= u.list.len() { return }
+    let to = u.list[i].keep(v)
+    if u.goal[i] == to { return }
+    u.goal[i] = to
+    u.goal_at[i] = u.list[i].share(to)
+    if u.still > u.tail() { u.now[i] = to; u.now_at[i] = u.goal_at[i]; u.fresh = true } else { u.moving = true }
+}
+
+pub fn Unit.place(mut u: Unit, at: tone.Place) { u.at = at; u.since = 0 }
+pub fn Unit.late(u: Unit) -> u64 { u.late }
+pub fn Unit.taken(u: Unit) -> f64 { u.taken }
+
+pub fn Unit.tail(u: Unit) -> u64 {
+    match u.kind {
+        .None | .Compressor | .Gate | .Tremolo | .Autopan => 0
+        .Limiter => LIMITER_LATE + 48
+        .Equalizer | .Filter => 120000
+        .Tilt | .Deesser | .Transients | .Saturation | .Overdrive | .Fuzz | .Crusher | .Amplifier | .Chorus | .Vibrato | .Rotary | .Widener => 36000
+        .Pitch => 24000
+        .Flanger | .Phaser => 144000
+        .Room | .Hall | .Plate | .Spring => ((u.goal[1] * 1.7 + u.goal[3] / 1000.0 + 1.0) * HZ).to_u64()
+        .Delay => {
+            // Until the echoes are 100 dB down, and at most two minutes.
+            let times = 2.0 - 11.6 / std.num.max(u.goal[2] / 100.0, 0.001).ln()
+            std.num.min(echo_length(u.goal, std.num.clamp(u.at.bpm, 10.0, 999.0)) * 1.5 * times, 120.0 * HZ).to_u64() + 4800
+        }
+    }
+}
+
+pub fn Unit.hush(mut u: Unit) {
+    for i in 0..u.goal.len() { u.now[i] = u.goal[i]; u.now_at[i] = u.goal_at[i] }
+    u.moving = false
+    u.fresh = true
+    u.wait = 0
+    u.since = 0
+    u.still = LONG_AGO
+    u.dip = 1.0
+    u.dipping = false
+    u.rest = 0
+    u.taken = 0.0
+    u.at = tone.Place {}
+    match u.kind {
+        .None => ()
+        .Equalizer => u.equalizer[0] = Equalizer {}
+        .Filter => u.filter[0] = Sweeper {}
+        .Tilt => u.tilt[0] = Tilt {}
+        .Compressor => u.compressor[0] = Compressor {}
+        .Limiter => u.limiter[0].hush()
+        .Gate => u.gate[0] = Gate {}
+        .Deesser => u.deesser[0] = Deesser {}
+        .Transients => u.transients[0] = Shaper {}
+        .Saturation => u.saturation[0].hush()
+        .Overdrive => u.overdrive[0].hush()
+        .Fuzz => u.fuzz[0].hush()
+        .Crusher => u.crusher[0].hush()
+        .Amplifier => u.amplifier[0].hush()
+        .Room => u.hall[0].hush()
+        .Hall => u.hall[0].hush()
+        .Plate => u.plate[0].hush()
+        .Spring => u.spring[0].hush()
+        .Delay => u.delay[0].hush()
+        .Chorus => u.chorus[0].hush()
+        .Flanger => u.flanger[0].hush()
+        .Phaser => u.phaser[0] = Phaser {}
+        .Tremolo => u.tremolo[0] = Tremolo {}
+        .Autopan => u.autopan[0] = Autopan {}
+        .Vibrato => u.vibrato[0].hush()
+        .Rotary => u.rotary[0].hush()
+        .Pitch => u.pitch[0].hush()
+        .Widener => u.widener[0].hush()
+    }
+}
+
+/// Moves the controls towards their goals, then lets the effect work out what follows from them.
+priv fn Unit.step(mut u: Unit) {
+    if u.rest > 0 { u.rest -= STEP; u.dipping = u.rest > 0 }
+    let cue = Cue { moved: u.fresh, jump: u.fresh, beat: u.at.beat + u.since.to_f64() / HZ * u.at.bpm / 60.0, bpm: std.num.clamp(u.at.bpm, 10.0, 999.0), running: u.at.running }
+    u.fresh = false
+    if u.moving {
+        cue.moved = true
+        u.moving = false
+        let waits = false
+        for i in 0..u.goal.len() {
+            if u.now[i] == u.goal[i] { continue }
+            if !u.live[i] { waits = true; continue }
+            let d = u.goal_at[i] - u.now_at[i]
+            u.moving = true
+            if d.abs() < 2.0e-5 || u.list[i].choices.len() > 0 { u.now[i] = u.goal[i]; u.now_at[i] = u.goal_at[i] }
+            else { u.now_at[i] = u.now_at[i] + d * 0.105; u.now[i] = u.list[i].at(u.now_at[i]) }
+        }
+        // A choice changes while the sound is down for a moment.
+        u.dipping = waits || u.rest > 0
+        if waits {
+            u.moving = true
+            if u.dip == 0.0 { for i in 0..u.goal.len() { if !u.live[i] { u.now[i] = u.goal[i] } }; cue.jump = true; u.rest = REST }
+        }
+    }
+    match u.kind {
+        .None => ()
+        .Equalizer => u.equalizer[0].step(u.now, cue)
+        .Filter => u.filter[0].step(u.now, cue)
+        .Tilt => u.tilt[0].step(u.now, cue)
+        .Compressor => u.compressor[0].step(u.now, cue)
+        .Limiter => u.limiter[0].step(u.now, cue)
+        .Gate => u.gate[0].step(u.now, cue)
+        .Deesser => u.deesser[0].step(u.now, cue)
+        .Transients => u.transients[0].step(u.now, cue)
+        .Saturation => u.saturation[0].step(u.now, cue)
+        .Overdrive => u.overdrive[0].step(u.now, cue)
+        .Fuzz => u.fuzz[0].step(u.now, cue)
+        .Crusher => u.crusher[0].step(u.now, cue)
+        .Amplifier => u.amplifier[0].step(u.now, cue)
+        .Room => u.hall[0].step(u.now, cue)
+        .Hall => u.hall[0].step(u.now, cue)
+        .Plate => u.plate[0].step(u.now, cue)
+        .Spring => u.spring[0].step(u.now, cue)
+        .Delay => u.delay[0].step(u.now, cue)
+        .Chorus => u.chorus[0].step(u.now, cue)
+        .Flanger => u.flanger[0].step(u.now, cue)
+        .Phaser => u.phaser[0].step(u.now, cue)
+        .Tremolo => u.tremolo[0].step(u.now, cue)
+        .Autopan => u.autopan[0].step(u.now, cue)
+        .Vibrato => u.vibrato[0].step(u.now, cue)
+        .Rotary => u.rotary[0].step(u.now, cue)
+        .Pitch => u.pitch[0].step(u.now, cue)
+        .Widener => u.widener[0].step(u.now, cue)
+    }
+}
+
+pub fn Unit.run(mut u: Unit, mut pcm: [f32], key: [f32]) {
+    let n = pcm.len / 2
+    let at: u64 = 0
+    let loud: f32 = 0.0
+    u.taken = 0.0
+    while at < n {
+        if u.wait == 0 { u.step(); u.wait = STEP }
+        let m = std.num.min(u.wait, n - at)
+        let keyed = key.len >= pcm.len
+        for i in 0..m * 2 {
+            let x = pcm[at * 2 + i]
+            // What is not a number becomes silence.
+            let y = if x.abs() <= 64.0 { x } else if x.abs() <= 1.0e30 { std.f32.copysign(64.0, x) } else { 0.0 }
+            loud = std.num.max(loud, y.abs())
+            u.buf[i] = y.to_f64()
+            if keyed { let k = key[at * 2 + i]; u.key[i] = if k.abs() <= 64.0 { k.to_f64() } else { 0.0 } } else { u.key[i] = y.to_f64() }
+        }
+        u.work(m * 2)
+        for i in 0..m {
+            if u.dipping || u.dip < 1.0 {
+                u.dip = if u.dipping { std.num.max(0.0, u.dip - 1.0 / DIP) } else { std.num.min(1.0, u.dip + 1.0 / DIP) }
+                u.buf[i * 2] = u.buf[i * 2] * u.dip
+                u.buf[i * 2 + 1] = u.buf[i * 2 + 1] * u.dip
+            }
+            for c in 0..2u64 { let y = rest(u.buf[i * 2 + c]).to_f32(); loud = std.num.max(loud, y.abs()); pcm[(at + i) * 2 + c] = y }
+        }
+        at += m
+        u.wait -= m
+        u.since += m
+    }
+    u.still = if loud > 0.0 { 0 } else { std.num.min(u.still + n, LONG_AGO) }
+}
+
+priv fn Unit.work(mut u: Unit, n: u64) {
+    let pcm = u.buf.items.slice_mut(0, n)
+    let key = u.key.view_of()[0..n]
+    match u.kind {
+        .None => ()
+        .Equalizer => u.equalizer[0].run(u.now, mut pcm)
+        .Filter => u.filter[0].run(u.now, mut pcm, key)
+        .Tilt => u.tilt[0].run(mut pcm)
+        .Compressor => u.taken = std.num.max(u.taken, u.compressor[0].run(u.now, mut pcm, key))
+        .Limiter => u.taken = std.num.max(u.taken, u.limiter[0].run(u.now, mut pcm))
+        .Gate => u.taken = std.num.max(u.taken, u.gate[0].run(u.now, mut pcm, key))
+        .Deesser => u.taken = std.num.max(u.taken, u.deesser[0].run(mut pcm, key))
+        .Transients => u.transients[0].run(u.now, mut pcm)
+        .Saturation => u.saturation[0].run(u.now, mut pcm)
+        .Overdrive => u.overdrive[0].run(mut pcm)
+        .Fuzz => u.fuzz[0].run(mut pcm)
+        .Crusher => u.crusher[0].run(u.now, mut pcm)
+        .Amplifier => u.amplifier[0].run(u.now, mut pcm)
+        .Room => u.hall[0].run(mut pcm)
+        .Hall => u.hall[0].run(mut pcm)
+        .Plate => u.plate[0].run(mut pcm)
+        .Spring => u.spring[0].run(mut pcm)
+        .Delay => u.delay[0].run(u.now, mut pcm)
+        .Chorus => u.chorus[0].run(mut pcm)
+        .Flanger => u.flanger[0].run(mut pcm)
+        .Phaser => u.phaser[0].run(u.now, mut pcm)
+        .Tremolo => u.tremolo[0].run(mut pcm)
+        .Autopan => u.autopan[0].run(mut pcm)
+        .Vibrato => u.vibrato[0].run(mut pcm)
+        .Rotary => u.rotary[0].run(mut pcm)
+        .Pitch => u.pitch[0].run(u.now, mut pcm)
+        .Widener => u.widener[0].run(mut pcm)
+    }
+}

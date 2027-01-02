@@ -33,6 +33,7 @@ fn Hand.carry(mut h: Hand, mut s: App, move drv: ui.engine.InputDriver, move fir
         }
     }
     h.frame(s)
+    s.doubles.watch(h.scene)
 }
 
 fn Hand.send(mut h: Hand, mut s: App, ev: ui.Input, button: ui.Button = .Left) {

@@ -45,12 +45,17 @@ pub fn simulate(input: bool, rate: u64, channels: u64, block: u64, move s: Sim) 
 /// Moves an output on to `now`.
 priv fn Jack.advance(mut j: Jack, now: u64) {
     let past = j.sim.passed(j.rate.to_f64(), j.block, now)
-    while j.sim.done < past {
-        let has = j.sim.done < j.passed
-        if !has { j.sim.starved += 1 }
+    let most = j.most * j.channels
+    let has = std.num.min(past, j.passed)
+    if has > j.sim.done && j.sim.played.len() < j.sim.room {
         let at = j.sim.done % j.most * j.channels
-        for c in 0..j.channels { if j.sim.played.len() < j.sim.room { j.sim.played.push(if has { j.sim.ring[at + c] } else { 0.0 }) } }
-        j.sim.done += 1
+        for _ in 0..std.num.min((has - j.sim.done) * j.channels, j.sim.room - j.sim.played.len()) { j.sim.played.push(j.sim.ring[at]); at += 1; if at == most { at = 0 } }
+    }
+    j.sim.done = std.num.max(j.sim.done, has)
+    if past > j.sim.done {
+        j.sim.starved += past - j.sim.done
+        for _ in 0..(past - j.sim.done) * j.channels { if j.sim.played.len() < j.sim.room { j.sim.played.push(0.0) } }
+        j.sim.done = past
     }
     j.passed = std.num.max(j.passed, j.sim.done)
 }

@@ -1,0 +1,428 @@
+/// The instrument: keys in, sound out. Everything happens at the same sample whatever the size of the
+/// blocks, because time is counted in samples since the start and nothing looks at where a block ends.
+namespace synth
+
+/// The voices, and as many again that fade out after being taken.
+const SEATS: u64 = 32
+const EVENTS: u64 = 512
+/// How long the last echo of `Halver` may take.
+const REST: u64 = 480
+
+@derive(Copy) priv struct Event { at: u64, on: bool, pitch: i64, velocity: f64, level: f64 }
+
+pub struct Player {
+    priv bank: Bank, priv table: Vec<tone.Control>, priv p: Panel, priv voices: Vec<Voice>, priv lines: Vec<f32>, priv desk: Vec<Desk>
+    priv events: Vec<Event>, priv keys: Ring, priv down: Ring
+    priv seed: u64, priv clock: u64 = 0, priv count: u64 = 0, priv ids: u64 = 0
+    priv lead: u64 = SEATS, priv before: f64 = -1.0
+    priv bend: f64 = 0.0, priv bend_to: f64 = 0.0, priv wheel: f64 = 0.0, priv wheel_to: f64 = 0.0
+    priv lfo: [f64; 3] = [0.0f64; 3]
+    /// How loud everything is while controls that would click change, and the glide of it and of the level.
+    priv dip: f64 = 1.0, priv loud: Ramp = Ramp {}, priv wide: Ramp = Ramp {}, priv push: Ramp = Ramp {}, priv pos: u64 = 0, priv awake: bool = false
+    priv halver: Halver, priv worn: [Worn; 2] = [Worn {}; 2], priv rest: u64 = 0
+    /// Where the song was at `since`. Later beats follow from it.
+    priv beat: f64 = 0.0, priv since: u64 = 0, priv bpm: f64 = 120.0, priv running: bool = false
+    priv arps: bool = false, priv step: i64 = 0, priv turn: u64 = 0, priv origin: f64 = 0.0, priv next: u64 = std.u64.MAX, priv cut: u64 = std.u64.MAX, priv sounding: Vec<u64>
+}
+
+/// Sets all memory aside. Takes about 20 ms.
+pub fn Player.new(seed: u64) -> Player {
+    let table = controls()
+    let p = Panel.new(table.view_of())
+    Player {
+        bank: Bank.new(), table: move table, p: move p, voices: Vec.filled<Voice>(SEATS, Voice {}), lines: Vec.filled<f32>(SEATS * LINE * 4, 0.0), desk: [Desk {}]
+        events: Vec.with_capacity<Event>(EVENTS), keys: Ring.new(), down: Ring.new(), seed: mix(seed), halver: Halver.new(), sounding: Vec.with_capacity<u64>(KEYS_MOST)
+    }
+}
+
+priv fn Player.silent(p: Player) -> bool { for v in p.voices { if v.alive { return false } }; true }
+
+/// Turns a control. While notes sound it glides there. Choices that would click change while the sound
+/// dips for some milliseconds.
+pub fn Player.set(mut p: Player, i: u64, v: f64) {
+    if i >= COUNT { return }
+    p.p.put(i, p.table[i].keep(v))
+    p.p.head(i, p.silent())
+    if i == ARP { p.switch_arp() }
+}
+
+/// Presses a key `at` samples into the next block.
+pub fn Player.on(mut p: Player, pitch: i64, velocity: f64, level: f64, at: u64) {
+    // Some room stays for keys that go up, so that no note hangs.
+    if p.events.len() >= EVENTS - KEYS_MOST { return }
+    p.queue(Event { at: p.clock + at, on: true, pitch: std.num.clamp(pitch, 0, 127), velocity: clean(velocity, 1.0), level: clean(level, 4.0) })
+}
+/// Lets go of the oldest key of that pitch.
+pub fn Player.off(mut p: Player, pitch: i64, at: u64) {
+    if p.events.len() >= EVENTS { return }
+    p.queue(Event { at: p.clock + at, on: false, pitch: std.num.clamp(pitch, 0, 127), velocity: 0.0, level: 0.0 })
+}
+/// A number from 0 to `most`, also when it is none at all.
+priv fn clean(v: f64, most: f64) -> f64 { if v >= 0.0 { std.num.min(v, most) } else { 0.0 } }
+
+priv fn Player.queue(mut p: Player, e: Event) {
+    p.events.push(e)
+    let i = p.events.len() - 1
+    while i > 0 && p.events[i - 1].at > e.at { let was = p.events[i - 1]; p.events[i] = was; i -= 1 }
+    p.events[i] = e
+}
+
+/// Bends everything by this many keys.
+pub fn Player.bend(mut p: Player, semitones: f64) { p.bend_to = if semitones.is_finite() { std.num.clamp(semitones, -48.0, 48.0) } else { 0.0 } }
+pub fn Player.wheel(mut p: Player, v: f64) { p.wheel_to = clean(v, 1.0) }
+
+/// Where the song is at the first sample of the next block. The player counts on by itself, so only a jump
+/// or another tempo changes anything.
+pub fn Player.place(mut p: Player, at: tone.Place) {
+    let bpm = if at.bpm.is_finite() { std.num.clamp(at.bpm, 10.0, 999.0) } else { 120.0 }
+    let here = p.beat_at(p.clock)
+    let jump = at.running && at.beat.is_finite() && (!p.running || (at.beat - here).abs() > 0.0005)
+    if !jump && bpm == p.bpm { p.running = at.running; return }
+    p.beat = if jump { at.beat } else { here }
+    p.since = p.clock
+    p.bpm = bpm
+    p.running = at.running
+    if p.arps && p.next != std.u64.MAX {
+        if jump { p.origin = 0.0 }
+        // The next step that has not begun yet.
+        let long = p.arp_long()
+        p.step = ((p.beat - p.origin) / long - 0.001).floor().to_i64()
+        while p.clock_of(p.step) < p.clock { p.step += 1 }
+        p.next = p.clock_of(p.step)
+    }
+}
+priv fn Player.beat_at(p: Player, clock: u64) -> f64 { p.beat + (clock - p.since).to_f64() * p.bpm / 2880000.0 }
+
+/// Silence at once, as if new. The controls keep their values.
+pub fn Player.hush(mut p: Player) {
+    for v in mut p.voices { v.alive = false }
+    p.events.clear()
+    p.keys.keys.clear()
+    p.down.keys.clear()
+    p.sounding.clear()
+    p.p.land()
+    p.clock = 0
+    p.count = 0
+    p.ids = 0
+    p.lead = SEATS
+    p.before = -1.0
+    p.bend = 0.0
+    p.bend_to = 0.0
+    p.wheel = 0.0
+    p.wheel_to = 0.0
+    p.lfo = [0.0f64; 3]
+    p.dip = 1.0
+    p.pos = 0
+    p.awake = false
+    p.halver.clear()
+    p.worn = [Worn {}; 2]
+    p.rest = 0
+    p.beat = 0.0
+    p.since = 0
+    p.running = false
+    p.next = std.u64.MAX
+    p.cut = std.u64.MAX
+}
+
+/// True when nothing sounds and nothing will without another key.
+pub fn Player.still(p: Player) -> bool { p.rest == 0 && p.events.is_empty() && p.silent() && !(p.arps && p.keys.keys.len() > 0) }
+
+priv fn quiet(mut xs: [f32]) { for i in 0..xs.len { xs[i] = 0.0 } }
+
+// Keys
+
+priv fn Player.press(mut p: Player, pitch: i64, velocity: f64, level: f64) {
+    p.ids += 1
+    let k = Key { id: p.ids, pitch, velocity, level }
+    if !p.keys.add(k) { return }
+    if !p.arps { p.strike(k); return }
+    if p.keys.keys.len() > 1 || p.next != std.u64.MAX { return }
+    // The first key begins the pattern: on the grid of a running song, at once otherwise. A key that comes
+    // a little late still gets its step.
+    let long = p.arp_long()
+    let here = p.beat_at(p.clock)
+    p.turn = 0
+    if p.running {
+        p.origin = 0.0
+        p.step = (here / long + 0.001).floor().to_i64()
+        if here / long - p.step.to_f64() > 0.25 { p.step += 1 }
+        while p.step % 2 != 0 && here > step_beat(p.step, long, p.p.v[ARP + 5]) + long * 0.25 { p.step += 1 }
+        p.next = std.num.max(p.clock_of(p.step), p.clock)
+    } else {
+        p.origin = here
+        p.step = 0
+        p.next = p.clock
+    }
+}
+
+priv fn Player.lift(mut p: Player, pitch: i64) {
+    let .Some(at) = p.keys.find(pitch) else { return }
+    let k = p.keys.drop(at)
+    if !p.arps { p.leave(k.id) }
+}
+
+/// A note begins, from a key or from the arpeggiator.
+priv fn Player.strike(mut p: Player, k: Key) {
+    if p.p.changed { p.p.plan() }
+    let others = p.down.keys.len() > 0
+    if !p.down.add(k) { return }
+    p.count += 1
+    let pitch = k.pitch.to_f64()
+    let glides = p.p.v[GLIDE] >= 1.0 && p.before >= 0.0 && (p.p.v[GLIDE_WHEN] == 0.0 || others)
+    let from = if glides { p.before } else { pitch }
+    p.before = pitch
+    let n = TICK - p.clock % TICK
+    if p.p.v[PLAY] >= 1.0 && p.lead < SEATS && p.voices[p.lead].alive && !p.voices[p.lead].dying {
+        let smooth = p.p.v[PLAY] == 2.0 && p.voices[p.lead].down
+        if !glides { p.voices[p.lead].note = pitch }
+        if smooth { p.voices[p.lead].to_key(p.p, k.id, pitch, k.velocity, k.level) }
+        else { p.voices[p.lead].begin(p.p, k.id, p.count, pitch, k.velocity, k.level, from, p.seed, true) }
+        return
+    }
+    let most = if p.p.v[PLAY] >= 1.0 { 1u64 } else { p.p.whole(VOICES) }
+    let (live, free, victim, worst): (u64, u64, u64, f64) = (0, SEATS, SEATS, -1.0)
+    for i in 0..SEATS {
+        let v = p.voices[i]
+        if !v.alive { if free == SEATS { free = i }; continue }
+        if v.dying { continue }
+        live += 1
+        // Released notes go first, the quietest of them before others. Then the oldest.
+        let s = if v.down { (p.count - v.order).to_f64() / 1.0e6 } else { 10.0 - v.env[0].v }
+        if s > worst { worst = s; victim = i }
+    }
+    if live >= most && victim < SEATS { p.voices[victim].dying = true }
+    if free == SEATS {
+        // Every seat is taken by notes that fade. The one that is nearest to silence makes room.
+        let least: f64 = 9.0
+        for i in 0..SEATS { if p.voices[i].dying && p.voices[i].fade < least { least = p.voices[i].fade; free = i } }
+        if free == SEATS { free = victim }
+    }
+    if p.p.comb[0] { let at = free * LINE * 4; quiet(mut p.lines.slice_mut(at, at + LINE * 2)) }
+    if p.p.comb[1] { let at = free * LINE * 4 + LINE * 2; quiet(mut p.lines.slice_mut(at, at + LINE * 2)) }
+    p.voices[free].begin(p.p, k.id, p.count, pitch, k.velocity, k.level, from, p.seed, false)
+    let w = p.outside(n)
+    p.voices[free].tick(p.p, w, p.seed, n)
+    if p.p.v[PLAY] >= 1.0 { p.lead = free }
+    if !p.awake { p.wake(n) }
+}
+
+/// The note of a key ends. With one voice, a key that is still down gets its note back.
+priv fn Player.leave(mut p: Player, id: u64) {
+    let .Some(at) = p.down.with(id) else { return }
+    let _ = p.down.drop(at)
+    if p.p.v[PLAY] >= 1.0 && p.lead < SEATS && p.voices[p.lead].key == id {
+        let n = p.down.keys.len()
+        if n > 0 {
+            let k = p.down.keys[n - 1]
+            p.before = k.pitch.to_f64()
+            if p.p.v[GLIDE] < 1.0 { p.voices[p.lead].note = k.pitch.to_f64() }
+            p.voices[p.lead].to_key(p.p, k.id, k.pitch.to_f64(), p.voices[p.lead].velocity, p.voices[p.lead].level)
+            return
+        }
+    }
+    for v in mut p.voices { if v.alive && v.down && v.key == id { v.let_go() } }
+}
+
+priv fn Player.switch_arp(mut p: Player) {
+    let on = p.p.v[ARP] > 0.0
+    if on == p.arps { return }
+    p.arps = on
+    while p.down.keys.len() > 0 { let id = p.down.keys[0].id; p.leave(id) }
+    p.keys.keys.clear()
+    p.sounding.clear()
+    p.next = std.u64.MAX
+    p.cut = std.u64.MAX
+}
+
+priv fn Player.arp_long(p: Player) -> f64 { LENGTHS[p.p.whole(ARP + 2)] }
+priv fn Player.clock_of(p: Player, step: i64) -> u64 {
+    let b = p.origin + step_beat(step, p.arp_long(), p.p.v[ARP + 5]) - p.beat
+    p.since + std.num.max(0.0, (b * 2880000.0 / p.bpm - 0.001).ceil()).to_u64()
+}
+
+/// Ends the notes of the last step, and plays those of the next.
+priv fn Player.arp_turn(mut p: Player) {
+    if p.cut <= p.clock { while p.sounding.len() > 0 { let id = p.sounding[p.sounding.len() - 1]; p.sounding.truncate(p.sounding.len() - 1); p.leave(id) }; p.cut = std.u64.MAX }
+    if p.next > p.clock { return }
+    let n = p.keys.keys.len()
+    if n == 0 { p.next = std.u64.MAX; return }
+    let (old, long) = (p.sounding.len(), p.arp_long())
+    let way = p.p.whole(ARP + 1)
+    let octaves = std.num.clamp(p.p.whole(ARP + 3), 1, 4)
+    // The keys from low to high, or as they were played.
+    let order: [u64; 64] = [0u64; 64]
+    for i in 0..n {
+        let j = i
+        while way != 4 && j > 0 && p.keys.keys[order[j - 1]].pitch > p.keys.keys[i].pitch { order[j] = order[j - 1]; j -= 1 }
+        order[j] = i
+    }
+    let all = if way == 6 { n } else { 1u64 }
+    for i in 0..all {
+        let (at, up) = if way == 6 { (i, p.turn % octaves) } else { chosen(way, p.turn, n, octaves, p.seed) }
+        let k = p.keys.keys[order[at]]
+        if p.sounding.len() >= KEYS_MOST { continue }
+        p.ids += 1
+        p.strike(Key { id: p.ids, pitch: std.num.min(k.pitch + up.to_i64() * 12, 127), velocity: k.velocity, level: k.level })
+        p.sounding.push(p.ids)
+    }
+    // Notes that were to overlap end once the new ones have begun.
+    for _ in 0..old { let id = p.sounding[0]; for i in 0..(p.sounding.len() - 1) { let next = p.sounding[i + 1]; p.sounding[i] = next }; p.sounding.truncate(p.sounding.len() - 1); p.leave(id) }
+    p.turn += 1
+    let gate = p.p.v[ARP + 4] * long
+    let begun = p.beat_at(p.clock)
+    let end = p.since + std.num.max(0.0, (begun + gate - p.beat) * 2880000.0 / p.bpm).to_u64()
+    p.step += 1
+    p.next = std.num.max(p.clock_of(p.step), p.clock + 1)
+    // Above 100 the old note stays until shortly after the new one.
+    p.cut = if p.p.v[ARP + 4] > 1.0 { std.u64.MAX } else { std.num.max(end, p.clock + 1) }
+}
+
+// Sound
+
+/// What the voices hear of the outside at the end of a stretch of `n` samples.
+priv fn Player.outside(p: Player, n: u64) -> Outside {
+    Outside { bend: p.bend, wheel: p.wheel, lfo: p.lfo, steps: (p.beat_at(p.clock + n) - 0.0) / LENGTHS[p.p.whole(STEPS)], beats: p.bpm / 2880000.0 }
+}
+
+/// Sound begins after silence: level, width and push start where they are set.
+priv fn Player.wake(mut p: Player, n: u64) {
+    p.awake = true
+    p.pos = 0
+    p.aim(n, true)
+}
+priv fn Player.aim(mut p: Player, n: u64, fresh: bool) {
+    p.loud.go(p.p.v[OUT + 4] * p.dip, n * 2, fresh)
+    p.wide.go(p.p.v[OUT + 2], n * 2, fresh)
+    p.push.go(p.p.v[OUT + 3], n * 2, fresh)
+}
+
+/// What the matrix adds to a target that all notes share. Only what belongs to no single note counts:
+/// the wheel, the bend, the macros and "Always".
+priv fn Player.pull(p: Player, to: u64) -> f64 {
+    let sum = 0.0
+    for i in 0..p.p.used {
+        let s = p.p.slots[i]
+        if s.to == to && shared(s.from) && (s.via == 0 || shared(s.via)) { sum += s.amount * p.common(s.from) * (if s.via == 0 { 1.0 } else { p.common(s.via) }) }
+    }
+    sum
+}
+@inline priv fn shared(source: u64) -> bool { source == 10 || source == 11 || source >= 14 }
+priv fn Player.common(p: Player, source: u64) -> f64 { match source { 10 => p.wheel, 11 => std.num.clamp(p.bend / 2.0, -1.0, 1.0), 18 => 1.0, _ => p.p.v[MACRO + source - 14] } }
+
+/// What happens every 16 samples: controls glide, shared LFOs turn, voices look at what moves them.
+priv fn Player.tick(mut p: Player) {
+    p.p.step()
+    p.bend = ease(p.bend, p.bend_to, 0.12)
+    p.wheel = ease(p.wheel, p.wheel_to, 0.06)
+    for i in 0..3u64 {
+        let at = LFO + i * LFO_N
+        let beat = p.p.whole(at + BEAT)
+        let n = TICK.to_f64()
+        let more = p.pull(AIM_RATE + i)
+        if beat > 0 {
+            let part = doubled(more) / LENGTHS[beat - 1]
+            if p.running { p.lfo[i] = p.beat_at(p.clock + TICK) * part } else { p.lfo[i] += p.bpm / 2880000.0 * n * part }
+        } else { p.lfo[i] += std.f64.exp2(p.p.v[at + RATE] + more * 6.0) / 48000.0 * n }
+    }
+    if !p.awake { return }
+    if p.p.waiting {
+        p.dip -= TICK.to_f64() / 240.0
+        if p.dip <= 0.0 {
+            p.dip = 0.0
+            // Nothing is heard right now, so everything may begin anew.
+            for i in 0..COUNT { if p.p.abrupt[i] { p.p.v[i] = p.p.goal[i] } }
+            p.p.waiting = false
+            p.p.plan()
+            for v in mut p.voices { if v.alive { v.fresh = true; v.filter = [Filter {}; 2]; for o in mut v.osc { o.tail = [0.0f32; 100]; o.ringing = 0 } } }
+            if p.p.comb[0] || p.p.comb[1] { for x in mut p.lines { x = 0.0 } }
+        }
+    } else if p.dip < 1.0 { p.dip = std.num.min(1.0, p.dip + TICK.to_f64() / 240.0) }
+    p.pos = 0
+    p.aim(TICK, false)
+    let w = p.outside(TICK)
+    for i in 0..SEATS { if p.voices[i].alive { p.voices[i].tick(p.p, w, p.seed, TICK) } }
+}
+/// A short glide that arrives.
+priv fn ease(a: f64, b: f64, part: f64) -> f64 { if (b - a).abs() < 1.0e-5 { b } else { a + (b - a) * part } }
+
+/// Adds the next samples to `out`, left and right in turn.
+pub fn Player.run(mut p: Player, mut out: [f32]) {
+    let total = out.len / 2
+    let done: u64 = 0
+    while done < total {
+        let phase = p.clock % TICK
+        if phase == 0 { p.tick() }
+        if p.arps && p.cut <= p.clock { p.arp_turn() }
+        let used: u64 = 0
+        while used < p.events.len() && p.events[used].at <= p.clock {
+            let e = p.events[used]
+            used += 1
+            if e.on { p.press(e.pitch, e.velocity, e.level) } else { p.lift(e.pitch) }
+        }
+        if used > 0 {
+            for i in used..p.events.len() { let e = p.events[i]; p.events[i - used] = e }
+            p.events.truncate(p.events.len() - used)
+        }
+        if p.arps && p.next <= p.clock { p.arp_turn() }
+        let n = std.num.min(total - done, TICK - phase)
+        if p.events.len() > 0 { n = std.num.min(n, p.events[0].at - p.clock) }
+        if p.arps { n = std.num.min(n, std.num.min(p.next, p.cut) - p.clock) }
+        if p.awake { p.sound(mut out[done * 2..(done + n) * 2], n) }
+        done += n
+        p.clock += n
+    }
+}
+
+/// The sum of all voices, its width, warmth and limit, at the song's rate.
+priv fn Player.sound(mut p: Player, mut out: [f32], most: u64) {
+    // After the last voice the rest is as long whatever the size of the blocks.
+    let n = if p.silent() { std.num.min(most, p.rest) } else { most }
+    let twice = n * 2
+    for k in 0..twice { p.desk[0].sum.l[k] = 0.0; p.desk[0].sum.r[k] = 0.0 }
+    let any = false
+    for i in 0..SEATS {
+        if !p.voices[i].alive { continue }
+        any = true
+        p.voices[i].run(p.p, p.bank, mut p.desk[0], mut p.lines.slice_mut(i * LINE * 4, (i + 1) * LINE * 4), twice)
+    }
+    if any { p.rest = REST } else { p.rest -= n }
+    let h = p.halver
+    for k in 0..twice {
+        let g = p.loud.at(p.pos + k) * 0.36
+        let side = p.wide.at(p.pos + k)
+        let push = p.push.at(p.pos + k)
+        let (l, r) = (p.desk[0].sum.l[k], p.desk[0].sum.r[k])
+        let mid = (l + r) * 0.5 * g
+        let apart = (l - r) * 0.5 * side * g
+        l = mid + apart
+        r = mid - apart
+        if push > 0.0 { let more = 1.0 + push * 5.0; let less = 1.0 / std.f32.sqrt(more); l += push * (p.worn[0].soft(l * more) * less * 1.1 - l); r += push * (p.worn[1].soft(r * more) * less * 1.1 - r) }
+        p.desk[0].sum.l[k] = limit(l)
+        p.desk[0].sum.r[k] = limit(r)
+    }
+    for k in 0..n {
+        let l = h.down(0, p.desk[0].sum.l[k * 2], p.desk[0].sum.l[k * 2 + 1])
+        let r = h.down(1, p.desk[0].sum.r[k * 2], p.desk[0].sum.r[k * 2 + 1])
+        out[k * 2] += std.f32.max(-1.0, std.f32.min(1.0, l))
+        out[k * 2 + 1] += std.f32.max(-1.0, std.f32.min(1.0, r))
+    }
+    p.halver = h
+    p.pos += twice
+    if p.rest == 0 {
+        // The last of it is far below hearing. From here on there is exact silence.
+        p.awake = false
+        p.halver.clear()
+        p.worn = [Worn {}; 2]
+    }
+}
+
+/// Leaves quiet sound alone and bends louder sound so that it never reaches full scale.
+@inline(always) fn limit(x: f32) -> f32 { let a = x.abs(); if a <= 0.55 { x } else { std.f32.copysign(0.55 + 0.38 * soft((a - 0.55) * (1.0 / 0.38)), x) } }
+
+/// How far the matrix moves the target `aim` of the newest note right now, for lights around the knobs.
+/// The unit is that of the matrix: 1 is the whole range.
+pub fn Player.moved(p: Player, aim: u64) -> f64 {
+    let (newest, out): (u64, f64) = (0, 0.0)
+    for v in p.voices { if v.alive && v.order >= newest && aim < TARGETS { newest = v.order; out = v.m[aim] } }
+    out
+}

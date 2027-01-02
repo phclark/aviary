@@ -1,0 +1,225 @@
+/// The instruments against the numbers that were measured on real ones. Everything is rendered to memory.
+namespace strings
+
+fn wrong(what: str) { let _ = dbg(what.clone()); assert false }
+/// A note for a test: key, velocity, and when it goes down and up, in seconds.
+@derive(Copy) struct Note { pitch: i64, velocity: f64 = 0.7, from: f64 = 0.0, to: f64 = 9.0 }
+
+fn ready_player(id: str, set: [(str, f64)]) -> Player {
+    let p = Player.new(id, 5)
+    for (name, v) in set { let found = false; for i in 0..p.controls.len() { if p.controls[i].id == name { p.set(i, v); found = true } }; assert found }
+    move p
+}
+/// Plays notes, and gives left and right together.
+fn played(mut p: Player, notes: [Note], seconds: f64) -> Vec<f64> {
+    let n = (seconds * HZ).to_u64()
+    let out = zeros(n)
+    let pcm = Vec.filled<f32>(512, 0.0)
+    let at: u64 = 0
+    while at < n {
+        let size = std.num.min(256, n - at)
+        for a in notes {
+            let (down, up) = ((a.from * HZ).to_u64(), (a.to * HZ).to_u64())
+            if down >= at && down < at + size { p.on(a.pitch, a.velocity, 1.0, down - at) }
+            if up >= at && up < at + size { p.off(a.pitch, up - at) }
+        }
+        for i in 0..512u64 { pcm[i] = 0.0 }
+        p.run(mut pcm.items.slice_mut(0, size * 2))
+        for i in 0..size { out[at + i] = (pcm[i * 2].to_f64() + pcm[i * 2 + 1].to_f64()) * 0.5 }
+        at += size
+    }
+    move out
+}
+fn sound(id: str, set: [(str, f64)], notes: [Note], seconds: f64) -> Vec<f64> { let p = ready_player(id, set); played(mut p, notes, seconds) }
+
+/// The partial near `hz` in the `n` samples from `from`, as a vector, through a Hann window.
+fn partial(x: [f64], from: u64, n: u64, hz: f64) -> (f64, f64) {
+    let (re, im): (f64, f64) = (0.0, 0.0)
+    let (c, s) = ((TAU * hz / HZ).cos(), (TAU * hz / HZ).sin())
+    let (wc, ws) = ((TAU / n.to_f64()).cos(), (TAU / n.to_f64()).sin())
+    let (a, b): (f64, f64) = (1.0, 0.0)
+    let (u, v): (f64, f64) = (1.0, 0.0)
+    for i in 0..n {
+        let y = x[from + i] * (1.0 - u)
+        re += y * a
+        im -= y * b
+        let t = a * c - b * s
+        b = a * s + b * c
+        a = t
+        t = u * wc - v * ws
+        v = u * ws + v * wc
+        u = t
+    }
+    (re / n.to_f64() * 2.0, im / n.to_f64() * 2.0)
+}
+fn level(x: [f64], from: f64, n: u64, hz: f64) -> f64 {
+    let (a, b) = partial(x, (from * HZ).to_u64(), n, hz)
+    10.0 * (a * a + b * b + 1.0e-30).log10()
+}
+/// How many cents the partial near `hz` is away from it, from the turn of its phase over longer and longer times.
+fn cents(x: [f64], from: f64, hz: f64, longest: u64) -> f64 {
+    let at = (from * HZ).to_u64()
+    let f = hz
+    let h = std.num.max(1200, (4.0 * HZ / hz).to_u64())
+    while h <= longest {
+        let (a, b) = partial(x, at, h, f)
+        let (c, d) = partial(x, at + h, h, f)
+        // The second window starts h samples later, which the turn of its own start takes back.
+        let t = std.f64.atan2(d * a - c * b, c * a + d * b) - (TAU * f / HZ * h.to_f64() % TAU)
+        while t < -3.141592653589793 { t += TAU }
+        f += t / (TAU * h.to_f64()) * HZ
+        h *= 2
+    }
+    1200.0 * (f / hz).log2()
+}
+/// How long the partial at `hz` takes to fall by 60 dB, from its level at two times.
+fn falls(x: [f64], hz: f64, from: f64, to: f64) -> f64 {
+    let n = std.num.max(4800, (6.0 * HZ / hz).to_u64())
+    let (a, b) = (level(x, from, n, hz), level(x, to, n, hz))
+    60.0 * (to - from) / std.num.max(a - b, 0.01)
+}
+
+fn within(what: str, t: f64, low: f64, high: f64) { if t < low || t > high { wrong("${what} rings for ${t} s, not ${low} to ${high}") } }
+/// The highs against the lows, by the size of the steps from sample to sample, in Hz.
+fn bright(x: [f64]) -> f64 { let (a, b): (f64, f64) = (0.0, 0.0); for i in 1..x.len { a += x[i] * x[i]; b += (x[i] - x[i - 1]) * (x[i] - x[i - 1]) }; (b / a).sqrt() * HZ / TAU }
+
+const CALM: [(str, f64); 2] = [("loose", 0.0), ("vibrato", 0.0)]
+
+test "every plucked note is in tune, soft and loud" {
+    for (id, low, high) in [("acoustic", 40i64, 83i64), ("electric", 40, 86), ("bass", 28, 64), ("upright", 28, 67), ("banjo", 50, 86), ("pizzicato", 55, 93)] {
+        let key = low
+        while key <= high {
+            for v in [0.2f64, 0.9] {
+                let x = sound(id, CALM, [Note { pitch: key, velocity: v }], 0.9)
+                let c = cents(x, 0.3, hertz(key.to_f64()), 9600)
+                if c.abs() > 2.0 { wrong("${id} ${key} at ${v}: ${c} cents") }
+            }
+            key += 5
+        }
+    }
+    // The two strings of a mandolin course are a little apart on purpose, so only their middle is looked at.
+    for key in [55i64, 64, 74, 86] {
+        let c = cents(sound("mandolin", CALM, [Note { pitch: key }], 0.9), 0.1, hertz(key.to_f64()), 9600)
+        if c.abs() > 4.0 { wrong("mandolin ${key}: ${c} cents") }
+    }
+}
+
+test "every bowed note is in tune, at any velocity and pressure" {
+    for (id, low, high) in [("violin", 55i64, 100i64), ("arcobass", 28, 67)] {
+        let key = low
+        while key <= high {
+            for (v, press) in [(0.2f64, 50.0f64), (0.9, 50.0), (0.6, 35.0), (0.6, 70.0)] {
+                let x = sound(id, [("loose", 0.0), ("vibrato", 0.0), ("pressure", press)], [Note { pitch: key, velocity: v }], 1.8)
+                let c = cents(x, 1.0, hertz(key.to_f64()), 19200)
+                if c.abs() > 2.0 { wrong("${id} ${key} at ${v}, pressure ${press}: ${c} cents") }
+            }
+            key += 9
+        }
+    }
+}
+
+/// The published times, as 60 dB, from 1 / r or from the time constants in the papers named in makes.blood.
+test "strings ring as long as real ones" {
+    // Woodhouse, Politzer and Mansour, 2021: time constants of 300 to 400 ms on a guitar and 100 to 200 ms on a banjo,
+    // from 300 to 700 Hz. That is 2.1 to 2.8 s and 0.7 to 1.4 s. Notes differ by a good third.
+    for key in [64i64, 69, 74] { within("guitar ${key}", falls(sound("acoustic", CALM, [Note { pitch: key }], 1.0), hertz(key.to_f64()), 0.1, 0.6), 1.5, 3.8) }
+    for key in [62i64, 67, 72, 76] { within("banjo ${key}", falls(sound("banjo", [("loose", 0.0), ("open", 0.0)], [Note { pitch: key }], 1.0), hertz(key.to_f64()), 0.1, 0.5), 0.45, 1.9) }
+    // A low E of an electric guitar: about 18 to 22 s for the first two partials by J. Woodhouse's and others' measurements.
+    within("electric E", falls(sound("electric", CALM, [Note { pitch: 40 }], 2.0), hertz(40.0), 0.2, 1.7), 12.0, 24.0)
+    // An upright bass sings for one to a few seconds when it is stopped, and an electric one for much longer.
+    within("upright", falls(sound("upright", CALM, [Note { pitch: 45 }], 1.4), hertz(45.0), 0.1, 1.0), 1.2, 3.5)
+    within("bass", falls(sound("bass", CALM, [Note { pitch: 45 }], 1.4), hertz(45.0), 0.1, 1.0), 6.0, 14.0)
+    within("violin", falls(sound("pizzicato", CALM, [Note { pitch: 69 }], 0.8), hertz(69.0), 0.08, 0.4), 0.5, 1.8)
+    // The hand on the strings shortens them, and the overtones fade first.
+    let muted = sound("acoustic", [("loose", 0.0), ("mute", 60.0)], [Note { pitch: 45 }], 0.8)
+    within("muted", falls(muted, hertz(45.0), 0.05, 0.3), 0.2, 1.2)
+    let free = sound("acoustic", CALM, [Note { pitch: 45 }], 1.5)
+    assert falls(free, 10.0 * hertz(45.0) * 1.004, 0.1, 1.0) < falls(free, hertz(45.0), 0.1, 1.0)
+}
+
+test "overtones of stiff strings are sharp by as much as they should" {
+    // The published number first: J. Kemp, 2020, has partial 10 of a low bass string stopped at the twelfth fret about 100 cents sharp.
+    let m = make("bass", 0)
+    let b = m.cords[0].stiff(m, m.scale / 2.0, m.scale)
+    let sharp = 600.0 * ((1.0 + 100.0 * b) / (1.0 + b)).log2()
+    if sharp < 80.0 || sharp > 125.0 { wrong("partial 10 of a bass would be ${sharp} cents sharp") }
+    for (id, key, n) in [("acoustic", 40i64, 10.0f64), ("bass", 28, 8.0), ("pizzicato", 55, 5.0), ("upright", 28, 4.0)] {
+        let f = hertz(key.to_f64())
+        let m = make(id, 0)
+        let b = m.cords[0].stiff(m, m.scale, m.scale)
+        let want = n * f * ((1.0 + b * n * n) / (1.0 + b)).sqrt()
+        let x = sound(id, CALM, [Note { pitch: key }], 0.9)
+        let c = cents(x, 0.05, want, 9600)
+        if c.abs() > 3.0 { wrong("partial ${n} of ${id} ${key} is off by ${c} cents") }
+    }
+}
+
+test "a hard stroke is brighter, and the loudness of a clip changes nothing else" {
+    for (id, key) in [("acoustic", 52i64), ("electric", 52), ("bass", 33), ("upright", 33), ("mandolin", 69), ("banjo", 62), ("pizzicato", 69), ("violin", 69), ("arcobass", 40)] {
+        let f = hertz(key.to_f64())
+        let soft = sound(id, CALM, [Note { pitch: key, velocity: 0.2 }], 0.6)
+        let hard = sound(id, CALM, [Note { pitch: key, velocity: 1.0 }], 0.6)
+        // A bowed note is compared once it is steady.
+        let from = if make(id, 0).bowed { 14400u64 } else { 0u64 }
+        let (a, b) = (bright(soft.items.slice(from, soft.len())), bright(hard.items.slice(from, hard.len())))
+        if b < a * 1.03 { wrong("${id}: ${a} and ${b} Hz") }
+        assert level(hard, 0.2, 9600, f) > level(soft, 0.2, 9600, f) + 8.0
+        let (p, q) = (ready_player(id, CALM), ready_player(id, CALM))
+        p.on(key, 0.6, 1.0, 0)
+        q.on(key, 0.6, 0.5, 0)
+        let (a, b) = (Vec.filled<f32>(512, 0.0), Vec.filled<f32>(512, 0.0))
+        for _ in 0..40u64 {
+            for i in 0..512u64 { a[i] = 0.0; b[i] = 0.0 }
+            p.run(mut a.items.slice_mut(0, 512))
+            q.run(mut b.items.slice_mut(0, 512))
+            // Free strings begin to ring along a moment later when all is softer, which is not to be heard.
+            for i in 0..512u64 { assert (a[i].to_f64() * 0.5 - b[i].to_f64()).abs() < 1.0e-4 }
+        }
+    }
+}
+
+test "a bowed note speaks soon and keeps one pitch" {
+    // K. Guettler and A. Askenfelt, "Acceptance limits for the duration of pre-Helmholtz transients in bowed string
+    // attacks", JASA 101, 1997: 50 to 90 ms on a violin. A double bass needs a few turns of its slow string more.
+    for (id, key, most) in [("violin", 55i64, 0.12f64), ("violin", 62, 0.12), ("violin", 69, 0.12), ("violin", 81, 0.12), ("violin", 93, 0.12), ("arcobass", 28, 0.26), ("arcobass", 35, 0.22), ("arcobass", 45, 0.2), ("arcobass", 57, 0.2)] {
+        for v in [0.3f64, 0.8] {
+            let x = sound(id, [("loose", 0.0), ("vibrato", 0.0), ("hair", 0.0)], [Note { pitch: key, velocity: v }], 1.5)
+            let f = hertz(key.to_f64())
+            let n = std.num.max(1200, (3.0 * HZ / f).to_u64())
+            for k in 1..4u64 {
+                let hz = k.to_f64() * f
+                let end = level(x, 1.1, 9600, hz)
+                let now = level(x, most, n, hz)
+                let top = std.num.max(level(x, 1.1, 9600, f), level(x, 1.1, 9600, 2.0 * f))
+                if end > top - 20.0 && (now - end).abs() > 4.0 { wrong("partial ${k} of ${id} ${key} at ${v} is at ${now} dB after ${most} s and ends at ${end}") }
+            }
+        }
+    }
+}
+
+test "vibrato comes late and keeps its middle" {
+    for (id, key) in [("violin", 69i64), ("arcobass", 45)] {
+        let x = sound(id, [("loose", 0.0), ("vibrato", 40.0)], [Note { pitch: key }], 2.4)
+        let f = hertz(key.to_f64())
+        let early = cents(x, 0.15, f, 2400)
+        let (low, high, t): (f64, f64, f64) = (99.0, -99.0, 1.5)
+        while t < 2.2 { let c = cents(x, t, f, 2400); low = std.num.min(low, c); high = std.num.max(high, c); t += 0.01 }
+        // R. Timmers and P. Desain, 2000: about 30 cents from end to end, and 10 to 60 at most.
+        if early.abs() > 6.0 || high - low < 15.0 || high - low > 60.0 || (high + low).abs() > 12.0 { wrong("${id}: ${early}, then ${low} to ${high} cents") }
+    }
+}
+
+test "high notes do not fold back" {
+    for (id, key) in [("acoustic", 83i64), ("electric", 86), ("bass", 64), ("mandolin", 93), ("banjo", 86), ("pizzicato", 93), ("violin", 100), ("arcobass", 67)] {
+        let quiet: (str, f64) = if make(id, 0).bowed { ("hair", 0.0) } else if id == "bass" || id == "electric" || id == "pizzicato" { ("noise", 0.0) } else { ("open", 0.0) }
+        let x = sound(id, [("loose", 0.0), ("vibrato", 0.0), quiet], [Note { pitch: key, velocity: 0.9 }], 0.9)
+        let f = hertz(key.to_f64())
+        // What is folded lies between the partials, below the first one too.
+        let top = -200.0
+        for k in 1..6u64 { top = std.num.max(top, level(x, 0.2, 19200, k.to_f64() * f)) }
+        for r in [0.31f64, 0.5, 0.73, 1.37, 1.61, 2.44] {
+            let v = level(x, 0.2, 19200, r * f)
+            if v > top - 60.0 { wrong("${id} ${key}: ${v - top} dB at ${r * f} Hz") }
+        }
+    }
+}

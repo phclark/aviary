@@ -1,0 +1,122 @@
+/// Which of Starling's instruments plays a part that comes without a sound: an imported MIDI file, or a
+/// saved sound that leaves its song.
+namespace starling
+
+/// The lowest and the highest key an instrument reaches without going far from what the real one plays.
+priv fn reach(id: str) -> (i64, i64) {
+    match id {
+        "strings/acoustic" | "strings/electric" => (38, 88)
+        "strings/bass" => (26, 69)
+        "strings/upright" => (26, 72)
+        "strings/arcobass" => (26, 74)
+        "strings/banjo" => (48, 86)
+        "strings/violin" | "strings/pizzicato" => (53, 103)
+        _ => (0, 127)
+    }
+}
+
+/// An instrument and a sound of it for a General MIDI program, and a synth sound for notes out of its reach.
+priv fn general(program: i64) -> (str, str, str) {
+    match program {
+        p if p >= 0 && p <= 3 => (SYNTH, "Upright Ghost", "")
+        4 => (SYNTH, "Blue Tines", "")
+        5 => (SYNTH, "Stage Left", "")
+        6 => (SYNTH, "Harpsi Chord", "")
+        7 => (SYNTH, "Clavicle", "")
+        8 | 9 | 14 => (SYNTH, "Chapel Bronze", "")
+        10 => (SYNTH, "Music Drawer", "")
+        11 | 12 | 108 => (SYNTH, "Marimba Sky", "")
+        13 | 15 => (SYNTH, "Mallet Keys", "")
+        16 | 17 => (SYNTH, "Sunday Best", "")
+        18 => (SYNTH, "Full Steam", "")
+        19 => (SYNTH, "Stone Nave", "")
+        p if p >= 20 && p <= 23 => (SYNTH, "Reed Box", "")
+        24 => ("strings/acoustic", "Evening nylon", "Skipping Stone")
+        25 => ("strings/acoustic", "Campfire", "Skipping Stone")
+        26 => ("strings/electric", "Late lounge", "Skipping Stone")
+        27 => ("strings/electric", "Clear morning", "Skipping Stone")
+        28 => ("strings/electric", "Tight palm", "Skipping Stone")
+        29 | 30 => ("strings/electric", "Long lead", "Live Wire")
+        31 => ("strings/electric", "Small bells", "Live Wire")
+        32 => ("strings/upright", "Late set", "Pocket Thumb")
+        33 | 35 => ("strings/bass", "Steady fingers", "Pocket Thumb")
+        34 => ("strings/bass", "Plain pick", "Pocket Thumb")
+        36 | 37 => ("strings/bass", "Thumb and pop", "Pocket Thumb")
+        38 => (SYNTH, "Rubber Band", "")
+        39 => (SYNTH, "Night Bus", "")
+        40 | 110 => ("strings/violin", "First chair", "Solo Viola")
+        41 => ("strings/violin", "Darker sister", "Solo Viola")
+        42 | 43 => ("strings/arcobass", "Singing low", "Solo Viola")
+        44 => ("strings/violin", "Cold air", "Solo Viola")
+        45 => ("strings/pizzicato", "Light steps", "Finger Strings")
+        46 | 107 => (SYNTH, "Kora Dream", "")
+        p if p == 47 || (p >= 112 && p <= 119) => (SYNTH, "Steel Tongue", "")
+        48 | 49 => (SYNTH, "Chamber Six", "")
+        50 | 51 => (SYNTH, "Ensemble Box", "")
+        p if p >= 52 && p <= 54 => (SYNTH, "Far Choir", "")
+        55 => (SYNTH, "Stab City", "")
+        56 | 59 => (SYNTH, "Synth Trumpet", "")
+        57 | 58 => (SYNTH, "Low Brigade", "")
+        60 | 61 => (SYNTH, "Town Hall", "")
+        62 | 63 => (SYNTH, "Poly Fanfare", "")
+        p if (p >= 64 && p <= 71) || p == 109 || p == 111 => (SYNTH, "Robin", "")
+        p if p >= 72 && p <= 79 => (SYNTH, "Whistle Post", "")
+        80 => (SYNTH, "Square Dance", "")
+        p if p >= 81 && p <= 87 => (SYNTH, "Morning Siren", "")
+        p if p >= 88 && p <= 95 => (SYNTH, "Slow Harbor", "")
+        p if p >= 96 && p <= 103 => (SYNTH, "Aurora Field", "")
+        p if p >= 104 && p <= 106 => ("strings/banjo", "Rolling on", "Kora Dream")
+        p if p >= 120 && p <= 127 => (SYNTH, "Wind Tunnel", "")
+        _ => (SYNTH, "Felt Hour", "")
+    }
+}
+
+/// Gives a track the instrument for a program of a MIDI file, or for the lack of one (-1).
+fn Track.suit(mut t: Track, program: i64, drums: bool) {
+    t.kind = "Instrument"
+    t.params = []
+    let (id, name, other) = if drums { (KIT, drummer.kit_for("rock"), "") } else { general(program) }
+    let (low, high) = reach(id)
+    let out = t.clips.any { c => c.notes.any { n => n.pitch < low || n.pitch > high } }
+    t.instrument = if out { SYNTH } else { id }
+    let sound = if out { other } else { name }
+    t.sound = sound.clone()
+    for p in instrument_presets(t.instrument) { if p.name == sound { t.params = knobs_of(instrument_controls(t.instrument), p) } }
+}
+
+/// Cuts every tie to other tracks and to the song, for a sound that is saved on its own.
+fn Track.alone(mut t: Track) {
+    t.clips = []; t.takes = []; t.automation = []
+    t.mute = false; t.solo = false
+    t.detector = ""; t.bus = ""; t.source = ""; t.midi_out = ""; t.midi_source = ""
+    for e in mut t.effects { e.key = "" }
+    if t.groove is .Some(g) { let g = g.clone(); g.follow = ""; t.groove = .Some(move g) }
+}
+
+test "every program of a MIDI file has a sound that exists" {
+    for p in -1..128i64 {
+        let (id, name, other) = general(p)
+        assert instrument_presets(id).any { x => x.name == name }
+        assert other == "" || instrument_presets(SYNTH).any { x => x.name == other }
+        assert (id == SYNTH) == (other == "")
+    }
+}
+
+test "an imported part gets an instrument that reaches its notes" {
+    for (program, pitch, drums, want) in [(40i64, 70i64, false, "strings/violin"), (40, 40, false, SYNTH), (32, 30, false, "strings/upright"), (105, 60, false, "strings/banjo"), (-1, 60, false, SYNTH), (0, 36, true, KIT)] {
+        let t = Track { name: "P", clips: [Clip { length: 4.0, notes: [Note { start: 0.0, pitch, length: 1.0, velocity: 90 }] }] }
+        t.suit(program, drums)
+        assert t.instrument == want && t.kind == "Instrument" && t.sound != ""
+        Song { tracks: [move t] }.check()?
+    }
+}
+
+test "a saved sound keeps its instrument and effects and drops its ties" {
+    let t = Track { name: "V", id: "v", kind: "Instrument", instrument: "strings/violin", sound: "First chair", params: [Knob { name: "vibrato", v: 60.0 }], groove: .Some(Groove { follow: "b" }), bus: "x", clips: [Clip { length: 1.0 }], automation: [Lane { name: "e/mix", points: [Point { at: 0.0, v: 1.0 }] }] }
+    t.effects.push(Effect { name: "Compressor", id: "e", gear: "compressor", params: [Knob { name: "ratio", v: 8.0 }], key: "b" })
+    t.alone()
+    let (back, _) = unpack_project(pack_project(Song { tracks: [t.clone()] }, Bank {})?)?
+    let b = back.tracks[0].clone()
+    assert b == t && b.clips.len() == 0 && b.automation.len() == 0 && b.bus == "" && b.effects[0].key == "" && knob(b.effects[0].params, "ratio") == .Some(8.0) && knob(b.params, "vibrato") == .Some(60.0)
+    if b.groove is .Some(g) { assert g.follow == "" }
+}

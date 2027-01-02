@@ -73,7 +73,7 @@ fn App.serve(mut s: App, k: Knock) -> Served {
     if k.song != s.session.id { return .Now { answer: .Err("The open song changed. Inspect the song again.") } }
     let answer: Result<str, str> = match k.request {
         .Inspect | .Who => .Ok(s.inspect())
-        .Catalog => .Ok(catalog_json())
+        .Catalog { item } => if item == "" { .Ok(catalog_json()) } else { item_json(item) }
         .Read { track, clip, offset, lane } => read_json(s.doc.song, s.version(), track, clip, offset, lane)
         .Plan { version, acts } => s.plan_edit(version, acts)
         .Apply { proposal } => s.apply_edit(proposal)

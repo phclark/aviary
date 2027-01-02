@@ -1,0 +1,73 @@
+/// From twice the song's rate down to it. Two chains of all-pass filters whose sum keeps what can be
+/// heard and cancels what would fold over: Valenzuela and Constantinides, 1983. It adds no delay to
+/// speak of, about a tenth of a millisecond at the very top and two samples elsewhere.
+namespace synth
+
+const LINKS: u64 = 8
+
+@derive(Copy) struct Halver { c: [f32; 8] = [0.0f32; 8], x: [f32; 16] = [0.0f32; 16], y: [f32; 16] = [0.0f32; 16] }
+
+/// Works out the chains so that they pass up to 20 kHz and stop from 28 kHz on.
+fn Halver.new() -> Halver {
+    let h = Halver {}
+    let wide = 8000.0 / FAST
+    let t = (1.0 - wide * 2.0) * std.f64.PI / 4.0
+    let (s, c) = t.sin_cos()
+    let k = (s / c) * (s / c)
+    let root = std.f64.sqrt(std.f64.sqrt(1.0 - k * k))
+    let e = 0.5 * (1.0 - root) / (1.0 + root)
+    let e4 = e * e * e * e
+    let q = e * (1.0 + e4 * (2.0 + e4 * (15.0 + 150.0 * e4)))
+    let order = (LINKS * 2 + 1).to_f64()
+    for i in 0..LINKS {
+        let at = (i + 1).to_f64() * std.f64.PI / order
+        let (over, under): (f64, f64) = (0.0, 0.5)
+        for j in 0..8u64 {
+            let n = j.to_f64()
+            let sign = if j % 2 == 0 { 1.0 } else { -1.0 }
+            over += sign * std.f64.pow(q, n * (n + 1.0)) * ((2.0 * n + 1.0) * at).sin()
+            if j > 0 { under += sign * std.f64.pow(q, n * n) * (2.0 * n * at).cos() }
+        }
+        let w = over * std.f64.sqrt(std.f64.sqrt(q)) / under
+        let w2 = w * w
+        let x = std.f64.sqrt((1.0 - w2 * k) * (1.0 - w2 / k)) / (1.0 + w2)
+        h.c[i] = ((1.0 - x) / (1.0 + x)).to_f32()
+    }
+    h
+}
+
+fn Halver.clear(mut h: Halver) { h.x = [0.0f32; 16]; h.y = [0.0f32; 16] }
+
+/// Two samples become one, for the left (0) or right (1) side.
+@inline fn Halver.down(mut h: Halver, side: u64, one: f32, two: f32) -> f32 {
+    let at = side * 8
+    let (a, b) = (two, one)
+    let i = 0u64
+    while i < LINKS {
+        let p = (a - h.y[at + i]) * h.c[i] + h.x[at + i]
+        h.x[at + i] = a
+        h.y[at + i] = p
+        a = p
+        let q = (b - h.y[at + i + 1]) * h.c[i + 1] + h.x[at + i + 1]
+        h.x[at + i + 1] = b
+        h.y[at + i + 1] = q
+        b = q
+        i += 2
+    }
+    (a + b) * 0.5
+}
+
+test "halving keeps what can be heard and removes what would fold over" {
+    for (hz, low, high) in [(100.0f64, 0.999f64, 1.001f64), (10000.0, 0.999, 1.001), (19800.0, 0.99, 1.001), (28200.0, 0.0, 0.00003), (40000.0, 0.0, 0.00003), (47000.0, 0.0, 0.00003)] {
+        let h = Halver.new()
+        let sum: f64 = 0.0
+        for i in 0..6800u64 {
+            let x = TAU * hz / FAST * (i * 2).to_f64()
+            let y = TAU * hz / FAST * (i * 2 + 1).to_f64()
+            let v = h.down(0, x.sin().to_f32(), y.sin().to_f32()).to_f64()
+            if i >= 2000 { sum += v * v }
+        }
+        let size = std.f64.sqrt(sum / 2400.0)
+        assert size >= low && size <= high
+    }
+}

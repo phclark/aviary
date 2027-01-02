@@ -1,0 +1,275 @@
+/// Every effect against the contract in packages/tone/README.md, with sounds worked out in memory.
+namespace effects
+
+const TAU: f64 = 6.283185307179586
+
+/// A tone in both channels.
+fn tone_of(hz: f64, loud: f64, n: u64) -> Vec<f32> {
+    let out = Vec.with_capacity<f32>(n * 2)
+    for i in 0..n { let v = ((i.to_f64() * hz / HZ * TAU).sin() * loud).to_f32(); out.push(v); out.push(v) }
+    move out
+}
+fn noise_of(loud: f64, n: u64) -> Vec<f32> { [(scatter(i) * loud).to_f32() for i in 0..n * 2] }
+
+/// Runs it over `pcm` in blocks of `size`.
+fn through(mut u: Unit, mut pcm: Vec<f32>, size: u64) {
+    let none: [f32; 0] = []
+    let at: u64 = 0
+    while at < pcm.len() { let m = std.num.min(size * 2, pcm.len() - at); u.run(mut pcm.items.slice_mut(at, at + m), none); at += m }
+}
+
+/// How loud the tone of `hz` is in the left channel from `from` on, by Goertzel's sum with a smooth window.
+fn part_at(pcm: [f32], hz: f64, from: u64, n: u64) -> f64 {
+    let (re, im) = (0.0f64, 0.0f64)
+    for i in 0..n {
+        let w = 1.0 - (i.to_f64() / n.to_f64() * TAU).cos()
+        let (s, c) = (i.to_f64() * hz / HZ * TAU).sin_cos()
+        let x = pcm[(from + i) * 2].to_f64() * w
+        re += x * c
+        im += x * s
+    }
+    (re * re + im * im).sqrt() * 2.0 / n.to_f64()
+}
+fn rms(pcm: [f32]) -> f64 { let s = 0.0f64; for x in pcm { s += x.to_f64() * x.to_f64() }; (s / std.num.max(pcm.len, 1).to_f64()).sqrt() }
+fn peak(pcm: [f32]) -> f64 { let m: f32 = 0.0; for x in pcm { m = std.num.max(m, x.abs()) }; m.to_f64() }
+/// Stops with what was measured when it is too far off.
+fn near(what: str, got: f64, want: f64, by: f64) { if !((got - want).abs() <= by) { let _ = dbg("${what}: ${got}, not ${want}"); assert false } }
+fn under(what: str, got: f64, most: f64) { if !(got <= most) { let _ = dbg("${what}: ${got}, over ${most}"); assert false } }
+/// Its number in the list of controls.
+fn place_of(effect: str, id: str) -> u64 { let l = controls(effect); for i in 0..l.len() { if l[i].id == id { return i } }; assert false; 0 }
+fn dialed(effect: str, named: [(str, f64)]) -> Unit { let u = Unit.new(effect); let v = values_of(effect, named); for i in 0..v.len() { u.set(i, v[i]) }; move u }
+
+test "an equalizer, filter or tilt does to a tone what its picture shows" {
+    let trials: Vec<(str, Vec<(str, f64)>)> = [
+        ("equalizer", [("low", 9.0), ("lowmid", -6.0), ("mid", 12.0), ("mid_focus", 3.0), ("highmid", -9.0), ("high", 6.0), ("low_cut", 60.0), ("low_slope", 1.0), ("high_cut", 9000.0), ("high_slope", 2.0)])
+        ("equalizer", [("low", -12.0), ("output", 3.0)])
+        ("filter", [("type", 1.0), ("cutoff", 900.0), ("resonance", 60.0)])
+        ("filter", [("type", 3.0), ("cutoff", 400.0), ("resonance", 30.0)])
+        ("filter", [("type", 4.0), ("cutoff", 1500.0), ("resonance", 80.0)])
+        ("tilt", [("tilt", 9.0), ("pivot", 1000.0)])
+    ]
+    for t in trials {
+        let v = values_of(t.0, t.1)
+        for hz in [50.0f64, 100.0, 400.0, 1000.0, 3000.0, 8000.0, 15000.0] {
+            let u = dialed(t.0, t.1)
+            let pcm = tone_of(hz, 0.1, 14400)
+            through(mut u, mut pcm, 256)
+            let want = response(t.0, v, hz) ?? 99.0
+            let got = level(part_at(pcm, hz, 4800, 9600) / 0.1)
+            if want > -60.0 { near("${t.0} at ${hz}", got, want, 0.1) }
+        }
+    }
+    let flat = values_of("equalizer", [])
+    for hz in [20.0f64, 1000.0, 20000.0] { assert (response("equalizer", flat, hz) ?? 1.0).abs() < 1.0e-9 }
+    assert (response("tilt", values_of("tilt", [("tilt", 9.0), ("pivot", 1000.0)]), 1000.0) ?? 9.0).abs() < 1.0e-6
+    let pcm = noise_of(0.5, 2000)
+    let was = pcm.clone()
+    through(mut Unit.new("equalizer"), mut pcm, 100)
+    assert pcm == was
+}
+
+/// A sound with everything in it: two tones, a click now and then, and a pause at the end.
+fn busy(n: u64) -> Vec<f32> {
+    let out = Vec.with_capacity<f32>(n * 2)
+    for i in 0..n {
+        let t = i.to_f64() / HZ
+        let v = if i * 5 > n * 4 { 0.0 } else { (t * 110.0 * TAU).sin() * 0.3 + (t * 1244.5 * TAU).sin() * 0.15 + scatter(i) * 0.1 * (-((t * 8.0) % 1.0) * 9.0).exp() }
+        out.push(v.to_f32())
+        out.push((v * 0.8 + (t * 331.0 * TAU).sin() * 0.05 * v.abs()).to_f32())
+    }
+    move out
+}
+
+/// Every control somewhere else, by chance, but always the same. `edge` keeps to the ends of the sliders.
+fn shaken(mut u: Unit, effect: str, seed: u64, edge: bool) {
+    let list = controls(effect)
+    for i in 0..list.len() {
+        let t = scatter(seed * 977 + i) * 0.5 + 0.5
+        // Long tails only make the tests slow.
+        if list[i].id == "decay" { u.set(i, 0.3); continue }
+        u.set(i, if edge { if t < 0.5 { list[i].low } else { list[i].high } } else { list[i].at(t) })
+    }
+}
+
+/// The same with the place in the song before every block.
+fn played(mut u: Unit, mut pcm: Vec<f32>, sizes: [u64]) {
+    let (at, k): (u64, u64) = (0, 0)
+    let none: [f32; 0] = []
+    while at * 2 < pcm.len() {
+        let m = std.num.min(sizes[k % sizes.len], pcm.len() / 2 - at)
+        u.place(tone.Place { beat: 3.0 + at.to_f64() / HZ * 97.0 / 60.0, bpm: 97.0, running: true })
+        u.run(mut pcm.items.slice_mut(at * 2, (at + m) * 2), none)
+        at += m
+        k += 1
+    }
+}
+
+test "controls are described well" {
+    let ids: Vec<str> = []
+    for a in all() {
+        assert !ids.contains(a.id) && a.hint != "" && a.group != ""
+        ids.push(a.id.clone())
+        let seen: Vec<str> = []
+        let front: u64 = 0
+        for c in controls(a.id) {
+            if c.low >= c.high || c.keep(c.usual) != c.usual || c.hint == "" || seen.contains(c.id) || !c.hint.ends_with(".") { let _ = dbg("${a.id} ${c.id}"); assert false }
+            seen.push(c.id.clone())
+            if c.front { front += 1 }
+        }
+        if front < 2 || front > 7 { let _ = dbg("${a.id} shows ${front}"); assert false }
+    }
+    assert ids.len() == 27
+    for old in ["Drive", "Tone", "Delay", "Reverb", "Chorus", "Compressor", "High pass"] { assert ids.contains(heir(old)) }
+    assert heir("Nothing") == "" && controls("nothing").len() == 0
+}
+
+test "the size of the blocks changes nothing, and hush starts again" {
+    let dry = busy(9000)
+    for a in all() {
+        let u = Unit.new(a.id)
+        shaken(mut u, a.id, 5, false)
+        let whole = dry.clone()
+        played(mut u, mut whole, [256])
+        let w = Unit.new(a.id)
+        shaken(mut w, a.id, 5, false)
+        let parts = dry.clone()
+        played(mut w, mut parts, [1u64, 77, 16, 200, 3, 255, 15])
+        u.hush()
+        let again = dry.clone()
+        played(mut u, mut again, [128])
+        for i in 0..whole.len() { if whole[i] != parts[i] || whole[i] != again[i] { let _ = dbg("${a.id} at ${i}: ${whole[i]} ${parts[i]} ${again[i]}"); assert false } }
+    }
+}
+
+test "running and turning ask for no memory" {
+    for a in all() {
+        let u = Unit.new(a.id)
+        let pcm = busy(8192)
+        let key = noise_of(0.3, 150)
+        let v = values_of(a.id, [])
+        let (allocs, copies) = (std.perf.heap_allocs(), std.perf.buffer_copies())
+        for i in 0..v.len() { u.set(i, v[i] * 0.7); u.run(mut pcm.items.slice_mut(i * 300, i * 300 + 300), key) }
+        u.place(tone.Place { beat: 1.0 })
+        let _ = (u.tail(), u.late(), u.taken(), response(a.id, v, 500.0))
+        u.hush()
+        if std.perf.heap_allocs() != allocs || std.perf.buffer_copies() != copies { let _ = dbg("${a.id}"); assert false }
+    }
+}
+
+test "no setting runs away, and nothing that is not a number gets through" {
+    for a in all() {
+        for seed in 0..6u64 {
+            let u = Unit.new(a.id)
+            shaken(mut u, a.id, seed, seed < 4)
+            let pcm = [(scatter(i + seed * 9) + (if i % 997 == 0 { 3.0 } else { 0.0 })).to_f32() for i in 0..12000u64]
+            pcm[4001] = (0.0f32 / 0.0)
+            pcm[5002] = 1.0f32 / 0.0
+            played(mut u, mut pcm, [256])
+            let most = 0.0f64
+            for x in pcm { if !(x.abs() < 1.0e9) { let _ = dbg("${a.id} ${seed}"); assert false } else { most = std.num.max(most, x.to_f64().abs()) } }
+            // An equalizer with everything up is as loud as that says.
+            under("${a.id} ${seed}", most, if a.id == "equalizer" { 20000.0 } else { 150.0 })
+        }
+    }
+}
+
+test "a sound settles to silence" {
+    for a in all() {
+        let u = Unit.new(a.id)
+        shaken(mut u, a.id, 3, false)
+        if a.id == "delay" { u.set(2, 50.0); u.set(0, 0.0); u.set(1, 60.0) }
+        let pcm = busy(6000)
+        played(mut u, mut pcm, [256])
+        // Inaudible after its tail, and nothing at all when it has passed once more.
+        let long = u.tail() + 256
+        let still = Vec.filled<f32>(long * 4, 0.0)
+        through(mut u, mut still, 256)
+        under("${a.id} after its tail", peak(still.view_of()[long * 2..long * 2 + std.num.min(2000, long)]), 2.0e-5)
+        let end = still.view_of()[still.len() - 256..still.len()]
+        for x in end { if x != 0.0 { let _ = dbg("${a.id} still has ${x}"); assert false } }
+    }
+}
+
+/// The largest step between two samples of the left channel.
+fn steepest(pcm: [f32], from: u64, to: u64) -> f64 { let m: f32 = 0.0; for i in from..to { m = std.num.max(m, (pcm[i * 2 + 2] - pcm[i * 2]).abs()) }; m.to_f64() }
+
+test "a control turned while sounding makes no click" {
+    for a in all() {
+        let list = controls(a.id)
+        for i in 0..list.len() {
+            // Steps are what these are for.
+            if a.id == "crusher" || a.id == "fuzz" { continue }
+            for up in [true, false] {
+                let u = Unit.new(a.id)
+                let (from, to) = if up { (list[i].low, list[i].high) } else { (list[i].high, list[i].low) }
+                u.set(i, from)
+                let pcm = tone_of(110.0, 0.25, 9600)
+                let none: [f32; 0] = []
+                for b in 0..9600u64 / 240 { if b == 20 { u.set(i, to) }; u.run(mut pcm.items.slice_mut(b * 480, b * 480 + 480), none) }
+                let calm = std.num.max(steepest(pcm, 2400, 4790), steepest(pcm, 8160, 9590))
+                let turning = steepest(pcm, 4790, 8160)
+                if turning > calm * 1.6 + 0.02 { let _ = dbg("${a.id} ${list[i].id} ${up}: ${turning} against ${calm}"); assert false }
+            }
+        }
+    }
+}
+
+/// A part of a song: a bass, a chord and a beat of noise, in stereo.
+fn song(n: u64) -> Vec<f32> {
+    let out = Vec.with_capacity<f32>(n * 2)
+    for i in 0..n {
+        let t = i.to_f64() / HZ
+        let beat = (t * 4.0) % 1.0
+        let bass = ((t * 98.0 * TAU).sin() + 0.5 * (t * 196.0 * TAU).sin()) * 0.16
+        let fade = (-beat * 3.0).exp()
+        let chord = ((t * 220.0 * TAU).sin() + (t * 277.2 * TAU).sin() + (t * 659.3 * TAU).sin() * 0.7) * 0.09 * fade
+        let hit = scatter(i) * 0.25 * (-beat * 14.0).exp()
+        out.push((bass + chord * 1.2 + hit).to_f32())
+        out.push((bass + chord * 0.8 + hit * 0.8).to_f32())
+    }
+    move out
+}
+
+test "presets and chains name what is there, and none is far too loud or quiet" {
+    let dry = song(18000)
+    let was = rms(dry)
+    for a in all() {
+        let list = controls(a.id)
+        let seen: Vec<str> = []
+        let sets = presets(a.id)
+        if sets.len() < 5 || sets.len() > 10 { let _ = dbg("${a.id} has ${sets.len()}"); assert false }
+        for s in sets {
+            assert !seen.contains(s.name)
+            seen.push(s.name.clone())
+            for v in s.values { let ok = false; for c in list { if c.id == v.0 && c.keep(v.1) == v.1 { ok = true } }; if !ok { let _ = dbg("${a.id} ${s.name} ${v.0}"); assert false } }
+            let u = dialed(a.id, s.values)
+            let pcm = dry.clone()
+            through(mut u, mut pcm, 256)
+            let db = level(rms(pcm.view_of()[12000..36000]) / was)
+            // Gates and filters may leave little, and the longest echoes have not come yet.
+            let least = if a.id == "delay" { -300.0 } else if s.group == "Special" || a.id == "filter" || a.id == "gate" { -30.0 } else { -15.0 }
+            if db > 11.0 || db < least || peak(pcm) > 1.6 { let _ = dbg("${a.id} ${s.name}: ${db} dB, peak ${peak(pcm)}"); assert false }
+        }
+    }
+    let names: Vec<str> = []
+    let groups: Vec<str> = []
+    for c in chains() {
+        assert !names.contains(c.name) && c.hint != "" && c.steps.len() > 1
+        names.push(c.name.clone())
+        if !groups.contains(c.group) { groups.push(c.group.clone()) }
+        let pcm = dry.clone()
+        for s in c.steps {
+            if controls(s.effect).len() == 0 { let _ = dbg("${c.name}"); assert false }
+            let u = dialed(s.effect, s.values)
+            let wet = pcm.clone()
+            through(mut u, mut wet, 256)
+            let t = (s.wet / 100.0).to_f32()
+            for i in 0..pcm.len() { let old = if i >= u.late() * 2 { dry_at(pcm, i, u.late()) } else { 0.0 }; wet[i] = old + (wet[i] - old) * t }
+            pcm = move wet
+        }
+        let db = level(rms(pcm.view_of()[12000..36000]) / was)
+        if db > 10.0 || db < -13.0 || peak(pcm) > 1.5 { let _ = dbg("chain ${c.name}: ${db} dB, peak ${peak(pcm)}"); assert false }
+    }
+    assert names.len() >= 30 && groups == ["Voice", "Guitar", "Bass", "Drums", "Synth", "Master"]
+}
+fn dry_at(pcm: [f32], i: u64, late: u64) -> f32 { pcm[i - late * 2] }

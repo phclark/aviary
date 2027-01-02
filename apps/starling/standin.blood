@@ -1,0 +1,84 @@
+/// A small instrument and two small effects in the form of `packages/tone`. They stand in for packages
+/// that are still being built, and nobody is offered them.
+namespace starling
+
+priv struct Ring_ { pitch: i64 = 0, level: f64 = 0.0, age: i64 = 0, held: bool = false, on: bool = false, fade: f64 = 1.0, turn: f64 = 0.0 }
+priv struct Cue_ { at: u64, pitch: i64, level: f64, down: bool }
+/// A sine for each key. It rises for 5 ms, sinks slowly, and fades for 50 ms.
+struct Tiny { priv keys: Vec<Ring_>, priv soon: Vec<Cue_>, priv sink: f64 = 20.0, priv loud: f64 = 50.0, priv now: f64 = 0.5, priv bend: f64 = 0.0 }
+
+fn tiny_controls() -> Vec<tone.Control> {
+    [
+        tone.Control { id: "sink", name: "Sink", group: "Shape", usual: 20.0, unit: "%", hint: "Notes die away sooner", front: true }
+        tone.Control { id: "loud", name: "Loudness", group: "Shape", usual: 50.0, unit: "%", hint: "Everything gets louder", front: true }
+    ]
+}
+fn tiny_presets() -> Vec<tone.Preset> { [tone.Preset { name: "Plain", group: "Plain" }, tone.Preset { name: "Short", group: "Plain", values: [("sink", 90.0)] }] }
+
+fn Tiny.new() -> Tiny { Tiny { keys: Vec.filled<Ring_>(16, Ring_ {}), soon: Vec.with_capacity<Cue_>(128) } }
+fn Tiny.set(mut p: Tiny, i: u64, v: f64) { if i == 0 { p.sink = v } else if i == 1 { p.loud = v; if p.still() { p.now = v / 100.0 } } }
+fn Tiny.on(mut p: Tiny, pitch: i64, _velocity: f64, level: f64, at: u64) { if p.soon.len() < 128 { p.soon.push(Cue_ { at, pitch, level, down: true }) } }
+fn Tiny.off(mut p: Tiny, pitch: i64, at: u64) { if p.soon.len() < 128 { p.soon.push(Cue_ { at, pitch, level: 0.0, down: false }) } }
+fn Tiny.bend(mut p: Tiny, semitones: f64) { p.bend = semitones }
+fn Tiny.still(p: Tiny) -> bool { p.soon.len() == 0 && !(p.keys.any { k => k.on }) }
+fn Tiny.hush(mut p: Tiny) { for i in 0..p.keys.len() { p.keys[i].on = false }; p.soon.clear(); p.now = p.loud / 100.0; p.bend = 0.0 }
+
+priv fn Tiny.take(mut p: Tiny, c: Cue_) {
+    if !c.down { let (best, age) = (NOWHERE, -1i64); for i in 0..p.keys.len() { let k = p.keys[i]; if k.on && k.held && k.pitch == c.pitch && k.age > age { best = i; age = k.age } }; if best != NOWHERE { p.keys[best].held = false }; return }
+    let (best, age) = (0u64, -1i64)
+    for i in 0..p.keys.len() { let k = p.keys[i]; if !k.on { best = i; break }; if k.age > age { best = i; age = k.age } }
+    p.keys[best] = Ring_ { pitch: c.pitch, level: c.level, held: true, on: true }
+}
+
+fn Tiny.run(mut p: Tiny, mut out: [f32]) {
+    for i in 0..out.len / 2 {
+        for k in 0..p.soon.len() { if p.soon[k].at == i { let c = p.soon[k]; p.take(Cue_ { at: c.at, pitch: c.pitch, level: c.level, down: c.down }) } }
+        p.now += std.num.clamp(p.loud / 100.0 - p.now, -0.002, 0.002)
+        for j in 0..p.keys.len() {
+            if !p.keys[j].on { continue }
+            let k = p.keys[j]
+            let hz = 440.0 * std.f64.pow(2.0, (k.pitch.to_f64() - 69.0 + p.bend) / 12.0)
+            let v = (k.turn * std.f64.TAU).sin() * k.level * p.now * 0.25 * std.num.min(1.0, k.age.to_f64() / 240.0) * (-k.age.to_f64() / HZ * p.sink / 10.0).exp() * k.fade
+            out[i * 2] = out[i * 2] + v.to_f32()
+            out[i * 2 + 1] = out[i * 2 + 1] + v.to_f32()
+            let turn = p.keys[j].turn + hz / HZ
+            p.keys[j].turn = turn - turn.floor()
+            p.keys[j].age += 1
+            if !p.keys[j].held { p.keys[j].fade -= 1.0 / 2400.0; if p.keys[j].fade <= 0.0 { p.keys[j].on = false } }
+        }
+    }
+    p.soon.clear()
+}
+
+// Effects: one that is late and listens to a key, and one that echoes.
+
+struct TinyGear { priv echo: bool, priv amount: f64 = 50.0, priv data: Vec<f32>, priv heard: Vec<f32> = [], priv at: u64 = 0, priv down: f64 = 0.0 }
+priv const TINY_LATE: u64 = 64
+priv const TINY_ECHO: u64 = 12000
+
+fn tiny_gear_controls(echo: bool) -> Vec<tone.Control> { [tone.Control { id: "amount", name: "Amount", group: "Main", usual: 50.0, unit: "%", hint: if echo { "Echoes last longer" } else { "Loud parts are turned down more" }, front: true }] }
+fn TinyGear.new(echo: bool) -> TinyGear { TinyGear { echo, heard: Vec.filled<f32>(TINY_LATE * 2, 0.0), data: Vec.filled<f32>((if echo { TINY_ECHO } else { TINY_LATE }) * 2, 0.0) } }
+fn TinyGear.set(mut u: TinyGear, _i: u64, v: f64) { u.amount = v }
+fn TinyGear.late(u: TinyGear) -> u64 { if u.echo { 0 } else { TINY_LATE } }
+fn TinyGear.tail(u: TinyGear) -> u64 { if u.echo { RATE * 8 } else { TINY_LATE } }
+fn TinyGear.taken(u: TinyGear) -> f64 { u.down }
+fn TinyGear.hush(mut u: TinyGear) { for i in 0..u.data.len() { u.data[i] = 0.0 }; for i in 0..u.heard.len() { u.heard[i] = 0.0 }; u.down = 0.0; u.at = 0 }
+fn TinyGear.run(mut u: TinyGear, mut pcm: [f32], key: [f32]) {
+    let size = u.data.len()
+    u.down = 0.0
+    for i in 0..pcm.len {
+        let old = u.data[u.at]
+        if u.echo {
+            u.data[u.at] = (pcm[i] + old * (u.amount / 125.0).to_f32() + 0.1) - 0.1
+            pcm[i] = old
+        } else {
+            // What it listens to waits as long as the sound itself.
+            let down = u.heard[u.at].to_f64() * u.amount / 10.0
+            u.data[u.at] = pcm[i]
+            u.heard[u.at] = if key.len > 0 { std.num.max(key[i].abs(), key[i ^ 1].abs()) } else { std.num.max(pcm[i].abs(), pcm[i ^ 1].abs()) }
+            pcm[i] = old * db(-down).to_f32()
+            u.down = std.num.max(u.down, down)
+        }
+        u.at = (u.at + 1) % size
+    }
+}

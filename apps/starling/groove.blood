@@ -1,0 +1,123 @@
+/// The drummer in a song. A clip with a groove keeps the drummer's settings, and its notes are made from
+/// them whenever something they depend on changes. Everything else only ever sees ordinary notes.
+namespace starling
+
+/// Where the drummer's settings stand among the instruments' and effects' tables.
+const DRUMMER: str = "drummer"
+
+/// The pieces that can be left out of a beat.
+const PIECES: [(str, str); 7] = [("kick", "Kick"), ("snare", "Snare"), ("hats", "Hi-hat"), ("ride", "Ride"), ("toms", "Toms"), ("crashes", "Crashes"), ("extra", "Percussion")]
+fn piece_of(key: i64) -> str {
+    match key { 35 | 36 => "kick", 31 | 37 | 38 | 40 => "snare", 42 | 44 | 46 => "hats", 51 | 53 | 59 => "ride", 41 | 43 | 45 | 47 | 48 | 50 => "toms", 49 | 52 | 55 | 57 => "crashes", _ => "extra" }
+}
+
+fn Groove.settings(g: Groove) -> drummer.Settings {
+    let s = drummer.Settings.new(g.style, g.player)
+    for k in g.knobs { s.set(k.name, k.v) }
+    move s
+}
+
+/// What the drummer hears of another track: where its notes start, counted from a beat of the song, and how
+/// strong they are. Of other drums only the kick counts.
+fn Song.heard(s: Song, id: str, from: f64, length: f64) -> Vec<(f64, f64)> {
+    let out: Vec<(f64, f64)> = []
+    let t = match s.find(id) { .Some(i) => s.tracks[i], .None => { return out } }
+    let drums = t.kind == "Kit" || t.instrument == KIT
+    for c in t.clips {
+        if c.muted || c.end() <= from || c.start >= from + length { continue }
+        for n in c.notes {
+            let at = c.start + n.start - from
+            if n.start < 0.0 || n.start >= c.length || at < 0.0 || at >= length || drums && piece_of(n.pitch) != "kick" { continue }
+            out.push((at, n.velocity.to_f64() / 127.0))
+        }
+    }
+    out.sort_by { (a: (f64, f64), b: (f64, f64)) -> Ordering => by_number(a.0, b.0) }
+    move out
+}
+
+/// How far into a bar a clip starts, and how many bars of the song it touches. The beat always keeps to the
+/// song's bars, wherever the clip begins.
+priv fn Clip.bars_of(c: Clip) -> (f64, u64) {
+    let lead = c.start - (c.start / 4.0).floor() * 4.0
+    (lead, std.num.max(1, ((lead + c.length) / 4.0 - 1.0e-9).ceil().to_i64()).to_u64())
+}
+
+/// The notes that a clip's drummer plays.
+fn Song.drummed(s: Song, c: Clip) -> Vec<Note> {
+    let g = match c.groove { .Some(g) => g, .None => { return c.notes.clone() } }
+    let (lead, bars) = c.bars_of()
+    let set = g.settings()
+    set.bpm = s.bpm
+    for h in s.heard(g.follow, c.start - lead, bars.to_f64() * 4.0) { set.heard.push(drummer.Accent { beat: h.0, strength: h.1 }) }
+    let out: Vec<Note> = []
+    for b in drummer.beat(set, bars, g.seed) {
+        let at = b.beat - lead
+        if at < -1.0e-9 || at >= c.length || g.off.contains(piece_of(b.key)) { continue }
+        out.push(Note { start: std.num.max(0.0, at), pitch: b.key, length: std.num.min(b.length, c.length - at), velocity: std.num.clamp((b.velocity * 127.0).round().to_i64(), 1, 127) })
+    }
+    move out
+}
+
+/// Brings the drummer's clips up to date after an edit. Nobody asks the drummer again when nothing it
+/// depends on changed, so notes stay as they were saved. Where the notes themselves were edited, they are
+/// the person's own from now on.
+fn Song.drum(mut s: Song, before: Song) {
+    let work: Vec<(u64, u64, bool)> = []
+    for i in 0..s.tracks.len() {
+        let old: Option<u64> = before.find(s.tracks[i].id)
+        for k in 0..s.tracks[i].clips.len() {
+            let c = s.tracks[i].clips[k]
+            let g = match c.groove { .Some(g) => g, .None => { continue } }
+            let (lead, bars) = c.bars_of()
+            let same = false
+            let own = false
+            if old is .Some(o) { for b in before.tracks[o].clips { if b.id == c.id && b.groove == c.groove && b.length == c.length && b.bars_of().0 == lead && s.bpm == before.bpm {
+                same = g.follow == "" || s.heard(g.follow, c.start - lead, bars.to_f64() * 4.0) == before.heard(g.follow, b.start - lead, bars.to_f64() * 4.0)
+                own = same && b.notes != c.notes
+            } } }
+            if !same || own { work.push((i, k, own)) }
+        }
+    }
+    for w in work {
+        if w.2 { s.tracks[w.0].clips[w.1].groove = .None } else { let notes = s.drummed(s.tracks[w.0].clips[w.1]); s.tracks[w.0].clips[w.1].notes = move notes }
+    }
+}
+
+test "the beat keeps to the song's bars, and a clip only holds what fits" {
+    let s = Song { bpm: 120.0 }
+    let whole = Clip { start: 0.0, length: 16.0, groove: .Some(Groove {}) }
+    let late = Clip { start: 2.0, length: 14.0, groove: .Some(Groove {}) }
+    let (a, b) = (s.drummed(whole), s.drummed(late))
+    assert a.len() > 30 && b.len() > 20 && b.len() < a.len()
+    for n in b { assert n.start >= 0.0 && n.start + n.length <= 14.0 + 1.0e-9 && a.any { m => m.pitch == n.pitch && (m.start - 2.0 - n.start).abs() < 1.0e-9 } }
+    for n in a { assert n.velocity >= 1 && n.velocity <= 127 }
+    let quiet = Clip { groove: .Some(Groove { off: ["hats", "crashes"] }), ..whole.clone() }
+    let c = s.drummed(quiet)
+    assert c.len() > 0 && c.len() < a.len() && !c.any { n => piece_of(n.pitch) == "hats" || piece_of(n.pitch) == "crashes" }
+}
+
+test "an edit asks the drummer again only when it matters, and edited notes are the person's own" {
+    let h = History { song: Song { bpm: 120.0, tracks: [Track { name: "Drummer", id: "d", kind: "Instrument", instrument: KIT, clips: [Clip { id: "c", length: 8.0, groove: .Some(Groove {}) }] }, Track { name: "Bass", id: "b", clips: [Clip { id: "n", length: 8.0, notes: [Note { start: 0.5, pitch: 40 }, Note { start: 2.5, pitch: 40 }] }] }] } }
+    h.begin()
+    h.song.tracks[0].clips[0].length = 16.0
+    assert h.commit()
+    let n = h.song.tracks[0].clips[0].notes.clone()
+    assert n.len() > 30
+    // A bar later it is the same beat. Louder is another one.
+    h.begin(); h.song.tracks[0].clips[0].start = 4.0; assert h.commit() && h.song.tracks[0].clips[0].notes == n
+    h.begin(); h.song.tracks[0].clips[0].groove = .Some(Groove { knobs: [Knob { name: "loudness", v: 95.0 }] }); assert h.commit() && h.song.tracks[0].clips[0].notes != n
+    let _ = h.step(true)
+    assert h.song.tracks[0].clips[0].notes == n
+    // Following the bass, it changes with the bass and not with anything else.
+    h.begin(); h.song.tracks[0].clips[0].groove = .Some(Groove { follow: "b", knobs: [Knob { name: "follow", v: 100.0 }] }); assert h.commit()
+    let with = h.song.tracks[0].clips[0].notes.clone()
+    h.begin(); h.song.tracks[1].clips[0].notes[0].pitch = 43; assert h.commit() && h.song.tracks[0].clips[0].notes == with
+    h.begin(); h.song.tracks[1].clips[0].start = 4.0; h.song.tracks[1].clips[0].notes[0].start = 1.25; assert h.commit() && h.song.tracks[0].clips[0].notes != with
+    h.begin(); h.song.remove(1); assert h.commit()
+    if h.song.tracks[0].clips[0].groove is .Some(g) { assert g.follow == "" } else { assert false }
+    // Notes that were edited stay as they are.
+    h.begin(); let _ = h.song.tracks[0].clips[0].notes.try_remove(0); assert h.commit()
+    let mine = h.song.tracks[0].clips[0].notes.clone()
+    assert h.song.tracks[0].clips[0].groove is .None
+    h.begin(); h.song.bpm = 90.0; assert h.commit() && h.song.tracks[0].clips[0].notes == mine
+}

@@ -6,16 +6,20 @@ fn flip(mut list: Vec<str>, name: str) { if list.contains(name) { list.retain { 
 
 fn App.select(mut s: App, id: str, clip: Option<u64>) {
     s.hush_take()
-    if id != s.selected {
+    let other = id != s.selected
+    if other {
         s.lane = ""
         if s.edit.of_clip() { s.edit = .Clip }
     }
     s.phrase = .None
     s.selected = id.clone()
+    if other { s.suit_octave() }
     s.clip = .None
     if s.at() is .Some(i) { if s.doc.song.tracks[i].clips.len() > 0 { s.clip = clip } }
     s.implicit = false
     s.step = 0
+    s.whole = false
+    s.rack_at = 0.0
     s.note = .None
     s.settle(true)
 }
@@ -25,7 +29,7 @@ fn App.settle(mut s: App, changed: bool) {
     let i = match s.at() { .Some(i) => i, .None => { s.parked = false; s.edit = .None; s.lane = ""; s.details = false; return } }
     let kind = s.kind()
     if s.lane != "" && !s.lanes().contains(s.lane) { s.lane = "" }
-    if s.edit == .Instrument && controls_of(kind).len() == 0 { s.edit = .Chain }
+    if s.edit == .Instrument && !s.doc.song.tracks[i].plays() { s.edit = .Chain }
     if !s.edit.of_clip() { return }
     let t = s.doc.song.tracks[i]
     if s.spot() is .None && t.clips.len() > 0 {
@@ -38,8 +42,9 @@ fn App.settle(mut s: App, changed: bool) {
     let k = match p { .Some(p) => p.1, .None => { s.edit = .Clip; return } }
     let c = s.doc.song.tracks[i].clips[k]
     let takes = s.doc.song.tracks[i].takes.len() > 0
+    let drums = s.doc.song.tracks[i].drums()
     if s.edit == .Takes && takes { return }
-    s.edit = if c.audio != "" { .Audio } else if s.edit == .Steps && kind != "Kit" { .Notes } else if s.edit == .Notes || s.edit == .Steps { s.edit } else if kind == "Kit" { .Steps } else { .Notes }
+    s.edit = if c.audio != "" { .Audio } else if c.groove is .Some(_) { .Beat } else if s.edit == .Steps && !drums { .Notes } else if s.edit == .Notes || s.edit == .Steps { s.edit } else if drums { .Steps } else { .Notes }
     if changed && s.edit == .Notes {
         let low: i64 = 128
         for n in s.doc.song.tracks[i].clips[k].notes { low = std.num.min(low, n.pitch) }
@@ -50,7 +55,14 @@ fn App.settle(mut s: App, changed: bool) {
 /// What can be automated on the chosen track.
 fn App.lanes(s: App) -> Vec<str> {
     let out: Vec<str> = ["Level", "Pan", "Room"]
-    if s.at() is .Some(i) { for k in s.doc.song.tracks[i].params { out.push(k.name.clone()) } }
+    if s.at() is .Some(i) {
+        let t = s.doc.song.tracks[i]
+        if t.kind != "Instrument" { for k in t.params { out.push(k.name.clone()) } }
+        else if s.atlas.find(t.instrument) is .Some(b) { for c in b.controls { if c.front && c.choices.len() == 0 { out.push(c.id.clone()) } } }
+        // Everything else that has a curve, or that the person just asked for.
+        for l in t.automation { if l.points.len() > 0 && !out.contains(l.name) { out.push(l.name.clone()) } }
+        if s.lane != "" && !out.contains(s.lane) && s.lane_control(t, s.lane) is .Some(_) { out.push(s.lane.clone()) }
+    }
     move out
 }
 
@@ -72,7 +84,7 @@ fn App.go(mut s: App, tool: Tool) {
 /// Opens what makes the chosen track's sound: its instrument, the window of its plug-in, or its effects.
 fn App.open_sound(mut s: App) {
     if s.kind() == "Plugin" { if s.hosted(s.selected) is .Some(h) && h.alive() { s.show_plug(s.selected.clone()); return } }
-    s.open(if controls_of(s.kind()).len() > 0 { .Instrument } else { .Chain })
+    s.open(if (if s.at() is .Some(i) { s.doc.song.tracks[i].plays() } else { false }) { .Instrument } else { .Chain })
 }
 
 fn App.open(mut s: App, edit: Edit) {
@@ -90,6 +102,8 @@ fn App.open(mut s: App, edit: Edit) {
     s.edit = edit
     s.lane = ""
     s.step = 0
+    s.whole = false
+    s.rack_at = 0.0
     s.expanded = false
     s.note = .None
     s.phrase = .None
@@ -134,8 +148,9 @@ fn App.show(mut s: App, p: Panel) {
         s.find_chord_bar()
     }
     if p == .Library && !s.ready() { s.show(.Add); return }
+    if p == .Library || p == .Effects { s.open_browser(p == .Library) }
     if p == .Mastering { s.finish = s.doc.song.finish; s.makeup = s.doc.song.finish_gain }
-    if p == .Recover || p == .Library { s.jobs.push(.Look) }
+    if p == .Recover || p == .Library || p == .Effects { s.jobs.push(.Look) }
     if p == .Devices || p == .Outputs { s.jobs.push(.Ports) }
     s.quiet = false
     s.panel = .Some(p)
@@ -143,6 +158,7 @@ fn App.show(mut s: App, p: Panel) {
 }
 
 fn App.dismiss(mut s: App) {
+    s.stop_tune()
     s.stop_trying()
     s.learning = ""
     s.panel = .None
@@ -171,7 +187,8 @@ fn App.enter(mut s: App) {
 
 fn App.set_lane(mut s: App, name: str) {
     if !s.ready() { return }
-    let lane = if name == "" || s.lanes().contains(name) { name.clone() } else { "Level" }
+    let known = if s.at() is .Some(i) { s.lane_control(s.doc.song.tracks[i], name) is .Some(_) } else { false }
+    let lane = if name == "" || known || s.lanes().contains(name) { name.clone() } else { "Level" }
     s.open(.None)
     s.quiet = false
     s.tool = .Song
@@ -231,6 +248,7 @@ fn App.can_step(s: App, undo: bool) -> bool {
 
 /// The song is not what it was: play it as it is now, and keep a copy for a bad day.
 fn App.changed(mut s: App) {
+    s.know_controls()
     s.stale = true
     let song = s.doc.song
     s.deck.live.retain { id => song.find(id) is .Some(_) }
@@ -286,6 +304,7 @@ fn App.take(mut s: App, move song: Song, move bank: Bank, path: str) {
     s.listening = .None
     s.resume = .None
     s.taps.clear()
+    s.tune.clear()
     s.after = .None
     s.jobs.push(.Halt)
     s.changed()

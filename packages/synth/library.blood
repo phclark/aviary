@@ -1,0 +1,53 @@
+/// The sounds that come with the synthesizer: everything about one of them, and how they leave here.
+namespace synth
+
+/// The groups, in the order in which a browser shows them.
+pub const GROUPS: [str; 14] = ["Bass", "Lead", "Keys", "Pad", "Pluck", "Brass", "Strings", "Organ", "Bells", "Arp", "Sequence", "Atmosphere", "Hits", "Effects"]
+
+pub struct Sound {
+    name: str, group: str, text: str
+    /// What the four macros do in this sound.
+    macros: Vec<str>
+    /// Effects that suit it, each with its blend in percent, by the ids of `packages/effects`.
+    chain: str
+}
+
+priv fn rows(group: u64) -> Vec<(str, str, str, str)> {
+    match group { 0 => BASS[0..BASS.len].to_vec(), 1 => LEAD[0..LEAD.len].to_vec(), 2 => KEYS_SET[0..KEYS_SET.len].to_vec(), 3 => PAD[0..PAD.len].to_vec(), 4 => PLUCK[0..PLUCK.len].to_vec(), 5 => BRASS_SET[0..BRASS_SET.len].to_vec(), 6 => STRINGS[0..STRINGS.len].to_vec(), 7 => ORGAN[0..ORGAN.len].to_vec(), 8 => BELLS[0..BELLS.len].to_vec(), 9 => ARPS[0..ARPS.len].to_vec(), 10 => SEQUENCES[0..SEQUENCES.len].to_vec(), 11 => ATMOSPHERES[0..ATMOSPHERES.len].to_vec(), 12 => HITS[0..HITS.len].to_vec(), _ => EFFECTS[0..EFFECTS.len].to_vec() }
+}
+
+pub fn sounds() -> Vec<Sound> {
+    let out: Vec<Sound> = []
+    for g in 0..GROUPS.len { for r in rows(g) { out.push(Sound { name: r.0.clone(), group: GROUPS[g].clone(), text: r.1.clone(), macros: r.2.split("|"), chain: r.3.clone() }) } }
+    move out
+}
+
+/// How much louder or quieter each sound is made, so that a group is even. `synth-proof trims` measures it.
+priv fn trim(name: str) -> f64 { for t in TRIMS { if t.0 == name { return t.1 } }; 0.0 }
+
+pub fn presets() -> Vec<tone.Preset> {
+    let (table, aims) = (controls(), aims())
+    let out: Vec<tone.Preset> = []
+    for s in sounds() {
+        let (values, _) = read(s.text, table.view_of(), aims.view_of())
+        values.push(("level", trim(s.name)))
+        out.push(tone.Preset { name: s.name.clone(), group: s.group.clone(), values: move values })
+    }
+    move out
+}
+
+/// What the four macros of a sound do. A panel shows these instead of "Macro 1".
+pub fn macros(preset: str) -> Vec<str> {
+    for s in sounds() { if s.name == preset { return s.macros.clone() } }
+    ["Macro 1", "Macro 2", "Macro 3", "Macro 4"]
+}
+
+/// Effects that suit a sound. Only a proposal: the synthesizer itself doesn't know effects.
+pub fn chain(preset: str) -> Vec<tone.Step> {
+    let out: Vec<tone.Step> = []
+    for s in sounds() { if s.name == preset { for w in s.chain.split(" ") {
+        let parts = w.split(":")
+        if parts.len() == 2 { let wet = (std.num.parse_f64(parts[1])) ?? 0.0; if wet > 0.0 { out.push(tone.Step { effect: parts[0].clone(), wet }) } }
+    } } }
+    move out
+}

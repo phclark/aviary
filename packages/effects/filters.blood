@@ -1,0 +1,183 @@
+/// Equalizer, moving filter and tilt.
+namespace effects
+
+fn equalizer_controls() -> Vec<tone.Control> {
+    let slopes: Vec<str> = ["12 dB", "24 dB", "48 dB"]
+    [
+        bent("low_cut", "Low cut", "Cuts", 20.0, 1000.0, 20.0, "Hz", true, "Takes away everything below it. All the way down it is off.")
+        pick("low_slope", "Low slope", "Cuts", 0.0, slopes.clone(), false, "How steeply the low cut falls in an octave.")
+        dial("low", "Low", "Low", -18.0, 18.0, 0.0, "dB", true, "More or less of the lowest notes.")
+        bent("low_freq", "Low from", "Low", 30.0, 500.0, 100.0, "Hz", false, "Low works below this.")
+        dial("lowmid", "Low mid", "Low mid", -18.0, 18.0, 0.0, "dB", true, "Warmth when up, less mud when down.")
+        bent("lowmid_freq", "Low mid at", "Low mid", 80.0, 1200.0, 300.0, "Hz", false, "Where Low mid works.")
+        bent("lowmid_focus", "Low mid focus", "Low mid", 0.3, 10.0, 1.0, "", false, "Higher touches fewer notes around it.")
+        dial("mid", "Mid", "Mid", -18.0, 18.0, 0.0, "dB", true, "Body and nasal sounds.")
+        bent("mid_freq", "Mid at", "Mid", 200.0, 5000.0, 1000.0, "Hz", false, "Where Mid works.")
+        bent("mid_focus", "Mid focus", "Mid", 0.3, 10.0, 1.0, "", false, "Higher touches fewer notes around it.")
+        dial("highmid", "High mid", "High mid", -18.0, 18.0, 0.0, "dB", true, "Presence and bite.")
+        bent("highmid_freq", "High mid at", "High mid", 800.0, 12000.0, 3500.0, "Hz", false, "Where High mid works.")
+        bent("highmid_focus", "High mid focus", "High mid", 0.3, 10.0, 1.0, "", false, "Higher touches fewer notes around it.")
+        dial("high", "High", "High", -18.0, 18.0, 0.0, "dB", true, "Air and sparkle.")
+        bent("high_freq", "High from", "High", 1500.0, 18000.0, 8000.0, "Hz", false, "High works above this.")
+        bent("high_cut", "High cut", "Cuts", 1000.0, 20000.0, 20000.0, "Hz", true, "Takes away everything above it. All the way up it is off.")
+        pick("high_slope", "High slope", "Cuts", 0.0, slopes.clone(), false, "How steeply the high cut falls in an octave.")
+        dial("output", "Output", "Output", -24.0, 24.0, 0.0, "dB", false, "The level after the equalizer.")
+    ]
+}
+
+/// The middle five filters, by their number.
+priv fn band(v: [f64], i: u64) -> Shape {
+    match i {
+        0 => low_shelf(v[3], 0.7, v[2], HZ)
+        1 => bell(v[5], v[6], v[4], HZ)
+        2 => bell(v[8], v[9], v[7], HZ)
+        3 => bell(v[11], v[12], v[10], HZ)
+        _ => high_shelf(v[14], 0.7, v[13], HZ)
+    }
+}
+
+struct Equalizer { bands: [Filter; 5] = [Filter {}; 5], lows: [Filter; 4] = [Filter {}; 4], highs: [Filter; 4] = [Filter {}; 4], low: Ramp = Ramp {}, high: Ramp = Ramp {}, out: Ramp = Ramp {} }
+
+fn Equalizer.step(mut e: Equalizer, v: [f64], c: Cue) {
+    for f in mut e.bands { f.hold() }
+    for f in mut e.lows { f.hold() }
+    for f in mut e.highs { f.hold() }
+    if c.moved {
+        for i in 0..5u64 { e.bands[i].go(band(v, i), c.jump) }
+        let (a, b) = (v[1].to_u64(), v[16].to_u64())
+        for i in 0..(1u64 << a) { e.lows[i].go(high_pass(v[0], sharpness(a, i), HZ), c.jump) }
+        for i in 0..(1u64 << b) { e.highs[i].go(low_pass(v[15], sharpness(b, i), HZ), c.jump) }
+    }
+    // The cuts fade in and out, so that an unused one leaves the sound exactly as it was.
+    let l: f64 = if v[0] > 20.5 { 1.0 } else { 0.0 }
+    let h: f64 = if v[15] < 19900.0 { 1.0 } else { 0.0 }
+    e.low.go(toward(e.low.to, l), c.jump)
+    e.high.go(toward(e.high.to, h), c.jump)
+    if c.jump { e.low.go(l, true); e.high.go(h, true) }
+    e.out.go(gain(v[17]), c.jump)
+}
+/// A fade of about 10 ms between off and on.
+fn toward(x: f64, to: f64) -> f64 { let d = to - x; if d.abs() < 1.0e-5 { to } else { x + d * 0.14 } }
+
+priv fn cut(mut stages: [Filter], n: u64, mut on: Ramp, mut pcm: [f64]) {
+    if on.v == 0.0 && on.to == 0.0 { for i in 0..n { stages[i].hush() }; return }
+    let dry: [f64; 32] = [0.0f64; 32]
+    for i in 0..pcm.len { dry[i] = pcm[i] }
+    for i in 0..n { stages[i].run(mut pcm) }
+    for i in 0..pcm.len / 2 { let t = on.next(); pcm[i * 2] = mix(dry[i * 2], pcm[i * 2], t); pcm[i * 2 + 1] = mix(dry[i * 2 + 1], pcm[i * 2 + 1], t) }
+}
+
+fn Equalizer.run(mut e: Equalizer, v: [f64], mut pcm: [f64]) {
+    cut(mut e.lows, 1u64 << v[1].to_u64(), mut e.low, mut pcm)
+    for i in 0..5u64 { e.bands[i].run(mut pcm) }
+    cut(mut e.highs, 1u64 << v[16].to_u64(), mut e.high, mut pcm)
+    for i in 0..pcm.len / 2 { let g = e.out.next(); pcm[i * 2] = pcm[i * 2] * g; pcm[i * 2 + 1] = pcm[i * 2 + 1] * g }
+}
+
+fn equalizer_response(v: [f64], hz: f64) -> f64 {
+    let g = gain(v[17])
+    for i in 0..5u64 { g *= band(v, i).at(hz, HZ) }
+    let (a, b) = (v[1].to_u64(), v[16].to_u64())
+    if v[0] > 20.5 { for i in 0..(1u64 << a) { g *= high_pass(v[0], sharpness(a, i), HZ).at(hz, HZ) } }
+    if v[15] < 19900.0 { for i in 0..(1u64 << b) { g *= low_pass(v[15], sharpness(b, i), HZ).at(hz, HZ) } }
+    level(g)
+}
+
+// ---- filter ----
+
+fn filter_controls() -> Vec<tone.Control> {
+    [
+        pick("type", "Type", "Filter", 1.0, ["Low pass 12 dB", "Low pass 24 dB", "High pass 12 dB", "High pass 24 dB", "Band pass", "Notch"], true, "Which part of the sound stays.")
+        bent("cutoff", "Cutoff", "Filter", 20.0, 20000.0, 2000.0, "Hz", true, "Where the filter begins to work.")
+        dial("resonance", "Resonance", "Filter", 0.0, 100.0, 15.0, "%", true, "Rings at the cutoff.")
+        dial("envelope", "Follow", "Envelope", -100.0, 100.0, 0.0, "%", true, "Loud sounds open the filter, or close it below zero.")
+        dial("sense", "Sensitivity", "Envelope", -12.0, 36.0, 12.0, "dB", false, "Turn it up when the sound is too quiet to move the filter.")
+        bent("attack", "Attack", "Envelope", 0.5, 200.0, 5.0, "ms", false, "How fast the filter follows a louder sound.")
+        bent("release", "Release", "Envelope", 10.0, 2000.0, 150.0, "ms", false, "How fast it comes back.")
+        dial("sweep", "Sweep", "Movement", 0.0, 100.0, 0.0, "%", true, "How far the filter moves up and down by itself.")
+        bent("rate", "Rate", "Movement", 0.02, 20.0, 0.5, "Hz", false, "How fast it moves when Time is Free.")
+        pick("time", "Time", "Movement", 0.0, note_names(), false, "Moves in time with the song.")
+        pick("wave", "Wave", "Movement", 0.0, wave_names(), false, "The path of the movement.")
+        dial("width", "Width", "Movement", 0.0, 100.0, 0.0, "%", false, "Left and right move apart.")
+    ]
+}
+
+struct Sweeper { one: [Filter; 2] = [Filter {}; 2], two: [Filter; 2] = [Filter {}; 2], lfo: Lfo = Lfo {}, env: Tail = Tail {}, hot: f64 = 0.0, rise: f64 = 0.0, fall: f64 = 0.0, pull: [f64; 2] = [0.0f64; 2] }
+
+priv fn sweep_shape(kind: u64, hz: f64, ring: f64, second: bool) -> Shape {
+    // Resonance goes up to 18 dB. The steep filters are two in a row, and only the second one rings.
+    let q = spread(0.7071, 8.0, ring)
+    let q2 = if second { q * 1.307 / 0.7071 } else { 0.5412 }
+    match kind { 0 => low_pass(hz, q, HZ), 1 => low_pass(hz, std.num.min(q2, 8.0), HZ), 2 => high_pass(hz, q, HZ), 3 => high_pass(hz, std.num.min(q2, 8.0), HZ), 4 => band_pass(hz, std.num.max(q, 0.8), HZ), _ => notch(hz, std.num.max(q * 0.7, 0.5), HZ) }
+}
+priv fn steep(kind: u64) -> bool { kind == 1 || kind == 3 }
+
+fn Sweeper.step(mut s: Sweeper, v: [f64], c: Cue) {
+    s.rise = keeps(v[5])
+    s.fall = keeps(v[6])
+    s.hot = gain(v[4])
+    s.lfo.go(v[8], beats_of(v[9]), c)
+    s.env.v = rest(s.env.v)
+    let follow = std.num.min(1.0, s.env.v) * v[3] * 0.06
+    let kind = v[0].to_u64()
+    for i in 0..2u64 {
+        s.one[i].hold()
+        s.two[i].hold()
+        // The square waves and jumps of the song arrive over a few milliseconds.
+        let want = follow + v[7] * 0.03 * s.lfo.wave(v[10].to_u64(), i.to_f64() * v[11] * 0.005)
+        s.pull[i] = if c.jump { want } else { s.pull[i] + (want - s.pull[i]) * 0.25 }
+        let hz = std.num.clamp(v[1] * std.f64.pow(2.0, s.pull[i]), 16.0, 21000.0)
+        s.one[i].go(sweep_shape(kind, hz, v[2] / 100.0, false), c.jump)
+        if steep(kind) { s.two[i].go(sweep_shape(kind, hz, v[2] / 100.0, true), c.jump) }
+    }
+}
+
+fn Sweeper.run(mut s: Sweeper, v: [f64], mut pcm: [f64], key: [f64]) {
+    let two = steep(v[0].to_u64())
+    for i in 0..pcm.len / 2 {
+        s.env.hear(std.num.max(key[i * 2].abs(), key[i * 2 + 1].abs()) * s.hot, s.rise, s.fall)
+        for c in 0..2u64 {
+            let x = s.one[c].one(c, pcm[i * 2 + c])
+            s.one[c].slide()
+            if two { x = s.two[c].one(c, x); s.two[c].slide() }
+            pcm[i * 2 + c] = x
+        }
+    }
+}
+
+fn filter_response(v: [f64], hz: f64) -> f64 {
+    let kind = v[0].to_u64()
+    let g = sweep_shape(kind, v[1], v[2] / 100.0, false).at(hz, HZ)
+    level(if steep(kind) { g * sweep_shape(kind, v[1], v[2] / 100.0, true).at(hz, HZ) } else { g })
+}
+
+// ---- tilt ----
+
+fn tilt_controls() -> Vec<tone.Control> {
+    [
+        dial("tilt", "Tilt", "Tilt", -12.0, 12.0, 0.0, "dB", true, "Brighter and thinner above zero, darker and fuller below.")
+        bent("pivot", "Around", "Tilt", 100.0, 5000.0, 700.0, "Hz", true, "This pitch keeps its level.")
+        dial("output", "Output", "Output", -24.0, 24.0, 0.0, "dB", false, "The level after the tilt.")
+    ]
+}
+
+struct Tilt { slope: Slope = Slope {}, low: Ramp = Ramp {}, high: Ramp = Ramp {} }
+fn Tilt.step(mut t: Tilt, v: [f64], c: Cue) {
+    t.slope.calm()
+    if c.moved { let g = tilt_turn(v); t.slope.g = g / (1.0 + g) }
+    t.low.go(gain(v[2] - v[0]), c.jump)
+    t.high.go(gain(v[2] + v[0]), c.jump)
+}
+/// The one-pole filter turns here, which puts 0 dB at the pivot for every tilt.
+priv fn tilt_turn(v: [f64]) -> f64 { warp(v[1], HZ) * gain(v[0]) }
+fn Tilt.run(mut t: Tilt, mut pcm: [f64]) {
+    for i in 0..pcm.len / 2 {
+        let (a, b) = (t.low.next(), t.high.next())
+        for c in 0..2u64 { let x = pcm[i * 2 + c]; let l = t.slope.low(c, x); pcm[i * 2 + c] = l * a + (x - l) * b }
+    }
+}
+fn tilt_response(v: [f64], hz: f64) -> f64 {
+    let w = warp(hz, HZ) / tilt_turn(v)
+    let (a, b) = (gain(v[2] - v[0]), gain(v[2] + v[0]))
+    level(((a * a + b * b * w * w) / (1.0 + w * w)).sqrt())
+}

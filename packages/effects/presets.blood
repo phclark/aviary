@@ -1,0 +1,276 @@
+/// Ready-made settings. Controls that a preset doesn't name have their usual value.
+namespace effects
+
+priv fn p(name: str, group: str, move values: Vec<(str, f64)>) -> tone.Preset { tone.Preset { name: name.clone(), group: group.clone(), values: move values } }
+
+pub fn presets(effect: str) -> Vec<tone.Preset> {
+    match fact(effect).group {
+        "Tone" => tone_presets(effect)
+        "Dynamics" => dynamics_presets(effect)
+        "Drive" => drive_presets(effect)
+        "Space" => space_presets(effect)
+        "Movement" => movement_presets(effect)
+        _ => stereo_presets(effect)
+    }
+}
+
+priv fn tone_presets(effect: str) -> Vec<tone.Preset> {
+    match effect {
+        "equalizer" => [
+            p("Clear voice", "Voice", [("low_cut", 90.0), ("lowmid", -2.5), ("lowmid_freq", 280.0), ("highmid", 2.5), ("highmid_freq", 3800.0), ("high", 2.5), ("high_freq", 10000.0)])
+            p("Warm voice", "Voice", [("low_cut", 70.0), ("low", 2.0), ("low_freq", 180.0), ("mid", -1.5), ("highmid", 1.5), ("high", -1.0)])
+            p("Telephone", "Special", [("low_cut", 450.0), ("low_slope", 1.0), ("high_cut", 3200.0), ("high_slope", 1.0), ("mid", 6.0), ("mid_freq", 1500.0)])
+            p("Kick weight", "Drums", [("low", 4.0), ("low_freq", 70.0), ("lowmid", -5.0), ("lowmid_freq", 350.0), ("lowmid_focus", 1.4), ("highmid", 3.0), ("highmid_freq", 4000.0)])
+            p("Snare crack", "Drums", [("low_cut", 80.0), ("lowmid", 2.5), ("lowmid_freq", 200.0), ("mid", -3.0), ("mid_freq", 700.0), ("highmid", 4.0), ("highmid_freq", 5000.0)])
+            p("Bass room", "Bass", [("low_cut", 35.0), ("low", 2.5), ("low_freq", 80.0), ("lowmid", -3.0), ("lowmid_freq", 250.0), ("mid", 2.0), ("mid_freq", 900.0), ("high_cut", 9000.0)])
+            p("Guitar place", "Guitar", [("low_cut", 110.0), ("lowmid", -2.0), ("lowmid_freq", 400.0), ("highmid", 2.0), ("highmid_freq", 2800.0), ("high_cut", 11000.0)])
+            p("Gentle smile", "Mix", [("low", 1.5), ("low_freq", 90.0), ("mid", -1.0), ("mid_freq", 800.0), ("mid_focus", 0.5), ("high", 1.5), ("high_freq", 9000.0)])
+        ]
+        "filter" => [
+            p("Muffled", "Mix", [("cutoff", 500.0), ("resonance", 10.0)])
+            p("Thin radio", "Special", [("type", 4.0), ("cutoff", 1400.0), ("resonance", 20.0)])
+            p("Auto wah", "Guitar", [("type", 4.0), ("cutoff", 420.0), ("resonance", 45.0), ("envelope", 50.0), ("sense", 15.0), ("attack", 8.0), ("release", 180.0)])
+            p("Slow breath", "Synth", [("cutoff", 900.0), ("resonance", 25.0), ("sweep", 45.0), ("rate", 0.12), ("width", 20.0)])
+            p("Eighth pulse", "Synth", [("cutoff", 700.0), ("resonance", 35.0), ("sweep", 50.0), ("time", 6.0), ("wave", 4.0)])
+            p("Random steps", "Synth", [("cutoff", 1000.0), ("resonance", 40.0), ("sweep", 60.0), ("time", 3.0), ("wave", 5.0)])
+            p("Rising air", "Mix", [("type", 3.0), ("cutoff", 350.0), ("resonance", 20.0)])
+        ]
+        _ => [
+            p("A little light", "Mix", [("tilt", 1.5)])
+            p("Brighter", "Mix", [("tilt", 4.0)])
+            p("A little warmth", "Mix", [("tilt", -1.5)])
+            p("Darker", "Mix", [("tilt", -4.0)])
+            p("Far away", "Special", [("tilt", -8.0), ("pivot", 500.0), ("output", -3.0)])
+            p("Thin and close", "Special", [("tilt", 8.0), ("pivot", 1200.0), ("output", -3.0)])
+        ]
+    }
+}
+
+priv fn dynamics_presets(effect: str) -> Vec<tone.Preset> {
+    match effect {
+        "compressor" => [
+            p("Steady voice", "Voice", [("threshold", -24.0), ("ratio", 3.0), ("attack", 8.0), ("release", 90.0), ("knee", 8.0), ("makeup", 5.0), ("key_cut", 100.0)])
+            p("Close and intimate", "Voice", [("threshold", -32.0), ("ratio", 4.0), ("attack", 3.0), ("release", 60.0), ("knee", 10.0), ("makeup", 9.0), ("detector", 1.0)])
+            p("Snap", "Drums", [("threshold", -20.0), ("ratio", 4.0), ("attack", 25.0), ("release", 80.0), ("knee", 3.0), ("makeup", 4.0)])
+            p("Crushed beside", "Drums", [("threshold", -40.0), ("ratio", 10.0), ("attack", 1.0), ("release", 120.0), ("knee", 6.0), ("makeup", 16.0), ("mix", 35.0)])
+            p("Even bass", "Bass", [("threshold", -26.0), ("ratio", 5.0), ("attack", 12.0), ("release", 150.0), ("makeup", 6.0), ("detector", 1.0)])
+            p("Long sustain", "Guitar", [("threshold", -34.0), ("ratio", 6.0), ("attack", 15.0), ("release", 300.0), ("makeup", 10.0)])
+            p("Glue", "Mix", [("threshold", -16.0), ("ratio", 2.0), ("attack", 30.0), ("release", 150.0), ("knee", 10.0), ("makeup", 2.0), ("key_cut", 90.0), ("detector", 1.0)])
+            p("Pump", "Synth", [("threshold", -28.0), ("ratio", 6.0), ("attack", 0.5), ("release", 220.0), ("makeup", 8.0)])
+        ]
+        "limiter" => [
+            p("Safety", "Mix", [])
+            p("Finished song", "Mix", [("gain", 5.0), ("ceiling", -1.0), ("release", 120.0)])
+            p("Loud", "Mix", [("gain", 9.0), ("ceiling", -1.0), ("release", 60.0)])
+            p("Flat out", "Special", [("gain", 16.0), ("ceiling", -1.0), ("release", 25.0)])
+            p("Drum peaks", "Drums", [("gain", 4.0), ("ceiling", -3.0), ("release", 40.0)])
+            p("Smooth voice", "Voice", [("gain", 4.0), ("ceiling", -2.0), ("release", 250.0)])
+        ]
+        "gate" => [
+            p("Quiet room", "Voice", [("threshold", -48.0), ("range", 20.0), ("attack", 2.0), ("hold", 120.0), ("release", 250.0), ("key_low", 120.0)])
+            p("Tight kick", "Drums", [("threshold", -30.0), ("range", 50.0), ("attack", 0.2), ("hold", 60.0), ("release", 90.0), ("key_high", 2000.0)])
+            p("Tight snare", "Drums", [("threshold", -28.0), ("range", 40.0), ("attack", 0.1), ("hold", 80.0), ("release", 120.0), ("key_low", 180.0)])
+            p("No hum", "Guitar", [("threshold", -55.0), ("range", 60.0), ("attack", 1.0), ("hold", 80.0), ("release", 400.0)])
+            p("Chopped off", "Special", [("threshold", -25.0), ("range", 90.0), ("attack", 0.05), ("hold", 90.0), ("release", 8.0)])
+            p("Cut by a beat", "Synth", [("threshold", -35.0), ("range", 90.0), ("attack", 1.0), ("hold", 50.0), ("release", 60.0)])
+        ]
+        "deesser" => [
+            p("High voice", "Voice", [("frequency", 7500.0), ("threshold", -34.0), ("range", 8.0)])
+            p("Low voice", "Voice", [("frequency", 5200.0), ("threshold", -34.0), ("range", 8.0)])
+            p("Only the whistle", "Voice", [("frequency", 8200.0), ("mode", 1.0), ("threshold", -38.0), ("range", 12.0)])
+            p("Softer cymbals", "Drums", [("frequency", 6500.0), ("threshold", -36.0), ("range", 6.0), ("attack", 0.3), ("release", 90.0)])
+            p("Pick noise", "Guitar", [("frequency", 4000.0), ("mode", 1.0), ("threshold", -32.0), ("range", 9.0)])
+            p("Strong", "Voice", [("frequency", 6000.0), ("threshold", -42.0), ("range", 18.0)])
+        ]
+        _ => [
+            p("More snap", "Drums", [("attack", 45.0)])
+            p("Softer hits", "Drums", [("attack", -45.0), ("length", 30.0)])
+            p("Dry drums", "Drums", [("attack", 15.0), ("sustain", -60.0)])
+            p("Big room", "Drums", [("sustain", 50.0), ("output", -2.0)])
+            p("Tight bass", "Bass", [("attack", 20.0), ("sustain", -35.0), ("length", 35.0)])
+            p("Picked", "Guitar", [("attack", 35.0), ("sustain", 15.0), ("output", -1.0)])
+            p("Bowed", "Special", [("attack", -100.0), ("sustain", 40.0), ("length", 90.0)])
+        ]
+    }
+}
+
+priv fn drive_presets(effect: str) -> Vec<tone.Preset> {
+    match effect {
+        "saturation" => [
+            p("Warm tape", "Mix", [("drive", 22.0), ("warmth", 25.0), ("tone", -8.0)])
+            p("Worn tape", "Mix", [("drive", 55.0), ("warmth", 35.0), ("tone", -35.0)])
+            p("Tube voice", "Voice", [("drive", 28.0), ("character", 1.0), ("warmth", 40.0), ("keep", 120.0)])
+            p("Console", "Mix", [("drive", 35.0), ("character", 2.0), ("warmth", 10.0)])
+            p("Drum grit", "Drums", [("drive", 50.0), ("character", 3.0), ("keep", 90.0), ("tone", 10.0), ("output", -2.0)])
+            p("Bass that speaks", "Bass", [("drive", 60.0), ("character", 1.0), ("warmth", 60.0), ("keep", 110.0), ("tone", -15.0)])
+            p("Broken speaker", "Special", [("drive", 95.0), ("character", 3.0), ("warmth", 80.0), ("tone", -40.0), ("output", -4.0)])
+        ]
+        "overdrive" => [
+            p("On the edge", "Guitar", [("drive", 20.0), ("tone", 60.0), ("uneven", 50.0)])
+            p("Blues lead", "Guitar", [("drive", 48.0), ("tone", 52.0), ("mids", 60.0)])
+            p("Singing lead", "Guitar", [("drive", 80.0), ("tone", 50.0), ("mids", 75.0), ("body", 20.0)])
+            p("Push the amplifier", "Guitar", [("drive", 10.0), ("tone", 65.0), ("output", 9.0), ("mids", 65.0), ("body", 15.0)])
+            p("Dirty bass", "Bass", [("drive", 50.0), ("tone", 35.0), ("body", 90.0), ("mids", 20.0)])
+            p("Warm keys", "Synth", [("drive", 25.0), ("tone", 45.0), ("body", 80.0), ("mids", 10.0), ("uneven", 60.0)])
+        ]
+        "fuzz" => [
+            p("Classic wall", "Guitar", [("fuzz", 75.0), ("tone", 45.0), ("scoop", 65.0)])
+            p("Round and woolly", "Guitar", [("fuzz", 45.0), ("tone", 20.0), ("scoop", 0.0)])
+            p("Octave up", "Guitar", [("fuzz", 60.0), ("octave", 85.0), ("tone", 60.0), ("scoop", 15.0)])
+            p("Dying battery", "Special", [("fuzz", 70.0), ("starve", 85.0), ("tone", 55.0)])
+            p("Bass fuzz", "Bass", [("fuzz", 50.0), ("tone", 25.0), ("lows", 20.0), ("scoop", 40.0)])
+            p("Wasp", "Synth", [("fuzz", 90.0), ("tone", 90.0), ("octave", 30.0), ("lows", 200.0), ("output", -3.0)])
+        ]
+        "crusher" => [
+            p("Old sampler", "Drums", [("bits", 12.0), ("rate", 26000.0), ("smooth", 40.0)])
+            p("Eight bits", "Synth", [("bits", 8.0), ("rate", 22000.0), ("smooth", 20.0)])
+            p("Toy", "Synth", [("bits", 5.0), ("rate", 9000.0), ("smooth", 35.0)])
+            p("Ringing metal", "Special", [("bits", 10.0), ("rate", 3200.0), ("smooth", 0.0)])
+            p("Bad line", "Voice", [("bits", 6.0), ("rate", 7000.0), ("smooth", 80.0), ("shake", 30.0)])
+            p("Dust", "Mix", [("bits", 10.0), ("rate", 30000.0), ("smooth", 60.0), ("shake", 15.0)])
+        ]
+        _ => [
+            p("Clean and round", "Guitar", [("model", 0.0), ("gain", 40.0), ("treble", 45.0), ("cabinet", 2.0)])
+            p("Bright chime", "Guitar", [("model", 1.0), ("gain", 45.0), ("bass", 40.0), ("treble", 60.0), ("cabinet", 2.0), ("mic", 20.0)])
+            p("Small and honest", "Guitar", [("model", 2.0), ("gain", 45.0), ("cabinet", 1.0), ("sag", 50.0)])
+            p("Breaking up", "Guitar", [("model", 2.0), ("gain", 65.0), ("middle", 60.0), ("cabinet", 2.0), ("sag", 40.0)])
+            p("Rhythm stack", "Guitar", [("model", 3.0), ("gain", 55.0), ("bass", 55.0), ("middle", 45.0), ("cabinet", 3.0)])
+            p("Scooped and heavy", "Guitar", [("model", 4.0), ("gain", 70.0), ("bass", 65.0), ("middle", 20.0), ("treble", 60.0), ("cabinet", 3.0), ("sag", 10.0)])
+            p("Long lead", "Guitar", [("model", 4.0), ("gain", 80.0), ("middle", 70.0), ("treble", 45.0), ("cabinet", 4.0), ("mic", 50.0)])
+            p("Round bass", "Bass", [("model", 5.0), ("gain", 40.0), ("bass", 55.0), ("cabinet", 6.0)])
+            p("Modern bass", "Bass", [("model", 5.0), ("gain", 55.0), ("middle", 60.0), ("treble", 60.0), ("cabinet", 5.0), ("mic", 15.0)])
+            p("Growling bass", "Bass", [("model", 6.0), ("gain", 50.0), ("cabinet", 5.0)])
+        ]
+    }
+}
+
+priv fn space_presets(effect: str) -> Vec<tone.Preset> {
+    match effect {
+        "room" => [
+            p("Small booth", "Voice", [("size", 8.0), ("decay", 0.22), ("damping", 65.0), ("early", 80.0)])
+            p("Living room", "Mix", [("size", 30.0), ("decay", 0.45), ("damping", 60.0)])
+            p("Drum room", "Drums", [("size", 55.0), ("decay", 0.8), ("damping", 35.0), ("early", 60.0), ("low_cut", 60.0)])
+            p("Tiled room", "Special", [("size", 20.0), ("decay", 1.1), ("damping", 8.0), ("high_cut", 16000.0)])
+            p("Wooden studio", "Guitar", [("size", 45.0), ("decay", 0.6), ("damping", 50.0), ("early", 50.0), ("low_cut", 120.0)])
+            p("Garage", "Drums", [("size", 75.0), ("decay", 1.2), ("damping", 25.0), ("early", 70.0)])
+            p("Close walls", "Synth", [("size", 15.0), ("decay", 0.35), ("damping", 30.0), ("modulation", 60.0)])
+        ]
+        "hall" => [
+            p("Chamber", "Mix", [("size", 30.0), ("decay", 1.4), ("damping", 45.0), ("predelay", 8.0)])
+            p("Concert hall", "Mix", [("size", 65.0), ("decay", 2.3), ("damping", 45.0), ("predelay", 20.0)])
+            p("Voice in front", "Voice", [("size", 50.0), ("decay", 1.9), ("damping", 50.0), ("predelay", 60.0), ("low_cut", 200.0), ("high_cut", 9000.0), ("early", 10.0)])
+            p("Cathedral", "Synth", [("size", 95.0), ("decay", 6.5), ("damping", 50.0), ("predelay", 35.0), ("low_cut", 120.0)])
+            p("Endless", "Synth", [("size", 85.0), ("decay", 18.0), ("damping", 35.0), ("modulation", 70.0), ("low_cut", 180.0), ("early", 0.0)])
+            p("Dark hall", "Mix", [("size", 60.0), ("decay", 2.8), ("damping", 80.0), ("high_cut", 5000.0)])
+            p("Snare hall", "Drums", [("size", 45.0), ("decay", 1.6), ("damping", 30.0), ("low_cut", 250.0), ("early", 40.0)])
+        ]
+        "plate" => [
+            p("Bright plate", "Voice", [("decay", 1.6), ("damping", 12.0), ("high_cut", 16000.0), ("low_cut", 200.0)])
+            p("Dark plate", "Mix", [("decay", 2.2), ("damping", 65.0), ("high_cut", 7000.0)])
+            p("Voice plate", "Voice", [("decay", 2.0), ("damping", 30.0), ("predelay", 40.0), ("low_cut", 250.0)])
+            p("Snare plate", "Drums", [("decay", 1.1), ("damping", 20.0), ("low_cut", 180.0), ("density", 100.0)])
+            p("Long plate", "Synth", [("decay", 5.0), ("damping", 40.0), ("size", 75.0), ("modulation", 50.0)])
+            p("Short plate", "Guitar", [("decay", 0.7), ("damping", 30.0), ("size", 25.0)])
+        ]
+        "spring" => [
+            p("In the amplifier", "Guitar", [("decay", 1.8), ("twang", 55.0)])
+            p("Surf", "Guitar", [("decay", 2.8), ("twang", 85.0), ("size", 60.0), ("damping", 20.0)])
+            p("Short tank", "Guitar", [("decay", 0.9), ("size", 20.0), ("twang", 40.0)])
+            p("Dub", "Drums", [("decay", 4.0), ("size", 80.0), ("twang", 75.0), ("damping", 35.0), ("low_cut", 300.0)])
+            p("Dark springs", "Voice", [("decay", 2.2), ("damping", 75.0), ("high_cut", 2800.0), ("twang", 40.0)])
+            p("Loose", "Special", [("decay", 6.0), ("size", 100.0), ("twang", 100.0), ("modulation", 80.0)])
+        ]
+        _ => [
+            p("Dotted eighth", "Guitar", [("time", 7.0), ("feedback", 35.0)])
+            p("Slap", "Voice", [("time", 0.0), ("ms", 95.0), ("feedback", 8.0), ("drive", 30.0), ("high_cut", 5000.0)])
+            p("Quarter echo", "Voice", [("time", 9.0), ("feedback", 30.0), ("low_cut", 250.0), ("high_cut", 4500.0), ("duck", 50.0)])
+            p("Side to side", "Synth", [("time", 6.0), ("path", 1.0), ("feedback", 60.0)])
+            p("Old tape", "Guitar", [("time", 0.0), ("ms", 380.0), ("feedback", 45.0), ("drive", 60.0), ("wobble", 45.0), ("high_cut", 3200.0), ("low_cut", 180.0)])
+            p("Dub echo", "Special", [("time", 7.0), ("feedback", 82.0), ("drive", 70.0), ("high_cut", 2500.0), ("low_cut", 300.0), ("wobble", 25.0)])
+            p("Wide doubling", "Voice", [("time", 0.0), ("ms", 24.0), ("offset", 45.0), ("feedback", 0.0), ("low_cut", 150.0), ("high_cut", 9000.0), ("wobble", 20.0)])
+            p("Fading triplets", "Synth", [("time", 5.0), ("path", 1.0), ("feedback", 55.0), ("high_cut", 4000.0)])
+        ]
+    }
+}
+
+priv fn movement_presets(effect: str) -> Vec<tone.Preset> {
+    match effect {
+        "chorus" => [
+            p("Gentle width", "Mix", [("rate", 0.4), ("depth", 25.0), ("amount", 45.0)])
+            p("Clean guitar", "Guitar", [("rate", 0.9), ("depth", 45.0), ("amount", 65.0), ("voices", 2.0)])
+            p("String machine", "Synth", [("rate", 0.55), ("depth", 60.0), ("amount", 90.0), ("voices", 6.0)])
+            p("Thick voice", "Voice", [("rate", 0.5), ("depth", 30.0), ("amount", 40.0), ("voices", 4.0), ("delay", 18.0), ("low_cut", 250.0)])
+            p("Glass bass", "Bass", [("rate", 0.7), ("depth", 40.0), ("amount", 50.0), ("voices", 2.0), ("low_cut", 300.0)])
+            p("Seasick", "Special", [("rate", 2.5), ("depth", 100.0), ("amount", 100.0), ("voices", 1.0)])
+        ]
+        "flanger" => [
+            p("Slow jet", "Guitar", [("rate", 0.08), ("depth", 90.0), ("feedback", 60.0)])
+            p("Soft sweep", "Synth", [("rate", 0.2), ("depth", 55.0), ("feedback", 15.0), ("amount", 70.0)])
+            p("Hollow", "Guitar", [("rate", 0.15), ("depth", 70.0), ("feedback", -70.0)])
+            p("Metal cymbals", "Drums", [("rate", 0.1), ("depth", 80.0), ("feedback", 50.0), ("delay", 0.4), ("width", 80.0)])
+            p("In eight beats", "Synth", [("time", 14.0), ("depth", 90.0), ("feedback", 55.0)])
+            p("Robot", "Voice", [("rate", 0.02), ("depth", 0.0), ("delay", 6.0), ("feedback", 88.0), ("width", 0.0)])
+        ]
+        "phaser" => [
+            p("Slow and soft", "Guitar", [("rate", 0.15), ("depth", 60.0), ("feedback", 10.0)])
+            p("Electric piano", "Synth", [("rate", 0.5), ("depth", 55.0), ("feedback", 25.0), ("width", 60.0)])
+            p("Swirl", "Guitar", [("rate", 1.2), ("depth", 70.0), ("feedback", 45.0)])
+            p("Deep space", "Synth", [("rate", 0.07), ("depth", 90.0), ("feedback", 65.0), ("stages", 4.0)])
+            p("Two beats", "Synth", [("time", 11.0), ("depth", 75.0), ("feedback", 40.0), ("stages", 2.0)])
+            p("Moving hats", "Drums", [("rate", 0.25), ("depth", 50.0), ("center", 3000.0), ("feedback", 20.0), ("width", 80.0)])
+        ]
+        "tremolo" => [
+            p("Old amplifier", "Guitar", [("rate", 5.5), ("depth", 55.0)])
+            p("Split waves", "Guitar", [("rate", 4.5), ("depth", 60.0), ("split", 100.0)])
+            p("Chopped eighths", "Synth", [("time", 6.0), ("wave", 2.0), ("depth", 100.0)])
+            p("Chopped sixteenths", "Synth", [("time", 3.0), ("wave", 2.0), ("depth", 100.0), ("smooth", 5.0)])
+            p("Breathe with the beat", "Mix", [("time", 9.0), ("wave", 3.0), ("depth", 70.0), ("smooth", 30.0)])
+            p("Slow swell", "Synth", [("time", 13.0), ("depth", 80.0)])
+        ]
+        "autopan" => [
+            p("Slow drift", "Synth", [("time", 14.0), ("depth", 50.0)])
+            p("Every beat", "Synth", [("time", 11.0), ("depth", 70.0)])
+            p("Left, right", "Drums", [("time", 6.0), ("wave", 2.0), ("depth", 80.0), ("smooth", 5.0)])
+            p("Restless", "Special", [("time", 0.0), ("rate", 1.5), ("wave", 5.0), ("depth", 90.0)])
+            p("Gentle hats", "Drums", [("time", 9.0), ("depth", 30.0)])
+        ]
+        "vibrato" => [
+            p("Singer", "Voice", [("rate", 5.5), ("depth", 25.0), ("drift", 40.0)])
+            p("Guitar arm", "Guitar", [("rate", 4.5), ("depth", 35.0), ("drift", 20.0)])
+            p("Worn record", "Special", [("rate", 0.55), ("depth", 18.0), ("drift", 80.0)])
+            p("Warped", "Special", [("rate", 0.8), ("depth", 70.0), ("drift", 60.0)])
+            p("Fast shimmer", "Synth", [("rate", 8.0), ("depth", 12.0), ("width", 100.0)])
+        ]
+        _ => [
+            p("Slow church", "Synth", [("speed", 0.0), ("drive", 10.0)])
+            p("Fast and bright", "Synth", [("speed", 1.0), ("drive", 25.0), ("balance", 20.0)])
+            p("Growling organ", "Synth", [("speed", 1.0), ("drive", 75.0), ("depth", 70.0)])
+            p("Guitar through it", "Guitar", [("speed", 0.0), ("drive", 30.0), ("depth", 75.0), ("width", 100.0)])
+            p("Voice through it", "Voice", [("speed", 1.0), ("drive", 45.0), ("depth", 50.0), ("fast", 5.5)])
+            p("Parked", "Special", [("speed", 2.0), ("drive", 35.0)])
+        ]
+    }
+}
+
+priv fn stereo_presets(effect: str) -> Vec<tone.Preset> {
+    match effect {
+        "pitch" => [
+            p("Octave below", "Bass", [("semitones", 0.0), ("second", 70.0), ("second_semitones", -12.0), ("high_cut", 9000.0)])
+            p("Octave above", "Guitar", [("second", 55.0), ("second_semitones", 12.0)])
+            p("A fifth above", "Synth", [("second", 70.0), ("second_semitones", 7.0)])
+            p("A fourth below", "Guitar", [("second", 75.0), ("second_semitones", -5.0)])
+            p("Wide detune", "Voice", [("cents", -9.0), ("second", 100.0), ("second_semitones", 0.0), ("second_cents", 9.0), ("spread", 100.0)])
+            p("Giant", "Voice", [("semitones", -5.0)])
+            p("Tiny", "Voice", [("semitones", 7.0)])
+        ]
+        "widener" => [
+            p("A bit wider", "Mix", [("width", 120.0), ("mono", 120.0)])
+            p("Very wide", "Synth", [("width", 170.0), ("mono", 150.0)])
+            p("Mono to stereo", "Guitar", [("width", 100.0), ("spread", 60.0), ("mono", 150.0)])
+            p("Steady lows", "Bass", [("width", 100.0), ("mono", 200.0)])
+            p("Mono", "Mix", [("width", 0.0)])
+            p("Cloud", "Synth", [("width", 140.0), ("spread", 90.0), ("mono", 180.0), ("output", -1.5)])
+        ]
+        _ => []
+    }
+}

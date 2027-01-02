@@ -1,0 +1,95 @@
+/// Fills: what the hands do at the end of a phrase, and the feet below. Capital letters are accents.
+/// S snare, H M L the high, middle and low tom, C crash, O open hat, F a flam on the snare, R side stick,
+/// B clap, U snare and low tom together, K kick, a dot is a rest. All end where the next bar begins.
+namespace drummer
+
+struct Fill { beats: f64, hands: str, feet: str = "", from: f64 = 0.0 }
+
+fn fills_of(kind: Kind) -> Vec<Fill> {
+    match kind {
+        .Rock => [
+            Fill { beats: 1.0, hands: "SsSS", feet: "K..." }
+            Fill { beats: 1.0, hands: "S.LL", feet: "K.K." }
+            Fill { beats: 1.0, hands: "F.S.", feet: "..K." }
+            Fill { beats: 1.0, hands: "HHLL", feet: "K...", from: 30.0 }
+            Fill { beats: 2.0, hands: "S.S. SSLL", feet: "K... K..." }
+            Fill { beats: 2.0, hands: "SSHH MMLL", feet: "K... K...", from: 20.0 }
+            Fill { beats: 2.0, hands: "F.ss S.LL", feet: "K... ..K." }
+            Fill { beats: 2.0, hands: "SsSsHh MmLlLl", feet: "K..... K.....", from: 55.0 }
+            Fill { beats: 2.0, hands: "S.kS .kLL", feet: "", from: 40.0 }
+            Fill { beats: 4.0, hands: "S... S... S.S. SSSS", feet: "K... K... K... K..." }
+            Fill { beats: 4.0, hands: "SSSS HHHH MMMM LLLL", feet: "K... K... K... K...", from: 20.0 }
+            Fill { beats: 4.0, hands: "F.SS .SHH .HMM LLLL", feet: "K... K... K... K...", from: 45.0 }
+            Fill { beats: 4.0, hands: "U.U. U.U. UsUs UUUU", feet: "K.K. K.K. K.K. K.K." }
+            Fill { beats: 4.0, hands: "SsSsSs HhHhHh MmMmMm LlLlLl", feet: "K..... K..... K..... K.....", from: 65.0 }
+        ]
+        .Funk => [
+            Fill { beats: 1.0, hands: "ssSs", feet: "K..." }
+            Fill { beats: 1.0, hands: ".sS.", feet: "K..K" }
+            Fill { beats: 1.0, hands: "S.sS", feet: ".K..", from: 30.0 }
+            Fill { beats: 1.0, hands: "S..O", feet: "..K.", from: 15.0 }
+            Fill { beats: 2.0, hands: "ssSs sSsS", feet: "K... ..K." }
+            Fill { beats: 2.0, hands: "S.sS .sLL", feet: ".K.. K...", from: 20.0 }
+            Fill { beats: 2.0, hands: "S..H ..L.", feet: ".KK. KK.K", from: 40.0 }
+            Fill { beats: 2.0, hands: "SssSss HhhLll", feet: "K..... K.....", from: 60.0 }
+            Fill { beats: 4.0, hands: "ssSs ssSs sSsS SSLL", feet: "K... K... K... K..." }
+            Fill { beats: 4.0, hands: "S.sS .sS. S.sH .hLL", feet: "K... ..K. .K.. K...", from: 35.0 }
+            Fill { beats: 4.0, hands: "SssS ssSs HhhM mmLl", feet: "K... K... K... K...", from: 55.0 }
+        ]
+        .Jazz => [
+            Fill { beats: 1.0, hands: "S.s", feet: "..k" }
+            Fill { beats: 1.0, hands: "sSs", feet: "k.." }
+            Fill { beats: 1.0, hands: "sHL", feet: "k..", from: 30.0 }
+            Fill { beats: 2.0, hands: "S.s S.s", feet: "..k ..k" }
+            Fill { beats: 2.0, hands: "Sss Hhh", feet: "k.. k..", from: 20.0 }
+            Fill { beats: 2.0, hands: "S.H .L.", feet: ".k. k.K", from: 35.0 }
+            Fill { beats: 2.0, hands: "SssSss HhhLll", feet: "k..... k.....", from: 65.0 }
+            Fill { beats: 4.0, hands: "S.s s.S .sS s.s", feet: "k.. k.. k.. k.K" }
+            Fill { beats: 4.0, hands: "Sss Hhh Mmm Lll", feet: "k.. k.. k.. k..", from: 20.0 }
+            Fill { beats: 4.0, hands: "S.S .S. H.H .L.", feet: ".k. k.k .k. k.K", from: 45.0 }
+        ]
+        .Latin => [
+            Fill { beats: 1.0, hands: ".HHL", feet: "k..." }
+            Fill { beats: 1.0, hands: "R.SS", feet: "k..k" }
+            Fill { beats: 1.0, hands: "S.H.", feet: ".k.k", from: 20.0 }
+            Fill { beats: 2.0, hands: "S..S ..L.", feet: "k..k ..k." }
+            Fill { beats: 2.0, hands: ".SSH .HLL", feet: "k... k...", from: 25.0 }
+            Fill { beats: 2.0, hands: "HhHhHh MmLlLl", feet: "k..... k.....", from: 55.0 }
+            Fill { beats: 4.0, hands: "S..S ..S. .H.. L...", feet: "k..k ..k. .k.. k..." }
+            Fill { beats: 4.0, hands: ".SSH .HHM .MML .LLL", feet: "k... k... k... k...", from: 30.0 }
+            Fill { beats: 4.0, hands: "S.SH .HM. MMLL .LS.", feet: "k..k ..k. k..k ..k.", from: 50.0 }
+        ]
+        .Dance => [
+            Fill { beats: 1.0, hands: "B.BB", feet: "K..." }
+            Fill { beats: 1.0, hands: "S.SS", feet: "K..." }
+            Fill { beats: 1.0, hands: "..BB", feet: "" }
+            Fill { beats: 2.0, hands: "S.S. SSSS", feet: "K... K..." }
+            Fill { beats: 2.0, hands: "B..B ..BB", feet: "K... K..." }
+            Fill { beats: 2.0, hands: "HHMM LLLL", feet: "K... K...", from: 30.0 }
+            Fill { beats: 4.0, hands: "s.s. s.s. SsSs SSSS", feet: "K... K... K... K..." }
+            Fill { beats: 4.0, hands: "S..S ..S. SSSS SSSS", feet: "K... K... .... ....", from: 25.0 }
+            Fill { beats: 4.0, hands: "s.s.s.s. s.s.s.s. ssssssss SSSSSSSS", feet: "K....... K....... K....... ........", from: 55.0 }
+        ]
+        .Reggae => [
+            Fill { beats: 1.0, hands: "R.SS", feet: "" }
+            Fill { beats: 1.0, hands: "SSS.", feet: "...K" }
+            Fill { beats: 1.0, hands: "HHH", feet: "K..", from: 20.0 }
+            Fill { beats: 2.0, hands: "S.SS H.L.", feet: ".... ..K." }
+            Fill { beats: 2.0, hands: "SSS LLL", feet: "K.. K..", from: 25.0 }
+            Fill { beats: 2.0, hands: "R..R ..SS", feet: "K... ...." }
+            Fill { beats: 4.0, hands: ".... S.SS .... H.LL", feet: "K... .... K... ...." }
+            Fill { beats: 4.0, hands: "SSS S.. HHH L..", feet: "K.. ..K K.. ..K", from: 30.0 }
+        ]
+        .Breaks => [
+            Fill { beats: 1.0, hands: "S.sS", feet: ".K.." }
+            Fill { beats: 1.0, hands: "SSsS", feet: "K..." }
+            Fill { beats: 1.0, hands: "SsssSsss", feet: "K.......", from: 45.0 }
+            Fill { beats: 2.0, hands: "S.sS .sS.", feet: ".K.. K..K" }
+            Fill { beats: 2.0, hands: "SssS ssSs", feet: "K... K...", from: 20.0 }
+            Fill { beats: 2.0, hands: "S..S ..S.", feet: ".KK. KK.K", from: 30.0 }
+            Fill { beats: 4.0, hands: "S.sS .sS. S.sS .SSS", feet: ".K.. K..K .K.. K..." }
+            Fill { beats: 4.0, hands: "S..S ..S. .S.. S.SS", feet: ".KK. KK.K K.K. .K..", from: 30.0 }
+            Fill { beats: 4.0, hands: "SssSssSs sSssSssS SssSssSs SSSSSSSS", feet: "K....... K....... K....... K.......", from: 60.0 }
+        ]
+    }
+}

@@ -17,6 +17,10 @@ const HZ: f64 = 48000.0
 /// A controller message as it was played.
 @derive(Eq) pub struct Played { at: f64, bytes: Vec<u8> }
 
+/// How the drummer plays a clip: who, which take, the settings that differ from what the style comes with,
+/// the pieces left out, and the track it goes along with.
+@derive(Eq) pub struct Groove { style: str = "rock", player: u64 = 0, seed: u64 = 1, knobs: Vec<Knob> = [], off: Vec<str> = [], follow: str = "" }
+
 @derive(Eq)
 pub struct Clip {
     start: f64 = 0.0, length: f64 = 4.0
@@ -31,16 +35,21 @@ pub struct Clip {
     anchor: Option<f64> = .None
     controls: Vec<Lane> = []
     midi: Vec<Played> = []
+    /// The drummer that plays these notes. Without one they are ordinary notes.
+    groove: Option<Groove> = .None
     id: str = ""
 }
 
 @derive(Eq)
-pub struct Effect { name: str, amount: f64 = 40.0, wet: f64 = 100.0, bypass: bool = false, branch: str = "", plugin: str = "", state: str = "", id: str = "" }
+pub struct Effect {
+    /// An effect that remembers, by its id, with the values of its controls and the track it listens to.
+    gear: str = "", params: Vec<Knob> = [], key: str = ""
+    name: str, amount: f64 = 40.0, wet: f64 = 100.0, bypass: bool = false, branch: str = "", plugin: str = "", state: str = "", id: str = "" }
 
 @derive(Eq)
 pub struct Track {
     name: str
-    /// Synth, Kit, Sampler, Audio, Bus, External or Plugin.
+    /// Synth, Kit, Sampler, Audio, Bus, External or Plugin, or Instrument for one that `instrument` names.
     kind: str = "Synth"
     id: str = ""
     clips: Vec<Clip> = [], takes: Vec<Clip> = []
@@ -54,6 +63,10 @@ pub struct Track {
     automation: Vec<Lane> = []
     source: str = "", midi_source: str = "", channel: i64 = 0, midi_out: str = "", return_channel: i64 = 0
     plugin: str = "", state: str = ""
+    /// Which instrument plays, such as `strings/violin`. `params` then goes by the ids of its controls.
+    instrument: str = ""
+    /// How the drummer starts a new clip here. Only a Drummer track has it.
+    groove: Option<Groove> = .None
 }
 
 @derive(Eq) pub struct Section { at: f64, name: str }
@@ -293,6 +306,7 @@ fn Song.order(s: Song) -> Vec<u64> fails { Trouble } {
         let t = s.tracks[i]
         for k in 0..i { if s.tracks[k].id == t.id { fail Trouble { why: "Duplicate track" } } }
         if t.detector != "" { match s.find(t.detector) { .Some(d) => waits[i].push(d), .None => fail Trouble { why: "This connection loops back or has a missing source." } } }
+        for e in t.effects { if e.key != "" { match s.find(e.key) { .Some(k) => waits[i].push(k), .None => fail Trouble { why: "This connection loops back or has a missing source." } } } }
         if t.bus != "" {
             let b = s.find(t.bus) ?? n
             if b == n || s.tracks[b].kind != "Bus" { fail Trouble { why: "Choose an existing bus" } }
@@ -322,10 +336,12 @@ fn Song.assets(s: Song) -> Vec<str> {
     move out
 }
 
+priv fn without(g: Option<Groove>, id: str) -> Option<Groove> { if g is .Some(g) { let h = g.clone(); if h.follow == id { h.follow = "" }; return .Some(move h) }; .None }
+
 fn Song.remove(mut s: Song, i: u64) {
     let id = s.tracks[i].id.clone()
     let _ = s.tracks.try_remove(i)
-    for t in mut s.tracks { if t.bus == id { t.bus = "" }; if t.detector == id { t.detector = "" } }
+    for t in mut s.tracks { if t.bus == id { t.bus = "" }; if t.detector == id { t.detector = "" }; for e in mut t.effects { if e.key == id { e.key = "" } }; t.groove = without(t.groove, id); for c in mut t.clips { c.groove = without(c.groove, id) } }
     s.cue.retain { k => k.name != id }
     s.mappings.retain { m => m.target != id }
 }
@@ -341,6 +357,7 @@ fn History.commit(mut h: History) -> bool {
         .None => { return false }
         .Some(before) => {
             if before == h.song { return false }
+            h.song.drum(before)
             h.past.push(move before)
             if h.past.len() > 60 { let _ = h.past.try_remove(0) }
         }

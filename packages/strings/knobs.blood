@@ -1,0 +1,175 @@
+/// The controls of each instrument. Inside, every control has one fixed number whatever instrument shows it.
+namespace strings
+
+const PLACE: u64 = 0
+const TOUCH: u64 = 1
+const MUTE: u64 = 2
+const BRIGHT: u64 = 3
+const SUSTAIN: u64 = 4
+const NOISE: u64 = 5
+const BODY: u64 = 6
+const SIZE: u64 = 7
+const WIDTH: u64 = 8
+const RINGS: u64 = 9
+const LETGO: u64 = 10
+const KEEP: u64 = 11
+const OVERLAP: u64 = 12
+const SLIDE: u64 = 13
+const STRUM: u64 = 14
+const STROKE: u64 = 15
+const TOUCHED: u64 = 16
+const VIBRATO: u64 = 17
+const WOBBLE: u64 = 18
+const WAITS: u64 = 19
+const WHEEL: u64 = 20
+const TREMOLO: u64 = 21
+const SPEED: u64 = 22
+const LOOSE: u64 = 23
+const TUNING: u64 = 24
+const FINE: u64 = 25
+const LEVEL: u64 = 26
+const KIND: u64 = 27
+const COIL: u64 = 28
+const PAIR: u64 = 29
+const TONE: u64 = 30
+const SHIFT: u64 = 31
+const HOW: u64 = 32
+const PRESS: u64 = 33
+const BOWED: u64 = 34
+const ATTACK: u64 = 35
+const HAIR: u64 = 36
+const SWELL: u64 = 37
+const KNOBS: u64 = 38
+
+fn plain(id: str, name: str, group: str, hint: str) -> tone.Control {
+    tone.Control { id: id.clone(), name: name.clone(), group: group.clone(), hint: hint.clone(), unit: "%" }
+}
+fn about(id: str, name: str, group: str, low: i64, high: i64, hint: str) -> tone.About {
+    tone.About { id: id.clone(), name: name.clone(), group: group.clone(), hint: hint.clone(), low, high }
+}
+
+fn knob(k: u64, usual: f64, front: bool) -> tone.Control {
+    let t = match k {
+        PLACE => plain("place", "Pluck place", "Playing", "Near the bridge it is thin and sharp, near the middle round and hollow.")
+        TOUCH => plain("touch", "Hardness", "Playing", "From a soft fingertip to a hard pick.")
+        MUTE => plain("mute", "Mute", "Playing", "The side of the hand rests on the strings: shorter and darker.")
+        BRIGHT => plain("bright", "Brightness", "Strings", "From old, dull strings to new ones.")
+        SUSTAIN => plain("sustain", "Sustain", "Strings", "How long the strings ring. 50 is like the real instrument.")
+        NOISE => plain("noise", "String noise", "Strings", "The scrape of pick and fingers, and the squeak of slides.")
+        BODY => plain("body", "Body", "Body", "From the bare string to a big, warm body.")
+        SIZE => tone.Control { low: -50.0, high: 50.0, ..plain("size", "Body size", "Body", "Moves the sound of the body down for a larger one, or up for a smaller one.") }
+        WIDTH => plain("width", "Width", "Body", "How far the body spreads between left and right.")
+        RINGS => plain("open", "Open strings", "Strings", "Strings that are not played ring along.")
+        LETGO => tone.Control { low: 20.0, high: 2000.0, unit: "ms", curve: .Bent, ..plain("letgo", "Let go", "Playing", "How long a note still sounds after its key is up.") }
+        KEEP => tone.Control { high: 1.0, unit: "", choices: ["No", "Yes"], ..plain("keep", "Let ring", "Playing", "Notes ring on until their string is played again.") }
+        OVERLAP => tone.Control { high: 2.0, unit: "", choices: ["New string", "Hammer-on", "Slide"], ..plain("overlap", "Overlapping notes", "Playing", "What happens when a note begins before the last one ends.") }
+        SLIDE => tone.Control { low: 10.0, high: 1000.0, unit: "ms", curve: .Bent, ..plain("slide", "Slide time", "Playing", "How long a slide takes from note to note.") }
+        STRUM => tone.Control { high: 60.0, unit: "ms", ..plain("strum", "Strum", "Playing", "How long the hand takes from string to string in a chord.") }
+        STROKE => tone.Control { high: 2.0, unit: "", choices: ["Down", "Up", "By turns"], ..plain("stroke", "Strum direction", "Playing", "Down begins with the lowest string, up with the highest.") }
+        TOUCHED => tone.Control { high: 3.0, unit: "", choices: ["Off", "An octave up", "A twelfth up", "Two octaves up"], ..plain("harmonics", "Harmonics", "Playing", "A finger only touches the string, which gives clear, bell-like notes.") }
+        VIBRATO => plain("vibrato", "Vibrato", "Vibrato", "How far the finger sways the pitch.")
+        WOBBLE => tone.Control { low: 2.0, high: 9.0, unit: "Hz", ..plain("vibrate", "Vibrato speed", "Vibrato", "How fast the finger sways.") }
+        WAITS => tone.Control { high: 2000.0, unit: "ms", curve: .Bent, ..plain("wait", "Vibrato delay", "Vibrato", "How long a note is steady before the vibrato comes.") }
+        WHEEL => tone.Control { high: 1.0, unit: "", choices: ["Vibrato", "Tremolo"], ..plain("wheel", "Wheel", "Playing", "What the modulation wheel brings in.") }
+        TREMOLO => tone.Control { high: 6.0, unit: "", choices: ["Off", "Free", "1/8", "1/8 triplets", "1/16", "1/16 triplets", "1/32"], ..plain("tremolo", "Tremolo", "Playing", "Held notes are picked again and again, freely or in time with the song.") }
+        SPEED => tone.Control { low: 4.0, high: 18.0, unit: "Hz", ..plain("picks", "Tremolo speed", "Playing", "How many strokes a second the free tremolo has.") }
+        LOOSE => plain("loose", "Variation", "Playing", "How much one stroke differs from the next.")
+        FINE => tone.Control { low: -100.0, high: 100.0, unit: "cents", ..plain("fine", "Fine tune", "Strings", "Tunes the whole instrument.") }
+        LEVEL => tone.Control { low: -24.0, high: 12.0, unit: "dB", ..plain("level", "Level", "Output", "How loud the instrument is.") }
+        COIL => tone.Control { high: 2.0, unit: "", choices: ["Neck", "Both", "Bridge"], ..plain("pickup", "Pickup", "Pickups", "Neck is round, Bridge is sharp, and Both are hollow.") }
+        PAIR => tone.Control { high: 1.0, unit: "", choices: ["Single", "Double"], ..plain("coils", "Coils", "Pickups", "One coil is clear. Two side by side are thicker.") }
+        TONE => plain("tone", "Tone", "Pickups", "Turned down it takes the highs away, as on the instrument.")
+        SHIFT => tone.Control { low: -50.0, high: 50.0, ..plain("shift", "Pickup place", "Pickups", "Moves the pickups toward the bridge or toward the neck.") }
+        HOW => tone.Control { high: 2.0, unit: "", choices: ["Finger", "Pick", "Slap"], ..plain("style", "Style", "Playing", "How the right hand plays.") }
+        PRESS => plain("pressure", "Bow pressure", "Bow", "From an airy whisper to a harsh scratch. In the middle the note is full.")
+        BOWED => plain("bow", "Bow place", "Bow", "Near the fingerboard it is soft, near the bridge glassy.")
+        ATTACK => plain("attack", "Attack", "Bow", "From a slow, soft start to a biting one.")
+        HAIR => plain("hair", "Bow noise", "Bow", "The breath of the hair on the string.")
+        SWELL => plain("swell", "Expression", "Bow", "How much louder the wheel makes a note.")
+        _ => plain("kind", "Strings", "Strings", "What the strings are made of.")
+    }
+    tone.Control { usual, front, ..move t }
+}
+
+/// The controls of an instrument: which, their usual value, and whether they are seen at once.
+fn panel(id: str) -> Vec<(u64, f64, bool)> {
+    match id {
+        "acoustic" => [
+            (KIND, 0.0, true), (PLACE, 42.0, true), (TOUCH, 55.0, true), (MUTE, 0.0, true), (BODY, 50.0, true), (BRIGHT, 60.0, true)
+            (STRUM, 11.0, true), (NOISE, 30.0, true), (STROKE, 2.0, false), (OVERLAP, 0.0, false), (SLIDE, 90.0, false), (KEEP, 0.0, false), (LETGO, 130.0, false)
+            (TOUCHED, 0.0, false), (TREMOLO, 0.0, false), (SPEED, 11.0, false), (LOOSE, 35.0, false), (WHEEL, 0.0, false), (SUSTAIN, 50.0, false), (RINGS, 30.0, false)
+            (TUNING, 0.0, false), (FINE, 0.0, false), (SIZE, 0.0, false), (WIDTH, 45.0, false), (VIBRATO, 0.0, false), (WOBBLE, 5.2, false), (WAITS, 250.0, false), (LEVEL, 0.0, false)
+        ]
+        "electric" => [
+            (COIL, 0.0, true), (PAIR, 0.0, true), (TONE, 80.0, true), (PLACE, 40.0, true), (TOUCH, 65.0, true), (MUTE, 0.0, true), (BRIGHT, 60.0, true), (STRUM, 9.0, true)
+            (SHIFT, 0.0, false), (STROKE, 2.0, false), (OVERLAP, 0.0, false), (SLIDE, 90.0, false), (KEEP, 0.0, false), (LETGO, 110.0, false), (TOUCHED, 0.0, false)
+            (TREMOLO, 0.0, false), (SPEED, 11.0, false), (LOOSE, 35.0, false), (WHEEL, 0.0, false), (NOISE, 20.0, false), (SUSTAIN, 50.0, false), (TUNING, 0.0, false), (FINE, 0.0, false)
+            (VIBRATO, 0.0, false), (WOBBLE, 5.4, false), (WAITS, 250.0, false), (LEVEL, 0.0, false)
+        ]
+        "bass" => [
+            (HOW, 0.0, true), (COIL, 0.0, true), (TONE, 65.0, true), (PLACE, 50.0, true), (TOUCH, 35.0, true), (MUTE, 0.0, true), (BRIGHT, 55.0, true), (NOISE, 20.0, true)
+            (PAIR, 1.0, false), (SHIFT, 0.0, false), (OVERLAP, 1.0, false), (SLIDE, 110.0, false), (KEEP, 0.0, false), (LETGO, 90.0, false), (TOUCHED, 0.0, false), (STRUM, 8.0, false), (STROKE, 0.0, false)
+            (LOOSE, 35.0, false), (SUSTAIN, 50.0, false), (TUNING, 0.0, false), (FINE, 0.0, false), (VIBRATO, 0.0, false), (WOBBLE, 4.8, false), (WAITS, 300.0, false), (LEVEL, 0.0, false)
+        ]
+        "mandolin" => [
+            (TREMOLO, 0.0, true), (SPEED, 12.0, true), (PLACE, 40.0, true), (TOUCH, 75.0, true), (MUTE, 0.0, true), (BODY, 50.0, true), (BRIGHT, 65.0, true), (NOISE, 30.0, true)
+            (STRUM, 8.0, false), (STROKE, 2.0, false), (OVERLAP, 0.0, false), (SLIDE, 70.0, false), (KEEP, 0.0, false), (LETGO, 100.0, false), (TOUCHED, 0.0, false), (LOOSE, 40.0, false), (WHEEL, 1.0, false)
+            (SUSTAIN, 50.0, false), (RINGS, 30.0, false), (FINE, 0.0, false), (SIZE, 0.0, false), (WIDTH, 45.0, false), (VIBRATO, 0.0, false), (WOBBLE, 5.5, false), (WAITS, 200.0, false), (LEVEL, 0.0, false)
+        ]
+        "banjo" => [
+            (PLACE, 35.0, true), (TOUCH, 80.0, true), (MUTE, 0.0, true), (BODY, 50.0, true), (BRIGHT, 70.0, true), (SUSTAIN, 50.0, true), (NOISE, 30.0, true), (KEEP, 0.0, true)
+            (STRUM, 7.0, false), (STROKE, 0.0, false), (OVERLAP, 0.0, false), (SLIDE, 80.0, false), (LETGO, 90.0, false), (TOUCHED, 0.0, false), (TREMOLO, 0.0, false), (SPEED, 12.0, false), (LOOSE, 40.0, false), (WHEEL, 1.0, false)
+            (RINGS, 35.0, false), (TUNING, 0.0, false), (FINE, 0.0, false), (SIZE, 0.0, false), (WIDTH, 35.0, false), (VIBRATO, 0.0, false), (WOBBLE, 5.5, false), (WAITS, 200.0, false), (LEVEL, 0.0, false)
+        ]
+        "upright" | "pizzicato" => [
+            (PLACE, if id == "upright" { 48.0 } else { 60.0 }, true), (TOUCH, 30.0, true), (MUTE, 0.0, true), (BODY, 50.0, true), (BRIGHT, 50.0, true), (SUSTAIN, 50.0, true), (NOISE, 30.0, true), (VIBRATO, 10.0, true)
+            (OVERLAP, if id == "upright" { 1.0 } else { 0.0 }, false), (SLIDE, 100.0, false), (KEEP, 0.0, false), (LETGO, if id == "upright" { 120.0 } else { 90.0 }, false), (TOUCHED, 0.0, false), (STRUM, 14.0, false), (STROKE, 0.0, false)
+            (LOOSE, 40.0, false), (FINE, 0.0, false), (SIZE, 0.0, false), (WIDTH, 35.0, false), (WOBBLE, if id == "upright" { 4.8 } else { 5.8 }, false), (WAITS, 200.0, false), (LEVEL, 0.0, false)
+        ]
+        _ => [
+            (PRESS, 50.0, true), (BOWED, 50.0, true), (ATTACK, 50.0, true), (VIBRATO, if id == "violin" { 40.0 } else { 30.0 }, true), (BODY, 50.0, true), (BRIGHT, 50.0, true), (MUTE, 0.0, true), (HAIR, 30.0, true)
+            (OVERLAP, 1.0, false), (SLIDE, if id == "violin" { 90.0 } else { 120.0 }, false), (LETGO, if id == "violin" { 90.0 } else { 140.0 }, false), (SWELL, 60.0, false), (WOBBLE, if id == "violin" { 5.7 } else { 4.9 }, false), (WAITS, 300.0, false)
+            (LOOSE, 40.0, false), (FINE, 0.0, false), (SIZE, 0.0, false), (WIDTH, 35.0, false), (LEVEL, 0.0, false)
+        ]
+    }
+}
+
+/// The instruments.
+pub fn all() -> Vec<tone.About> {
+    [
+        about("acoustic", "Acoustic guitar", "Guitars", 40, 83, "Steel, nylon or twelve strings, picked, strummed or by finger.")
+        about("electric", "Electric guitar", "Guitars", 40, 86, "Clean, with a choice of pickups. Made for an amplifier.")
+        about("bass", "Electric bass", "Basses", 28, 64, "Played with the fingers, a pick or the thumb.")
+        about("upright", "Upright bass", "Basses", 28, 67, "A double bass, plucked. For walking lines and ballads.")
+        about("arcobass", "Bowed bass", "Basses", 28, 67, "A double bass with the bow, for long low notes.")
+        about("mandolin", "Mandolin", "Folk", 55, 93, "Four pairs of strings. Hold a note with Tremolo on.")
+        about("banjo", "Banjo", "Folk", 50, 86, "Five strings on a drum head, bright and short. Good for rolls.")
+        about("violin", "Violin", "Bowed", 55, 100, "Bowed. Overlapping notes stay in one stroke of the bow.")
+        about("pizzicato", "Plucked violin", "Bowed", 55, 93, "A violin played with the fingertip.")
+    ]
+}
+
+/// The controls of the instrument `id`, in the order of its panel.
+pub fn controls(id: str) -> Vec<tone.Control> {
+    let out: Vec<tone.Control> = []
+    for (k, usual, front) in panel(id) {
+        let c = knob(k, usual, front)
+        if k == KIND {
+            c.choices = ["Steel", "Nylon", "Twelve"]
+            c.high = 2.0
+            c.unit = ""
+        } else if k == TUNING {
+            c = tone.Control { id: "tuning", name: "Tuning", group: "Strings", usual: 0.0, hint: "How the open strings are tuned. It changes where the notes lie.", front, choices: match id {
+                "acoustic" | "electric" => ["Usual", "Drop D", "D A D G A D", "Open G", "Half a step down"]
+                "bass" => ["Usual", "Drop D", "B E A D"]
+                "banjo" => ["Open G", "Drop C", "Mountain minor"]
+                _ => ["Usual"]
+            } }
+            c.high = (c.choices.len() - 1).to_f64()
+        } else if k == OVERLAP && make(id, 0).bowed {
+            c.choices = ["New stroke", "Same stroke", "Slide"]
+        }
+        out.push(move c)
+    }
+    move out
+}

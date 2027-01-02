@@ -1,0 +1,359 @@
+/// Saturation, overdrive, fuzz, bit and rate reduction. They work at four times the rate, so that new
+/// overtones do not fold back as false notes.
+namespace effects
+
+const FAST: f64 = HZ * 4.0
+/// What going up to four times the rate and back costs, in samples.
+const DRIVE_LATE: u64 = 39
+
+/// The last samples of left and right in turn. Each is written twice, so the newest `n` lie in one piece.
+struct Ring { data: Vec<f32> = [], n: u64 = 0, at: u64 = 0 }
+fn Ring.new(n: u64) -> Ring { Ring { data: Vec.filled<f32>(n * 4, 0.0), n } }
+@inline(always) fn Ring.put(mut r: Ring, x: f32, y: f32) { let i = r.at * 2; let j = i + r.n * 2; r.data[i] = x; r.data[i + 1] = y; r.data[j] = x; r.data[j + 1] = y }
+@inline(always) fn Ring.back(r: Ring, c: u64, k: u64) -> f32 { r.data[(r.at + r.n - k) * 2 + c] }
+@inline(always) fn Ring.sum(r: Ring, taps: [f32], from: u64) -> [f32; 2] { dots(r.data, r.at * 2 + 2, taps, from, r.n * 2) }
+@inline(always) fn Ring.next(mut r: Ring) { r.at = if r.at + 1 == r.n { 0 } else { r.at + 1 } }
+fn Ring.hush(mut r: Ring) { for i in 0..r.data.len() { r.data[i] = 0.0 }; r.at = 0 }
+
+/// The sums of `a` times `b` for left and right, which lie in turn in both. `n` is a multiple of 32.
+@inline(always) fn dots(a: [f32], at: u64, b: [f32], from: u64, n: u64) -> [f32; 2] {
+    let sum = std.simd.f32x8.splat(0.0)
+    let i: u64 = 0
+    while i < n {
+        let p = std.simd.f32x8.load_slice(a, at + i) * std.simd.f32x8.load_slice(b, from + i) + std.simd.f32x8.load_slice(a, at + i + 8) * std.simd.f32x8.load_slice(b, from + i + 8)
+        let q = std.simd.f32x8.load_slice(a, at + i + 16) * std.simd.f32x8.load_slice(b, from + i + 16) + std.simd.f32x8.load_slice(a, at + i + 24) * std.simd.f32x8.load_slice(b, from + i + 24)
+        sum = sum + (p + q)
+        i += 32
+    }
+    let s = sum.to_array()
+    [(s[0] + s[2]) + (s[4] + s[6]), (s[1] + s[3]) + (s[5] + s[7])]
+}
+
+/// Every second weight of a half-band filter with `2 * n - 1` of them, each twice for left and right. The
+/// ones between are 0, but for the middle one, which is 1/2. A sinc under Kaiser's window.
+fn half_band(n: u64, beta: f64) -> Vec<f32> {
+    let mid = n.to_f64() - 1.0
+    let raw = [(sinc(((i / 2 * 2).to_f64() - mid) / 2.0) * kaiser(((i / 2 * 2).to_f64() - mid) / (mid + 1.0), beta)) for i in 0..n * 2]
+    let sum = raw.fold(0.0f64, { (a: f64, b: f64) -> f64 => a + b })
+    [(x / sum).to_f32() for x in raw]
+}
+
+/// Goes from one sample to four and back. Four samples of left and right in turn make one vector.
+struct Over { a: Vec<f32>, b: Vec<f32>, up: Ring, up2: Ring, down2: Ring, odd2: Ring, down: Ring, odd: Ring, last: [f32; 2] = [0.0f32; 2] }
+
+fn Over.new() -> Over { Over { a: half_band(32, 8.0), b: half_band(16, 8.0), up: Ring.new(32), up2: Ring.new(16), down2: Ring.new(16), odd2: Ring.new(16), down: Ring.new(32), odd: Ring.new(32) } }
+fn Over.hush(mut o: Over) { o.up.hush(); o.up2.hush(); o.down2.hush(); o.odd2.hush(); o.down.hush(); o.odd.hush(); o.last = [0.0f32; 2] }
+
+@inline fn Over.rise(mut o: Over, x: f64, y: f64) -> [f32; 8] {
+    o.up.put(rest(x).to_f32(), rest(y).to_f32())
+    let s = o.up.sum(o.a, 0)
+    o.up2.put(s[0] * 2.0, s[1] * 2.0)
+    let p = o.up2.sum(o.b, 0)
+    let (p2, p3) = (o.up2.back(0, 7), o.up2.back(1, 7))
+    o.up2.next()
+    o.up2.put(o.up.back(0, 15), o.up.back(1, 15))
+    let q = o.up2.sum(o.b, 0)
+    let (q2, q3) = (o.up2.back(0, 7), o.up2.back(1, 7))
+    o.up2.next()
+    o.up.next()
+    [p[0] * 2.0, p[1] * 2.0, p2, p3, q[0] * 2.0, q[1] * 2.0, q2, q3]
+}
+
+@inline fn Over.fall(mut o: Over, y: [f32; 8]) -> [f64; 2] {
+    o.down2.put(y[0], y[1])
+    o.odd2.put(y[2], y[3])
+    let p = o.down2.sum(o.b, 0)
+    // One sample of waiting here makes the whole delay a whole number.
+    o.down.put(o.last[0], o.last[1])
+    o.odd.put(p[0] + 0.5 * o.odd2.back(0, 8), p[1] + 0.5 * o.odd2.back(1, 8))
+    o.down2.next()
+    o.odd2.next()
+    o.down2.put(y[4], y[5])
+    o.odd2.put(y[6], y[7])
+    let q = o.down2.sum(o.b, 0)
+    o.last = [q[0] + 0.5 * o.odd2.back(0, 8), q[1] + 0.5 * o.odd2.back(1, 8)]
+    o.down2.next()
+    o.odd2.next()
+    let s = o.down.sum(o.a, 0)
+    let out = [(s[0] + 0.5 * o.odd.back(0, 16)).to_f64(), (s[1] + 0.5 * o.odd.back(1, 16)).to_f64()]
+    o.down.next()
+    o.odd.next()
+    out
+}
+
+/// The soft clipper y = x / sqrt(1 + x^2), averaged exactly between one sample and the next: the
+/// antiderivative method of Parker, Zavalishin and Le Bivic (2016). Its antiderivative is sqrt(1 + x^2),
+/// and (sqrt(1 + a^2) - sqrt(1 + b^2)) / (a - b) is (a + b) / (sqrt(1 + a^2) + sqrt(1 + b^2)), which
+/// never divides by nearly nothing.
+@derive(Copy) struct Clip { x: [f32; 2] = [0.0f32; 2], r: [f32; 2] = [1.0f32; 2] }
+/// Four samples of left and right at once.
+@inline(always) fn Clip.all(mut s: Clip, v: simd<f32, 8>) -> simd<f32, 8> {
+    let root = std.simd.f32x8.sqrt(v * v + std.simd.f32x8.splat(1.0))
+    let (x, r) = (v.to_array(), root.to_array())
+    let was = std.simd.f32x8.from_array([s.x[0], s.x[1], x[0], x[1], x[2], x[3], x[4], x[5]])
+    let was_root = std.simd.f32x8.from_array([s.r[0], s.r[1], r[0], r[1], r[2], r[3], r[4], r[5]])
+    s.x = [x[6], x[7]]
+    s.r = [r[6], r[7]]
+    (v + was) / (root + was_root)
+}
+/// As if it had stood still at `x` for ever.
+fn Clip.settle(mut s: Clip, x: f64) { let v = x.to_f32(); let r = (v * v + 1.0).sqrt(); s.x = [v, v]; s.r = [r, r] }
+@inline(always) fn all_of(x: f64) -> simd<f32, 8> { std.simd.f32x8.splat(x.to_f32()) }
+/// What `Clip.all` gives for a wave that stands still at `x`, to the last bit, so that silence stays silent.
+@inline(always) fn still(x: f64) -> simd<f32, 8> { let v = x.to_f32(); std.simd.f32x8.splat((v + v) / ((v * v + 1.0).sqrt() + (v * v + 1.0).sqrt())) }
+@inline(always) fn soft(x: f64) -> f64 { x / (1.0 + x * x).sqrt() }
+
+/// Takes away what stands still, which uneven clipping leaves.
+@derive(Copy) struct Level { s: Slope = Slope { g: 0.0005233 } }
+@inline(always) fn Level.at(mut l: Level, c: u64, x: f64) -> f64 { x - l.s.low(c, x) }
+
+// ---- saturation ----
+
+fn saturation_controls() -> Vec<tone.Control> {
+    [
+        dial("drive", "Drive", "Saturation", 0.0, 100.0, 30.0, "%", true, "Warmer, denser and then rough.")
+        pick("character", "Character", "Saturation", 0.0, ["Tape", "Tube", "Console", "Hard"], true, "How the sound gives way when it is pushed.")
+        dial("warmth", "Warmth", "Saturation", 0.0, 100.0, 20.0, "%", true, "Adds the octave above, which fills out thin sounds.")
+        dial("tone", "Tone", "Tone", -100.0, 100.0, 0.0, "%", true, "Darker or brighter afterwards.")
+        bent("keep", "Keep lows", "Tone", 20.0, 500.0, 20.0, "Hz", false, "Sounds below this stay clean.")
+        dial("output", "Output", "Output", -24.0, 12.0, 0.0, "dB", false, "The level after it.")
+    ]
+}
+
+/// Lean, second push, and how much treble is pushed harder and then put back.
+priv const WAYS: [(f64, f64, f64); 4] = [(0.05, 0.0, 6.0), (0.35, 0.9, 0.0), (0.0, 0.35, 2.0), (0.0, 4.0, 0.0)]
+
+@inline(always) priv fn pushed(x: f64, lean: f64, second: f64) -> f64 { let y = soft(x + lean) - soft(lean); if second > 0.0 { soft(y * second) / soft(second) } else { y } }
+
+struct Saturation {
+    over: Over, one: Clip = Clip {}, two: Clip = Clip {}, flat: Level = Level {}, before: Filter = Filter {}, after: Filter = Filter {}, tone: Filter = Filter {}, keep: Slope = Slope {}, on: Ramp = Ramp {}, lows: [Line; 2]
+    push: Ramp = Ramp {}, lean: Ramp = Ramp {}, out: Ramp = Ramp {}
+}
+fn Saturation.new() -> Saturation { Saturation { over: Over.new(), lows: [Line.new(64), Line.new(64)] } }
+fn Saturation.hush(mut s: Saturation) {
+    s.over.hush()
+    for l in mut s.lows { l.hush() }
+    s.before.hush()
+    s.after.hush()
+    s.tone.hush()
+    s.keep.s = [0.0f64; 2]
+    s.one = Clip {}
+    s.two = Clip {}
+    s.flat = Level {}
+}
+
+fn Saturation.step(mut s: Saturation, v: [f64], c: Cue) {
+    s.before.hold()
+    s.after.hold()
+    s.tone.hold()
+    s.keep.calm()
+    s.flat.s.calm()
+    let on: f64 = if v[4] > 20.5 { 1.0 } else { 0.0 }
+    s.on.go(if c.jump { on } else { toward(s.on.to, on) }, c.jump)
+    if !c.moved && !c.jump { s.push.go(s.push.to, false); s.lean.go(s.lean.to, false); s.out.go(s.out.to, false); return }
+    let way = WAYS[v[1].to_u64()]
+    let push = gain(v[0] * 0.36)
+    let lean = way.0 + v[2] * 0.006
+    s.push.go(push, c.jump)
+    s.lean.go(lean, c.jump)
+    if c.jump { s.one.settle(lean) }
+    // Sounds at -12 dB keep about the level they came with.
+    s.out.go(gain(v[5]) * 0.5 / (pushed(0.25 * push, lean, way.1) - pushed(-0.25 * push, lean, way.1)), c.jump)
+    s.before.go(high_shelf(3500.0, 0.6, way.2, HZ), c.jump)
+    s.after.go(high_shelf(3500.0, 0.6, -way.2, HZ), c.jump)
+    s.tone.go(high_shelf(2500.0, 0.6, if v[3] < 0.0 { v[3] * 0.18 } else { v[3] * 0.1 }, HZ), c.jump)
+    s.keep.go(v[4], HZ)
+}
+
+fn Saturation.run(mut s: Saturation, v: [f64], mut pcm: [f64]) {
+    let second = WAYS[v[1].to_u64()].1
+    let even = if second > 0.0 { 1.0 / soft(second) } else { 1.0 }
+    for i in 0..pcm.len / 2 {
+        let (push, lean, out) = (s.push.next(), s.lean.next(), s.out.next())
+        let on = s.on.next()
+        let low: [f64; 2] = [0.0f64; 2]
+        let x: [f64; 2] = [0.0f64; 2]
+        for c in 0..2u64 {
+            let a = pcm[i * 2 + c]
+            let l = s.keep.low(c, a) * on
+            s.lows[c].put(l)
+            low[c] = s.lows[c].back(DRIVE_LATE)
+            x[c] = s.before.one(c, a - l) * push
+        }
+        s.before.slide()
+        let y = s.one.all(std.simd.f32x8.from_array(s.over.rise(x[0], x[1])) + all_of(lean)) - still(lean)
+        if second > 0.0 { y = s.two.all(y * all_of(second)) * all_of(even) }
+        let z = s.over.fall(y.to_array())
+        for c in 0..2u64 { pcm[i * 2 + c] = s.tone.one(c, s.after.one(c, s.flat.at(c, z[c]))) * out + low[c] }
+        s.after.slide()
+        s.tone.slide()
+    }
+}
+
+// ---- overdrive ----
+
+fn overdrive_controls() -> Vec<tone.Control> {
+    [
+        dial("drive", "Drive", "Overdrive", 0.0, 100.0, 45.0, "%", true, "From an edge on hard notes to a singing sustain.")
+        dial("tone", "Tone", "Overdrive", 0.0, 100.0, 55.0, "%", true, "From round to cutting.")
+        dial("output", "Level", "Output", -24.0, 12.0, 0.0, "dB", true, "The level after it.")
+        dial("body", "Body", "Overdrive", 0.0, 100.0, 35.0, "%", false, "Lets more of the low notes into the drive.")
+        dial("mids", "Mids", "Overdrive", 0.0, 100.0, 40.0, "%", false, "Pushes the middle, so a guitar stands out.")
+        dial("uneven", "Uneven", "Overdrive", 0.0, 100.0, 30.0, "%", false, "One side of the wave gives way first, which sounds fuller.")
+    ]
+}
+
+struct Overdrive { over: Over, one: Clip = Clip {}, two: Clip = Clip {}, flat: Level = Level {}, low: Filter = Filter {}, mid: Filter = Filter {}, tone: Filter = Filter {}, push: Ramp = Ramp {}, lean: Ramp = Ramp {}, out: Ramp = Ramp {} }
+fn Overdrive.new() -> Overdrive { Overdrive { over: Over.new() } }
+fn Overdrive.hush(mut s: Overdrive) { s.over.hush(); s.low.hush(); s.mid.hush(); s.tone.hush(); s.one = Clip {}; s.two = Clip {}; s.flat = Level {} }
+
+fn Overdrive.step(mut s: Overdrive, v: [f64], c: Cue) {
+    s.low.hold()
+    s.mid.hold()
+    s.tone.hold()
+    s.flat.s.calm()
+    if !c.moved && !c.jump { s.push.go(s.push.to, false); s.lean.go(s.lean.to, false); s.out.go(s.out.to, false); return }
+    let push = gain(4.0 + v[0] * 0.42)
+    let lean = v[5] * 0.007
+    s.push.go(push, c.jump)
+    s.lean.go(lean, c.jump)
+    if c.jump { s.one.settle(lean) }
+    s.out.go(gain(v[2]) * 0.5 / (pushed(0.25 * push, lean, 1.2) - pushed(-0.25 * push, lean, 1.2)), c.jump)
+    // Lows go in quieter, as in the guitar pedals described by Yeh, Abel and Smith (2007).
+    s.low.go(low_shelf(spread(700.0, 90.0, v[3] / 100.0), 0.6, -18.0, HZ), c.jump)
+    s.mid.go(bell(850.0, 0.8, v[4] * 0.1, HZ), c.jump)
+    s.tone.go(low_pass(spread(900.0, 11000.0, v[1] / 100.0), 0.6, HZ), c.jump)
+}
+
+fn Overdrive.run(mut s: Overdrive, mut pcm: [f64]) {
+    let even = 1.0 / soft(1.2)
+    for i in 0..pcm.len / 2 {
+        let (push, lean, out) = (s.push.next(), s.lean.next(), s.out.next())
+        let x: [f64; 2] = [0.0f64; 2]
+        for c in 0..2u64 { x[c] = s.mid.one(c, s.low.one(c, pcm[i * 2 + c])) * push }
+        s.low.slide()
+        s.mid.slide()
+        let y = s.one.all(std.simd.f32x8.from_array(s.over.rise(x[0], x[1])) + all_of(lean)) - still(lean)
+        let z = s.over.fall((s.two.all(y * all_of(1.2)) * all_of(even)).to_array())
+        for c in 0..2u64 { pcm[i * 2 + c] = s.tone.one(c, s.flat.at(c, z[c])) * out }
+        s.tone.slide()
+    }
+}
+
+// ---- fuzz ----
+
+fn fuzz_controls() -> Vec<tone.Control> {
+    [
+        dial("fuzz", "Fuzz", "Fuzz", 0.0, 100.0, 60.0, "%", true, "From rough to a wall of sound.")
+        dial("tone", "Tone", "Tone", 0.0, 100.0, 50.0, "%", true, "From dark to thin and sharp.")
+        dial("octave", "Octave", "Fuzz", 0.0, 100.0, 0.0, "%", true, "Folds the sound over, so the octave above joins in.")
+        dial("output", "Level", "Output", -24.0, 12.0, 0.0, "dB", true, "The level after it.")
+        dial("starve", "Starve", "Fuzz", 0.0, 100.0, 10.0, "%", false, "As if the battery were empty: quiet sounds break up and stop.")
+        dial("scoop", "Scoop", "Tone", 0.0, 100.0, 30.0, "%", false, "Takes out the middle.")
+        bent("lows", "Low cut", "Tone", 20.0, 500.0, 50.0, "Hz", false, "Less low sound goes into the fuzz, which keeps it tight.")
+    ]
+}
+
+/// |x| averaged between samples in the same way. Its antiderivative is x|x| / 2.
+@inline(always) priv fn folded(a: f64, b: f64) -> f64 {
+    let (p, q) = (a.abs(), b.abs())
+    if (a >= 0.0) == (b >= 0.0) { (p + q) * 0.5 } else { (p * p + q * q) / (2.0 * (p + q) + 1.0e-30) }
+}
+
+struct Fuzz {
+    over: Over, last: [f64; 2] = [0.0f64; 2], hold: [f64; 2] = [0.0f64; 2], up: Clip = Clip {}, down: Clip = Clip {}, two: Clip = Clip {}, flat: Level = Level {}, mean: Slope = Slope { g: 0.0009 }
+    low: Filter = Filter {}, mid: Filter = Filter {}, tone: Filter = Filter {}, push: Ramp = Ramp {}, dead: Ramp = Ramp {}, fold: Ramp = Ramp {}, out: Ramp = Ramp {}
+}
+fn Fuzz.new() -> Fuzz { Fuzz { over: Over.new() } }
+fn Fuzz.hush(mut s: Fuzz) { s.over.hush(); s.low.hush(); s.mid.hush(); s.tone.hush(); s.up = Clip {}; s.down = Clip {}; s.two = Clip {}; s.flat = Level {}; s.last = [0.0f64; 2]; s.hold = [0.0f64; 2]; s.mean.s = [0.0f64; 2] }
+
+fn Fuzz.step(mut s: Fuzz, v: [f64], c: Cue) {
+    s.low.hold()
+    s.mid.hold()
+    s.tone.hold()
+    s.flat.s.calm()
+    s.mean.calm()
+    if !c.moved && !c.jump { s.push.go(s.push.to, false); s.dead.go(s.dead.to, false); s.fold.go(s.fold.to, false); s.out.go(s.out.to, false); return }
+    s.push.go(gain(18.0 + v[0] * 0.4), c.jump)
+    s.dead.go(v[4] * 0.012, c.jump)
+    s.fold.go(v[2] / 100.0, c.jump)
+    if c.jump { s.up.settle(s.dead.to); s.down.settle(-s.dead.to) }
+    s.out.go(gain(v[3]) * 0.3, c.jump)
+    s.low.go(high_pass(v[6], 0.7071, HZ), c.jump)
+    s.mid.go(bell(700.0, 0.6, v[5] * -0.16, HZ), c.jump)
+    s.tone.go(if v[1] < 50.0 { low_pass(spread(900.0, 9000.0, v[1] / 50.0), 0.7, HZ) } else { let t = v[1] / 50.0 - 1.0; Shape { m0: mix(0.0, 1.0, t), m1: mix(0.0, -0.3, t), m2: mix(1.0, 0.1, t), ..low_pass(spread(9000.0, 2200.0, t), 0.7, HZ) } }, c.jump)
+}
+
+fn Fuzz.run(mut s: Fuzz, mut pcm: [f64]) {
+    for i in 0..pcm.len / 2 {
+        let (push, dead, fold, out) = (s.push.next(), s.dead.next(), s.fold.next(), s.out.next())
+        let x: [f64; 2] = [0.0f64; 2]
+        for c in 0..2u64 { x[c] = s.low.one(c, pcm[i * 2 + c]) }
+        s.low.slide()
+        let y = s.over.rise(x[0], x[1])
+        let plain_only = fold == 0.0 && s.fold.to == 0.0
+        if plain_only { y = (std.simd.f32x8.from_array(y) * all_of(push)).to_array(); s.last = [0.0f64; 2]; s.mean.s = [0.0f64; 2] } else { for k in 0..8u64 {
+            let c = k & 1
+            // The fold is heard as the octave once its own average is taken out.
+            let a = y[k].to_f64()
+            let f = folded(a, s.last[c])
+            let plain = (a + s.last[c]) * 0.5
+            s.last[c] = a
+            y[k] = (mix(plain, (f - s.mean.low(c, f)) * 1.6, fold) * push).to_f32()
+        } }
+        // Two clippers apart leave a gap around zero, where quiet sounds get lost.
+        let w = std.simd.f32x8.from_array(y)
+        let z = s.over.fall(s.two.all((s.up.all(w + all_of(dead)) + s.down.all(w - all_of(dead))) * all_of(1.25)).to_array())
+        for c in 0..2u64 { pcm[i * 2 + c] = s.tone.one(c, s.mid.one(c, s.flat.at(c, z[c]))) * out }
+        s.mid.slide()
+        s.tone.slide()
+    }
+}
+
+// ---- bit and rate reduction ----
+
+fn crusher_controls() -> Vec<tone.Control> {
+    [
+        dial("bits", "Bits", "Crusher", 1.0, 16.0, 8.0, "", true, "Fewer steps in the wave: grit and noise around quiet sounds.")
+        bent("rate", "Sample rate", "Crusher", 200.0, 48000.0, 12000.0, "Hz", true, "Lower rings with false notes, like an old sampler.")
+        dial("smooth", "Smooth", "Crusher", 0.0, 100.0, 30.0, "%", true, "Softens the false notes.")
+        dial("shake", "Shake", "Crusher", 0.0, 100.0, 0.0, "%", false, "The sample rate wavers.")
+        dial("output", "Output", "Output", -24.0, 12.0, 0.0, "dB", false, "The level after it.")
+    ]
+}
+
+/// Holds the sound at a lower rate. It runs at four times the rate, so the steps themselves do not fold.
+struct Crusher { over: Over, held: [f32; 2] = [0.0f32; 2], phase: f64 = 0.0, turn: u64 = 0, before: Filter = Filter {}, after: Filter = Filter {}, out: Ramp = Ramp {}, q: Ramp = Ramp {} }
+fn Crusher.new() -> Crusher { Crusher { over: Over.new() } }
+fn Crusher.hush(mut s: Crusher) { s.over.hush(); s.before.hush(); s.after.hush(); s.held = [0.0f32; 2]; s.phase = 0.0; s.turn = 0 }
+fn Crusher.step(mut s: Crusher, v: [f64], c: Cue) {
+    s.before.hold()
+    s.after.hold()
+    s.out.go(gain(v[4]), c.jump)
+    s.q.go(std.f64.pow(2.0, v[0] - 1.0), c.jump)
+    if !c.moved && !c.jump { return }
+    let hz = spread(20000.0, std.num.clamp(v[1] * 0.45, 90.0, 20000.0), v[2] / 100.0)
+    s.before.go(low_pass(hz, 0.7071, HZ), c.jump)
+    s.after.go(low_pass(hz, 0.7071, HZ), c.jump)
+}
+fn Crusher.run(mut s: Crusher, v: [f64], mut pcm: [f64]) {
+    for i in 0..pcm.len / 2 {
+        let (out, q) = (s.out.next(), s.q.next())
+        let (a, b) = (s.before.one(0, pcm[i * 2]), s.before.one(1, pcm[i * 2 + 1]))
+        let y = s.over.rise(a, b)
+        s.before.slide()
+        for k in 0..4u64 {
+            s.phase += v[1] / FAST * (1.0 + 0.9 * v[3] / 100.0 * scatter(s.turn))
+            if s.phase >= 1.0 {
+                s.phase -= 1.0
+                s.turn = (s.turn + 1) & 0xffffff
+                for c in 0..2u64 { s.held[c] = ((y[k * 2 + c].to_f64() * q).round() / q).to_f32() }
+            }
+            y[k * 2] = s.held[0]
+            y[k * 2 + 1] = s.held[1]
+        }
+        let z = s.over.fall(y)
+        for c in 0..2u64 { pcm[i * 2 + c] = s.after.one(c, z[c]) * out }
+        s.after.slide()
+    }
+}

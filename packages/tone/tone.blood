@@ -22,6 +22,8 @@ pub struct Control {
     /// Written after the number: "%", "Hz", "ms", "dB", "st". Empty for plain numbers.
     unit: str = ""
     curve: Curve = .Even
+    /// How far apart its values are, such as 1 for octaves and voices. 0 for any value.
+    step: f64 = 0.0
     /// For a choice between named things. The value is then the place in this list.
     choices: Vec<str> = []
     /// One short sentence for its note: what a person hears when they turn it up.
@@ -34,7 +36,8 @@ pub struct Control {
 pub fn Control.keep(c: Control, v: f64) -> f64 {
     if !(v >= c.low) { return c.low }
     let n = std.num.min(v, c.high)
-    if c.choices.len() > 0 { n.round() } else { n }
+    if c.choices.len() > 0 { return n.round() }
+    if c.step > 0.0 { std.num.min(c.high, c.low + ((n - c.low) / c.step).round() * c.step) } else { n }
 }
 
 /// Where a value sits on its slider, from 0 to 1, and back.
@@ -52,10 +55,34 @@ pub fn Control.at(c: Control, share: f64) -> f64 {
 @derive(Eq)
 pub struct Preset { name: str, group: str, values: Vec<(str, f64)> = [] }
 
+/// One member of a family, for the sound browser and the menu that adds effects.
+@derive(Eq)
+pub struct About {
+    /// Kept in songs, so it never changes after a release.
+    id: str
+    name: str, group: str
+    /// What it is good for, in one short line.
+    hint: str
+    /// The usual blend of an effect, in percent.
+    wet: f64 = 100.0
+    /// The lowest and the highest key that suit an instrument.
+    low: i64 = 0, high: i64 = 127
+}
+
+/// Where the song is at the first sample of the next block. `running` is off while only live
+/// keys sound. The beat then stays where it is, and anything in time counts on by itself from there.
+@derive(Copy) pub struct Place { beat: f64 = 0.0, bpm: f64 = 120.0, running: bool = false }
+
+/// One step of a ready-made chain: an effect, the controls that differ from their usual value, and its blend.
+@derive(Eq) pub struct Step { effect: str, values: Vec<(str, f64)> = [], wet: f64 = 100.0 }
+@derive(Eq) pub struct Chain { name: str, group: str, hint: str, steps: Vec<Step> = [] }
+
 test "a slider goes to a value and back, and choices are whole" {
     let c = Control { id: "cutoff", name: "Cutoff", group: "Filter", low: 20.0, high: 20000.0, usual: 2000.0, curve: .Bent }
     for v in [20.0f64, 440.0, 2000.0, 20000.0] { assert (c.at(c.share(v)) - v).abs() < 1.0e-6 * v }
     assert c.keep(5.0) == 20.0 && c.keep(0.0 / 0.0) == 20.0 && c.at(2.0) == 20000.0
     let w = Control { id: "wave", name: "Wave", group: "Oscillator", high: 2.0, choices: ["Sine", "Saw", "Square"] }
     assert w.keep(1.4) == 1.0 && w.keep(9.0) == 2.0
+    let o = Control { id: "octave", name: "Octave", group: "Oscillator", low: -3.0, high: 3.0, step: 1.0 }
+    assert o.keep(0.6) == 1.0 && o.keep(-2.4) == -2.0 && o.at(0.55) == 0.0 && o.at(0.6) == 1.0 && o.share(1.2) == o.share(1.0)
 }

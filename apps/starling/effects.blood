@@ -147,6 +147,8 @@ priv fn squeezed(x: f32, mut env: f32, s: Squeeze) -> f32 {
 /// One effect with its memory. Only the parts its kind uses hold any.
 pub struct Unit {
     name: str = "", amount: f64 = -1.0
+    /// One of those that remember, in place of everything below.
+    gear: Vec<Geared> = []
     priv work: Work = .Pass
     /// Drive's gain, or how much of an echo comes back.
     priv gain: f32 = 0.0

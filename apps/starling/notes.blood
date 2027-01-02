@@ -10,11 +10,19 @@ fn in_scale(p: i64, key: i64, minor: bool) -> bool {
     if minor { d == 0 || d == 2 || d == 3 || d == 5 || d == 7 || d == 8 || d == 10 } else { d == 0 || d == 2 || d == 4 || d == 5 || d == 7 || d == 9 || d == 11 }
 }
 
-fn App.pitch_rows(s: App) -> i64 { if s.edit == .Steps { PADS.len.to_i64() } else if s.expanded && s.info.h >= 680.0 { 24 } else { 12 } }
+/// The rows of the steps: the pads of the kit, and whatever else the clip plays.
+fn App.pads(s: App) -> Vec<(i64, str)> {
+    let t = match s.at() { .Some(i) => s.doc.song.tracks[i], .None => { return [] } }
+    if t.kind != "Instrument" { return [(p.0, p.1.clone()) for p in PADS] }
+    let out: Vec<(i64, str)> = [(36, "Kick"), (38, "Snare"), (37, "Side stick"), (39, "Clap"), (42, "Hat closed"), (46, "Hat open"), (41, "Low tom"), (45, "Middle tom"), (48, "High tom"), (49, "Crash"), (51, "Ride"), (70, "Shaker")]
+    if s.spot() is .Some(p) { for n in s.doc.song.tracks[p.0].clips[p.1].notes { if out.len() < 18 && !(out.any { o => o.0 == n.pitch }) { for k in drummer.keys() { if k.0 == n.pitch { out.push((k.0, k.1.clone())) } } } } }
+    move out
+}
+fn App.pitch_rows(s: App) -> i64 { if s.edit == .Steps { s.pads().len().to_i64() } else if s.expanded && s.info.h >= 680.0 { 24 } else { 12 } }
 /// The pitch of a row, counted from the top.
-fn App.row_pitch(s: App, row: i64) -> i64 { if s.edit == .Steps { PADS[std.num.clamp(row, 0, PADS.len.to_i64() - 1).to_u64()].0 } else { s.pitch + s.pitch_rows() - 1 - row } }
+fn App.row_pitch(s: App, row: i64) -> i64 { if s.edit == .Steps { let p = s.pads(); p[std.num.clamp(row, 0, p.len().to_i64() - 1).to_u64()].0 } else { s.pitch + s.pitch_rows() - 1 - row } }
 fn App.pitch_row(s: App, pitch: i64) -> Option<i64> {
-    if s.edit == .Steps { for i in 0..PADS.len { if PADS[i].0 == pitch { return .Some(i.to_i64()) } }; return .None }
+    if s.edit == .Steps { let p = s.pads(); for i in 0..p.len() { if p[i].0 == pitch { return .Some(i.to_i64()) } }; return .None }
     let r = s.pitch + s.pitch_rows() - 1 - pitch
     if r >= 0 && r < s.pitch_rows() { .Some(r) } else { .None }
 }
@@ -227,7 +235,7 @@ fn App.sounding(s: App) -> Song {
         song.tracks[i].paste_take(c, song.loop_in, song.loop_out, mut Ids.fixed(7))
     } } }
     if s.comparing && s.panel != .Some(.Mastering) {
-        if s.trying is .Some(t) { if song.find(t.id) is .Some(i) { song.tracks[i].params = t.params.clone() } }
+        if s.trying is .Some(t) { if song.find(t.id) is .Some(i) { song.tracks[i] = t.clone() } }
         else { song.finish = 0.0; song.finish_gain = 0.0 }
     }
     move song

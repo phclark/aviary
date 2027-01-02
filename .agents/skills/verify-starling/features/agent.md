@@ -6,6 +6,7 @@ A coding agent can read and change the song in an open window through a local co
 
 - `agent-attach` finds the open window without setup.
 - `agent-edit` plans a change, then applies it once.
+- `agent-sounds` finds the instruments, effects and the drummer, and plays them.
 - `agent-stale` refuses a plan after the person changed the song.
 - `agent-busy` refuses changes while the person plays, records or holds something.
 - `agent-export` saves a copy without touching the open file.
@@ -29,6 +30,8 @@ The helper speaks one JSON message a line, so a shell is enough. Below `$M` is t
 ```
 
 The third answer lists seven tools. The fourth names Night Relay, its tracks and a `version`. Use that version with `plan_edit`, and what it returns with `apply_edit`. The window's title gets a `*`, and `history` takes the edit back.
+
+For the new sounds, call `catalog` first without arguments, then with `{"item":"strings/violin"}`, `{"item":"compressor"}` or `{"item":"drummer"}`. Each answer lists the controls with their range. A `plan_edit` with a track of kind `Instrument` (`"instrument":"strings/violin"`), an `effect` and a track of kind `Drummer` with a `drummer` action makes a playable part. After `apply_edit` the window shows the new tracks, the effect's card and the drummer's pattern.
 
 `./nest test starling starlingmcp starlingtools agent` proves the rules, the schemas, the limits and who may connect.
 

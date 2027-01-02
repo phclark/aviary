@@ -12,6 +12,10 @@
 | `packages/jacks` | Sound devices and MIDI ports through Windows and macOS, and what keeps several of them in step |
 | `packages/guests` | VST3 plug-ins, each in a process of its own |
 | `packages/tone` | How instruments and effects describe their controls, and the [contract](../packages/tone/README.md) they keep |
+| `packages/strings` | Guitars, basses, mandolin, banjo and violin as [physical models](../packages/strings/README.md), for Starling |
+| `packages/synth` | Starling's [synthesizer](../packages/synth/README.md): oscillators, filters, modulation, arpeggiator and its sounds |
+| `packages/effects` | Starling's [effects](../packages/effects/README.md), their presets and chains |
+| `packages/drummer` | A modeled drum kit for Starling, and a drummer who plays it by a few settings |
 | `packages/update` | Finds, checks and installs new releases |
 | `assets` | Fonts and icons every app ships |
 | `tools/nest` | The task runner: checks, tests, builds and packages. Start it with `./nest` |
@@ -19,7 +23,10 @@
 | `tools/hooks` | Git hooks |
 | `tools/release-proof` | Offers a packaged app as a newer release on this computer, to prove an update before it is out |
 | `tools/jack-proof`, `tools/reel-proof` | Small programs that show what sound devices and movie files do on this computer |
+| `tools/synth-proof` | Renders the synthesizer to memory and files and measures it. It never plays |
+| `tools/listen` | Writes what the effects and the drummer sound like into files, and times them. Plays nothing |
 | `tools/guest-proof`, `tools/guest-file` | Runs plug-ins the way Starling does, and a plug-in that misbehaves when asked |
+| `tools/strings-proof` | Renders the string instruments to sound files and measures their speed |
 | `docs` | This page and the [design](design.md) |
 | `.agents` | Skills for coding agents. `./nest setup` links them into `.claude` |
 | `.github/workflows` | Builds after every change on `main`, and releases |

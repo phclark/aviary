@@ -1,0 +1,82 @@
+/// Measures every piece of the drum kit, and how long a busy bar takes.
+namespace listen
+
+/// Energy of one octave band, in dB, from a few sines across it.
+priv fn band(pcm: [f32], hz: f64) -> f64 {
+    let sum = 0.0f64
+    let n = std.num.min(pcm.len / 2, 12000)
+    for k in 0..6u64 {
+        let w = hz * (0.75 + 0.1 * k.to_f64()) * 6.283185307179586 / 48000.0
+        let (c, s, a, b) = (w.cos(), w.sin(), 1.0f64, 0.0f64)
+        let (x, y) = (0.0f64, 0.0f64)
+        for i in 0..n { let v = (pcm[i * 2] + pcm[i * 2 + 1]).to_f64() * 0.5; x += v * a; y += v * b; let t = a * c - b * s; b = a * s + b * c; a = t }
+        sum += x * x + y * y
+    }
+    10.0 * std.f64.log10(sum * hz / 1000.0 + 1.0e-12)
+}
+
+fn a_kit(named: [(str, f64)]) -> drummer.Player {
+    let p = drummer.Player.new(1)
+    let list = drummer.controls()
+    for n in named { for i in 0..list.len() { if list[i].id == n.0 { p.set(i, n.1) } } }
+    move p
+}
+fn kit_run(mut p: drummer.Player, n: u64) -> Vec<f32> {
+    let out = Vec.filled<f32>(n / 256 * 512, 0.0)
+    for b in 0..n / 256 { p.run(mut out.items.slice_mut(b * 512, b * 512 + 512)) }
+    move out
+}
+
+/// One row for each key: peak, energy, the time to fall by 20 and 60 dB, and where its energy lies.
+fn show_pieces() needs { std.sys.Stdio } {
+    for kit in 0..5u64 {
+        say("kit ${kit}            peak   energy  -20 dB   -60 dB   60  120  250  500   1k   2k   4k   8k  14k")
+        for k in drummer.keys() {
+            let p = a_kit([("kit", kit.to_f64()), ("room", 0.0), ("differ", 0.0)])
+            p.on(k.0, 0.9, 1.0, 0)
+            if k.0 == 40 { p.off(40, 20000) }
+            let pcm = kit_run(mut p, 48000 * 3)
+            let (e, top, at20, at60) = (0.0f64, 0.0f64, 0.0f64, 0.0f64)
+            for x in pcm { e += (x * x).to_f64(); top = std.num.max(top, x.abs().to_f64()) }
+            let most = 0.0f64
+            for b in 0..pcm.len() / 480 { let s = 0.0f64; for i in 0..480u64 { let x = pcm[b * 480 + i].to_f64(); s += x * x }; most = std.num.max(most, s); if s > most * 0.01 { at20 = b.to_f64() * 0.005 }; if s > most * 1.0e-6 { at60 = b.to_f64() * 0.005 } }
+            let row = "${wide(k.1, 18)} ${wide(short(20.0 * std.f64.log10(top + 1.0e-9), 1), 6)} ${wide(short(10.0 * std.f64.log10(e / 48000.0 + 1.0e-12), 1), 7)} ${wide(short(at20, 2), 8)} ${wide(short(at60, 2), 8)}"
+            let most_band = -200.0f64
+            let bands: Vec<f64> = []
+            for hz in [60.0f64, 120.0, 250.0, 500.0, 1000.0, 2000.0, 4000.0, 8000.0, 14000.0] { let v = band(pcm, hz); bands.push(v); most_band = std.num.max(most_band, v) }
+            for v in bands { row = "${row} ${wide(short(v - most_band, 0), 4)}" }
+            say(row)
+        }
+    }
+}
+
+/// A bar that no person could play: all pieces, sixteenths, loud.
+fn pace_kit() needs { std.sys.Stdio } {
+    for kit in 0..5u64 {
+        let p = a_kit([("kit", kit.to_f64()), ("room", 50.0)])
+        let pcm = Vec.filled<f32>(512, 0.0)
+        let (sum, worst, top) = (0u64, 0u64, 0.0f32)
+        let blocks: u64 = 1500
+        for b in 0..blocks {
+            for i in 0..512u64 { pcm[i] = 0.0 }
+            let from = std.perf.now_ns()
+            // Sixteenths at 120 beats a minute are 6000 samples apart.
+            for s in b * 256 / 6000..(b * 256 + 255) / 6000 + 1 {
+                if s * 6000 < b * 256 { continue }
+                let at = s * 6000 - b * 256
+                p.on(51, 0.8, 1.0, at)
+                p.on(42, 0.6, 1.0, at)
+                p.on(38, if s % 4 == 0 { 0.9 } else { 0.3 }, 1.0, at)
+                if s % 2 == 0 { p.on(36, 0.9, 1.0, at); p.on(70, 0.7, 1.0, at) }
+                if s % 8 == 0 { p.on(49, 0.9, 1.0, at); p.on(57, 0.8, 1.0, at) }
+                if s % 4 == 2 { p.on(46, 0.7, 1.0, at); p.on(41, 0.8, 1.0, at) }
+            }
+            p.run(mut pcm)
+            let took = std.perf.now_ns() - from
+            sum += took
+            if b > 20 { worst = std.num.max(worst, took) }
+            for x in pcm { top = std.num.max(top, x.abs()) }
+        }
+        say("kit ${kit}: ${short(sum.to_f64() / (blocks.to_f64() * 256.0 / 48000.0 * 1.0e9) * 100.0, 2)}% of a core, slowest block ${short(worst.to_f64() / 1.0e6, 3)} ms, peak ${short(top.to_f64(), 2)}")
+    }
+}

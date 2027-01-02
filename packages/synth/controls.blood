@@ -1,0 +1,306 @@
+/// Everything that can be set, in the order of the panel. The engine reads values by their place in this
+/// list. The constants below name those places, and a test keeps both in step.
+namespace synth
+
+pub const MACRO: u64 = 0
+const VOICES: u64 = 4
+const PLAY: u64 = 5
+const GLIDE: u64 = 6
+const GLIDE_WHEN: u64 = 7
+const DRIFT: u64 = 8
+const TUNE: u64 = 9
+const OCTAVE: u64 = 10
+
+/// Three oscillators, each with the same controls.
+pub const OSC: u64 = 11
+pub const OSC_N: u64 = 20
+const WAVE: u64 = 0
+const LEVEL: u64 = 1
+const SHAPE: u64 = 2
+const OCT: u64 = 3
+const SEMI: u64 = 4
+const FINE: u64 = 5
+const PAN: u64 = 6
+const UNISON: u64 = 7
+const DETUNE: u64 = 8
+const BLEND: u64 = 9
+const WIDTH: u64 = 10
+const WARP: u64 = 11
+const BY: u64 = 12
+const FM_FROM: u64 = 13
+const FM: u64 = 14
+const RING: u64 = 15
+const START: u64 = 16
+const LOOSE: u64 = 17
+const ROUTE: u64 = 18
+const KEYS: u64 = 19
+
+const SUB: u64 = 71
+const NOISE: u64 = 75
+
+pub const FILTER: u64 = 80
+pub const FILTER_N: u64 = 10
+const KIND: u64 = 0
+const CUTOFF: u64 = 1
+const RESONANCE: u64 = 2
+const DRIVE: u64 = 3
+const TRACK: u64 = 4
+const SWEEP: u64 = 5
+const HIT: u64 = 6
+const COLOR: u64 = 7
+const SPREAD: u64 = 8
+const MIX: u64 = 9
+const ORDER: u64 = 100
+const BALANCE: u64 = 101
+
+pub const ENV: u64 = 102
+pub const ENV_N: u64 = 8
+const DELAY: u64 = 0
+const ATTACK: u64 = 1
+const HOLD: u64 = 2
+const DECAY: u64 = 3
+const SUSTAIN: u64 = 4
+const RELEASE: u64 = 5
+const RISE: u64 = 6
+const FALL: u64 = 7
+
+pub const LFO: u64 = 126
+pub const LFO_N: u64 = 7
+const SWING: u64 = 0
+const RATE: u64 = 1
+const BEAT: u64 = 2
+const PHASE: u64 = 3
+const FADE: u64 = 4
+const MODE: u64 = 5
+const DEPTH: u64 = 6
+
+const STEPS: u64 = 147
+pub const STEP: u64 = 151
+const ARP: u64 = 167
+pub const MATRIX: u64 = 173
+pub const SLOTS: u64 = 16
+const OUT: u64 = 237
+pub const COUNT: u64 = 242
+
+/// The waves, in the order of the choice. Saw and Pulse come from one table read twice.
+pub const WAVES: [str; 20] = ["Sine", "Triangle", "Saw", "Pulse", "Vocal", "Glass", "Organ", "Reed", "Metal", "Growl", "Sweep", "Bell", "Hollow", "Digital", "Bowed", "Brass", "Choir", "Plucked", "Tine", "Buzz"]
+const SAW: u64 = 2
+const PULSE: u64 = 3
+
+pub const FILTERS: [str; 13] = ["Off", "Low 12", "Low 24", "High 12", "High 24", "Band 12", "Band 24", "Notch 12", "Notch 24", "Ladder", "Comb", "Hollow comb", "Vowel"]
+const LADDER: u64 = 9
+const COMB: u64 = 10
+const HOLLOW: u64 = 11
+const VOWEL: u64 = 12
+
+pub const SHAPES: [str; 7] = ["Sine", "Triangle", "Rise", "Fall", "Square", "Steps", "Wander"]
+
+/// Times in the song and how many beats each lasts. A bar has four.
+pub const BEATS: [str; 15] = ["4 bars", "2 bars", "1 bar", "1/2", "1/2 triplet", "1/4 dotted", "1/4", "1/4 triplet", "1/8 dotted", "1/8", "1/8 triplet", "1/16 dotted", "1/16", "1/16 triplet", "1/32"]
+const LENGTHS: [f64; 15] = [16.0, 8.0, 4.0, 2.0, 4.0 / 3.0, 1.5, 1.0, 2.0 / 3.0, 0.75, 0.5, 1.0 / 3.0, 0.375, 0.25, 1.0 / 6.0, 0.125]
+
+/// What can move a control.
+pub const SOURCES: [str; 19] = ["Nothing", "Amp envelope", "Filter envelope", "Free envelope", "LFO 1", "LFO 2", "LFO 3", "Steps", "Velocity", "Key", "Wheel", "Bend", "Chance", "Every other note", "Macro 1", "Macro 2", "Macro 3", "Macro 4", "Always"]
+
+/// What can be moved: its name in the matrix, and the control that it moves.
+pub struct Aim { name: str, short: str, control: u64 }
+pub const TARGETS: u64 = 56
+const AIM_OSC: u64 = 2
+const AIM_OSC_N: u64 = 8
+const AIM_SUB: u64 = 26
+const AIM_NOISE: u64 = 27
+const AIM_HISS: u64 = 28
+const AIM_FILTER: u64 = 29
+const AIM_FILTER_N: u64 = 6
+const AIM_BALANCE: u64 = 41
+const AIM_TIMES: u64 = 42
+const AIM_RATE: u64 = 48
+const AIM_DEPTH: u64 = 51
+const AIM_VOLUME: u64 = 54
+const AIM_PAN: u64 = 55
+
+/// The targets of the matrix, in the order of its choice.
+pub fn aims() -> Vec<Aim> {
+    let out: Vec<Aim> = [Aim { name: "Nothing", short: "none", control: COUNT }, Aim { name: "Pitch", short: "pitch", control: TUNE }]
+    for (i, n, low) in [(0u64, "A", "a"), (1u64, "B", "b"), (2u64, "C", "c")] {
+        for (what, short, at) in [("pitch", "pitch", FINE), ("shape", "shape", SHAPE), ("level", "level", LEVEL), ("pan", "pan", PAN), ("detune", "detune", DETUNE), ("warp", "warp", BY), ("FM", "fm", FM), ("ring", "ring", RING)] {
+            out.push(Aim { name: "$n $what", short: "$low.$short", control: OSC + i * OSC_N + at })
+        }
+    }
+    out.push(Aim { name: "Sub level", short: "sub", control: SUB + 2 })
+    out.push(Aim { name: "Noise level", short: "noise", control: NOISE + 1 })
+    out.push(Aim { name: "Noise color", short: "hiss", control: NOISE + 2 })
+    for i in 0..2u64 {
+        for (what, short, at) in [("cutoff", "cut", CUTOFF), ("resonance", "res", RESONANCE), ("drive", "drive", DRIVE), ("color", "color", COLOR), ("mix", "mix", MIX), ("envelope", "env", SWEEP)] {
+            out.push(Aim { name: "Filter ${i + 1} $what", short: "f${i + 1}.$short", control: FILTER + i * FILTER_N + at })
+        }
+    }
+    out.push(Aim { name: "Filter balance", short: "balance", control: BALANCE })
+    for (i, n, short) in [(0u64, "Amp", "amp"), (1u64, "Filter", "fil")] {
+        for (what, s, at) in [("attack", "attack", ATTACK), ("decay", "decay", DECAY), ("release", "release", RELEASE)] {
+            out.push(Aim { name: "$n $what", short: "$short.$s", control: ENV + i * ENV_N + at })
+        }
+    }
+    for i in 0..3u64 { out.push(Aim { name: "LFO ${i + 1} rate", short: "lfo${i + 1}.rate", control: LFO + i * LFO_N + RATE }) }
+    for i in 0..3u64 { out.push(Aim { name: "LFO ${i + 1} depth", short: "lfo${i + 1}.depth", control: LFO + i * LFO_N + DEPTH }) }
+    out.push(Aim { name: "Volume", short: "volume", control: OUT + 4 })
+    out.push(Aim { name: "Pan", short: "pan", control: OUT + 1 })
+    move out
+}
+
+priv fn list(xs: [str]) -> Vec<str> { [x.clone() for x in xs] }
+priv fn pick(id: str, name: str, group: str, choices: [str], usual: u64, hint: str, front: bool) -> tone.Control {
+    tone.Control { id: id.clone(), name: name.clone(), group: group.clone(), high: (choices.len - 1).to_f64(), usual: usual.to_f64(), choices: list(choices), hint: hint.clone(), front }
+}
+/// A control in percent.
+priv fn part(id: str, name: str, group: str, usual: f64, hint: str, front: bool) -> tone.Control { tone.Control { id: id.clone(), name: name.clone(), group: group.clone(), usual, unit: "%", hint: hint.clone(), front } }
+/// A control in percent that goes both ways from the middle.
+priv fn both(id: str, name: str, group: str, usual: f64, hint: str, front: bool) -> tone.Control { tone.Control { id: id.clone(), name: name.clone(), group: group.clone(), low: -100.0, usual, unit: "%", hint: hint.clone(), front } }
+priv fn time(id: str, name: str, group: str, high: f64, usual: f64, hint: str, front: bool) -> tone.Control { tone.Control { id: id.clone(), name: name.clone(), group: group.clone(), high, usual, unit: "ms", curve: .Bent, hint: hint.clone(), front } }
+
+pub fn controls() -> Vec<tone.Control> {
+    let c: Vec<tone.Control> = []
+    for i in 1..5u64 { c.push(part("macro_$i", "Macro $i", "Macros", 0.0, "Changes several things at once. Each sound decides which.", true)) }
+
+    let g = "Voices"
+    c.push(tone.Control { id: "voices", name: "Voices", step: 1.0, group: g.clone(), low: 1.0, high: 16.0, usual: 8.0, hint: "How many notes can sound at once." })
+    c.push(pick("play", "Play", g, ["Chords", "One note", "Smooth line"], 0, "Chords, one note at a time, or one note that slides on without a new start.", true))
+    c.push(time("glide", "Glide", g, 3000.0, 0.0, "How long the pitch takes from one note to the next.", true))
+    c.push(pick("glide_when", "Glide when", g, ["Always", "Keys overlap"], 0, "Glides between all notes, or only when the keys overlap.", false))
+    c.push(part("drift", "Drift", g, 10.0, "Lets pitch and filter wander a little, like old circuits.", false))
+    c.push(tone.Control { id: "tune", name: "Tune", group: g.clone(), low: -100.0, usual: 0.0, unit: "cents", hint: "Moves every oscillator up or down by less than a key." })
+    c.push(tone.Control { id: "octave", name: "Octave", step: 1.0, group: g.clone(), low: -3.0, high: 3.0, unit: "oct", hint: "Moves every oscillator by whole octaves." })
+
+    let feeds: [str; 5] = ["Oscillator B", "Oscillator C", "Sub", "Noise", "Itself"]
+    for (n, p, usual, from, ring) in [("A", "a", 70.0f64, 0u64, "oscillator B"), ("B", "b", 0.0, 1u64, "oscillator C"), ("C", "c", 0.0, 2u64, "the sub")] {
+        let g = "Oscillator $n"
+        let first = n == "A"
+        c.push(pick("${p}_wave", "Wave", g, WAVES, SAW, "The wave that this oscillator repeats.", true))
+        c.push(part("${p}_level", "Level", g, usual, "How loud this oscillator is.", true))
+        c.push(part("${p}_shape", "Shape", g, 0.0, "Changes the wave: how narrow a pulse is, or where you are in a moving wave.", true))
+        c.push(tone.Control { id: "${p}_octave", name: "Octave", step: 1.0, group: g.clone(), low: -4.0, high: 4.0, unit: "oct", hint: "Moves this oscillator by whole octaves." })
+        c.push(tone.Control { id: "${p}_semi", name: "Semitones", step: 1.0, group: g.clone(), low: -12.0, high: 12.0, unit: "st", hint: "Moves this oscillator by keys." })
+        c.push(tone.Control { id: "${p}_fine", name: "Fine", group: g.clone(), low: -100.0, unit: "cents", hint: "Moves this oscillator by less than a key, so it beats against the others." })
+        c.push(both("${p}_pan", "Pan", g, 0.0, "Moves this oscillator to the left or right.", false))
+        c.push(tone.Control { id: "${p}_unison", name: "Unison", step: 1.0, group: g.clone(), low: 1.0, high: 16.0, usual: 1.0, hint: "How many copies of the wave play together. More sound fuller.", front: first })
+        c.push(tone.Control { id: "${p}_detune", name: "Detune", group: g.clone(), usual: 15.0, unit: "cents", curve: .Bent, hint: "How far apart the copies are in pitch.", front: first })
+        c.push(part("${p}_blend", "Blend", g, 75.0, "How loud the outer copies are next to the middle one.", false))
+        c.push(part("${p}_width", "Width", g, 80.0, "Spreads the copies between left and right.", false))
+        c.push(pick("${p}_warp", "Warp", g, ["Off", "Sync", "Bend"], 0, "Sync restarts a faster wave at every cycle. Bend squeezes one half of the wave.", false))
+        c.push(part("${p}_warp_by", "Warp by", g, 0.0, "How strong the warp is. In Sync, up to four octaves.", false))
+        c.push(pick("${p}_fm_from", "FM from", g, feeds[from..5], 0, "What pushes the phase of this oscillator.", false))
+        c.push(part("${p}_fm", "FM", g, 0.0, "How hard it is pushed: first brighter, then like metal.", false))
+        c.push(part("${p}_ring", "Ring", g, 0.0, "Multiplies this oscillator with $ring, for bells and robots.", false))
+        c.push(part("${p}_start", "Start", g, 0.0, "Where in the wave each note begins.", false))
+        c.push(part("${p}_loose", "Loose start", g, 100.0, "How much chance decides where the wave begins. At 0 every note starts alike.", false))
+        c.push(pick("${p}_route", "Goes to", g, ["Filter 1", "Filter 2", "Both", "Past the filters"], 0, "Which filter this oscillator goes through.", false))
+        c.push(pick("${p}_keys", "Keys", g, ["Play its pitch", "Leave its pitch"], 0, "Whether the keys change its pitch. If not, it stays on middle C.", false))
+    }
+
+    let g = "Sub and noise"
+    c.push(pick("sub_wave", "Sub wave", g, ["Sine", "Triangle", "Square", "Saw"], 0, "The wave of the sub oscillator.", false))
+    c.push(tone.Control { id: "sub_octave", name: "Sub octave", step: 1.0, group: g.clone(), low: -3.0, high: 0.0, usual: -1.0, unit: "oct", hint: "How far below the note the sub plays." })
+    c.push(part("sub_level", "Sub", g, 0.0, "Adds weight below the note.", true))
+    c.push(pick("sub_route", "Sub goes to", g, ["Filter 1", "Filter 2", "Both", "Past the filters"], 3, "Which filter the sub goes through.", false))
+    c.push(pick("noise_kind", "Noise kind", g, ["Hiss", "Crackle", "Digital"], 0, "Steady hiss, single crackles, or noise that follows the key.", false))
+    c.push(part("noise_level", "Noise", g, 0.0, "Adds breath, wind or dust.", true))
+    c.push(both("noise_color", "Noise color", g, 0.0, "Darker to the left, brighter to the right.", false))
+    c.push(part("noise_width", "Noise width", g, 50.0, "Spreads the noise between left and right.", false))
+    c.push(pick("noise_route", "Noise goes to", g, ["Filter 1", "Filter 2", "Both", "Past the filters"], 0, "Which filter the noise goes through.", false))
+
+    for i in 0..2u64 {
+        let (g, p, first) = ("Filter ${i + 1}", "f${i + 1}", i == 0)
+        c.push(pick("${p}_type", "Type", g, FILTERS, if first { 2 } else { 0 }, "What the filter lets through. Ladder is warm, Comb rings like a string, Vowel speaks.", true))
+        c.push(tone.Control { id: "${p}_cutoff", name: "Cutoff", group: g.clone(), low: 20.0, high: 20000.0, usual: if first { 12000.0 } else { 1000.0 }, unit: "Hz", curve: .Bent, hint: "Where the filter works. Lower is darker in a low filter.", front: true })
+        c.push(part("${p}_resonance", "Resonance", g, 0.0, "Lifts the sound at the cutoff until it whistles.", true))
+        c.push(part("${p}_drive", "Drive", g, 0.0, "Pushes the sound into the filter until it growls.", false))
+        c.push(tone.Control { id: "${p}_keys", name: "Follow keys", group: g.clone(), low: -100.0, high: 200.0, usual: 0.0, unit: "%", hint: "Moves the cutoff with the keys. At 100 it follows the pitch exactly." })
+        c.push(both("${p}_envelope", "Envelope", g, 0.0, "How far the filter envelope moves the cutoff.", first))
+        c.push(part("${p}_velocity", "Velocity", g, 0.0, "How much a soft touch lowers the cutoff.", false))
+        c.push(part("${p}_color", "Color", g, 50.0, "The vowel from A to U, or how brightly a comb rings. Other types don't use it.", false))
+        c.push(both("${p}_spread", "Spread", g, 0.0, "Moves the cutoff apart on the left and right.", false))
+        c.push(part("${p}_mix", "Mix", g, 100.0, "How much of the sound goes through the filter.", false))
+    }
+    c.push(pick("order", "Order", "Filter 2", ["Filter 1, then 2", "Side by side"], 0, "One filter after the other, or both at once.", false))
+    c.push(both("balance", "Balance", "Filter 2", 0.0, "Which filter is louder when they work side by side.", false))
+
+    for (p, g, a, d, s, r) in [("amp", "Amp envelope", 2.0f64, 300.0f64, 80.0f64, 120.0f64), ("filter", "Filter envelope", 2.0, 400.0, 0.0, 200.0), ("free", "Free envelope", 2.0, 400.0, 0.0, 200.0)] {
+        let first = p != "free"
+        c.push(time("${p}_delay", "Delay", g, 5000.0, 0.0, "Waits before it begins.", false))
+        c.push(time("${p}_attack", "Attack", g, 20000.0, a, "How long it takes to rise.", first))
+        c.push(time("${p}_hold", "Hold", g, 5000.0, 0.0, "How long it stays at the top.", false))
+        c.push(time("${p}_decay", "Decay", g, 20000.0, d, "How long it takes to fall to Sustain.", first))
+        c.push(part("${p}_sustain", "Sustain", g, s, "Where it stays while the key is down.", first))
+        c.push(time("${p}_release", "Release", g, 20000.0, r, "How long it takes to end after the key is up.", first))
+        c.push(both("${p}_rise", "Rise curve", g, 20.0, "Starts the rise slowly to the left, quickly to the right.", false))
+        c.push(both("${p}_fall", "Fall curve", g, 60.0, "Starts the fall slowly to the left, quickly to the right.", false))
+    }
+
+    for (i, hz) in [(1u64, 2.0f64), (2u64, 0.3), (3u64, 5.0)] {
+        let (g, p) = ("LFO $i", "lfo$i")
+        c.push(pick("${p}_shape", "Shape", g, SHAPES, 0, "The shape it repeats. Steps jumps by chance, Wander glides by chance.", false))
+        c.push(tone.Control { id: "${p}_rate", name: "Rate", group: g.clone(), low: 0.01, high: 40.0, usual: hz, unit: "Hz", curve: .Bent, hint: "How fast it goes when it doesn't follow the song.", front: i == 1 })
+        let beats: Vec<str> = ["Free"]
+        for b in BEATS { beats.push(b.clone()) }
+        c.push(pick("${p}_beat", "In time", g, beats.view_of(), 0, "Free, or one round in this time of the song.", false))
+        c.push(part("${p}_phase", "Start", g, 0.0, "Where in its shape it begins.", false))
+        c.push(time("${p}_fade", "Fade in", g, 10000.0, 0.0, "How long it takes to reach its full strength after each note.", false))
+        c.push(pick("${p}_mode", "Runs", g, ["For each note", "For all notes", "Once"], 0, "Starts with each note, is shared by all notes, or runs a single time.", false))
+        c.push(part("${p}_depth", "Depth", g, 100.0, "How strong it is wherever it is used.", false))
+    }
+
+    let g = "Steps"
+    c.push(pick("steps_rate", "Step length", g, BEATS, 12, "How long each step lasts.", false))
+    c.push(tone.Control { id: "steps_count", name: "Steps", step: 1.0, group: g.clone(), low: 1.0, high: 16.0, usual: 16.0, hint: "How many steps there are before it repeats." })
+    c.push(part("steps_smooth", "Smooth", g, 0.0, "Glides from step to step.", false))
+    c.push(pick("steps_mode", "Runs", g, ["For each note", "With the song"], 0, "Starts with each note, or follows the song.", false))
+    for i in 1..17u64 { c.push(both("step_$i", "Step $i", g, 0.0, "The height of this step.", false)) }
+
+    let g = "Arpeggiator"
+    c.push(pick("arp", "Arpeggiator", g, ["Off", "On"], 0, "Plays the keys you hold one after the other.", true))
+    c.push(pick("arp_direction", "Direction", g, ["Up", "Down", "Up and down", "Down and up", "As played", "By chance", "All at once", "Outside in"], 0, "The order of the notes.", false))
+    c.push(pick("arp_rate", "Note length", g, BEATS, 12, "How long each note lasts.", false))
+    c.push(tone.Control { id: "arp_octaves", name: "Octaves", step: 1.0, group: g.clone(), low: 1.0, high: 4.0, usual: 1.0, hint: "Repeats the notes this many octaves up." })
+    c.push(tone.Control { id: "arp_gate", name: "Gate", group: g.clone(), low: 5.0, high: 120.0, usual: 70.0, unit: "%", hint: "How much of its time each note sounds. Above 100 the notes overlap." })
+    c.push(part("arp_swing", "Swing", g, 0.0, "Plays every second note later.", false))
+
+    let g = "Matrix"
+    let aim: Vec<str> = [a.name.clone() for a in aims()]
+    for i in 1..(SLOTS + 1) {
+        c.push(pick("m${i}_from", "$i: from", g, SOURCES, 0, "What moves it.", false))
+        c.push(pick("m${i}_to", "$i: to", g, aim.view_of(), 0, "What is moved.", false))
+        c.push(both("m${i}_amount", "$i: amount", g, 0.0, "How far, and which way.", false))
+        c.push(pick("m${i}_via", "$i: scaled by", g, SOURCES, 0, "Lets a second thing decide how much of it you hear.", false))
+    }
+
+    let g = "Output"
+    c.push(part("velocity", "Velocity", g, 60.0, "How much a soft touch is quieter.", false))
+    c.push(both("pan", "Pan", g, 0.0, "Moves the whole sound to the left or right.", false))
+    c.push(tone.Control { id: "width", name: "Width", group: g.clone(), high: 200.0, usual: 100.0, unit: "%", hint: "Narrows the sound to the middle or spreads it out.", front: true })
+    c.push(part("push", "Push", g, 0.0, "Presses the whole sound together until it is warm and dense.", false))
+    c.push(tone.Control { id: "level", name: "Level", group: g.clone(), low: -60.0, high: 18.0, unit: "dB", hint: "How loud the sound is.", front: true })
+    move c
+}
+
+/// The place of a control in the list.
+pub fn find(all: [tone.Control], id: str) -> Option<u64> { for i in 0..all.len { if all[i].id == id { return .Some(i) } }; .None }
+
+pub fn all() -> Vec<tone.About> { [tone.About { id: "synth", name: "Synth", group: "Synthesizers", hint: "Basses, leads, pads, keys and effects, made from scratch", low: 24, high: 108 }] }
+
+test "every control is where the engine looks for it" {
+    let c = controls()
+    assert c.len() == COUNT
+    for (at, id) in [(MACRO, "macro_1"), (VOICES, "voices"), (PLAY, "play"), (GLIDE, "glide"), (GLIDE_WHEN, "glide_when"), (DRIFT, "drift"), (TUNE, "tune"), (OCTAVE, "octave"), (OSC, "a_wave"), (OSC + LEVEL, "a_level"), (OSC + SHAPE, "a_shape"), (OSC + OCT, "a_octave"), (OSC + SEMI, "a_semi"), (OSC + FINE, "a_fine"), (OSC + PAN, "a_pan"), (OSC + UNISON, "a_unison"), (OSC + DETUNE, "a_detune"), (OSC + BLEND, "a_blend"), (OSC + WIDTH, "a_width"), (OSC + WARP, "a_warp"), (OSC + BY, "a_warp_by"), (OSC + FM_FROM, "a_fm_from"), (OSC + FM, "a_fm"), (OSC + RING, "a_ring"), (OSC + START, "a_start"), (OSC + LOOSE, "a_loose"), (OSC + ROUTE, "a_route"), (OSC + KEYS, "a_keys"), (OSC + OSC_N * 2, "c_wave"), (SUB, "sub_wave"), (NOISE, "noise_kind"), (FILTER, "f1_type"), (FILTER + CUTOFF, "f1_cutoff"), (FILTER + RESONANCE, "f1_resonance"), (FILTER + DRIVE, "f1_drive"), (FILTER + TRACK, "f1_keys"), (FILTER + SWEEP, "f1_envelope"), (FILTER + HIT, "f1_velocity"), (FILTER + COLOR, "f1_color"), (FILTER + SPREAD, "f1_spread"), (FILTER + FILTER_N + MIX, "f2_mix"), (ORDER, "order"), (BALANCE, "balance"), (ENV, "amp_delay"), (ENV + ATTACK, "amp_attack"), (ENV + HOLD, "amp_hold"), (ENV + DECAY, "amp_decay"), (ENV + SUSTAIN, "amp_sustain"), (ENV + RELEASE, "amp_release"), (ENV + RISE, "amp_rise"), (ENV + ENV_N * 2 + FALL, "free_fall"), (LFO, "lfo1_shape"), (LFO + RATE, "lfo1_rate"), (LFO + BEAT, "lfo1_beat"), (LFO + PHASE, "lfo1_phase"), (LFO + FADE, "lfo1_fade"), (LFO + MODE, "lfo1_mode"), (LFO + LFO_N * 2 + DEPTH, "lfo3_depth"), (STEPS, "steps_rate"), (STEP, "step_1"), (ARP, "arp"), (MATRIX, "m1_from"), (MATRIX + SLOTS * 4 - 1, "m16_via"), (OUT, "velocity"), (OUT + 4, "level")] {
+        assert c[at].id == id
+    }
+    let front = 0u64
+    for i in 0..c.len() {
+        assert c[i].hint.len() > 0 && c[i].name.len() > 0 && c[i].low < c[i].high && c[i].keep(c[i].usual) == c[i].usual
+        for j in 0..i { assert c[j].id != c[i].id }
+        if c[i].front { front += 1 }
+    }
+    assert front < 40
+    let a = aims()
+    assert a.len() == TARGETS
+    for (at, short) in [(AIM_OSC, "a.pitch"), (AIM_SUB, "sub"), (AIM_NOISE, "noise"), (AIM_HISS, "hiss"), (AIM_FILTER, "f1.cut"), (AIM_BALANCE, "balance"), (AIM_TIMES, "amp.attack"), (AIM_RATE, "lfo1.rate"), (AIM_DEPTH, "lfo1.depth"), (AIM_VOLUME, "volume"), (AIM_PAN, "pan")] { assert a[at].short == short }
+}

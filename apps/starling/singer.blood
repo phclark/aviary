@@ -1,0 +1,197 @@
+/// Plays a track's clips on an instrument that remembers. A `Staff` is what there is to play and never
+/// changes. A `Singer` is the instrument with the keys that are down. It asks for no memory once made.
+namespace starling
+
+/// A note: when it starts and ends in samples, its key, how hard it is struck and how loud its clip is.
+@derive(Copy) struct Sung { at: i64, to: i64, pitch: i64, velocity: f64, level: f64 }
+/// A clip that moves something: its own curves for controls, and its expression.
+/// Where the pitch wheel (in semitones) and the modulation wheel (0 to 1) are from a moment on.
+priv struct Nudge { at: i64, bend: f64, wheel: f64 }
+priv struct Swell { from: i64, to: i64, glow: Vec<Point> = [], bends: Vec<(u64, Vec<Point>)> = [] }
+
+struct Staff {
+    instrument: str = "", spb: f64 = 24000.0, bpm: f64 = 120.0
+    notes: Vec<Sung> = [], values: Vec<f64> = []
+    priv bends: Vec<(u64, Vec<Point>)> = [], priv swells: Vec<Swell> = [], priv nudges: Vec<Nudge> = []
+    /// The longest note, which limits how far back one can have begun.
+    priv longest: i64 = 0
+}
+
+/// Works out what a track has to play.
+fn Staff.new(t: Track, spb: f64) -> Staff {
+    let controls = instrument_controls(t.instrument)
+    let s = Staff { instrument: t.instrument.clone(), spb, bpm: HZ * 60.0 / spb, values: values_of(controls, t.params) }
+    for l in t.automation { if l.points.len() > 0 { if place_of_control(controls, l.name) is .Some(i) { s.bends.push((i, l.points.clone())) } } }
+    for c in t.clips {
+        if c.muted { continue }
+        let (a, b) = (samples(c.start, spb), samples(c.end(), spb))
+        for n in c.notes {
+            if !(0.0 <= n.start && n.start < c.length) { continue }
+            let at = a + samples(n.start, spb)
+            let to = at + std.num.max(1, std.num.min(samples(n.length, spb), b - at))
+            s.longest = std.num.max(s.longest, to - at)
+            s.notes.push(Sung { at, to, pitch: n.pitch, velocity: n.velocity.to_f64() / 127.0, level: db(c.gain) })
+        }
+        let w = Swell { from: a, to: b, glow: c.expression.clone() }
+        for l in c.controls { if l.points.len() > 0 { if place_of_control(controls, l.name) is .Some(i) { w.bends.push((i, l.points.clone())) } } }
+        let (bend, wheel): (f64, f64) = (0.0, 0.0)
+        for m in c.midi {
+            if m.at < 0.0 || m.at >= c.length { continue }
+            if bend_by(m.bytes) is .Some(v) { bend = v } else if wheel_by(m.bytes) is .Some(v) { wheel = v } else { continue }
+            s.nudges.push(Nudge { at: a + samples(m.at, spb), bend, wheel })
+        }
+        // The next clip begins with both at rest.
+        if bend != 0.0 || wheel != 0.0 { s.nudges.push(Nudge { at: b, bend: 0.0, wheel: 0.0 }) }
+        if w.glow.len() > 0 || w.bends.len() > 0 { s.swells.push(move w) }
+    }
+    s.notes.sort_by { (x: Sung, y: Sung) -> Ordering => x.at.cmp(y.at) }
+    s.nudges.sort_by { (x: Nudge, y: Nudge) -> Ordering => x.at.cmp(y.at) }
+    move s
+}
+
+/// How far a pitch wheel bends a note: two semitones each way, as everywhere.
+fn bend_by(b: [u8]) -> Option<f64> { if b.len == 3 && (b[0] & 0xF0u8) == 0xE0u8 { .Some((b[1].to_f64() + b[2].to_f64() * 128.0 - 8192.0) / 8192.0 * 2.0) } else { .None } }
+fn wheel_by(b: [u8]) -> Option<f64> { if b.len == 3 && (b[0] & 0xF0u8) == 0xB0u8 && b[1] == 1u8 { .Some(b[2].to_f64() / 127.0) } else { .None } }
+
+fn Staff.nudged(s: Staff, at: i64) -> (f64, f64) {
+    let (lo, hi): (u64, u64) = (0, s.nudges.len())
+    while lo < hi { let m = (lo + hi) / 2; if s.nudges[m].at <= at { lo = m + 1 } else { hi = m } }
+    if lo == 0 { (0.0, 0.0) } else { (s.nudges[lo - 1].bend, s.nudges[lo - 1].wheel) }
+}
+
+/// The first note that may still be down at `at`, and the first that starts at `at` or later.
+priv fn Staff.around(s: Staff, at: i64) -> (u64, u64) {
+    let (lo, hi): (u64, u64) = (0, s.notes.len())
+    while lo < hi { let m = (lo + hi) / 2; if s.notes[m].at < at { lo = m + 1 } else { hi = m } }
+    let next = lo
+    let (lo, hi): (u64, u64) = (0, next)
+    while lo < hi { let m = (lo + hi) / 2; if s.notes[m].at + s.longest <= at { lo = m + 1 } else { hi = m } }
+    (lo, next)
+}
+
+priv struct Pushed { pitch: i64, to: i64 }
+/// Keys down at once. More than any instrument sounds.
+priv const MOST_DOWN: u64 = 128
+
+/// `pull` and `push` are the pitch and modulation wheels of a person who plays live.
+struct Singer { pull: f64 = 0.0, push: f64 = 0.0, player: Player, priv set: Vec<f64> = [], priv down: Vec<Pushed>, priv wheel: f64 = 0.0, priv bent: f64 = 0.0, priv from: i64 = 0, priv goal: i64 = 0 }
+
+fn Singer.new(instrument: str, seed: u64) -> Singer { Singer { player: Player.new(instrument, seed), set: Vec.filled<f64>(instrument_controls(instrument).len(), std.f64.NAN), down: Vec.with_capacity<Pushed>(MOST_DOWN) } }
+
+/// Gives the instrument the values that changed.
+fn Singer.turn(mut g: Singer, i: u64, v: f64) { if i < g.set.len() && g.set[i] != v { g.set[i] = v; g.player.set(i, v) } }
+priv fn Singer.turn_all(mut g: Singer, s: Staff, at: i64) {
+    let beat = at.to_f64() / s.spb
+    for i in 0..s.values.len() {
+        let v = s.values[i]
+        for b in s.bends { if b.0 == i { v = curve(b.1, beat) } }
+        for w in s.swells { if w.from <= at && at < w.to { for b in w.bends { if b.0 == i { v = curve(b.1, (at - w.from).to_f64() / s.spb) } } } }
+        g.turn(i, v)
+    }
+    let (bend, wheel) = s.nudged(at)
+    bend += g.pull
+    wheel = std.num.max(wheel, g.push)
+    for w in s.swells { if w.glow.len() > 0 && w.from <= at && at < w.to { wheel = std.num.max(wheel, curve(w.glow, (at - w.from).to_f64() / s.spb) / 100.0) } }
+    if wheel != g.wheel { g.wheel = wheel; g.player.wheel(wheel) }
+    if bend != g.bent { g.bent = bend; g.player.bend(bend) }
+}
+
+priv fn Singer.press(mut g: Singer, n: Sung, at: u64) { if g.down.len() < MOST_DOWN { g.player.on(n.pitch, n.velocity, n.level, at); g.down.push(Pushed { pitch: n.pitch, to: n.to }) } }
+
+/// Makes the keys that are down those of the staff at `at`: after an edit, a jump or another instrument.
+/// With `start`, notes in the middle begin anew, and otherwise they stay silent.
+fn Singer.meet(mut g: Singer, s: Staff, at: i64, start: bool) {
+    let (first, next) = s.around(at)
+    let i: u64 = 0
+    while i < g.down.len() {
+        let to: i64 = 0
+        for k in first..next { let n = s.notes[k]; if n.pitch == g.down[i].pitch && n.to > at { to = n.to } }
+        if to > 0 { g.down[i].to = to; i += 1 } else { g.player.off(g.down[i].pitch, 0); let _ = g.down.try_remove(i) }
+    }
+    if !start { return }
+    for k in first..next { let n = s.notes[k]; if n.to > at && !(g.down.any { d => d.pitch == n.pitch }) { g.press(n, 0) } }
+}
+
+/// Adds the sound of `out` samples from `at` on, which lie in one CHUNK of the song.
+fn Singer.sing(mut g: Singer, s: Staff, at: i64, mut out: [f32]) {
+    let n = (out.len / 2).to_i64()
+    // A piece that begins inside a chunk still reads its curves where the chunk begins, as everything does.
+    g.turn_all(s, at - at % CHUNK.to_i64())
+    g.player.place(tone.Place { beat: at.to_f64() / s.spb, bpm: s.bpm, running: true })
+    let (_, k) = s.around(at)
+    // In order of time. A key that is struck again is let go first.
+    loop {
+        let (who, when) = (NOWHERE, at + n)
+        for i in 0..g.down.len() { if g.down[i].to < when || g.down[i].to <= at && who == NOWHERE { who = i; when = std.num.max(at, g.down[i].to) } }
+        let struck = k < s.notes.len() && s.notes[k].at < at + n && (who == NOWHERE || s.notes[k].at < when)
+        if struck { g.press(s.notes[k], (s.notes[k].at - at).to_u64()); k += 1; continue }
+        if who == NOWHERE { break }
+        g.player.off(g.down[who].pitch, (when - at).to_u64())
+        let _ = g.down.try_remove(who)
+    }
+    g.player.run(mut out)
+}
+
+/// Lets go of every key.
+fn Singer.lift(mut g: Singer) { for d in g.down { g.player.off(d.pitch, 0) }; g.down.clear() }
+
+/// Plays keys that a person holds, in the way of the song at `at`. Keys that are up leave `voices`. True if
+/// anything sounds.
+fn play_hands(mut g: Singer, s: Staff, mut voices: Vec<Voice>, at: i64, running: bool, mut out: [f32]) -> bool {
+    let n = out.len / 2
+    for i in 0..n * 2 { out[i] = 0.0 }
+    if voices.len() == 0 && g.down.len() == 0 && g.player.still() { return false }
+    g.turn_all(s, at - at % CHUNK.to_i64())
+    g.player.place(tone.Place { beat: at.to_f64() / s.spb, bpm: s.bpm, running })
+    let i: u64 = 0
+    while i < g.down.len() {
+        let p = g.down[i].pitch
+        if (voices.any { v => v.pitch == p && v.held < 0 && v.age > 0 }) { i += 1; continue }
+        g.player.off(p, 0)
+        let _ = g.down.try_remove(i)
+    }
+    i = 0
+    while i < voices.len() {
+        let v = voices[i]
+        if v.age == 0 && g.down.len() < MOST_DOWN {
+            g.player.on(v.pitch, v.level, 1.0, 0)
+            // Even the shortest touch sounds.
+            if v.held >= 0 { g.player.off(v.pitch, n - 1) } else { g.down.push(Pushed { pitch: v.pitch, to: 0 }) }
+        }
+        if v.held >= 0 { let _ = voices.try_remove(i) } else { voices[i].age += n.to_i64(); i += 1 }
+    }
+    g.player.run(mut out)
+    true
+}
+
+/// How far back a note may have begun for `go` to play it from there.
+const RUN_UP: i64 = 4 * 48000
+
+/// Gets ready to go on from `at` as if the song had been playing: silently, from where the notes that sound
+/// there began. Call `climb` until it is true. Giving up before that is allowed, and so is `land`.
+fn Singer.go(mut g: Singer, s: Staff, at: i64) {
+    g.player.hush()
+    g.bent = 0.0
+    g.player.bend(0.0)
+    g.down.clear()
+    let (first, next) = s.around(at)
+    g.from = at
+    g.goal = at
+    for k in first..next { if s.notes[k].to > at { g.from = std.num.min(g.from, s.notes[k].at) } }
+    g.from = std.num.max(g.from, at - RUN_UP)
+    if g.from < at { g.meet(s, g.from, true) }
+}
+/// One step of the way. True once it is there.
+fn Singer.climb(mut g: Singer, s: Staff, mut room: [f32]) -> bool {
+    if g.from < g.goal {
+        let n = std.num.min(g.goal - g.from, CHUNK.to_i64() - g.from % CHUNK.to_i64()).to_u64()
+        for i in 0..n * 2 { room[i] = 0.0 }
+        g.sing(s, g.from, mut room[0..n * 2])
+        g.from += n.to_i64()
+    }
+    if g.from < g.goal { return false }
+    g.meet(s, g.goal, true)
+    true
+}
+/// Time is up: notes that should sound by now go on from where they are, or begin.
+fn Singer.land(mut g: Singer, s: Staff) { g.from = g.goal; g.meet(s, g.goal, true) }

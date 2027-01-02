@@ -57,6 +57,8 @@ struct Deck {
     regain: str = ""
     /// When the devices were last looked up because the chosen one is missing.
     looked_at: u64 = 0
+    /// The sounds and effects that the person marked with a star.
+    stars: Vec<str> = []
     /// When a knob last turned a control.
     turned_at: u64 = 0
     /// The takes being recorded: track, beat where it starts, and length in beats.
@@ -72,7 +74,7 @@ fn Deck.fresh(d: Deck) -> Deck {
     Deck {
         round: d.round + 1, click: d.click, count_bars: d.count_bars, phones_only: d.phones_only, muted: d.muted.clone(), outputs: d.outputs.clone(), midi_in: d.midi_in.clone(), midi_out: d.midi_out.clone(), paused: d.paused
         keys: d.keys.clone(), kept: d.kept.clone(), kept_midi: d.kept_midi.clone(), restored: d.restored, main: d.main, regain: d.regain.clone(), main_click: d.main_click, head_click: d.head_click
-        main_level: d.main_level, head_level: d.head_level, click_gain: d.click_gain, offset: d.offset, touched: true
+        main_level: d.main_level, head_level: d.head_level, click_gain: d.click_gain, offset: d.offset, touched: true, stars: d.stars.clone()
         speakers: d.speakers.clone(), microphones: d.microphones.clone(), keyboards: d.keyboards.clone(), synths: d.synths.clone()
     }
 }
@@ -341,7 +343,7 @@ fn App.toggle_keys(mut s: App) {
 }
 
 /// Whether the keyboard goes back to the notes after this: any press or menu may have taken it away.
-fn App.takes_keys(s: App, m: Msg) -> bool { !(m is .KeyDown { .. } | .KeyUp { .. } | .KeysOff | .Window { .. } | .Snap) && (s.keys || m is .Keys) }
+fn App.takes_keys(s: App, m: Msg) -> bool { !(m is .KeyDown { .. } | .KeyUp { .. } | .KeysOff | .Window { .. } | .Snap | .Look { step: .Find { .. } }) && (s.keys || m is .Keys) }
 
 fn App.key_down(mut s: App, ch: u32, again: bool) {
     let k = match piano_key(ch) { .Some(k) => k, .None => { return } }
@@ -462,11 +464,15 @@ fn App.mute_slot(mut s: App, slot: str) {
 fn App.learned(mut s: App, port: str, channel: i64, kind: str, number: i64) {
     if s.learning == "" { return }
     let to = Mapping { port: port.clone(), channel, kind: kind.clone(), number, control: s.learning.clone(), target: s.selected.clone() }
-    let text = "${port} · Channel ${channel + 1} · ${kind} ${number}\nAssign to ${s.learning}?"
+    let text = "${port} · Channel ${channel + 1} · ${kind} ${number}\nAssign to ${s.learning_title()}?"
+
     for m in s.doc.song.mappings { if m.port == port && m.channel == channel && m.kind == kind && m.number == number { text = "${text}\nReplaces ${m.control}"; break } }
     s.dismiss()
     s.ask = .Some(.Sure { text, yes: "Assign", then: .Map { to } })
 }
+
+/// What is being learned, in words.
+fn App.learning_title(s: App) -> str { if s.at() is .Some(i) { s.lane_title(s.doc.song.tracks[i], s.learning) } else { s.learning.clone() } }
 
 fn App.map(mut s: App, to: Mapping) {
     s.begin()

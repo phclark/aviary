@@ -112,7 +112,8 @@ test "a chosen plug-in joins the song once it works, its changes are steps, and 
     assert e.name == "Second" && e.plugin == "C:/x/Second.vst3" && e.state == "AAA" && s.can_step(true) && s.plug_note(e.id) == "" && s.unplugged() is .None
     // Its button opens its window.
     h.frame(s)
-    h.click(mut s, 175.0, 668.0)
+    let c = s.rack()[1].area
+    h.click(mut s, c.x + c.w / 2.0, c.y + CARD_HEAD + 40.0)
     assert s.ordered() == "show 1"
     // Turning a knob for a while is one step, a moment after the last of it.
     for _ in 0..3u64 { s.hear_plug(1, .Turned); assert s.later(300) == "" }

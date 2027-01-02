@@ -1,0 +1,94 @@
+/// A few notes to hear a sound with, for when the person asks for them.
+namespace starling
+
+/// What suits an instrument: the beat where a note starts, its length in beats, and the step of the scale
+/// with its octave. Drums name their keys instead.
+priv fn tune_for(id: str, group: str) -> Vec<(f64, f64, i64)> {
+    if id == KIT || id == "old Kit" {
+        let out: Vec<(f64, f64, i64)> = [(0.0, 0.2, 36), (1.5, 0.2, 36), (2.0, 0.2, 36), (1.0, 0.2, 38), (3.0, 0.2, 38), (3.5, 0.2, 46), (3.75, 0.2, 38)]
+        for i in 0..7u64 { out.push((i.to_f64() * 0.5, 0.2, 42)) }
+        return out
+    }
+    let what = if id == "strings/bass" || id == "strings/upright" || id == "strings/arcobass" { "Bass" } else if id == "strings/violin" { "Bowed" } else if id.starts_with("strings/") && id != "strings/pizzicato" { "Strum" } else if id == "strings/pizzicato" { "Lead" } else { group.clone() }
+    match what {
+        "Bass" => [(0.0, 0.7, 0), (1.0, 0.4, 0), (1.5, 0.4, 4), (2.0, 0.9, 5), (3.0, 0.4, 4), (3.5, 0.4, 2), (4.0, 1.5, 0)]
+        "Bowed" => [(0.0, 1.9, 4), (2.0, 0.9, 5), (3.0, 0.9, 7), (4.0, 2.5, 4)]
+        "Strum" => [(0.0, 2.0, 0), (0.03, 2.0, 2), (0.06, 2.0, 4), (0.09, 2.0, 7), (1.0, 0.9, 4), (1.5, 0.9, 7), (2.0, 2.0, 5), (2.03, 2.0, 7), (2.06, 2.0, 9), (3.0, 0.9, 7), (3.5, 0.9, 9), (4.0, 2.5, 0), (4.03, 2.5, 4), (4.06, 2.5, 7), (4.09, 2.5, 9)]
+        "Lead" | "Pluck" | "Brass" => [(0.0, 0.45, 0), (0.5, 0.45, 2), (1.0, 0.9, 4), (2.0, 0.45, 5), (2.5, 0.45, 4), (3.0, 0.9, 2), (4.0, 2.0, 0)]
+        "Arp" | "Sequence" => [(0.0, 6.0, 0), (0.0, 6.0, 2), (0.0, 6.0, 4)]
+        "Pad" | "Atmosphere" | "Strings" => [(0.0, 3.8, 0), (0.0, 3.8, 2), (0.0, 3.8, 4), (4.0, 4.0, -2), (4.0, 4.0, 0), (4.0, 4.0, 3)]
+        "Hits" | "Effects" => [(0.0, 4.0, 0)]
+        _ => [(0.0, 1.8, 0), (0.0, 1.8, 2), (0.0, 1.8, 4), (2.0, 1.8, -2), (2.0, 1.8, 0), (2.0, 1.8, 3), (4.0, 0.45, 4), (4.5, 0.45, 5), (5.0, 2.0, 7)]
+    }
+}
+
+/// The notes as they will be played: when in beats, how long, and the pitch.
+fn App.tune_notes(s: App, t: Track) -> Vec<(f64, f64, i64)> {
+    let id = if t.kind == "Instrument" { t.instrument.clone() } else { "old ${t.kind}" }
+    let group = ""
+    if s.atlas.find(t.instrument) is .Some(b) { for p in b.presets { if p.name == t.sound { group = p.group.clone() } } }
+    let notes = tune_for(id, group)
+    if t.drums() { return notes }
+    let scale: [i64; 7] = if s.doc.song.minor { [0, 2, 3, 5, 7, 8, 10] } else { [0, 2, 4, 5, 7, 9, 11] }
+    let out = [(n.0, n.1, 60 + s.doc.song.key + (n.2 + 14) / 7 * 12 - 24 + scale[((n.2 + 14) % 7).to_u64()]) for n in notes]
+    // Where the instrument is at home: its lowest note in the lower half of what it can play.
+    let (low, high) = (36i64, 96i64)
+    for a in instruments() { if a.id == t.instrument { low = a.low; high = a.high } }
+    let first: i64 = 127
+    for n in out { first = std.num.min(first, n.2) }
+    let want = low + std.num.min(12, (high - low) / 3)
+    if group == "Bass" { want = 31 } else if id == SYNTH || id.starts_with("old ") { want = 55 }
+    while first < want { first += 12; for n in mut out { n.2 += 12 } }
+    let last: i64 = 0
+    for n in out { last = std.num.max(last, n.2) }
+    while first >= want + 12 || last > high && first - 12 >= low { first -= 12; last -= 12; for n in mut out { n.2 -= 12 } }
+    move out
+}
+
+fn App.playing_phrase(s: App) -> bool { s.tune.len() > 0 }
+
+/// Plays a few notes with the sound that is chosen in the browser, or stops them.
+fn App.toggle_phrase(mut s: App) {
+    if s.playing_phrase() { s.stop_tune(); return }
+    let t = match s.at() { .Some(i) => s.doc.song.tracks[i].clone(), .None => { return } }
+    if !t.plays() { s.tell("Use the sound first. Then its track can play"); return }
+    if !s.hear_through(.Look { step: .Phrase }) { return }
+    let beat = 60.0e9 / std.num.clamp(s.doc.song.bpm, 60.0, 160.0)
+    for n in s.tune_notes(t) {
+        s.tune.push((s.now + 20_000_000 + (n.0 * beat).to_u64(), n.2, true))
+        s.tune.push((s.now + 20_000_000 + ((n.0 + n.1) * beat).to_u64(), n.2, false))
+    }
+    // A note that ends as the next one starts goes first.
+    s.tune.sort_by { (a: (u64, i64, bool), b: (u64, i64, bool)) -> Ordering => if a.0 == b.0 { (if a.2 { 1i64 } else { 0 }).cmp(if b.2 { 1i64 } else { 0 }) } else { a.0.cmp(b.0) } }
+    s.tune_on = t.id.clone()
+}
+
+/// Sounds what is due.
+fn App.keep_tune(mut s: App) {
+    while s.tune.len() > 0 && s.tune[0].0 <= s.now { let (_, pitch, down) = s.tune[0]; let _ = s.tune.try_remove(0); let id = s.tune_on.clone(); s.sound_note(id, pitch, down) }
+}
+fn App.stop_tune(mut s: App) {
+    let rest = std.mem.take(mut s.tune)
+    let id = s.tune_on.clone()
+    for n in rest { if !n.2 { s.sound_note(id, n.1, false) } }
+}
+
+test "the phrase of every sound stays within its instrument, and every note is let go" {
+    let s = App {}
+    for a in instruments() {
+        s.add_sound(sound_key(a.id, instrument_presets(a.id)[0].name))
+        let notes = s.tune_notes(s.doc.song.tracks[s.doc.song.tracks.len() - 1])
+        assert notes.len() > 0
+        for n in notes { assert n.2 >= a.low && n.2 <= a.high && n.1 > 0.0 }
+    }
+    s.deck.pretend()
+    s.deck.outputs.push(Wire { slot: "Main", port: s.deck.speakers[0].clone() })
+    s.show(.Library)
+    s.act(.Look { step: .Phrase })
+    assert s.playing_phrase()
+    s.now += 1_000_000_000
+    s.keep_tune()
+    s.act(.Dismiss)
+    assert !s.playing_phrase()
+    for n in s.deck.notes { if n.2 { assert s.deck.notes.any { o => o.1 == n.1 && !o.2 } } }
+}

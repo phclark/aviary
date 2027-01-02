@@ -9,17 +9,20 @@ priv fn put(mut sh: ui.Window, mut id: ui.ImageId, p: shell.Pixels) needs { ui.W
 /// Every icon in the window: its name, size and color.
 fn icons() -> Vec<(str, f32, u32)> {
     let out: Vec<(str, f32, u32)> = []
-    for name in ["play", "pause", "stop", "loop", "undo-2", "redo-2", "arrow-up-from-line", "layout-grid", "chevron-left", "chevron-right", "plus", "x", "expand", "shrink", "rotate-ccw", "ear", "ellipsis", "zoom-in", "zoom-out", "square-dashed", "curve"] {
+    for name in ["play", "pause", "stop", "loop", "undo-2", "redo-2", "arrow-up-from-line", "layout-grid", "chevron-left", "chevron-right", "plus", "x", "star", "starred", "power", "expand", "shrink", "rotate-ccw", "ear", "ellipsis", "zoom-in", "zoom-out", "square-dashed", "curve"] {
         for rgb in [TEXT, VIOLET, OFF] { out.push((name.clone(), 18.0, rgb)) }
     }
-    for name in ["plus", "sliders-horizontal", "curve", "folder-open", "music-2", "headphones", "volume-2", "scissors"] {
+    for name in ["plus", "chevron-left", "sliders-horizontal", "curve", "folder-open", "music-2", "headphones", "volume-2", "scissors"] {
         for rgb in [TEXT, VIOLET, OFF] { out.push((name.clone(), 16.0, rgb)) }
     }
     let kinds: [str; 7] = ["Synth", "Kit", "Sampler", "Audio", "External", "Plugin", "Bus"]
     for name in kinds { for rgb in [TEXT, VIOLET, OFF] { out.push((name.clone(), 16.0, rgb)) }; out.push((name.clone(), 18.0, TEXT)); out.push((name.clone(), 20.0, VIOLET)) }
     out.push(("Synth", 16.0, DEEP))
+    for rgb in [TEXT, VIOLET, OFF] { out.push(("music-2", 18.0, rgb)) }
+    out.push(("music-2", 20.0, VIOLET))
+    out.push(("sticks", 20.0, VIOLET))
     out.push(("folder-open", 20.0, VIOLET))
-    for (_, name) in TOOLS { for rgb in [TEXT, VIOLET, OFF] { out.push((name.clone(), 21.0, rgb)) } }
+    for (_, name) in TOOLS { for rgb in [TEXT, VIOLET, OFF] { out.push((name.clone(), 24.0, rgb)) } }
     for rgb in [TEXT, VIOLET, OFF, ALERT] { out.push(("chevron-down", 13.0, rgb)) }
     for name in ["chevron-right", "chevron-down"] { for size in [15.0f32, 16.0] { out.push((name.clone(), size, DIM)) } }
     out.push(("sliders-horizontal", 18.0, VIOLET))
@@ -40,7 +43,7 @@ priv fn App.stock(mut s: App, mut sh: ui.Window, folder: str) needs { ui.WindowH
     }
     put(mut sh, mut s.shown.comb, teeth(s.info.scale))
     let sizes: (f32, f32) = (136.0, 72.0)
-    for i in 0..3u64 { put(mut sh, mut s.shown.songs[i], example_picture(i, sizes.0, sizes.1, s.info.scale)) }
+    for i in 0..EXAMPLES.len { put(mut sh, mut s.shown.songs[i], example_picture(i, sizes.0, sizes.1, s.info.scale)) }
 }
 
 /// Brings everything up to date and says whether anything changed. `settled` is false while the window
@@ -81,7 +84,24 @@ fn App.sync(mut s: App, mut sh: ui.Window, folder: str, settled: bool) -> bool n
         let key = s.inner_key(a)
         if key != s.shown.inner.key { put(mut sh, mut s.shown.inner.id, s.inner_picture(a)); s.shown.inner.key = move key; changed = true }
     }
+    let (face, id, values) = s.pics_now()
+    while s.shown.pics.len() > face.len() { if s.shown.pics.try_pop() is .Some(old) { if !old.id.is_none() { sh.release_image(old.id) } } }
+    while s.shown.pics.len() < face.len() { s.shown.pics.push(Sheet {}) }
+    for i in 0..face.len() {
+        let (pic, a) = face[i]
+        if pic is .Steps { continue }
+        let key = s.pic_key(pic, a, id, values)
+        if key != s.shown.pics[i].key { put(mut sh, mut s.shown.pics[i].id, s.pic_picture(pic, a, id, values)); s.shown.pics[i].key = move key; changed = true }
+    }
     s.sync_glass(mut sh) || changed
+}
+
+/// The pictures of the open panel, and the values they are made from.
+fn App.pics_now(s: App) -> (Vec<(Pic, shell.Area)>, str, Vec<f64>) {
+    let b = match s.panel_table() { .Some(b) => b, .None => { return ([], "", []) } }
+    let t = s.doc.song.tracks[s.at() ?? 0]
+    let said = if s.edit == .Chain { t.effects[s.step].params.clone() } else { t.params.clone() }
+    (s.face().pics, b.id.clone(), values_of(b.controls, said))
 }
 
 /// How often the glass follows what moves beneath it. It is so soft that more can't be seen.
