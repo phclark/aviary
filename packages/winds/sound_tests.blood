@@ -1,0 +1,209 @@
+/// The instruments against the numbers that were measured on real ones. Everything is rendered to memory.
+namespace winds
+
+const HZ: f64 = 48000.0
+fn zeros(n: u64) -> Vec<f64> { Vec.filled<f64>(n, 0.0) }
+fn hertz(key: f64) -> f64 { hz_of(key) }
+fn wrong(what: str) { let _ = dbg(what.clone()); assert false }
+/// A note for a test: key, velocity, and when it goes down and up, in seconds.
+@derive(Copy) struct Note { pitch: i64, velocity: f64 = 0.7, from: f64 = 0.0, to: f64 = 9.0, touch: tone.Touch = tone.Touch {} }
+
+fn ready_player(id: str, set: [(str, f64)]) -> Player {
+    let p = Player.new(id, 5)
+    for (name, v) in set { let found = false; for i in 0..p.controls.len() { if p.controls[i].id == name { p.set(i, v); found = true } }; assert found }
+    move p
+}
+/// Plays notes, and gives left and right together.
+fn played(mut p: Player, notes: [Note], seconds: f64) -> Vec<f64> {
+    let n = (seconds * HZ).to_u64()
+    let out = zeros(n)
+    let pcm = Vec.filled<f32>(512, 0.0)
+    let at: u64 = 0
+    while at < n {
+        let size = std.num.min(256, n - at)
+        for a in notes {
+            let (down, up) = ((a.from * HZ).to_u64(), (a.to * HZ).to_u64())
+            if down >= at && down < at + size { p.on(a.pitch, a.velocity, 1.0, down - at, a.touch) }
+            if up >= at && up < at + size { p.off(a.pitch, up - at) }
+        }
+        for i in 0..512u64 { pcm[i] = 0.0 }
+        p.run(mut pcm.items.slice_mut(0, size * 2))
+        for i in 0..size { out[at + i] = (pcm[i * 2].to_f64() + pcm[i * 2 + 1].to_f64()) * 0.5 }
+        at += size
+    }
+    move out
+}
+fn sound(id: str, set: [(str, f64)], notes: [Note], seconds: f64) -> Vec<f64> { let p = ready_player(id, set); played(mut p, notes, seconds) }
+
+/// The partial near `hz` in the `n` samples from `from`, as a vector, through a Hann window.
+fn partial(x: [f64], from: u64, n: u64, hz: f64) -> (f64, f64) {
+    let (re, im): (f64, f64) = (0.0, 0.0)
+    let (c, s) = ((TAU * hz / HZ).cos(), (TAU * hz / HZ).sin())
+    let (wc, ws) = ((TAU / n.to_f64()).cos(), (TAU / n.to_f64()).sin())
+    let (a, b): (f64, f64) = (1.0, 0.0)
+    let (u, v): (f64, f64) = (1.0, 0.0)
+    for i in 0..n {
+        let y = x[from + i] * (1.0 - u)
+        re += y * a
+        im -= y * b
+        let t = a * c - b * s
+        b = a * s + b * c
+        a = t
+        t = u * wc - v * ws
+        v = u * ws + v * wc
+        u = t
+    }
+    (re / n.to_f64() * 2.0, im / n.to_f64() * 2.0)
+}
+fn level(x: [f64], from: f64, n: u64, hz: f64) -> f64 {
+    let (a, b) = partial(x, (from * HZ).to_u64(), n, hz)
+    10.0 * (a * a + b * b + 1.0e-30).log10()
+}
+/// How many cents the partial near `hz` is away from it, from the turn of its phase over longer and longer times.
+fn cents(x: [f64], from: f64, hz: f64, longest: u64) -> f64 {
+    let at = (from * HZ).to_u64()
+    let f = hz
+    let h = std.num.max(1200, (4.0 * HZ / hz).to_u64())
+    while h <= longest {
+        let (a, b) = partial(x, at, h, f)
+        let (c, d) = partial(x, at + h, h, f)
+        // The second window starts h samples later, which the turn of its own start takes back.
+        let t = std.f64.atan2(d * a - c * b, c * a + d * b) - (TAU * f / HZ * h.to_f64() % TAU)
+        while t < -3.141592653589793 { t += TAU }
+        f += t / (TAU * h.to_f64()) * HZ
+        h *= 2
+    }
+    1200.0 * (f / hz).log2()
+}
+/// The highs against the lows, by the size of the steps from sample to sample, in Hz.
+fn bright(x: [f64]) -> f64 { let (a, b): (f64, f64) = (0.0, 0.0); for i in 1..x.len { a += x[i] * x[i]; b += (x[i] - x[i - 1]) * (x[i] - x[i - 1]) }; (b / a).sqrt() * HZ / TAU }
+
+/// All overtones of a note of `hz` in a band, together in dB.
+fn band(x: [f64], from: f64, hz: f64, low: f64, high: f64) -> f64 {
+    let sum = 0.0
+    let h = (low / hz).ceil()
+    while h * hz < high { sum += std.f64.pow(10.0, level(x, from, 9600, h * hz) / 10.0); h += 1.0 }
+    10.0 * (sum + 1.0e-30).log10()
+}
+fn rms(x: [f64]) -> f64 { let s = 0.0; for v in x { s += v * v }; 10.0 * (s / x.len.to_f64() + 1.0e-30).log10() }
+
+const CALM: [(str, f64); 4] = [("loose", 0.0), ("vibrato", 0.0), ("breath", 0.0), ("range", 100.0)]
+
+test "every note is in tune, soft and loud" {
+    for a in all() {
+        let key = a.low
+        while key <= a.high {
+            for v in [0.2f64, 0.6, 1.0] {
+                let x = sound(a.id, CALM, [Note { pitch: key, velocity: v }], 0.95)
+                let c = cents(x, 0.45, hertz(key.to_f64()), 9600)
+                // The player sways by 2.5 cents.
+                if c.abs() > 4.0 { wrong("${a.id} ${key} at ${v}: ${c} cents") }
+            }
+            key += 9
+        }
+    }
+}
+
+test "short stabs are in tune" {
+    for a in all() { for k in [(a.low * 2 + a.high) / 3, (a.low + a.high) / 2, (a.low + 2 * a.high) / 3] { for v in [0.5f64, 0.8, 1.0] {
+        let x = sound(a.id, CALM, [Note { pitch: k, velocity: v, to: 0.11 }], 0.2)
+        let c = cents(x, 0.035, hertz(k.to_f64()), 1700)
+        if c.abs() > (if k < 56 { 16.0 } else { 9.0 }) { wrong("a stab of ${a.id} ${k} at ${v}: ${c} cents") }
+    } } }
+}
+
+/// Campbell and Greated, and the trombone crescendo of the University of New South Wales: the fundamental grows by
+/// about 8 dB, and overtones from the ninth up by 45 and more.
+test "loud brass is far brighter than soft brass" {
+    for (id, key, low, high) in [("trombone", 46i64, 1.0f64, 20.0f64), ("trumpet", 65, 1.0, 20.0), ("horn", 53, 1.0, 20.0), ("tuba", 41, 1.0, 20.0)] {
+        let f = hertz(key.to_f64())
+        let (soft, loud) = (sound(id, CALM, [Note { pitch: key, velocity: 0.1 }], 0.8), sound(id, CALM, [Note { pitch: key, velocity: 1.0 }], 0.8))
+        let first = level(loud, 0.4, 9600, f) - level(soft, 0.4, 9600, f)
+        let high_up = band(loud, 0.4, f, f * 8.5, 12000.0) - band(soft, 0.4, f, f * 8.5, 12000.0)
+        if first < low || first > high || high_up < first + 18.0 { wrong("${id}: ${first} dB and ${high_up} dB") }
+        // A soft note is round, but not hollow: the second overtone is there.
+        let second = level(soft, 0.4, 9600, f * 2.0) - level(soft, 0.4, 9600, f)
+        if second < -20.0 { wrong("${id}: the second overtone of a soft note is at ${second} dB") }
+    }
+    for a in all() {
+        let key = (a.low + a.high) / 2
+        let last = 0.0
+        for v in [0.15f64, 0.4, 0.7, 1.0] { let b = bright(sound(a.id, CALM, [Note { pitch: key, velocity: v }], 0.6).items.slice(19200, 28800)); if b <= last * 1.02 { wrong("${a.id} at ${v} is not brighter: ${b} Hz after ${last}") }; last = b }
+    }
+}
+
+/// Fletcher and Tarnopolsky, 1999: from 2 to 3 kHz on, a soft trumpet falls by about 30 dB each octave, a loud one by 10.
+/// A band an octave higher holds twice as many overtones, which is 3 dB.
+test "a trumpet falls off as measured" {
+    for (v, low, high) in [(0.3f64, 15.0f64, 50.0f64), (1.0, 5.5, 20.0)] {
+        let x = sound("trumpet", CALM, [Note { pitch: 65, velocity: v }], 0.8)
+        let f = hertz(65.0)
+        let fall = band(x, 0.4, f, 2400.0, 4000.0) - band(x, 0.4, f, 4800.0, 8000.0)
+        if fall < low || fall > high { wrong("a trumpet at ${v} falls by ${fall} dB each octave") }
+    }
+}
+
+test "mutes take out what they should" {
+    let f = hertz(58.0)
+    let heard = [sound("trumpet", [("mute", m), ("vibrato", 0.0), ("breath", 0.0)], [Note { pitch: 58, velocity: 0.8 }], 0.8) for m in [0.0f64, 1.0, 2.0, 3.0]]
+    let share = [band(x, 0.4, f, 100.0, 900.0) - band(x, 0.4, f, 1700.0, 4500.0) for x in heard]
+    // Straight: thin. Cup: round. Harmon: a peak near 3 kHz.
+    if share[1] > share[0] - 8.0 || share[2] < share[0] + 3.0 || share[3] > share[0] - 4.0 { wrong("mutes: ${share[0]}, ${share[1]}, ${share[2]}, ${share[3]} dB") }
+}
+
+fn touched(id: str, key: i64, t: tone.Touch, seconds: f64) -> Vec<f64> { sound(id, CALM, [Note { pitch: key, velocity: 0.7, touch: t }], seconds) }
+test "what is said about a note is heard" {
+    for id in ["trumpet", "trombone", "tenor", "baritone"] {
+        let key = (make(id).from + make(id).to) / 2
+        let plain = touched(id, key, tone.Touch {}, 1.2)
+        // A bend by points: a fall of 7 that stays there.
+        let fall = touched(id, key, tone.Touch { bend: tone.Path.of([(0, 0.0), (14400, 0.0), (28800, -7.0)]) }, 1.2)
+        let c = cents(fall, 0.8, hertz(key.to_f64() - 7.0), 9600)
+        if c.abs() > 6.0 { wrong("${id} falls to ${c} cents") }
+        let small = touched(id, key, tone.Touch { bend: tone.Path.of([(0, -0.5)]) }, 1.0)
+        let d = cents(small, 0.6, hertz(key.to_f64() - 0.5), 9600)
+        if d.abs() > 6.0 { wrong("${id} bends to ${d} cents") }
+        // A swell makes the same note softer and darker, then louder and brighter.
+        let swell = touched(id, key, tone.Touch { swell: tone.Path.of([(0, -18.0), (19200, -18.0), (38400, 6.0)]) }, 1.2)
+        let (a, b) = (swell.items.slice(14400, 19200), swell.items.slice(45600, 55200))
+        if rms(b) < rms(a) + 8.0 || bright(b) < bright(a) * 1.15 { wrong("${id} swells from ${rms(a)} to ${rms(b)} dB, ${bright(a)} to ${bright(b)} Hz") }
+        // A hard tongue is there sooner than a breath.
+        let (soft, hard) = (touched(id, key, tone.Touch { attack: -100.0 }, 0.4), touched(id, key, tone.Touch { attack: 100.0 }, 0.4))
+        if rms(soft.items.slice(480, 2400)) > rms(hard.items.slice(480, 2400)) - 6.0 { wrong("${id} starts the same") }
+        let dead = touched(id, key, tone.Touch { mute: 100.0 }, 1.0)
+        if rms(dead.items.slice(19200, 38400)) > rms(plain.items.slice(19200, 38400)) - 4.0 { wrong("${id} is not muted: ${rms(dead.items.slice(19200, 38400))} dB of ${rms(plain.items.slice(19200, 38400))}") }
+        // Vibrato widens the line of an overtone.
+        let wide = touched(id, key, tone.Touch { vibrato: .Some(100.0) }, 1.4)
+        let (lowest, highest): (f64, f64) = (0.0, 0.0)
+        for i in 0..20u64 { let c = cents(wide, 0.9 + i.to_f64() * 0.012, hertz(key.to_f64()), 1700); lowest = std.num.min(lowest, c); highest = std.num.max(highest, c) }
+        if highest - lowest < 40.0 { wrong("${id} sways by ${highest - lowest} cents") }
+    }
+}
+
+test "slurs, slides and tongues" {
+    for (id, join) in [("trumpet", 0u64), ("tenor", 0), ("trombone", 2), ("trumpet", 1), ("tenor", 1), ("trombone", 0), ("tenor", 2)] {
+        let key = (make(id).from + make(id).to) / 2
+        let how = match join { 0 => tone.Join.Same, 1 => tone.Join.New, _ => tone.Join.Slide }
+        let x = sound(id, CALM, [Note { pitch: key, to: 0.55 }, Note { pitch: key + 4, from: 0.5, to: 1.3, touch: tone.Touch { join: .Some(how) } }], 1.15)
+        let c = cents(x, 0.7, hertz(key.to_f64() + 4.0), 9600)
+        if c.abs() > 6.0 { wrong("${id} comes out ${c} cents away") }
+        // The air goes on through a slur and a slide, and stops for a tongue.
+        let least = 0.0
+        for i in 0..12u64 { let at = 24000 + i * 240; least = std.num.min(least, rms(x.items.slice(at, at + 480)) - rms(x.items.slice(14400, 19200))) }
+        if join == 1 && least > -2.5 || join != 1 && least < -10.0 { wrong("${id}, ${join}: ${least} dB between the notes") }
+    }
+}
+
+test "players in a section differ, and stay together" {
+    let p = ready_player("trumpet", [("players", 3.0), ("loose", 60.0)])
+    p.on(65, 0.8, 1.0, 0)
+    let pcm = blocks(mut p, 24000, [256])
+    let n: u64 = 0
+    let ages: Vec<u64> = []
+    for v in p.people { if v.alive { n += 1; ages.push(v.age) } }
+    assert n == 3
+    for i in 0..3u64 { for j in 0..i { assert ages[i] != ages[j] }; assert 24000 - ages[i] < 1200 }
+    let apart = 0.0
+    for i in 0..24000u64 { apart = std.num.max(apart, (pcm[i * 2] - pcm[i * 2 + 1]).abs().to_f64()) }
+    assert apart > 0.001
+}

@@ -1,0 +1,59 @@
+/// The instruments in numbers.
+///
+/// | Number | From |
+/// | --- | --- |
+/// | The pressure that a trumpet needs grows with the note, about 7 Pa for each Hz. Lips open 1 mm for 10 kPa more and not much further. The bell lets go at about 1000 Hz | Fletcher and Tarnopolsky, "Blowing pressure, power, and spectrum in trumpet playing", 1999 |
+/// | The bell of a trombone stops reflecting at 700 to 800 Hz. Tone holes of a tenor sax do so at 800 Hz, of a soprano at 1300 Hz | University of New South Wales, "Brass acoustics" and "Saxophone acoustics" |
+/// | Saxophones are cones with half angles of 1.52 (tenor) and 1.74 degrees (soprano), and the mouthpiece replaces the missing tip | Chen, Smith and Wolfe, "Saxophonists tune vocal tract resonances in advanced performance techniques", 2011 |
+/// | Saxophonists blow with 2 to 6 kPa | Fuks and Sundberg, "Blowing pressures in reed woodwind instruments", 1996 |
+/// | A wave of 2 kPa gets about 0.05 ms ahead on each meter of tube | Fletcher and Tarnopolsky |
+/// | How much of the tube steepens a wave: 0.6 to 0.8 of a trombone, 0.4 to 0.5 of wide tubes | Myers, Historic Brass Society Journal, 2014 |
+///
+/// Bores, cups and throats are common sizes of each instrument. What is not in this list is an estimate:
+/// the pressures of the larger brass, and the cutoffs of alto and baritone, go by size from the ones above, and the
+/// losses in the tube and the sharpness of the bell were set until the overtones came out as measured.
+namespace winds
+
+/// The speed of sound in warm, moist breath, in meters per second.
+const SOUND: f64 = 350.0
+
+@derive(Copy) struct Make {
+    reed: bool = false
+    /// Brass: the lowest note of the open tube in Hz, and of a second, shorter tube. How many semitones
+    /// valves or slide can add.
+    tube: f64 = 116.54, short: f64 = 0.0, more: f64 = 6.0, slide: bool = false
+    /// The mouthpiece rings at `cup` Hz. `ring` is its impedance then, compared with that of the tube.
+    cup: f64 = 1120.0, ring: f64 = 4.5
+    /// Where bell or tone holes stop reflecting.
+    bell: f64 = 870.0, round: f64 = 3.2
+    /// How much of a wave comes back at 100 and at 1000 Hz after the way through the tube.
+    low: f64 = 0.84, high: f64 = 0.82
+    /// How many samples a wave of 1 kPa gets ahead of a faint one on the way to the bell.
+    steep: f64 = 1.7, edge: f64 = 0.8
+    /// kPa for each Hz to begin at all, and how many times as much the loudest note takes.
+    needs: f64 = 0.007, top: f64 = 4.2
+    /// How much of the tube's cross section an opening of 1 mm is, and the widest opening in mm at `tube` Hz times 4.
+    lip: f64 = 0.11, widest: f64 = 1.1
+    /// How much easier larger lips move than those of a trumpet.
+    supple: f64 = 1.0
+    /// Saxophones: from the tip of the cone to where the tube begins, in meters. The pressure in kPa that
+    /// closes the reed, and how much air passes it.
+    closes: f64 = 6.0, flow: f64 = 0.45, reed_hz: f64 = 2400.0
+    /// The keys it has.
+    from: i64 = 52, to: i64 = 86
+    /// Makes all of them about equally loud.
+    loud: f64 = 1.0
+}
+
+fn make(id: str) -> Make {
+    match id {
+        "trumpet" => Make { loud: 0.0125 }
+        "trombone" => Make { tube: 58.27, slide: true, loud: 0.0125, supple: 1.515, cup: 680.0, ring: 3.5, bell: 630.0, low: 0.84, high: 0.78, steep: 3.6, needs: 0.0095, lip: 0.13, widest: 1.7, from: 34, to: 74 }
+        "horn" => Make { supple: 1.802, loud: 0.0145, tube: 43.65, short: 58.27, cup: 800.0, ring: 2.0, bell: 527.0, round: 2.3, low: 0.86, high: 0.55, steep: 4.4, needs: 0.0105, top: 3.8, lip: 0.12, widest: 1.2, from: 35, to: 77 }
+        "tuba" => Make { supple: 2.297, loud: 0.019, tube: 29.14, cup: 350.0, ring: 1.8, bell: 380.0, round: 3.0, low: 0.9, high: 0.62, steep: 4.6, needs: 0.013, top: 3.6, lip: 0.11, widest: 2.4, from: 24, to: 65 }
+        "alto" => Make { loud: 0.046, reed: true, edge: 1.0, round: 1.6, closes: 6.2, flow: 0.5, bell: 1030.0, low: 0.92, high: 0.8, reed_hz: 2500.0, from: 49, to: 85 }
+        "tenor" => Make { loud: 0.046, reed: true, edge: 1.3, round: 1.6, closes: 5.6, flow: 0.52, bell: 800.0, low: 0.92, high: 0.66, reed_hz: 2100.0, from: 44, to: 80 }
+        "baritone" => Make { loud: 0.053, reed: true, edge: 1.8, round: 1.6, closes: 5.0, flow: 0.54, bell: 540.0, low: 0.91, high: 0.74, reed_hz: 1700.0, from: 36, to: 73 }
+        _ => Make { loud: 0.042, reed: true, round: 1.6, closes: 7.0, flow: 0.48, bell: 1300.0, low: 0.92, high: 0.82, reed_hz: 2900.0, from: 56, to: 90 }
+    }
+}

@@ -1,0 +1,49 @@
+/// What is put into the bell: three resonances or shelves, one after the other.
+///
+/// A straight mute lets little through below about 1800 Hz. A cup mute weakens the fourth overtone and all
+/// above, and takes 20 dB out of a band around 1000 Hz on a trombone (Sluchin and Causse, 1991). In a harmon
+/// mute without its stem the fourth and fifth overtones are weak, and there is a second peak at 2500 to
+/// 3500 Hz (Formosa, "Acoustic harmonicity and input impedance for various trumpet mutes", 2010).
+namespace winds
+
+@derive(Copy) struct Knee { b0: f64 = 1.0, b1: f64 = 0.0, b2: f64 = 0.0, a1: f64 = 0.0, a2: f64 = 0.0, x: [f64; 4] = [0.0f64; 4] }
+@derive(Copy) struct Plug { on: bool = false, loud: f64 = 1.0, knees: [Knee; 3] = [Knee {}; 3] }
+
+/// A peak or dip (0), a shelf below (1) or above (2), by Bristow-Johnson's recipes.
+fn knee(kind: u64, hz: f64, width: f64, db: f64) -> Knee {
+    let w = TAU * std.num.min(hz, 20000.0) / 48000.0
+    let (s, c) = w.sin_cos()
+    let a = std.f64.pow(10.0, db / 40.0)
+    let al = s / (2.0 * width)
+    let r = 2.0 * std.f64.sqrt(a) * al
+    let (b0, b1, b2, a0, a1, a2) = if kind == 0 { (1.0 + al * a, -2.0 * c, 1.0 - al * a, 1.0 + al / a, -2.0 * c, 1.0 - al / a) }
+        else if kind == 1 { (a * (a + 1.0 - (a - 1.0) * c + r), 2.0 * a * (a - 1.0 - (a + 1.0) * c), a * (a + 1.0 - (a - 1.0) * c - r), a + 1.0 + (a - 1.0) * c + r, -2.0 * (a - 1.0 + (a + 1.0) * c), a + 1.0 + (a - 1.0) * c - r) }
+        else { (a * (a + 1.0 + (a - 1.0) * c + r), -2.0 * a * (a - 1.0 + (a + 1.0) * c), a * (a + 1.0 + (a - 1.0) * c - r), a + 1.0 - (a - 1.0) * c + r, 2.0 * (a - 1.0 - (a + 1.0) * c), a + 1.0 - (a - 1.0) * c - r) }
+    Knee { b0: b0 / a0, b1: b1 / a0, b2: b2 / a0, a1: a1 / a0, a2: a2 / a0 }
+}
+
+/// The mute `kind` for a bell that lets go at `bell` Hz.
+fn plug(kind: u64, bell: f64) -> Plug {
+    let s = bell / 1000.0
+    let at = std.f64.sqrt(s)
+    match kind {
+        1 => Plug { on: true, loud: 1.5, knees: [knee(1, 1500.0 * at, 0.8, -17.0), knee(0, 2100.0 * at, 1.3, 5.0), knee(0, 3900.0 * at, 2.0, 3.0)] }
+        2 => Plug { on: true, loud: 1.25, knees: [knee(0, 620.0 * at, 0.9, 4.0), knee(0, 1180.0 * at, 1.5, -15.0), knee(2, 2300.0 * at, 0.7, -14.0)] }
+        3 => Plug { on: true, loud: 1.5, knees: [knee(1, 700.0 * at, 0.8, -13.0), knee(0, 1650.0 * at, 1.1, -15.0), knee(0, 3000.0 * at, 2.2, 11.0)] }
+        4 => Plug { on: true, loud: 1.1, knees: [knee(1, 1100.0, 0.8, -16.0), knee(0, 2700.0, 1.8, 9.0), knee(0, 900.0, 2.0, -5.0)] }
+        _ => Plug {}
+    }
+}
+
+fn Plug.clear(mut p: Plug) { for k in mut p.knees { k.x = [0.0f64; 4] } }
+@inline fn Plug.pass(mut p: Plug, side: u64, v: f64) -> f64 {
+    let x = v * p.loud
+    for i in 0..3u64 {
+        let k = p.knees[i]
+        let y = k.b0 * x + k.x[side * 2]
+        p.knees[i].x[side * 2] = k.b1 * x - k.a1 * y + k.x[side * 2 + 1]
+        p.knees[i].x[side * 2 + 1] = k.b2 * x - k.a2 * y
+        x = y
+    }
+    x
+}

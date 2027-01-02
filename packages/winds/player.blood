@@ -1,0 +1,312 @@
+/// Keys go in, sound comes out. Here notes are given to people. What a person does with a note is in
+/// `person.blood`, and the air in the instrument in `tube.blood`.
+namespace winds
+
+/// Most people who play at once, and a few more places for notes that still ring.
+const SEATS: u64 = 12
+const MOST: u64 = 8
+const KEYS: u64 = 64
+const WAITING: u64 = 256
+const NEVER: u64 = 0xffffffffffffffff
+
+@derive(Copy) struct Event { at: u64 = 0, down: bool = false, ask: Ask = Ask {} }
+@derive(Copy) struct Key { down: bool = false, ask: Ask = Ask {} }
+/// What a person is about to do, a little after the key: people in a section are never exactly together.
+@derive(Copy) struct Plan { on: u64 = 0xffffffffffffffff, off: u64 = 0xffffffffffffffff, how: u64 = 0, ask: Ask = Ask {} }
+
+pub struct Player {
+    priv id: str, priv seed: u64, priv make: Make
+    priv map: Vec<u64>, priv controls: Vec<tone.Control>
+    /// Where the controls stand, and where they are going.
+    priv now: [f64; 27], priv to: [f64; 27]
+    priv people: Vec<Person>, priv plans: Vec<Plan>
+    priv line: Vec<f64>, priv bus: Vec<f64>, priv left: Vec<f64>, priv right: Vec<f64>
+    priv events: Vec<Event>, priv waiting: u64 = 0
+    priv keys: Vec<Key>, priv order: u64 = 0
+    priv clock: u64 = 0
+    priv bent: f64 = 0.0, priv bend_to: f64 = 0.0, priv wheel: f64 = 0.0, priv wheel_to: f64 = 0.0
+    priv halve: Halver, priv plug: Plug = Plug {}, priv plugged: u64 = 0, priv dip: f64 = 1.0
+    priv loud: f64 = 1.0, priv loud_to: f64 = 1.0
+    priv silent: bool = true
+}
+
+pub fn Player.new(id: str, seed: u64) -> Player {
+    let map = map(id)
+    let (controls, now) = ([knob(k, id) for k in map], [0.0f64; 27])
+    for i in 0..map.len() { now[map[i]] = controls[i].usual }
+    let p = Player {
+        id: id.clone(), seed: mix(seed), make: make(id), map: move map, controls: move controls, now, to: now
+        people: Vec.filled<Person>(SEATS, Person {}), plans: Vec.filled<Plan>(SEATS, Plan {})
+        line: Vec.filled<f64>(SEATS * LONG, 0.0), bus: Vec.filled<f64>(32, 0.0), left: Vec.filled<f64>(32, 0.0), right: Vec.filled<f64>(32, 0.0)
+        events: Vec.filled<Event>(WAITING, Event {}), keys: Vec.filled<Key>(KEYS, Key {}), halve: Halver.new()
+    }
+    p.hush()
+    move p
+}
+
+pub fn Player.set(mut p: Player, i: u64, v: f64) {
+    if i >= p.map.len() { return }
+    let k = p.map[i]
+    p.to[k] = p.controls[i].keep(v)
+    if p.controls[i].choices.len() > 0 || p.controls[i].step > 0.0 || p.silent { p.now[k] = p.to[k] }
+    if p.silent { p.rest() }
+}
+/// Level and mute go where the controls are, while nobody can hear it.
+priv fn Player.rest(mut p: Player) {
+    p.plugged = p.to[MUTE].to_u64()
+    p.plug = plug(p.plugged, p.make.bell)
+    p.dip = 1.0
+    p.loud = std.f64.pow(10.0, p.to[LEVEL] / 20.0)
+    p.loud_to = p.loud
+}
+
+pub fn Player.on(mut p: Player, pitch: i64, velocity: f64, level: f64, at: u64, touch: tone.Touch = tone.Touch {}) {
+    p.wait(Event { at: p.clock + at, down: true, ask: Ask { key: std.num.clamp(pitch, 0, 127), velocity: tame(velocity, 1.0), level: tame(level, 4.0), touch: touch.keep() } })
+}
+pub fn Player.off(mut p: Player, pitch: i64, at: u64) { p.wait(Event { at: p.clock + at, ask: Ask { key: std.num.clamp(pitch, 0, 127) } }) }
+fn tame(v: f64, high: f64) -> f64 { if v >= 0.0 { std.num.min(v, high) } else { 0.0 } }
+
+/// Keeps events in the order of their time, and of their arrival where that is the same.
+priv fn Player.wait(mut p: Player, e: Event) {
+    p.silent = false
+    if p.waiting == WAITING {
+        if e.down { return }
+        // Nothing may hang, so a key that goes up takes the place of the last one that went down.
+        let i = WAITING
+        while i > 0 && !p.events[i - 1].down { i -= 1 }
+        if i == 0 { return }
+        for j in i..WAITING { p.events[j - 1] = p.events[j] }
+        p.waiting -= 1
+    }
+    let i = p.waiting
+    while i > 0 && p.events[i - 1].at > e.at { p.events[i] = p.events[i - 1]; i -= 1 }
+    p.events[i] = e
+    p.waiting += 1
+}
+
+pub fn Player.bend(mut p: Player, semitones: f64) {
+    p.bend_to = if semitones.abs() <= 48.0 { semitones } else { 0.0 }
+    if p.silent { p.bent = p.bend_to }
+}
+pub fn Player.wheel(mut p: Player, v: f64) {
+    p.wheel_to = tame(v, 1.0)
+    if p.silent { p.wheel = p.wheel_to }
+}
+/// Nothing here follows the song.
+pub fn Player.place(mut p: Player, at: tone.Place) { let _ = at; let _ = p.clock }
+/// True when nothing sounds and nothing is about to.
+pub fn Player.still(p: Player) -> bool { p.silent }
+
+/// Silence at once, as if new. The controls keep their values.
+pub fn Player.hush(mut p: Player) {
+    p.clock = 0
+    p.waiting = 0
+    p.order = 0
+    for i in 0..KEYS { p.keys[i] = Key {} }
+    for i in 0..SEATS { p.people[i] = Person { seed: 1, tube: Tube { base: i * LONG } }; p.plans[i] = Plan {} }
+    p.bent = 0.0
+    p.bend_to = 0.0
+    p.wheel = 0.0
+    p.wheel_to = 0.0
+    p.now = p.to
+    p.halve.clear()
+    p.rest()
+    p.silent = true
+}
+
+// Who plays what
+
+/// The person in a seat becomes the `who`th player of a section, with habits of their own.
+@overflow(wrap)
+priv fn Player.seat(mut p: Player, i: u64, who: u64) {
+    let v = Person { who, seed: mix(p.seed + who * 977 + i * 31 * (who / 4)), tube: Tube { base: i * LONG } }
+    // The first one is the leader, who keeps the time and the pitch.
+    for j in 0..6u64 { v.own[j] = sway(mix(p.seed + who * 64 + j)) * (if who == 0 { 0.3 } else { 1.0 }) }
+    if who > 0 { let s = if who % 2 == 1 { 1.0 } else { -1.0 }; v.own[0] = s * (0.45 + 0.55 * v.own[0].abs()) }
+    p.people[i] = v
+    for k in i * LONG..(i + 1) * LONG { p.line[k] = 0.0 }
+}
+/// The newest key that is held and answers to one of these people.
+priv fn Player.newest(p: Player) -> Option<u64> {
+    let best: Option<u64> = .None
+    let order: u64 = 0
+    for i in 0..KEYS { if p.keys[i].down && p.keys[i].ask.order >= order { best = .Some(i); order = p.keys[i].ask.order } }
+    best
+}
+
+priv fn Player.press(mut p: Player, asked: Ask) {
+    p.order += 1
+    let a = asked
+    a.order = p.order
+    let held = p.newest() is .Some(_)
+    for i in 0..KEYS { if !p.keys[i].down { p.keys[i] = Key { down: true, ask: a }; break } }
+    let track = p.to[OVERLAP].to_u64()
+    let how = match a.touch.join { .Some(j) => match j { .New => if track == 2 { 2 } else { 1 }, .Same => 0, .Slide => 3 }, .None => track }
+    let size = p.to[PLAYERS].to_u64()
+
+    // The group that played last goes on, unless each key has people of its own.
+    let last: u64 = 0
+    for i in 0..SEATS { let v = p.people[i]; if (v.alive || p.plans[i].on != NEVER) && p.last_order(i) > last { last = p.last_order(i) } }
+    let joins = last > 0 && how != 2 && (held || how == 1 || track != 2 || a.touch.join is .Some(_))
+    let (seats, n): ([u64; 4], u64) = ([0u64; 4], 0)
+    if joins { for i in 0..SEATS { if (p.people[i].alive || p.plans[i].on != NEVER) && p.last_order(i) == last && n < 4 { seats[n] = i; n += 1 } } }
+    if n != size && !(joins && n > 0 && held && (how == 0 || how == 3)) {
+        // Another group, of free people or of those who are needed least.
+        if joins { for i in 0..n { p.stop(seats[i], 0) } }
+        n = 0
+        let busy: u64 = 0
+        for i in 0..SEATS { if p.people[i].alive && p.people[i].down { busy += 1 } }
+        while n < size {
+            let (best, rank): (u64, f64) = (0, -1.0)
+            for i in 0..SEATS {
+                let mine = false
+                for j in 0..n { if seats[j] == i { mine = true } }
+                if mine { continue }
+                let v = p.people[i]
+                let free = if !v.alive && p.plans[i].on == NEVER { 1.0e9 } else if !v.down && p.plans[i].on == NEVER { 1.0e6 + (v.age - v.left_at).to_f64() } else { 1.0e5 - p.last_order(i).to_f64() }
+                if free > rank { best = i; rank = free }
+            }
+            if n == 0 { while busy > 0 && busy + size > MOST { p.drop_oldest(); busy -= 1 } }
+            p.seat(best, if how == 2 { n + (best / size * size) % 4 * 4 } else { n })
+            p.plans[best] = Plan {}
+            seats[n] = best
+            n += 1
+        }
+        how = 1
+    }
+    let loose = p.to[LOOSE] / 100.0
+    for j in 0..n {
+        let i = seats[j]
+        let v = p.people[i]
+        let late = if j == 0 { 0.0 } else { (0.5 + 0.5 * v.own[1] + 0.35 * sway(v.seed + p.order)) * 15.0 * loose * 48.0 }
+        let at = p.clock + std.num.max(late, 0.0).to_u64()
+        if p.plans[i].off != NEVER { p.plans[i].off = std.num.min(p.plans[i].off, at) }
+        p.plans[i].on = at
+        p.plans[i].ask = a
+        // Without a breath to go on with, a slur needs a tongue after all.
+        p.plans[i].how = how
+    }
+}
+priv fn Player.last_order(p: Player, i: u64) -> u64 { if p.plans[i].on != NEVER { p.plans[i].ask.order } else { p.people[i].order } }
+priv fn Player.drop_oldest(mut p: Player) {
+    let (best, order) = (SEATS, NEVER)
+    for i in 0..SEATS { if p.people[i].alive && p.people[i].down && p.people[i].order < order { best = i; order = p.people[i].order } }
+    if best < SEATS { p.people[best].let_go() }
+}
+priv fn Player.stop(mut p: Player, i: u64, late: u64) { p.plans[i].off = p.clock + late; if p.plans[i].on != NEVER { p.plans[i].off = std.num.max(p.plans[i].off, p.plans[i].on) } }
+
+/// The oldest key of this pitch that is down goes up.
+priv fn Player.lift(mut p: Player, pitch: i64) {
+    let (best, order) = (KEYS, NEVER)
+    for i in 0..KEYS { if p.keys[i].down && p.keys[i].ask.key == pitch && p.keys[i].ask.order < order { best = i; order = p.keys[i].ask.order } }
+    if best == KEYS { return }
+    p.keys[best].down = false
+    let back: Option<Ask> = if p.to[OVERLAP] == 2.0 { .None } else if p.newest() is .Some(i) { .Some(p.keys[i].ask) } else { .None }
+    for i in 0..SEATS {
+        if p.last_order(i) != order || !(p.people[i].alive || p.plans[i].on != NEVER) { continue }
+        if back is .Some(a) {
+            // A key below that is still held sounds again, in the same breath and without what was said about its start.
+            let again = a
+            again.touch.bend = (tone.Touch {}).bend
+            again.touch.swell = (tone.Touch {}).swell
+            p.plans[i] = Plan { on: p.clock, how: if p.to[OVERLAP] == 3.0 { 3 } else { 0 }, ask: again }
+        } else { p.stop(i, (p.people[i].own[1].abs() * p.to[LOOSE] * 3.0).to_u64() * (if p.people[i].who == 0 { 0 } else { 1 })) }
+    }
+}
+
+/// What people do at this very sample.
+priv fn Player.act(mut p: Player) {
+    while p.waiting > 0 && p.events[0].at <= p.clock {
+        let e = p.events[0]
+        for i in 1..p.waiting { p.events[i - 1] = p.events[i] }
+        p.waiting -= 1
+        if e.down { p.press(e.ask) } else { p.lift(e.ask.key) }
+    }
+    for i in 0..SEATS {
+        let plan = p.plans[i]
+        if plan.off <= p.clock && plan.off <= plan.on && plan.on != NEVER { p.people[i].let_go(); p.plans[i].off = NEVER; plan.off = NEVER }
+        if plan.on <= p.clock {
+            let v = p.people[i]
+            let goes_on = v.alive && v.air2 > 0.15 && (plan.how == 0 || plan.how == 3)
+            if goes_on { p.people[i].slur(plan.ask, if plan.how == 3 { p.now[SLIDE] } else if p.make.reed { 7.0 } else { 12.0 }) } else { p.people[i].begin(plan.ask, p.now) }
+            p.plans[i].on = NEVER
+        }
+        if plan.off <= p.clock { p.people[i].let_go(); p.plans[i].off = NEVER }
+    }
+}
+
+// Sound
+
+/// Controls glide, on ticks of the player's own clock.
+priv fn Player.tick(mut p: Player) {
+    for k in 0..KNOBS { if p.now[k] != p.to[k] {
+        p.now[k] += (p.to[k] - p.now[k]) * 0.07
+        if (p.now[k] - p.to[k]).abs() < 0.01 { p.now[k] = p.to[k] }
+    } }
+    p.bent += (p.bend_to - p.bent) * 0.12
+    if (p.bent - p.bend_to).abs() < 0.0005 { p.bent = p.bend_to }
+    p.wheel += (p.wheel_to - p.wheel) * 0.07
+    if (p.wheel - p.wheel_to).abs() < 0.0005 { p.wheel = p.wheel_to }
+    p.loud_to = std.f64.pow(10.0, p.now[LEVEL] / 20.0)
+    // Nobody can put a mute in while the sound goes on, so it dips for a moment.
+    if p.to[MUTE].to_u64() != p.plugged {
+        // Below nothing it waits until the last of the sound is gone.
+        p.dip -= 0.08
+        if p.dip < -2.0 { p.plugged = p.to[MUTE].to_u64(); p.plug = plug(p.plugged, p.make.bell) }
+    } else if p.dip < 1.0 { p.dip = std.num.min(1.0, p.dip + 0.08) }
+}
+
+pub fn Player.run(mut p: Player, mut out: [f32]) {
+    let n = out.len / 2
+    let at: u64 = 0
+    while at < n {
+        if p.silent { p.clock += n - at; return }
+        if p.clock % TICK == 0 { p.tick() }
+        p.act()
+        let k = std.num.min(n - at, TICK - p.clock % TICK)
+        if p.waiting > 0 { k = std.num.min(k, p.events[0].at - p.clock) }
+        for w in p.plans { k = std.num.min(k, std.num.min(w.on, w.off) - p.clock) }
+        for i in 0..k * 2 { p.left[i] = 0.0; p.right[i] = 0.0 }
+        let busy = p.waiting > 0
+        for i in 0..SEATS { if p.people[i].alive { p.blow(i, k); busy = true }; if p.plans[i].on != NEVER { busy = true } }
+        let aim = p.loud_to * std.num.max(p.dip, 0.0)
+        for i in 0..k {
+            p.loud += (aim - p.loud) * 0.012
+            let l = p.halve.down(0, p.left[i * 2], p.left[i * 2 + 1])
+            let r = p.halve.down(1, p.right[i * 2], p.right[i * 2 + 1])
+            if p.plug.on { l = p.plug.pass(0, l); r = p.plug.pass(1, r) }
+            out[(at + i) * 2] += round(l * p.loud).to_f32()
+            out[(at + i) * 2 + 1] += round(r * p.loud).to_f32()
+        }
+        p.clock += k
+        at += k
+        if !busy { p.halve.clear(); p.plug.clear(); p.now = p.to; p.rest(); p.silent = true }
+    }
+}
+
+/// Nobody is louder than full scale: loud chords are bent a little where they come near.
+@inline fn round(x: f64) -> f64 { let a = x.abs() - 0.7; if a > 0.0 { std.f64.copysign(0.7 + 0.3 * std.f64.tanh(a / 0.3), x) } else { x } }
+
+/// One person plays `n` samples.
+priv fn Player.blow(mut p: Player, i: u64, n: u64) {
+    let done: u64 = 0
+    for k in 0..n * 2 { p.bus[k] = 0.0 }
+    let v = p.people[i]
+    let place = if v.who == 0 && p.now[PLAYERS] < 1.5 { 0.0 } else { (if v.who % 2 == 0 { -1.0 } else { 1.0 }) * (if v.who % 4 < 2 { 0.45 } else { 1.0 }) * p.now[WIDTH] / 100.0 }
+    let (gl, gr) = (std.f64.sqrt(0.5 - 0.5 * place), std.f64.sqrt(0.5 + 0.5 * place))
+    while done < n {
+        if v.pos == 0 { v.tick(p.make, p.now, p.bent, p.wheel) }
+        let k = std.num.min(n - done, TICK - v.pos)
+        v.tube.play(v.shape, p.make.reed, mut p.line.slice_mut(0, SEATS * LONG), mut p.bus.slice_mut(0, 32), done * 2, k * 2)
+        for j in done * 2..(done + k) * 2 {
+            v.loud.v += v.loud.d
+            let x = p.bus[j] * v.loud.v
+            p.left[j] += x * gl
+            p.right[j] += x * gr
+        }
+        v.pos = (v.pos + k) % TICK
+        v.age += k
+        done += k
+    }
+    p.people[i] = v
+}

@@ -1,0 +1,6 @@
+/// Playable models of real wind instruments: trumpet, trombone, horn, tuba and saxophones, alone or as a section.
+Package {
+    name: "winds"
+    version: "0.1.0"
+    deps: [Dep { name: "tone" }]
+}

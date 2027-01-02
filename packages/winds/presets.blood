@@ -1,0 +1,99 @@
+/// The sounds that come with each instrument, and the effects that suit them.
+namespace winds
+
+fn ready(name: str, group: str, values: Vec<(str, f64)>) -> tone.Preset { tone.Preset { name: name.clone(), group: group.clone(), values: values.clone() } }
+
+/// The ready-made sounds of the instrument `id`.
+pub fn presets(id: str) -> Vec<tone.Preset> {
+    match id {
+        "trumpet" => [
+            ready("Plain lead", "Alone", [])
+            ready("Soft evening", "Alone", [("attack", 30.0), ("bright", 30.0), ("blare", 25.0), ("vibrato", 30.0), ("breath", 45.0), ("letgo", 120.0), ("level", 2.0)])
+            ready("Night harmon", "Muted", [("mute", 3.0), ("attack", 42.0), ("vibrato", 12.0), ("breath", 35.0), ("letgo", 90.0), ("level", 5.0)])
+            ready("Straight and sharp", "Muted", [("mute", 1.0), ("attack", 85.0), ("letgo", 25.0), ("vibrato", 8.0), ("level", 4.0)])
+            ready("Under the cup", "Muted", [("mute", 2.0), ("attack", 50.0), ("vibrato", 24.0), ("level", 3.0)])
+            ready("Two in the street", "Section", [("players", 2.0), ("attack", 80.0), ("loose", 55.0), ("blare", 65.0), ("vibrato", 10.0), ("letgo", 30.0), ("width", 45.0)])
+            ready("Four on top", "Section", [("players", 4.0), ("attack", 88.0), ("loose", 30.0), ("blare", 65.0), ("vibrato", 8.0), ("letgo", 25.0), ("width", 65.0)])
+            ready("Chords of brass", "Section", [("overlap", 2.0), ("attack", 75.0), ("vibrato", 8.0), ("letgo", 45.0)])
+            ready("Snarl", "Special", [("growl", 65.0), ("attack", 90.0), ("blare", 80.0), ("scoop", 1.5), ("vibrato", 20.0), ("level", 1.0)])
+            ready("Flutter", "Special", [("flutter", 85.0), ("attack", 60.0), ("vibrato", 0.0), ("level", 2.0)])
+        ]
+        "trombone" => [
+            ready("Plain slide", "Alone", [])
+            ready("Glissando", "Alone", [("overlap", 3.0), ("slide", 170.0), ("attack", 65.0), ("vibrato", 18.0)])
+            ready("Smooth ballad", "Alone", [("overlap", 3.0), ("slide", 45.0), ("attack", 30.0), ("bright", 32.0), ("blare", 30.0), ("vibrato", 34.0), ("letgo", 130.0), ("level", 2.0)])
+            ready("Street parade", "Alone", [("attack", 92.0), ("blare", 85.0), ("scoop", 2.0), ("scoops", 90.0), ("vibrato", 15.0), ("growl", 15.0)])
+            ready("Cup and candle", "Muted", [("mute", 2.0), ("attack", 45.0), ("vibrato", 25.0), ("level", 3.0)])
+            ready("Straight edge", "Muted", [("mute", 1.0), ("attack", 85.0), ("letgo", 28.0), ("vibrato", 6.0), ("level", 4.0)])
+            ready("Two slides", "Section", [("players", 2.0), ("attack", 82.0), ("loose", 50.0), ("blare", 65.0), ("vibrato", 8.0), ("letgo", 30.0), ("width", 45.0)])
+            ready("Low wall", "Section", [("players", 3.0), ("attack", 75.0), ("size", 15.0), ("loose", 30.0), ("blare", 75.0), ("vibrato", 5.0), ("width", 65.0)])
+            ready("Chorale", "Section", [("overlap", 2.0), ("attack", 35.0), ("blare", 30.0), ("vibrato", 10.0), ("letgo", 160.0), ("level", 1.0)])
+        ]
+        "horn" => [
+            ready("Far hills", "Alone", [("attack", 45.0), ("vibrato", 8.0), ("letgo", 110.0)])
+            ready("Warm breath", "Alone", [("attack", 20.0), ("bright", 30.0), ("blare", 20.0), ("vibrato", 14.0), ("letgo", 180.0), ("breath", 40.0), ("level", 2.0)])
+            ready("The hunt", "Alone", [("attack", 88.0), ("blare", 85.0), ("bright", 65.0), ("vibrato", 0.0), ("letgo", 45.0)])
+            ready("Stopped by hand", "Muted", [("mute", 4.0), ("attack", 75.0), ("vibrato", 5.0), ("level", 5.0)])
+            ready("Four in unison", "Section", [("players", 4.0), ("attack", 65.0), ("blare", 70.0), ("loose", 40.0), ("vibrato", 5.0), ("width", 60.0), ("letgo", 90.0)])
+            ready("Soft chords", "Section", [("overlap", 2.0), ("attack", 28.0), ("bright", 36.0), ("blare", 25.0), ("letgo", 220.0), ("vibrato", 6.0), ("level", 1.0)])
+        ]
+        "tuba" => [
+            ready("Plain bottom", "Alone", [("vibrato", 5.0)])
+            ready("Oompah", "Alone", [("attack", 85.0), ("letgo", 30.0), ("vibrato", 0.0), ("blare", 55.0)])
+            ready("Singing low", "Alone", [("attack", 35.0), ("vibrato", 22.0), ("letgo", 130.0), ("bright", 42.0)])
+            ready("March of two", "Section", [("players", 2.0), ("attack", 82.0), ("letgo", 40.0), ("vibrato", 0.0), ("loose", 35.0), ("width", 30.0)])
+            ready("Street bass", "Special", [("attack", 95.0), ("blare", 90.0), ("bright", 68.0), ("growl", 22.0), ("letgo", 35.0), ("vibrato", 0.0)])
+            ready("Muffled", "Muted", [("mute", 2.0), ("attack", 55.0), ("vibrato", 5.0), ("level", 3.0)])
+        ]
+        "alto" => [
+            ready("Plain song", "Alone", [])
+            ready("Small club", "Alone", [("attack", 45.0), ("breath", 45.0), ("vibrato", 32.0), ("scoop", 0.8), ("scoops", 90.0), ("letgo", 90.0)])
+            ready("Bright solo", "Alone", [("attack", 75.0), ("bright", 80.0), ("reed", 40.0), ("vibrato", 30.0), ("scoop", 1.0)])
+            ready("Concert reed", "Alone", [("attack", 50.0), ("bright", 42.0), ("reed", 65.0), ("breath", 12.0), ("vibrato", 28.0), ("wobble", 5.6), ("waits", 180.0)])
+            ready("Whisper", "Special", [("subtone", 75.0), ("breath", 70.0), ("attack", 20.0), ("vibrato", 35.0), ("letgo", 140.0), ("level", 4.0)])
+            ready("Dirty", "Special", [("growl", 60.0), ("attack", 85.0), ("bright", 72.0), ("scoop", 1.5), ("vibrato", 20.0)])
+            ready("Pair of altos", "Section", [("players", 2.0), ("attack", 72.0), ("loose", 50.0), ("vibrato", 12.0), ("letgo", 35.0)])
+            ready("Sax choir", "Section", [("overlap", 2.0), ("attack", 45.0), ("vibrato", 24.0), ("letgo", 110.0)])
+        ]
+        "tenor" => [
+            ready("Plain horn", "Alone", [])
+            ready("Ballad smoke", "Alone", [("subtone", 55.0), ("breath", 65.0), ("attack", 25.0), ("vibrato", 40.0), ("wobble", 4.8), ("letgo", 150.0), ("scoop", 0.8), ("level", 3.0)])
+            ready("Ska lead", "Alone", [("attack", 85.0), ("bright", 72.0), ("vibrato", 14.0), ("scoop", 1.0), ("scoops", 70.0), ("letgo", 28.0)])
+            ready("Honker", "Special", [("growl", 70.0), ("attack", 92.0), ("bright", 75.0), ("scoop", 2.0), ("letgo", 35.0)])
+            ready("Flutter", "Special", [("flutter", 80.0), ("attack", 55.0), ("vibrato", 0.0), ("level", 2.0)])
+            ready("Two tenors", "Section", [("players", 2.0), ("attack", 80.0), ("loose", 55.0), ("vibrato", 10.0), ("letgo", 30.0)])
+            ready("Four brothers", "Section", [("players", 4.0), ("attack", 60.0), ("loose", 35.0), ("vibrato", 22.0), ("letgo", 60.0), ("width", 65.0)])
+            ready("Sax chords", "Section", [("overlap", 2.0), ("attack", 50.0), ("vibrato", 20.0), ("letgo", 90.0)])
+        ]
+        "baritone" => [
+            ready("Plain low", "Alone", [])
+            ready("Riff driver", "Alone", [("attack", 90.0), ("bright", 72.0), ("vibrato", 0.0), ("letgo", 25.0)])
+            ready("Slow cool", "Alone", [("attack", 35.0), ("subtone", 40.0), ("breath", 55.0), ("vibrato", 26.0), ("letgo", 130.0), ("level", 2.0)])
+            ready("Gravel", "Special", [("growl", 65.0), ("attack", 90.0), ("bright", 68.0), ("scoop", 1.5), ("vibrato", 8.0)])
+            ready("Pair of baritones", "Section", [("players", 2.0), ("attack", 80.0), ("loose", 45.0), ("vibrato", 4.0), ("letgo", 35.0)])
+            ready("Old reed", "Alone", [("reed", 20.0), ("bright", 40.0), ("breath", 40.0), ("vibrato", 18.0)])
+        ]
+        "soprano" => [
+            ready("Plain voice", "Alone", [])
+            ready("Long river", "Alone", [("attack", 30.0), ("vibrato", 36.0), ("letgo", 160.0), ("bright", 40.0), ("breath", 35.0)])
+            ready("Snake", "Alone", [("overlap", 3.0), ("slide", 70.0), ("vibrato", 28.0), ("bright", 62.0), ("scoop", 1.0)])
+            ready("Chamber reed", "Alone", [("reed", 68.0), ("breath", 10.0), ("vibrato", 22.0), ("attack", 50.0), ("bright", 42.0)])
+            ready("Whisper", "Special", [("subtone", 65.0), ("breath", 60.0), ("attack", 20.0), ("vibrato", 30.0), ("letgo", 140.0), ("level", 4.0)])
+            ready("Two at once", "Section", [("players", 2.0), ("loose", 50.0), ("vibrato", 14.0), ("attack", 68.0)])
+        ]
+        _ => []
+    }
+}
+
+fn step(effect: str, wet: f64, values: Vec<(str, f64)>) -> tone.Step { tone.Step { effect: effect.clone(), wet, values: values.clone() } }
+
+/// Effects that suit a preset, from first to last. Names and values are those of the effects package.
+pub fn suggests(id: str, preset: str) -> Vec<tone.Step> {
+    if !known(id) { return [] }
+    match preset {
+        "Two in the street" | "Four on top" | "Two slides" | "Two tenors" | "Pair of altos" | "Pair of baritones" | "Riff driver" | "Ska lead" => [step("compressor", 60.0, []), step("room", 14.0, [])]
+        "Night harmon" | "Soft evening" | "Ballad smoke" | "Whisper" | "Long river" => [step("plate", 24.0, [])]
+        "Far hills" | "Warm breath" | "The hunt" | "Four in unison" | "Soft chords" | "Chorale" => [step("hall", 30.0, [])]
+        _ => [step("room", 18.0, [])]
+    }
+}

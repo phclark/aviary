@@ -1,0 +1,274 @@
+/// The air in an instrument. A wave leaves the mouthpiece, comes to the bell or the first open hole, and
+/// part of it comes back. Lips or a reed let air in against what has come back.
+///
+/// The mouthpiece of a brass instrument is a spring of air before a narrow throat. That of a saxophone
+/// fills the missing tip of its cone, which makes the overtones fit: Benade, "Fundamentals of Musical
+/// Acoustics", 1976. In both, the flow through the opening follows from the pressure on its two sides, and
+/// both are solved together in each sample, so nothing can run away.
+namespace winds
+
+/// Room for the way to the bell and back, as a power of two: the longest tuba needs 4700.
+const LONG: u64 = 8192
+/// The way through the steepening part of the tube, in two pieces.
+const PIECES: u64 = 2
+const PIECE: u64 = 16
+
+/// A value that goes straight to another one in the course of a tick.
+@derive(Copy) struct Ramp { v: f64 = 0.0, d: f64 = 0.0 }
+@inline fn Ramp.go(mut r: Ramp, to: f64) { r.d = (to - r.v) * (1.0 / SPAN) }
+@inline fn Ramp.jump(mut r: Ramp, to: f64) { r.v = to; r.d = 0.0 }
+/// Arrives exactly, so that small errors don't add up.
+@inline fn Ramp.land(mut r: Ramp, to: f64) { r.v = to; r.d = 0.0 }
+
+@derive(Copy) struct Tube {
+    base: u64 = 0, at: u64 = 0
+    /// Pressure in the mouthpiece, flow into the tube, the flow through the opening a sample ago.
+    p: f64 = 0.0, q: f64 = 0.0, u: f64 = 0.0, j: f64 = 0.0, back: f64 = 0.0
+    /// Where in its cycle the lips are, from 0 to 1.
+    turn: f64 = 0.0
+    /// The reed: how far it is open, and how fast it moves.
+    y: f64 = 1.0, v: f64 = 0.0
+    piece: [f64; 64] = [0.0f64; 64]
+    b1: f64 = 0.0, b2: f64 = 0.0, loss: f64 = 0.0, o1: f64 = 0.0, o2: f64 = 0.0, o3: f64 = 0.0
+    dice: u64 = 1, hiss: f64 = 0.0
+    /// How long the way is, where it goes, and the one that it had before, while it fades out.
+    way: Ramp = Ramp {}, old: f64 = 0.0, fade: f64 = 0.0
+    /// What blows: pressure in the mouth, opening, cycles for each sample, breath noise, and how long the lips are open in each cycle.
+    press: Ramp = Ramp {}, open: Ramp = Ramp {}, rate: Ramp = Ramp {}, air: Ramp = Ramp {}, bias: Ramp = Ramp {}
+    /// What comes back of high waves, and how firmly a player leads a reed. One over the pressure that closes it.
+    high: Ramp = Ramp {}, lead: Ramp = Ramp {}, pinch: Ramp = Ramp {}, steep: Ramp = Ramp {}
+    /// Upwards crossings of the pressure, to hear how high a reed really plays.
+    armed: bool = false, since: f64 = 0.0, period: f64 = 0.0, heard: u64 = 0
+    peak: f64 = 0.0
+}
+
+/// What stays the same for a tick.
+@derive(Copy) struct Shape {
+    /// Mouthpiece.
+    a: f64 = 0.0, b: f64 = 0.0, drag: f64 = 1.0
+    /// Bell and losses.
+    bell: f64 = 0.1, round: f64 = 1.5, gate: f64 = 0.1, low: f64 = 0.9, high: f64 = 0.7, shelf: f64 = 0.04
+    steep: f64 = 0.0
+    /// Reed.
+    closes: f64 = 6.0, rim: f64 = 0.13, spring: f64 = 0.0, damp: f64 = 0.0
+    /// Darkens what leaves the instrument: 1 doesn't.
+    dull: f64 = 1.0
+    brass: f64 = 0.0
+}
+
+/// A sine, from a place in its cycle between 0 and 1. It is right to a thousandth.
+@inline(always) fn wave(t: f64) -> f64 {
+    let x = if t < 0.5 { t * 2.0 } else { t * 2.0 - 2.0 }
+    let y = 4.0 * x * (1.0 - x.abs())
+    y * (0.775 + 0.225 * y.abs())
+}
+@inline(always) @overflow(wrap) fn toss(mut d: u64) -> f64 {
+    // Xorshift, by Marsaglia, 2003.
+    d = d ^ (d << 13u32)
+    d = d ^ (d >> 7u32)
+    d = d ^ (d << 17u32)
+    (d & 0xffffffffu64).to_u32().to_i32().to_f64() * (1.0 / 2147483648.0)
+}
+/// Between four samples, `f` of the way from the second to the third.
+@inline(always) fn between(m: f64, a: f64, b: f64, c: f64, f: f64) -> f64 { a + f * (b - m / 3.0 - a * 0.5 - c / 6.0 + f * ((m + b) * 0.5 - a + f * ((c - m) / 6.0 + (a - b) * 0.5))) }
+@inline(always) @overflow(wrap) fn tap(line: [f64], base: u64, at: u64, way: f64) -> f64 {
+    let n = way.to_i32().to_u64()
+    let f = way - n.to_f64()
+    let i = at - n
+    between(line[base + (i + 1 & LONG - 1)], line[base + (i & LONG - 1)], line[base + (i - 1 & LONG - 1)], line[base + (i - 2 & LONG - 1)], f)
+}
+
+/// The flow that fits the pressures: `gap` is what the mouth has more than the mouthpiece would have
+/// without flow, `gives` how much a flow raises the mouthpiece, and `open` the flow at 1 kPa.
+@inline(always) fn through(gap: f64, gives: f64, open: f64) -> f64 {
+    let g = gives * open
+    let y = (std.f64.sqrt(g * g + 4.0 * gap.abs()) - g) * 0.5
+    std.f64.copysign(open * y, gap)
+}
+
+/// Plays `n` fast samples and adds them to `out`, `left` and `right` as loud.
+@overflow(wrap)
+fn Tube.play(mut t: Tube, s: Shape, reed: bool, mut line: [f64], mut out: [f64], from: u64, n: u64) {
+    let (p, q, u, j, back) = (t.p, t.q, t.u, t.j, t.back)
+    let (a, b) = (s.a, s.b)
+    // Solved for the pressure: p = P + gives * u.
+    let (gives, hold) = if reed { (a / (1.0 + a * (1.0 + b)), 1.0 / (1.0 + a * (1.0 + b))) } else { let m = 1.0 + b * s.drag; (a / (1.0 + a * b / m), 1.0 / (1.0 + a * b / m)) }
+    let inner = 1.0 / (1.0 + b * s.drag)
+    let soft = 1.0 / (1.0 + s.bell * (s.round + s.bell))
+    let arms = -0.02 * s.closes
+    let peak = t.peak
+    for k in 0..n {
+        t.way.v += t.way.d
+        t.press.v += t.press.d
+        t.open.v += t.open.d
+        t.rate.v += t.rate.d
+        t.air.v += t.air.d
+        let now = tap(line, t.base, t.at, t.way.v)
+        if t.fade > 0.0 { now += t.fade * (tap(line, t.base, t.at, t.old) - now); t.fade -= 0.0008 }
+
+        let noise = toss(mut t.dice)
+        t.hiss += 0.35 * (noise - t.hiss)
+        let blow = t.press.v * (1.0 + t.air.v * t.hiss)
+        let flow = 0.0
+        t.turn += t.rate.v
+        if t.turn >= 1.0 { t.turn -= 1.0 }
+        if reed {
+            t.lead.v += t.lead.d
+            blow *= 1.0 + t.lead.v * wave(t.turn)
+            // The reed follows the pressure behind a small delay, and lies flat on the mouthpiece when it closes.
+            t.pinch.v += t.pinch.d
+            let aim = 1.0 - (blow - p) * t.pinch.v
+            t.v += s.spring * (aim - t.y) - s.damp * t.v
+            t.y += t.v
+            if t.y < 0.0 { t.y = 0.0; t.v *= -0.1 }
+            if t.y > 1.6 { t.y = 1.6; t.v = 0.0 }
+            let base = hold * (p + a * (u - q) - a * (j + b * p - 2.0 * now))
+            flow = through(blow - base, gives, t.open.v * t.y)
+            let p1 = base + gives * flow
+            j += b * (p + p1)
+            p = p1
+            q = p - 2.0 * now + j
+        } else {
+            t.bias.v += t.bias.d
+            let h = (t.bias.v + wave(t.turn)) * 0.64
+            let wide = if h > 0.0 { t.open.v * h } else { 0.0 }
+            let held = q + b * (p - s.drag * q - 2.0 * (now + back))
+            let base = hold * (p + a * (u - q) - a * held * inner)
+            flow = through(blow - base, gives, wide)
+            p = base + gives * flow
+            q = (held + b * p) * inner
+        }
+        u = flow
+        back = now
+        let x = if reed { p - now } else { q + now }
+
+        // High pressure travels faster than low, so the front of a loud wave becomes a wall: Hirschberg,
+        // Gilbert, Msallam and Wijnands, "Shock waves in trombones", 1996.
+        if s.steep > 0.0 {
+            t.steep.v += t.steep.d
+            let w = t.at & PIECE * 2 - 1
+            for i in 0..PIECES {
+                let o = i * PIECE * 2
+                t.piece[o + w] = x
+                let about = t.piece[o + (w - PIECE + 1 & PIECE * 2 - 1)]
+                let ahead = std.num.clamp(about * t.steep.v, -15.0, 15.0)
+                let way = (PIECE - 1).to_f64() - ahead * (1.0 - ahead * ahead * (1.0 / 675.0))
+                let m = way.to_i32().to_u64()
+                let g = w - m
+                x = between(t.piece[o + (g + 1 & PIECE * 2 - 1)], t.piece[o + (g & PIECE * 2 - 1)], t.piece[o + (g - 1 & PIECE * 2 - 1)], t.piece[o + (g - 2 & PIECE * 2 - 1)], way - m.to_f64())
+            }
+        }
+
+        let hp = (x - (s.round + s.bell) * t.b1 - t.b2) * soft
+        let bp = s.bell * hp + t.b1
+        t.b1 = bp + s.bell * hp
+        let lp = s.bell * bp + t.b2
+        t.b2 = lp + s.bell * bp
+        let off = x - lp
+        // Long waves hardly get out of the bell even where they do not turn back.
+        t.o2 += s.gate * (off - t.o2)
+        t.o1 += s.dull * (off - t.o2 - t.o1)
+        if reed {
+            // Here the mouthpiece is one small room. A real one is 9 cm long, and its own ring lifts what is above 2 kHz.
+            t.o3 += s.rim * (t.o1 - t.o3)
+            out[from + k] += t.o1 + 1.6 * (t.o1 - t.o3)
+        } else { out[from + k] += t.o1 }
+        peak = std.num.max(peak, x.abs())
+
+        t.loss += s.shelf * (lp - t.loss)
+        t.high.v += t.high.d
+        let y = t.high.v * lp + (s.low - t.high.v) * t.loss
+        // The bell is an open end: waves turn back with their sign changed. The air in the mouthpiece then
+        // moves the odd tones of such a tube to the even row that brass players know, as in the real thing.
+        // Nothing real is louder than 60 kPa.
+        y = -std.num.clamp(y, -60.0, 60.0)
+        line[t.base + (t.at & LONG - 1)] = y
+        t.at += 1
+
+        if reed {
+            t.since += 1.0
+            if p < arms { t.armed = true }
+            if t.armed && p > 0.0 {
+                let over = p / std.num.max(p - t.p, 1.0e-9)
+                let whole = t.since - std.num.clamp(over, 0.0, 1.0)
+                t.period = whole
+                t.since -= whole
+                t.armed = false
+                t.heard += 1
+            }
+            t.p = p
+        }
+    }
+    t.p = p
+    t.q = q
+    t.u = u
+    t.j = j
+    t.back = back
+    t.peak = peak
+}
+
+/// What a wave has lost and how late it is when it comes back, without the long way itself: size and angle.
+fn echo(s: Shape, reed: bool, hz: f64) -> (f64, f64) {
+    let w = TAU * hz / FAST
+    let (si, c) = w.sin_cos()
+    // z to the minus one is c - i si.
+    let g = si / (1.0 + c) / s.bell
+    let m = (1.0 - g * g) * (1.0 - g * g) + s.round * s.round * g * g
+    let (x, y) = ((1.0 - g * g) / m, -s.round * g / m)
+    let l = fn_pole(s.shelf, c, si)
+    let (x2, y2) = times((x, y), (s.high + (s.low - s.high) * l.0, (s.low - s.high) * l.1))
+    let (re, im) = (x2, y2)
+    re = -re
+    im = -im
+    (std.f64.hypot(re, im), std.f64.atan2(im, re))
+}
+priv fn fn_pole(a: f64, c: f64, s: f64) -> (f64, f64) { let (x, y) = (1.0 - (1.0 - a) * c, (1.0 - a) * s); let m = x * x + y * y; (a * x / m, -a * y / m) }
+priv fn times(a: (f64, f64), b: (f64, f64)) -> (f64, f64) { (a.0 * b.0 - a.1 * b.1, a.0 * b.1 + a.1 * b.0) }
+
+/// How long the way has to be so that the instrument speaks best at `hz`, on its `mode`th tone.
+/// `lean` is the angle it came to the last time, or more than 9.
+fn tuned(m: Make, s: Shape, tip: f64, hz: f64, mode: f64, mut lean: f64) -> f64 {
+    let w = TAU * hz / FAST
+    let (size, turn) = echo(s, m.reed, hz)
+    let angle = 0.0
+    if m.reed {
+        // The air in the tip swings against the one in the mouthpiece.
+        let k = TAU * hz * tip / SOUND
+        angle = 2.0 * std.f64.atan2(k / 3.0 - 1.0 / k, 1.0)
+    } else {
+        // Where the pressure in the cup gets highest for the same flow.
+        let (x, y) = (hz / m.cup * m.ring, hz / m.cup / m.ring)
+        let d = TAU / 48.0
+        if lean > 9.0 {
+            let best = 1.0e9
+            for i in 0..48u64 {
+                let at = (i.to_f64() / 48.0 - 0.5) * TAU
+                let v = weight(size, at, x, y)
+                if v < best { best = v; angle = at }
+            }
+        } else { angle = lean }
+        for _ in 0..2u64 {
+            let (l, c, r) = (weight(size, angle - d, x, y), weight(size, angle, x, y), weight(size, angle + d, x, y))
+            angle += d * std.num.clamp(0.5 * (l - r) / std.num.max(l + r - 2.0 * c, 1.0e-12), -1.0, 1.0)
+        }
+        lean = angle
+    }
+    let about = if m.reed { FAST / hz - 2.0 * tip / SOUND * FAST } else { (mode - 0.5) * FAST / hz + (if angle > 0.0 { angle - TAU } else { angle }) / w }
+    // The steepening part is a way of its own.
+    let extra = if s.steep > 0.0 { (PIECES * (PIECE - 1)).to_f64() } else { 0.0 }
+    let base = (turn - angle) / w - extra
+    let turns = ((about - extra - base) * w / TAU).round()
+    std.num.clamp(base + turns * TAU / w, 3.0, (LONG - 8).to_f64())
+}
+/// The inverse of how much a flow raises the pressure in the cup.
+priv fn weight(size: f64, at: f64, x: f64, y: f64) -> f64 {
+    let (s, c) = at.sin_cos()
+    let (a, b, d, e) = (1.0 + size * c, size * s, 1.0 - size * c, -size * s)
+    let m = d * d + e * e + 1.0e-12
+    let (re, im) = (0.02 + (a * d + b * e) / m, x + (b * d - a * e) / m)
+    let n = re * re + im * im
+    std.f64.hypot(re / n, y - im / n)
+}
+
+/// A number for a one-pole filter.
+fn pole(hz: f64) -> f64 { 1.0 - (-TAU * std.num.clamp(hz, 1.0, 40000.0) / FAST).exp() }

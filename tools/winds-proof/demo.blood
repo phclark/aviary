@@ -1,0 +1,157 @@
+/// Short pieces that show what the instruments can do, written out as sound files.
+namespace windsproof
+
+/// What is special about a note: nothing, a scoop from below, a fall or a doit at its end, a ghost, a loud start that
+/// drops and grows again, a slur or a slide from the note before.
+@derive(Copy) enum Way { Plain, Scoop, Fall, Doit, Ghost, Swell, Slur, Slide, Soft }
+
+/// Times are in beats.
+@derive(Copy) struct Note { key: i64, at: f64, long: f64, v: f64 = 0.75, way: Way = .Plain }
+struct Part { id: str, preset: str = "", set: Vec<(str, f64)> = [], notes: Vec<Note>, level: f64 = 1.0 }
+
+fn touch(way: Way, long: u64) -> tone.Touch {
+    let h = long.to_f64()
+    match way {
+        .Scoop => tone.Touch { bend: tone.Path.of([(0, -2.0), (4300, -0.6), (6700, 0.0)]) }
+        .Fall => tone.Touch { bend: tone.Path.of([(0, 0.0), ((h * 0.45).to_u64(), 0.0), ((h * 0.75).to_u64(), -3.0), (long, -9.0)]), swell: tone.Path.of([(0, 0.0), ((h * 0.5).to_u64(), 0.0), (long, -14.0)]) }
+        .Doit => tone.Touch { bend: tone.Path.of([(0, 0.0), ((h * 0.5).to_u64(), 0.0), (long, 6.0)]), swell: tone.Path.of([(0, 0.0), ((h * 0.5).to_u64(), 0.0), (long, -12.0)]) }
+        .Ghost => tone.Touch { mute: 75.0, attack: -20.0 }
+        .Swell => tone.Touch { attack: 60.0, swell: tone.Path.of([(0, 3.0), (5000, -14.0), ((h * 0.4).to_u64(), -14.0), ((h * 0.95).to_u64(), 6.0)]) }
+        .Slur => tone.Touch { join: .Some(tone.Join.Same) }
+        .Slide => tone.Touch { join: .Some(tone.Join.Slide) }
+        .Soft => tone.Touch { attack: -70.0 }
+        .Plain => tone.Touch {}
+    }
+}
+
+/// Plays one part into `pcm`, at `bpm` beats in a minute.
+fn perform(part: Part, bpm: f64, mut pcm: [f32]) {
+    let p = winds.Player.new(part.id, 7)
+    let list = winds.controls(part.id)
+    for r in winds.presets(part.id) { if r.name == part.preset { for (w, x) in r.values { for i in 0..list.len() { if list[i].id == w { p.set(i, x) } } } } }
+    for (w, x) in part.set { for i in 0..list.len() { if list[i].id == w { p.set(i, x) } } }
+    let beat = 48000.0 * 60.0 / bpm
+    let n = pcm.len / 2
+    let at: u64 = 0
+    while at < n {
+        let size = std.num.min(n - at, tone.BLOCK)
+        for a in part.notes {
+            let (from, long) = ((a.at * beat).to_u64(), (a.long * beat).to_u64())
+            let to = from + long
+            if from >= at && from < at + size { p.on(a.key, a.v, part.level, from - at, touch(a.way, long)) }
+            if to >= at && to < at + size { p.off(a.key, to - at) }
+        }
+        p.run(mut pcm[at * 2..(at + size) * 2])
+        at += size
+    }
+}
+
+/// A sound file with 24 bits, left and right.
+fn wave(pcm: [f32]) -> Vec<u8> {
+    let b = std.bytes.Bytes.with_capacity(pcm.len * 3 + 44)
+    b.push_str("RIFF")
+    b.push_u32_le((36 + pcm.len * 3).to_u32())
+    b.push_str("WAVEfmt ")
+    b.push_u32_le(16u32)
+    b.push_u16_le(1u16)
+    b.push_u16_le(2u16)
+    b.push_u32_le(48000u32)
+    b.push_u32_le(288000u32)
+    b.push_u16_le(6u16)
+    b.push_u16_le(24u16)
+    b.push_str("data")
+    b.push_u32_le((pcm.len * 3).to_u32())
+    for v in pcm { b.push_u24_le((std.num.clamp(v.to_f64(), -1.0, 1.0) * 8388607.0).round().to_i64().to_u32()) }
+    std.bytes.Bytes.into_vec(move b)
+}
+
+/// Soft to loud, a swell, a slurred line, staccato, and scoop, doit and fall.
+fn alone(id: str) -> Vec<Note> {
+    let k: i64 = match id { "trumpet" => 65, "trombone" => 53, "horn" => 57, "tuba" => 41, "alto" => 65, "tenor" => 58, "baritone" => 48, _ => 72 }
+    let n: Vec<Note> = []
+    for i in 0..5u64 { n.push(Note { key: k, at: i.to_f64() * 1.5, long: 1.2, v: [0.1f64, 0.3, 0.55, 0.8, 1.0][i] }) }
+    n.push(Note { key: k + 5, at: 7.5, long: 3.6, v: 0.75, way: .Swell })
+    let t = 12.0
+    for (i, d) in [(0u64, 0i64), (1, 2), (2, 4), (3, 7), (4, 9), (5, 12), (6, 11), (7, 7), (8, 9), (9, 5), (10, 4), (11, 2)] { n.push(Note { key: k + d, at: t + i.to_f64() * 0.5, long: 0.53, v: 0.6 + 0.02 * d.to_f64(), way: if i == 0 { .Plain } else { .Slur } }) }
+    n.push(Note { key: k, at: t + 6.0, long: 2.0, v: 0.6, way: .Slur })
+    t = 21.0
+    for (i, d) in [(0u64, 0i64), (1, 4), (2, 7), (3, 12), (4, 7), (5, 4), (6, 7), (7, 0), (8, 5), (9, 9), (10, 12), (11, 9)] { n.push(Note { key: k + d, at: t + i.to_f64() * 0.5, long: 0.17, v: if i % 4 == 0 { 0.92 } else { 0.7 } }) }
+    n.push(Note { key: k, at: t + 6.0, long: 0.2, v: 1.0 })
+    t = 29.0
+    n.push(Note { key: k + 7, at: t, long: 1.6, v: 0.8, way: .Scoop })
+    n.push(Note { key: k + 9, at: t + 2.0, long: 1.3, v: 0.85, way: .Doit })
+    n.push(Note { key: k + 7, at: t + 4.0, long: 0.3, v: 0.8 })
+    n.push(Note { key: k + 10, at: t + 4.5, long: 1.9, v: 0.95, way: .Fall })
+    move n
+}
+
+/// Eight bars at 152 beats: three horns with stabs, over a tuba and chords of altos on the weak beats.
+fn ska() -> Vec<Part> {
+    // Key of the chord's ground, and the three voices of each figure, from the top.
+    let figure: Vec<(f64, f64, i64, i64, i64, f64, Way)> = [
+        (0.5f64, 0.22f64, 72i64, 69i64, 65i64, 0.85f64, Way.Plain), (1.5, 0.22, 72, 69, 65, 0.9, .Plain), (2.5, 0.22, 74, 70, 65, 0.85, .Plain), (3.0, 0.75, 72, 69, 65, 0.95, .Scoop)
+        (4.5, 0.22, 69, 65, 62, 0.85, .Plain), (5.0, 0.22, 70, 65, 62, 0.8, .Plain), (5.5, 0.22, 72, 69, 62, 0.9, .Plain), (6.5, 1.3, 74, 69, 65, 1.0, .Fall)
+        (8.5, 0.22, 74, 70, 65, 0.85, .Plain), (9.5, 0.22, 74, 70, 65, 0.9, .Plain), (10.5, 0.22, 77, 74, 70, 0.95, .Plain), (11.0, 0.75, 74, 70, 65, 0.9, .Scoop)
+        (12.5, 0.22, 76, 72, 67, 0.9, .Plain), (13.0, 0.22, 74, 70, 67, 0.85, .Plain), (13.5, 0.22, 76, 72, 67, 0.95, .Plain), (14.5, 1.2, 79, 76, 72, 1.0, .Doit)
+        (16.5, 0.22, 72, 69, 65, 0.85, .Plain), (17.5, 0.22, 72, 69, 65, 0.9, .Plain), (18.5, 0.22, 74, 70, 65, 0.85, .Plain), (19.0, 0.75, 77, 72, 69, 1.0, .Scoop)
+        (20.5, 0.22, 77, 74, 69, 0.9, .Plain), (21.0, 0.22, 76, 72, 69, 0.8, .Plain), (21.5, 0.22, 74, 69, 65, 0.9, .Plain), (22.5, 1.3, 72, 69, 65, 1.0, .Fall)
+        (24.0, 2.8, 74, 70, 65, 0.85, .Swell), (27.5, 0.2, 76, 72, 67, 1.0, .Plain), (28.0, 0.2, 77, 72, 69, 1.0, .Plain), (29.0, 0.2, 77, 72, 69, 0.9, .Plain), (29.5, 1.8, 77, 72, 69, 1.0, .Fall)
+    ]
+    let (a, b, c): (Vec<Note>, Vec<Note>, Vec<Note>) = ([], [], [])
+    for (at, long, x, y, z, v, way) in figure {
+        a.push(Note { key: x, at, long, v, way })
+        b.push(Note { key: y - 12, at, long, v, way })
+        c.push(Note { key: z - 12, at, long, v, way })
+    }
+    let (low, chop): (Vec<Note>, Vec<Note>) = ([], [])
+    for i in 0..7u64 {
+        let root = [41i64, 38, 34, 36, 41, 38, 34][i]
+        for j in 0..4u64 { low.push(Note { key: root + [0i64, 7, 12, 7][j] - (if root > 40 && j == 2 { 12 } else { 0 }), at: i.to_f64() * 4.0 + j.to_f64(), long: 0.6, v: 0.7 }) }
+        let chord = [[57i64, 60, 65], [57, 62, 65], [58, 62, 65], [55, 60, 64], [57, 60, 65], [57, 62, 65], [58, 62, 65]][i]
+        for j in 0..4u64 { for k in chord { chop.push(Note { key: k, at: i.to_f64() * 4.0 + j.to_f64() + 0.5, long: 0.12, v: 0.45 }) } }
+    }
+    low.push(Note { key: 41, at: 28.0, long: 0.3, v: 0.9 })
+    low.push(Note { key: 29, at: 29.5, long: 1.2, v: 0.9 })
+    [
+        Part { id: "trumpet", preset: "Two in the street", notes: move a }
+        Part { id: "tenor", preset: "Two tenors", notes: move b, level: 1.0 }
+        Part { id: "trombone", preset: "Two slides", notes: move c }
+        Part { id: "tuba", preset: "Oompah", notes: move low, level: 0.9 }
+        Part { id: "alto", preset: "Sax choir", set: [("attack", 90.0), ("letgo", 20.0)], notes: move chop, level: 0.45 }
+    ]
+}
+
+/// One line in each mute, then the same line with a growl.
+fn colours(id: str, move set: Vec<(str, f64)>) -> Part {
+    let k: i64 = if id == "trumpet" { 67 } else if id == "trombone" { 55 } else { 60 }
+    Part { id: id.clone(), set: move set, notes: [
+        Note { key: k, at: 0.0, long: 0.9, v: 0.7, way: .Scoop }, Note { key: k + 3, at: 1.0, long: 0.3, v: 0.75 }, Note { key: k + 5, at: 1.5, long: 0.3, v: 0.8 }
+        Note { key: k + 7, at: 2.0, long: 1.05, v: 0.85 }, Note { key: k + 5, at: 3.0, long: 0.55, v: 0.75, way: .Slur }, Note { key: k + 3, at: 3.5, long: 0.5, v: 0.7, way: .Slur }
+        Note { key: k, at: 4.0, long: 2.4, v: 0.8 }
+    ] }
+}
+
+fn write(name: str, parts: Vec<Part>, bpm: f64, beats: f64, folder: str) needs { std.sys.Fs, std.sys.Stdio } fails { std.sys.IoError } {
+    let pcm = Vec.filled<f32>((beats * 60.0 / bpm * 48000.0).to_u64() * 2, 0.0)
+    for p in parts { perform(p, bpm, mut pcm.items.slice_mut(0, pcm.len())) }
+    let peak = 0.0
+    for v in pcm { peak = std.num.max(peak, v.to_f64().abs()) }
+    // To about the same height, so that nobody has to turn the volume.
+    let up = (0.8 / peak).to_f32()
+    for i in 0..pcm.len() { pcm[i] = pcm[i] * up }
+    std.sys.Fs.write("$folder/$name.wav", wave(pcm))?
+    say("$name: peak ${short(db(peak), 5)} dB before it was set to -2 dB")
+}
+
+fn demo(folder: str) needs { std.sys.Fs, std.sys.Stdio } fails { std.sys.IoError } {
+    write("ska-horns", ska(), 152.0, 33.0, folder)?
+    for a in winds.all() { write("${a.id}-alone", [Part { id: a.id.clone(), notes: alone(a.id) }], 110.0, 37.5, folder)? }
+    for (name, mute) in [("open", 0.0f64), ("straight", 1.0), ("cup", 2.0), ("harmon", 3.0)] { write("trumpet-$name", [colours("trumpet", [("mute", mute)])], 96.0, 8.0, folder)? }
+    write("trumpet-growl", [colours("trumpet", [("growl", 65.0), ("blare", 75.0)])], 96.0, 8.0, folder)?
+    write("tenor-growl", [colours("tenor", [("growl", 70.0), ("bright", 72.0)])], 96.0, 8.0, folder)?
+    write("tenor-subtone", [colours("tenor", [("subtone", 65.0), ("breath", 65.0), ("attack", 20.0)])], 72.0, 8.0, folder)?
+    write("trombone-glissando", [Part { id: "trombone", preset: "Glissando", notes: [
+        Note { key: 53, at: 0.0, long: 1.5, v: 0.8 }, Note { key: 58, at: 1.4, long: 1.2, v: 0.85, way: .Slide }, Note { key: 53, at: 2.5, long: 1.1, v: 0.8, way: .Slide }
+        Note { key: 52, at: 4.0, long: 0.6, v: 0.9 }, Note { key: 58, at: 4.5, long: 2.2, v: 1.0, way: .Slide }
+    ] }], 96.0, 8.0, folder)?
+}

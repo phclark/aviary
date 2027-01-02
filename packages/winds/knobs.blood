@@ -1,0 +1,106 @@
+/// The controls of each instrument. Inside, every control has one fixed number whatever instrument shows it.
+namespace winds
+
+const OVERLAP: u64 = 0
+const PLAYERS: u64 = 1
+const ATTACK: u64 = 2
+const LETGO: u64 = 3
+const BLARE: u64 = 4
+const BREATH: u64 = 5
+const GROWL: u64 = 6
+const FLUTTER: u64 = 7
+const VIBRATO: u64 = 8
+const WOBBLE: u64 = 9
+const WAITS: u64 = 10
+const SCOOP: u64 = 11
+const SCOOPS: u64 = 12
+const ENDING: u64 = 13
+const FALL: u64 = 14
+const FALLS: u64 = 15
+const SLIDE: u64 = 16
+const MUTE: u64 = 17
+const SIZE: u64 = 18
+const BRIGHT: u64 = 19
+const REED: u64 = 20
+const SUBTONE: u64 = 21
+const LOOSE: u64 = 22
+const WIDTH: u64 = 23
+const FINE: u64 = 24
+const LEVEL: u64 = 25
+const RANGE: u64 = 26
+const KNOBS: u64 = 27
+
+const BRASS: [u64; 24] = [OVERLAP, PLAYERS, ATTACK, LETGO, BLARE, BREATH, GROWL, FLUTTER, VIBRATO, WOBBLE, WAITS, SCOOP, SCOOPS, ENDING, FALL, FALLS, SLIDE, MUTE, SIZE, BRIGHT, LOOSE, WIDTH, FINE, RANGE]
+const SAX: [u64; 24] = [OVERLAP, PLAYERS, ATTACK, LETGO, REED, SUBTONE, BREATH, GROWL, FLUTTER, VIBRATO, WOBBLE, WAITS, SCOOP, SCOOPS, ENDING, FALL, FALLS, SLIDE, SIZE, BRIGHT, LOOSE, WIDTH, FINE, RANGE]
+
+fn plain(id: str, name: str, group: str, usual: f64, hint: str) -> tone.Control {
+    tone.Control { id: id.clone(), name: name.clone(), group: group.clone(), hint: hint.clone(), usual, unit: "%" }
+}
+fn pick(id: str, name: str, group: str, choices: [str], hint: str) -> tone.Control {
+    tone.Control { id: id.clone(), name: name.clone(), group: group.clone(), hint: hint.clone(), high: (choices.len - 1).to_f64(), choices: [c.clone() for c in choices] }
+}
+fn time(id: str, name: str, group: str, low: f64, high: f64, usual: f64, hint: str) -> tone.Control {
+    tone.Control { id: id.clone(), name: name.clone(), group: group.clone(), hint: hint.clone(), low, high, usual, unit: "ms", curve: .Bent }
+}
+
+fn knob(k: u64, id: str) -> tone.Control {
+    match k {
+        OVERLAP => tone.Control { front: true, ..pick("overlap", "Overlapping notes", "Playing", ["Slur", "New tongue", "Another player", "Slide"], "What happens when a note begins while another one is held.") }
+        PLAYERS => tone.Control { low: 1.0, high: 4.0, unit: "", step: 1.0, front: true, ..plain("players", "Players", "Section", 1.0, "How many people play each note. No two of them are quite alike.") }
+        ATTACK => tone.Control { front: true, ..plain("attack", "Tongue", "Playing", 62.0, "From a note that only the breath begins to a hard tongue.") }
+        LETGO => time("letgo", "Release", "Playing", 8.0, 800.0, 45.0, "How long the breath takes to stop after the key is up.")
+        BLARE => tone.Control { front: true, ..plain("blare", "Blare", "Sound", 50.0, "How much loud notes turn to brass. 50 is like the real instrument.") }
+        BREATH => plain("breath", "Breath", "Sound", 25.0, "The rush of air through the tone.")
+        GROWL => plain("growl", "Growl", "Sound", 0.0, "The player sings into the instrument, and it snarls.")
+        FLUTTER => plain("flutter", "Flutter", "Sound", 0.0, "The tongue rolls like an R.")
+        VIBRATO => tone.Control { front: true, ..plain("vibrato", "Vibrato", "Pitch", 22.0, "How far the pitch swings on held notes. The wheel adds more.") }
+        WOBBLE => tone.Control { low: 3.0, high: 8.0, unit: "Hz", ..plain("wobble", "Vibrato speed", "Pitch", 5.3, "How often it swings each second.") }
+        WAITS => time("waits", "Vibrato delay", "Pitch", 0.0, 2000.0, 320.0, "How long a note is held plain before the vibrato comes in.")
+        SCOOP => tone.Control { high: 5.0, unit: "st", ..plain("scoop", "Scoop", "Pitch", 0.0, "Each new note starts this far below and slides up.") }
+        SCOOPS => time("scoops", "Scoop time", "Pitch", 20.0, 600.0, 110.0, "How long the scoop takes.")
+        ENDING => pick("ending", "Ending", "Pitch", ["Plain", "Fall", "Doit"], "What the pitch does when a key goes up: nothing, down or up.")
+        FALL => tone.Control { low: 1.0, high: 14.0, unit: "st", ..plain("fall", "Ending size", "Pitch", 6.0, "How far a fall or doit goes.") }
+        FALLS => time("falls", "Ending time", "Pitch", 60.0, 1500.0, 320.0, "How long a fall or doit takes.")
+        SLIDE => time("slide", "Slide time", "Pitch", 10.0, 800.0, if id == "trombone" { 130.0 } else { 90.0 }, "How long the pitch takes from note to note when they slide.")
+        MUTE => tone.Control { front: true, ..pick("mute", "Mute", "Sound", if id == "horn" { ["Open", "Straight", "Cup", "Harmon", "Stopped by hand"][0..5] } else { ["Open", "Straight", "Cup", "Harmon"][0..4] }, "What is put into the bell.") }
+        SIZE => tone.Control { low: -50.0, high: 50.0, ..plain("size", "Size", "Sound", 0.0, "A smaller instrument to the left, a larger one to the right, at the same pitch.") }
+        BRIGHT => tone.Control { front: true, ..plain("bright", "Brightness", "Sound", 50.0, "From far away or covered to close and open.") }
+        REED => tone.Control { front: true, ..plain("reed", "Reed", "Sound", 50.0, "A soft reed buzzes, a hard one is round and takes more breath.") }
+        SUBTONE => plain("subtone", "Subtone", "Sound", 0.0, "The lip covers the reed: dark, soft and full of air.")
+        LOOSE => plain("loose", "Loose", "Section", 40.0, "How far the players are apart in time and pitch.")
+        WIDTH => plain("width", "Width", "Section", 50.0, "How far apart the players stand.")
+        FINE => tone.Control { low: -100.0, high: 100.0, unit: "cents", ..plain("fine", "Fine tune", "Pitch", 0.0, "Moves the pitch a little.") }
+        RANGE => plain("range", "Dynamics", "Sound", 80.0, "How much quieter a soft note is. The tone changes the same way at any setting.")
+        _ => tone.Control { low: -24.0, high: 24.0, unit: "dB", front: true, ..plain("level", "Level", "Output", 0.0, "How loud the instrument is.") }
+    }
+}
+
+/// The inner number of each control of an instrument, in the order of the panel.
+fn map(id: str) -> Vec<u64> {
+    let out = if make(id).reed { SAX[0..SAX.len].to_vec() } else { BRASS[0..BRASS.len].to_vec() }
+    out.push(LEVEL)
+    move out
+}
+
+fn known(id: str) -> bool { for a in all() { if a.id == id { return true } }; false }
+
+/// The controls of the instrument `id`.
+pub fn controls(id: str) -> Vec<tone.Control> { if known(id) { [knob(k, id) for k in map(id)] } else { [] } }
+
+fn about(id: str, name: str, group: str, hint: str) -> tone.About {
+    let m = make(id)
+    tone.About { id: id.clone(), name: name.clone(), group: group.clone(), hint: hint.clone(), low: m.from, high: m.to, hears: tone.Hears { attack: true, vibrato: true, mute: true, join: true, bend: true, swell: true } }
+}
+
+pub fn all() -> Vec<tone.About> {
+    [
+        about("trumpet", "Trumpet", "Brass", "Leads, stabs and muted lines")
+        about("trombone", "Trombone", "Brass", "Warm lines, loud brass and real slides")
+        about("horn", "French horn", "Brass", "Round and noble, from far away or brassy")
+        about("tuba", "Tuba", "Brass", "The bass of the brass")
+        about("alto", "Alto sax", "Saxophones", "Singing solos and the top of a horn section")
+        about("tenor", "Tenor sax", "Saxophones", "Breathy ballads, growls and ska lines")
+        about("baritone", "Baritone sax", "Saxophones", "Fat low riffs and the bottom of a section")
+        about("soprano", "Soprano sax", "Saxophones", "Bright and narrow, for high lines")
+    ]
+}

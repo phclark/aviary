@@ -1,0 +1,197 @@
+/// Measures the wind instruments and writes them to sound files. Nothing is played aloud.
+///
+/// - `look ID`: loudness, cents beside the key, and overtones in decibels, soft to loud over the range
+/// - `attack ID`: how fast a note starts, and how well in tune
+/// - `levels ID`: loudness of each preset
+/// - `stray ID`: the strongest tone between the overtones
+/// - `speed ID`: time for 256 samples
+/// - `demo FOLDER`: pieces for listening
+namespace windsproof
+fn say(s: str) needs { std.sys.Stdio } { try { std.sys.Stdio.write_out("${s}\n")? } catch { _ => () } }
+fn short(x: f64, size: u64) -> str { let s = "${(x * 10.0).round() / 10.0}"; while s.len() < size { s = " ${s}" }; move s }
+
+/// A steady note: its last half second of two.
+fn steady(id: str, key: i64, v: f64, words: [(str, f64)]) -> Vec<f64> {
+    let p = winds.Player.new(id, 5)
+    let list = winds.controls(id)
+    for (w, x) in [("vibrato", 0.0f64), ("breath", 0.0)] { for i in 0..list.len() { if list[i].id == w { p.set(i, x) } } }
+    for (w, x) in words { for i in 0..list.len() { if list[i].id == w { p.set(i, x) } } }
+    p.on(key, v, 1.0, 0)
+    let out: Vec<f64> = []
+    let buf = Vec.filled<f32>(512, 0.0)
+    for _ in 0..280u64 {
+        for i in 0..512u64 { buf[i] = 0.0 }
+        p.run(mut buf.slice_mut(0, 512))
+        for i in 0..256u64 { out.push(buf[i * 2].to_f64()) }
+    }
+    move out
+}
+/// The size of one frequency, with a Hann window.
+fn size(x: [f64], from: u64, n: u64, hz: f64) -> f64 {
+    let (a, b): (f64, f64) = (0.0, 0.0)
+    let w = 6.283185307179586 / 48000.0 * hz
+    let (s, c): (f64, f64) = (0.0, 1.0)
+    let (ds, dc) = w.sin_cos()
+    let (hs, hc): (f64, f64) = (0.0, 1.0)
+    let (es, ec) = (6.283185307179586 / n.to_f64()).sin_cos()
+    for i in 0..n {
+        let v = x[from + i] * (1.0 - hc)
+        a += v * s
+        b += v * c
+        let t = s * dc + c * ds
+        c = c * dc - s * ds
+        s = t
+        t = hs * ec + hc * es
+        hc = hc * ec - hs * es
+        hs = t
+    }
+    std.f64.hypot(a, b) * 2.0 / n.to_f64()
+}
+fn db(x: f64) -> f64 { 20.0 * std.f64.log10(std.num.max(x, 1.0e-9)) }
+/// The pitch of a steady tone: the turn of its strongest overtone between two looks.
+fn cents(x: [f64], hz: f64) -> f64 {
+    let (k, most): (f64, f64) = (1.0, 0.0)
+    for h in 1..7u64 { let s = size(x, 40000, 16000, hz * h.to_f64()); if s > most { most = s; k = h.to_f64() } }
+    let (best, top): (f64, f64) = (0.0, 0.0)
+    for c in 0..121u64 { let d = c.to_f64() - 60.0; let s = size(x, 40000, 24000, hz * k * std.f64.exp2(d / 1200.0)); if s > top { top = s; best = d } }
+    let (l, m, r) = (size(x, 40000, 24000, hz * k * std.f64.exp2((best - 1.0) / 1200.0)), top, size(x, 40000, 24000, hz * k * std.f64.exp2((best + 1.0) / 1200.0)))
+    best + 0.5 * (l - r) / (l - 2.0 * m + r)
+}
+
+/// The pitch of a note that has just begun, in cents beside `hz`: how long its wave takes to repeat itself,
+/// so a few cycles are enough, also while it still grows.
+fn beside(x: [f64], from: u64, n: u64, hz: f64) -> f64 {
+    let about = 48000.0 / hz * (480.0 * hz / 48000.0).ceil()
+    let first = (about * 0.95).floor().to_u64()
+    let count = (about * 1.05).ceil().to_u64() - first + 1
+    let like = Vec.filled<f64>(count, 0.0)
+    for j in 0..count {
+        let (ab, aa, bb): (f64, f64, f64) = (0.0, 1.0e-20, 1.0e-20)
+        for i in from..from + n { let (a, b) = (x[i], x[i + first + j]); ab += a * b; aa += a * a; bb += b * b }
+        like[j] = ab / std.f64.sqrt(aa * bb)
+    }
+    let best = 1u64
+    for j in 1..count - 1 { if like[j] > like[best] { best = j } }
+    let (l, m, r) = (like[best - 1], like[best], like[best + 1])
+    let lag = (first + best).to_f64() + 0.5 * (l - r) / (l - 2.0 * m + r)
+    1200.0 * std.f64.log2(about / lag)
+}
+
+pub fn main() needs { std.sys.Fs, std.sys.Env, std.sys.Stdio } fails { std.sys.IoError } {
+    let a = std.os.args()
+    if a.len() > 1 && a[0] == "attack" { attack(a[1]) }
+    if a.len() > 1 && a[0] == "speed" { say(speed(a[1])) }
+    if a.len() > 1 && a[0] == "demo" { demo(a[1])? }
+    if a.len() > 1 && a[0] == "stray" { stray(a[1]) }
+    if a.len() > 1 && a[0] == "levels" { levels(a[1]) }
+    if a.len() > 1 && a[0] == "look" {
+        let m = winds.all()
+        for x in m { if x.id == a[1] {
+            let key = x.low
+            while key <= x.high {
+                for v in [0.1f64, 0.5, 1.0] {
+                    let pcm = steady(x.id, key, v, [])
+                    let hz = 440.0 * std.f64.exp2((key - 69).to_f64() / 12.0)
+                    let sum: f64 = 0.0
+                    for i in 40000..64000u64 { sum += pcm[i] * pcm[i] }
+                    let line = "$key ${short(v, 3)} ${short(db(std.f64.sqrt(sum / 24000.0)), 6)} dB ${short(cents(pcm.view_of(), hz), 6)} c |"
+                    for h in [1.0f64, 2.0, 3.0, 4.0, 5.0, 6.0, 8.0, 10.0, 14.0, 20.0, 30.0] { if hz * h < 20000.0 { line.push(short(db(size(pcm.view_of(), 40000, 16000, hz * h)), 6)) } }
+                    say(line)
+                }
+                key += 6
+            }
+        } }
+    }
+}
+/// How long a note takes to come, and its pitch from 40 to 100 ms after the start.
+fn attack(id: str) needs { std.sys.Stdio } {
+    for x in winds.all() { if x.id == id { for key in [x.low, (x.low * 2 + x.high) / 3, (x.low + 2 * x.high) / 3, x.high] {
+        let line = "$id $key"
+        for v in [0.1f64, 0.4, 0.7, 1.0] {
+            let p = winds.Player.new(id, 5)
+            p.on(key, v, 1.0, 0)
+            let out: Vec<f64> = []
+            let buf = Vec.filled<f32>(96, 0.0)
+            for _ in 0..500u64 { for j in 0..96u64 { buf[j] = 0.0 }; p.run(mut buf.slice_mut(0, 96)); for j in 0..48u64 { out.push(buf[j * 2].to_f64()) } }
+            let most = 0.0
+            for i in 14400..24000u64 { most = std.num.max(most, out[i].abs()) }
+            let (half, full) = (0u64, 0u64)
+            for i in 0..24000u64 { if half == 0 && out[i].abs() > most * 0.3 { half = i }; if full == 0 && out[i].abs() > most * 0.8 { full = i } }
+            let at = beside(out.view_of(), 1920, 2880, 440.0 * std.f64.exp2((key - 69).to_f64() / 12.0))
+            line.push(" |$v: ${(half / 48)} ${(full / 48)} ms ${short(at, 1)} c")
+        }
+        say(line)
+    } } }
+}
+/// Time for 256 samples: one player, a section of four, and as many as play at once, who growl and bend all the time.
+fn speed(id: str) -> str {
+    let out = Vec.filled<f32>(512, 0.0)
+    let line = id.clone()
+    let names = ["one", "section of four", "most, worst settings"]
+    for way in 0..3u64 {
+        let p = winds.Player.new(id, 3)
+        let list = winds.controls(id)
+        for i in 0..list.len() { match list[i].id {
+            "players" => p.set(i, if way == 0 { 1.0 } else { 4.0 })
+            "overlap" => p.set(i, if way == 2 { 2.0 } else { 0.0 })
+            "growl" | "flutter" | "subtone" | "blare" | "vibrato" => { if way == 2 { p.set(i, 100.0) } }
+            "mute" => { if way == 2 { p.set(i, 3.0) } }
+            _ => {}
+        } }
+        for k in [60i64, 64, 67] { if way == 2 || k == 60 { p.on(k, 0.9, 1.0, 0) } }
+        let times: Vec<u64> = []
+        for i in 0..900u64 {
+            if way == 2 { p.bend(6.0 * (i.to_f64() * 0.05).sin()) }
+            let t = std.perf.now_ns()
+            p.run(mut out.items.slice_mut(0, 512))
+            times.push(std.perf.now_ns() - t)
+        }
+        times.sort()
+        line = "${line}  ${names[way]} ${times[450] / 1000} us, 99% ${times[891] / 1000} us"
+    }
+    let t = std.perf.now_ns()
+    let p = winds.Player.new(id, 3)
+    line = "${line}  new ${(std.perf.now_ns() - t) / 1000} us"
+    let _ = p.still()
+    line
+}
+
+/// How loud each note is, in dB, with the centre of its overtones in Hz, and the largest sample of all.
+fn levels(id: str) needs { std.sys.Stdio } {
+    for x in winds.all() { if x.id == id {
+        say(id)
+        let peak = 0.0
+        for v in [0.1f64, 0.4, 0.7, 1.0] {
+            let line = "$v:"
+            let key = x.low
+            while key <= x.high {
+                let pcm = steady(id, key, v, [])
+                let hz = 440.0 * std.f64.exp2((key - 69).to_f64() / 12.0)
+                let (sum, a, b): (f64, f64, f64) = (0.0, 0.0, 0.0)
+                for i in 40000..64000u64 { sum += pcm[i] * pcm[i]; peak = std.num.max(peak, pcm[i].abs()) }
+                let h = 1.0
+                while hz * h < 16000.0 && h < 40.0 { let s = size(pcm.view_of(), 40000, 8000, hz * h); a += s * hz * h; b += s; h += 1.0 }
+                line.push(" ${short(db(std.f64.sqrt(sum / 24000.0)), 5)}/${(a / b).round()}")
+                key += 5
+            }
+            say(line)
+        }
+        say("peak $peak")
+    } }
+}
+/// The strongest tone between the overtones, against the strongest overtone: what folds over at high and loud notes.
+fn stray(id: str) needs { std.sys.Stdio } {
+    for x in winds.all() { if x.id == id { for key in [x.high - 12, x.high - 5, x.high] { for v in [0.6f64, 1.0] {
+        let pcm = steady(id, key, v, [("blare", 50.0)])
+        let hz = 440.0 * std.f64.exp2((key - 69).to_f64() / 12.0)
+        let (top, worst, at): (f64, f64, f64) = (0.0, 0.0, 0.0)
+        let h: f64 = 0.0
+        while (h + 1.0) * hz < 20000.0 {
+            if h > 0.0 { top = std.num.max(top, size(pcm.view_of(), 40000, 8000, h * hz)) }
+            let f = (h + 0.25) * hz
+            while f < (h + 0.75) * hz { let s = size(pcm.view_of(), 40000, 8000, f); if s > worst { worst = s; at = f }; f += 9.0 }
+            h += 1.0
+        }
+        say("$id $key $v: ${short(db(worst / top), 6)} dB at ${at.round()} Hz")
+    } } } }
+}

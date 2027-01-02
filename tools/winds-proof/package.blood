@@ -1,0 +1,7 @@
+/// Renders the wind instruments to sound files and measures them. It never opens a device.
+Package {
+    name: "windsproof"
+    version: "0.1.0"
+    entry: "windsproof.main"
+    deps: [Dep { name: "winds" }, Dep { name: "tone" }]
+}
