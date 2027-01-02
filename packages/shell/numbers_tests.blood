@@ -113,3 +113,18 @@ test "a click inside the field stays in it, and a value that isn't changed moves
     assert s.number.on is .None && s.values[0] == 333 && s.edits == 0
     assert follow([1u64, 2, 3], 1, true) == .Some(3u64) && follow([1u64, 2, 3], 3, false) == .Some(1u64) && follow([1u64], 9, false) is .None
 }
+
+test "Tab reaches the next number also when the loop looks before it is drawn" {
+    let s = Board {}
+    let d = Desk4.new(s)
+    d.click(mut s, 205.0, 20.0)
+    d.type(mut s, "4")
+    s.act(.Num { i: 0, step: .Next { back: false } })
+    let _ = s.number.watch(mut d.scene)
+    d.frame(s)
+    if s.number.watch(mut d.scene) == .Done { s.settle() }
+    d.frame(s)
+    d.type(mut s, "s")
+    assert s.values[0] == 400 && s.number.on == .Some(1u64)
+    assert s.number.field.value == "s" && s.keys == 0
+}
