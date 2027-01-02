@@ -39,13 +39,16 @@ const BOWED: u64 = 34
 const ATTACK: u64 = 35
 const HAIR: u64 = 36
 const SWELL: u64 = 37
-const KNOBS: u64 = 38
+const FORCE: u64 = 38
+const KNOBS: u64 = 39
 
 fn plain(id: str, name: str, group: str, hint: str) -> tone.Control {
     tone.Control { id: id.clone(), name: name.clone(), group: group.clone(), hint: hint.clone(), unit: "%" }
 }
 fn about(id: str, name: str, group: str, low: i64, high: i64, hint: str) -> tone.About {
-    tone.About { id: id.clone(), name: name.clone(), group: group.clone(), hint: hint.clone(), low, high }
+    // All of a touch is understood. Only strings that can be picked again and again can swell.
+    let hears = tone.Hears { attack: true, vibrato: true, mute: true, join: true, bend: true, swell: make(id, 0).bowed || (panel(id).any { x => x.0 == TREMOLO }) }
+    tone.About { id: id.clone(), name: name.clone(), group: group.clone(), hint: hint.clone(), low, high, hears }
 }
 
 fn knob(k: u64, usual: f64, front: bool) -> tone.Control {
@@ -85,6 +88,7 @@ fn knob(k: u64, usual: f64, front: bool) -> tone.Control {
         BOWED => plain("bow", "Bow place", "Bow", "Near the fingerboard it is soft, near the bridge glassy.")
         ATTACK => plain("attack", "Attack", "Bow", "From a slow, soft start to a biting one.")
         HAIR => plain("hair", "Bow noise", "Bow", "The breath of the hair on the string.")
+        FORCE => plain("force", "Force", "Playing", "How much brighter and rougher hard playing gets. At 0 it is mostly louder.")
         SWELL => plain("swell", "Expression", "Bow", "How much louder the wheel makes a note.")
         _ => plain("kind", "Strings", "Strings", "What the strings are made of.")
     }
@@ -96,39 +100,39 @@ fn panel(id: str) -> Vec<(u64, f64, bool)> {
     match id {
         "acoustic" => [
             (KIND, 0.0, true), (PLACE, 42.0, true), (TOUCH, 55.0, true), (MUTE, 0.0, true), (BODY, 50.0, true), (BRIGHT, 60.0, true)
-            (STRUM, 11.0, true), (NOISE, 30.0, true), (STROKE, 2.0, false), (OVERLAP, 0.0, false), (SLIDE, 90.0, false), (KEEP, 0.0, false), (LETGO, 130.0, false)
+            (FORCE, 0.0, true), (STRUM, 11.0, true), (NOISE, 30.0, false), (STROKE, 2.0, false), (OVERLAP, 0.0, false), (SLIDE, 90.0, false), (KEEP, 0.0, false), (LETGO, 130.0, false)
             (TOUCHED, 0.0, false), (TREMOLO, 0.0, false), (SPEED, 11.0, false), (LOOSE, 35.0, false), (WHEEL, 0.0, false), (SUSTAIN, 50.0, false), (RINGS, 30.0, false)
             (TUNING, 0.0, false), (FINE, 0.0, false), (SIZE, 0.0, false), (WIDTH, 45.0, false), (VIBRATO, 0.0, false), (WOBBLE, 5.2, false), (WAITS, 250.0, false), (LEVEL, 0.0, false)
         ]
         "electric" => [
-            (COIL, 0.0, true), (PAIR, 0.0, true), (TONE, 80.0, true), (PLACE, 40.0, true), (TOUCH, 65.0, true), (MUTE, 0.0, true), (BRIGHT, 60.0, true), (STRUM, 9.0, true)
+            (COIL, 0.0, true), (PAIR, 0.0, true), (TONE, 80.0, true), (PLACE, 40.0, true), (TOUCH, 65.0, true), (MUTE, 0.0, true), (BRIGHT, 60.0, true), (FORCE, 0.0, true), (STRUM, 9.0, false)
             (SHIFT, 0.0, false), (STROKE, 2.0, false), (OVERLAP, 0.0, false), (SLIDE, 90.0, false), (KEEP, 0.0, false), (LETGO, 110.0, false), (TOUCHED, 0.0, false)
             (TREMOLO, 0.0, false), (SPEED, 11.0, false), (LOOSE, 35.0, false), (WHEEL, 0.0, false), (NOISE, 20.0, false), (SUSTAIN, 50.0, false), (TUNING, 0.0, false), (FINE, 0.0, false)
             (VIBRATO, 0.0, false), (WOBBLE, 5.4, false), (WAITS, 250.0, false), (LEVEL, 0.0, false)
         ]
         "bass" => [
-            (HOW, 0.0, true), (COIL, 0.0, true), (TONE, 65.0, true), (PLACE, 50.0, true), (TOUCH, 35.0, true), (MUTE, 0.0, true), (BRIGHT, 55.0, true), (NOISE, 20.0, true)
+            (HOW, 0.0, true), (COIL, 0.0, true), (TONE, 65.0, true), (PLACE, 50.0, true), (TOUCH, 35.0, true), (MUTE, 0.0, true), (BRIGHT, 55.0, true), (FORCE, 0.0, true), (NOISE, 20.0, false)
             (PAIR, 1.0, false), (SHIFT, 0.0, false), (OVERLAP, 1.0, false), (SLIDE, 110.0, false), (KEEP, 0.0, false), (LETGO, 90.0, false), (TOUCHED, 0.0, false), (STRUM, 8.0, false), (STROKE, 0.0, false)
             (LOOSE, 35.0, false), (SUSTAIN, 50.0, false), (TUNING, 0.0, false), (FINE, 0.0, false), (VIBRATO, 0.0, false), (WOBBLE, 4.8, false), (WAITS, 300.0, false), (LEVEL, 0.0, false)
         ]
         "mandolin" => [
-            (TREMOLO, 0.0, true), (SPEED, 12.0, true), (PLACE, 40.0, true), (TOUCH, 75.0, true), (MUTE, 0.0, true), (BODY, 50.0, true), (BRIGHT, 65.0, true), (NOISE, 30.0, true)
+            (TREMOLO, 0.0, true), (SPEED, 12.0, true), (PLACE, 40.0, true), (TOUCH, 75.0, true), (MUTE, 0.0, true), (BODY, 50.0, true), (BRIGHT, 65.0, true), (FORCE, 0.0, true), (NOISE, 30.0, false)
             (STRUM, 8.0, false), (STROKE, 2.0, false), (OVERLAP, 0.0, false), (SLIDE, 70.0, false), (KEEP, 0.0, false), (LETGO, 100.0, false), (TOUCHED, 0.0, false), (LOOSE, 40.0, false), (WHEEL, 1.0, false)
             (SUSTAIN, 50.0, false), (RINGS, 30.0, false), (FINE, 0.0, false), (SIZE, 0.0, false), (WIDTH, 45.0, false), (VIBRATO, 0.0, false), (WOBBLE, 5.5, false), (WAITS, 200.0, false), (LEVEL, 0.0, false)
         ]
         "banjo" => [
-            (PLACE, 35.0, true), (TOUCH, 80.0, true), (MUTE, 0.0, true), (BODY, 50.0, true), (BRIGHT, 70.0, true), (SUSTAIN, 50.0, true), (NOISE, 30.0, true), (KEEP, 0.0, true)
+            (PLACE, 35.0, true), (TOUCH, 80.0, true), (MUTE, 0.0, true), (BODY, 50.0, true), (BRIGHT, 70.0, true), (SUSTAIN, 50.0, true), (FORCE, 0.0, true), (KEEP, 0.0, true), (NOISE, 30.0, false)
             (STRUM, 7.0, false), (STROKE, 0.0, false), (OVERLAP, 0.0, false), (SLIDE, 80.0, false), (LETGO, 90.0, false), (TOUCHED, 0.0, false), (TREMOLO, 0.0, false), (SPEED, 12.0, false), (LOOSE, 40.0, false), (WHEEL, 1.0, false)
             (RINGS, 35.0, false), (TUNING, 0.0, false), (FINE, 0.0, false), (SIZE, 0.0, false), (WIDTH, 35.0, false), (VIBRATO, 0.0, false), (WOBBLE, 5.5, false), (WAITS, 200.0, false), (LEVEL, 0.0, false)
         ]
-        "upright" | "pizzicato" => [
-            (PLACE, if id == "upright" { 48.0 } else { 60.0 }, true), (TOUCH, 30.0, true), (MUTE, 0.0, true), (BODY, 50.0, true), (BRIGHT, 50.0, true), (SUSTAIN, 50.0, true), (NOISE, 30.0, true), (VIBRATO, 10.0, true)
-            (OVERLAP, if id == "upright" { 1.0 } else { 0.0 }, false), (SLIDE, 100.0, false), (KEEP, 0.0, false), (LETGO, if id == "upright" { 120.0 } else { 90.0 }, false), (TOUCHED, 0.0, false), (STRUM, 14.0, false), (STROKE, 0.0, false)
-            (LOOSE, 40.0, false), (FINE, 0.0, false), (SIZE, 0.0, false), (WIDTH, 35.0, false), (WOBBLE, if id == "upright" { 4.8 } else { 5.8 }, false), (WAITS, 200.0, false), (LEVEL, 0.0, false)
+        "upright" | "pizzicato" | "pluckedviola" | "pluckedcello" => [
+            (PLACE, match id { "upright" => 48.0, "pluckedcello" => 54.0, _ => 60.0 }, true), (TOUCH, 30.0, true), (MUTE, 0.0, true), (BODY, 50.0, true), (BRIGHT, 50.0, true), (SUSTAIN, 50.0, true), (FORCE, 0.0, true), (VIBRATO, 10.0, true), (NOISE, 30.0, false)
+            (OVERLAP, if id == "upright" { 1.0 } else { 0.0 }, false), (SLIDE, 100.0, false), (KEEP, 0.0, false), (LETGO, match id { "upright" => 120.0, "pluckedcello" => 110.0, _ => 90.0 }, false), (TOUCHED, 0.0, false), (STRUM, 14.0, false), (STROKE, 0.0, false)
+            (LOOSE, 40.0, false), (FINE, 0.0, false), (SIZE, 0.0, false), (WIDTH, 35.0, false), (WOBBLE, match id { "upright" => 4.8, "pluckedcello" => 5.3, _ => 5.8 }, false), (WAITS, 200.0, false), (LEVEL, 0.0, false)
         ]
         _ => [
-            (PRESS, 50.0, true), (BOWED, 50.0, true), (ATTACK, 50.0, true), (VIBRATO, if id == "violin" { 40.0 } else { 30.0 }, true), (BODY, 50.0, true), (BRIGHT, 50.0, true), (MUTE, 0.0, true), (HAIR, 30.0, true)
-            (OVERLAP, 1.0, false), (SLIDE, if id == "violin" { 90.0 } else { 120.0 }, false), (LETGO, if id == "violin" { 90.0 } else { 140.0 }, false), (SWELL, 60.0, false), (WOBBLE, if id == "violin" { 5.7 } else { 4.9 }, false), (WAITS, 300.0, false)
+            (PRESS, 50.0, true), (FORCE, 0.0, true), (BOWED, 50.0, true), (ATTACK, 50.0, true), (VIBRATO, if id == "arcobass" { 30.0 } else { 40.0 }, true), (BODY, 50.0, true), (BRIGHT, 50.0, true), (MUTE, 0.0, true), (HAIR, 30.0, false)
+            (OVERLAP, 1.0, false), (SLIDE, match id { "violin" => 90.0, "viola" => 95.0, "cello" => 110.0, _ => 120.0 }, false), (LETGO, match id { "violin" => 90.0, "viola" => 95.0, "cello" => 110.0, _ => 140.0 }, false), (SWELL, 60.0, false), (WOBBLE, match id { "violin" => 5.7, "viola" => 5.6, "cello" => 5.3, _ => 4.9 }, false), (WAITS, 300.0, false)
             (LOOSE, 40.0, false), (FINE, 0.0, false), (SIZE, 0.0, false), (WIDTH, 35.0, false), (LEVEL, 0.0, false)
         ]
     }
@@ -145,7 +149,11 @@ pub fn all() -> Vec<tone.About> {
         about("mandolin", "Mandolin", "Folk", 55, 93, "Four pairs of strings. Hold a note with Tremolo on.")
         about("banjo", "Banjo", "Folk", 50, 86, "Five strings on a drum head, bright and short. Good for rolls.")
         about("violin", "Violin", "Bowed", 55, 100, "Bowed. Overlapping notes stay in one stroke of the bow.")
-        about("pizzicato", "Plucked violin", "Bowed", 55, 93, "A violin played with the fingertip.")
+        about("viola", "Viola", "Bowed", 48, 93, "Bowed, a fifth below the violin. Warm and a little veiled.")
+        about("cello", "Cello", "Bowed", 36, 81, "Bowed. Full at the bottom, singing at the top.")
+        about("pizzicato", "Plucked violin", "Plucked", 55, 93, "A violin played with the fingertip.")
+        about("pluckedviola", "Plucked viola", "Plucked", 48, 88, "A viola played with the fingertip.")
+        about("pluckedcello", "Plucked cello", "Plucked", 36, 76, "A cello played with the fingertip. It rings longer than a violin.")
     ]
 }
 

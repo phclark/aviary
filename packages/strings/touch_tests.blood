@@ -1,0 +1,194 @@
+/// What a touch does to one note, measured. The plain one is in `same_tests.blood`.
+namespace strings
+
+/// One note with a touch, left and right together.
+fn touched(id: str, pitch: i64, touch: tone.Touch, to: f64, seconds: f64) -> Vec<f64> {
+    let p = ready_player(id, CALM)
+    p.on(pitch, 0.6, 1.0, 0, touch)
+    let up = (to * HZ).to_u64() / 256 * 256
+    let out = blocks(mut p, up, [256])
+    p.off(pitch, 0)
+    out.append_cloned(blocks(mut p, (seconds * HZ).to_u64() - up, [256]))
+    mono(out)
+}
+/// The level of everything between two times, in dB.
+fn strength(x: [f64], from: f64, to: f64) -> f64 {
+    let (a, b) = ((from * HZ).to_u64(), (to * HZ).to_u64())
+    let sum = 0.0
+    for i in a..b { sum += x[i] * x[i] }
+    10.0 * (sum / (b - a).to_f64() + 1.0e-20).log10()
+}
+fn between(what: str, v: f64, low: f64, high: f64) { if !(v >= low && v <= high) { wrong("${what}: ${v}, not ${low} to ${high}") } }
+fn points(p: [(u64, f64)]) -> tone.Path { tone.Path.of(p) }
+/// Where each of them has a good note in the middle, and those with a bow.
+const NOTES: [(str, i64); 13] = [("acoustic", 52), ("electric", 52), ("bass", 38), ("upright", 38), ("arcobass", 43), ("mandolin", 69), ("banjo", 62), ("violin", 69), ("viola", 62), ("cello", 50), ("pizzicato", 69), ("pluckedviola", 62), ("pluckedcello", 48)]
+
+test "an accent is loud and quick at first, and a soft start is neither" {
+    for (id, key) in NOTES {
+        let plain = touched(id, key, tone.Touch {}, 0.9, 0.9)
+        let hard = touched(id, key, tone.Touch { attack: 100.0 }, 0.9, 0.9)
+        let soft = touched(id, key, tone.Touch { attack: -100.0 }, 0.9, 0.9)
+        let end = if make(id, 0).bowed { 0.1 } else { 0.06 }
+        let at = strength(plain, 0.0, end)
+        between("accent of ${id}", strength(hard, 0.0, end) - at, 2.0, 15.0)
+        between("soft start of ${id}", strength(soft, 0.0, end) - at, -30.0, -2.0)
+        // Under the bow both are the same note in the end.
+        if make(id, 0).bowed { for x in [hard, soft] { between("the rest of ${id}", strength(x, 0.7, 0.9) - strength(plain, 0.7, 0.9), -1.0, 1.0) } }
+        else if bright(hard.items.slice(0, 4800)) < bright(plain.items.slice(0, 4800)) * 1.05 { wrong("an accent of ${id} is not brighter") }
+    }
+}
+
+test "vibrato of one note, and none" {
+    for (id, key) in [("violin", 69i64), ("cello", 50), ("electric", 57)] {
+        let f = hertz(key.to_f64())
+        for (much, low, high) in [(0.0f64, 0.0f64, 3.0f64), (80.0, 25.0, 110.0)] {
+            let p = ready_player(id, [("loose", 0.0), ("vibrato", 40.0), ("wait", 100.0)])
+            p.on(key, 0.6, 1.0, 0, tone.Touch { vibrato: .Some(much) })
+            let x = mono(blocks(mut p, 72000, [256]))
+            let (a, b, t): (f64, f64, f64) = (99.0, -99.0, 0.9)
+            while t < 1.3 { let c = cents(x, t, f, 2400); a = std.num.min(a, c); b = std.num.max(b, c); t += 0.01 }
+            between("vibrato ${much} of ${id} in cents", b - a, low, high)
+        }
+    }
+}
+
+test "a palm shortens, and a dead note only knocks" {
+    for (id, key) in NOTES { if !make(id, 0).bowed {
+        let f = hertz(key.to_f64())
+        let palm = touched(id, key, tone.Touch { mute: 50.0 }, 0.9, 0.9)
+        between("palm on ${id}", falls(palm, f, 0.06, 0.18), 0.1, 0.6)
+        let dead = touched(id, key, tone.Touch { mute: 100.0 }, 0.9, 0.9)
+        // Nearly gone after a tenth of a second, and there is no note in it.
+        between("dead note of ${id}", strength(dead, 0.1, 0.2) - strength(dead, 0.0, 0.05), -200.0, -18.0)
+        between("knock of ${id}", strength(dead, 0.0, 0.05) - strength(touched(id, key, tone.Touch {}, 0.9, 0.9), 0.0, 0.05), -24.0, 3.0)
+    } }
+    // Under the bow the pitch drowns in the scratch.
+    for (id, key) in [("violin", 69i64), ("cello", 50)] {
+        let f = hertz(key.to_f64())
+        let (plain, dead) = (touched(id, key, tone.Touch {}, 0.9, 0.9), touched(id, key, tone.Touch { mute: 100.0 }, 0.9, 0.9))
+        between("dead note of ${id}", strength(dead, 0.4, 0.8) - strength(plain, 0.4, 0.8), -20.0, -4.0)
+        let p = level(dead, 0.4, 19200, f) - level(plain, 0.4, 19200, f)
+        between("its pitch", p, -60.0, -12.0)
+    }
+}
+
+test "a note joins the last one as it says, whatever the track says" {
+    for id in ["violin", "cello", "electric", "upright"] {
+        let key = grip(id)[1] + 1
+        for way in 0..3u64 { for track in 0..3u64 {
+            let p = ready_player(id, [("overlap", track.to_f64())])
+            p.on(key, 0.7, 1.0, 0)
+            let _ = blocks(mut p, 9600, [256])
+            let (s, turns, began) = (string_of(p, key), p.down_bow, p.wires[string_of(p, key)].live)
+            p.on(key + 2, 0.7, 1.0, 0, tone.Touch { join: .Some(match way { 0 => .New, 1 => .Same, _ => .Slide }) })
+            let _ = blocks(mut p, 960, [256])
+            let t = string_of(p, key + 2)
+            let same = s == t && (if p.make.bowed { turns == p.down_bow && p.arcs[s].from == key.to_f64() && p.arcs[s].went > 0.0 } else { p.wires[s].live == began })
+            if same != (way > 0) { wrong("${id}: way ${way} over ${track}") }
+            // After 20 ms a hammer-on is there. A slide isn't.
+            let there = if p.make.bowed { p.arcs[t].went >= 1.0 } else { p.wires[t].went >= 1.0 }
+            if way == 2 && there || way == 1 && !p.make.bowed && !there { wrong("${id}: way ${way} takes the wrong time") }
+        } }
+        // Notes that only touch, without an overlap, are joined when they ask for it.
+        let p = ready_player(id, [("overlap", 0.0)])
+        p.on(key, 0.7, 1.0, 0)
+        let _ = blocks(mut p, 9600, [256])
+        p.off(key, 10)
+        p.on(key + 2, 0.7, 1.0, 10, tone.Touch { join: .Some(.Same) })
+        let _ = blocks(mut p, 4800, [256])
+        let s = string_of(p, key + 2)
+        assert if p.make.bowed { p.arcs[s].from == key.to_f64() && p.arcs[s].bowing && p.arcs[s].ends == 1.0 } else { p.wires[s].from == key.to_f64() && p.wires[s].held }
+    }
+}
+fn string_of(p: Player, key: i64) -> u64 { for k in p.keys { if k.down && k.pitch == key { return k.string } }; NOBODY }
+
+test "a bend goes where its points say" {
+    for (id, key) in [("violin", 69i64), ("viola", 62), ("cello", 50), ("electric", 57), ("acoustic", 57), ("upright", 40), ("pluckedcello", 48)] {
+        let bend = points([(4800u64, 0.0f64), (14400, 2.0)])
+        let x = touched(id, key, tone.Touch { bend }, 1.5, 1.5)
+        between("${id} before the bend", cents(x, 0.02, hertz(key.to_f64()), 1800).abs(), 0.0, 25.0)
+        between("${id} after the bend", cents(x, 0.7, hertz(key.to_f64() + 2.0), 9600).abs(), 0.0, 4.0)
+    }
+    // Each string of a chord has its own.
+    let p = ready_player("electric", CALM)
+    p.on(52, 0.6, 1.0, 0)
+    p.on(59, 0.6, 1.0, 0, tone.Touch { bend: points([(0u64, 1.0f64)]) })
+    let x = mono(blocks(mut p, 48000, [256]))
+    between("the still string", cents(x, 0.3, hertz(52.0), 9600).abs(), 0.0, 3.0)
+    between("the bent string", cents(x, 0.3, hertz(60.0), 9600).abs(), 0.0, 3.0)
+}
+
+test "a swell is heard in dB, and the tone goes with it" {
+    for (id, key) in [("violin", 69i64), ("viola", 62), ("cello", 50), ("arcobass", 40)] {
+        let plain = touched(id, key, tone.Touch {}, 1.2, 1.2)
+        // A note marked fp: loud for a moment, then 12 dB less.
+        let fp = touched(id, key, tone.Touch { swell: points([(4800u64, 0.0f64), (7200, -12.0)]) }, 1.2, 1.2)
+        between("the start of fp on ${id}", strength(fp, 0.0, 0.1) - strength(plain, 0.0, 0.1), -1.0, 1.0)
+        between("the rest of fp on ${id}", strength(fp, 0.8, 1.1) - strength(plain, 0.8, 1.1), -14.5, -9.5)
+        assert bright(fp.items.slice(38400, 52800)) < bright(plain.items.slice(38400, 52800)) * 0.97
+        // As quiet as it gets, and up again from there.
+        let up = touched(id, key, tone.Touch { swell: points([(0u64, -48.0f64), (24000, 6.0)]) }, 1.2, 1.2)
+        between("the start of a swell on ${id}", strength(up, 0.0, 0.1) - strength(plain, 0.0, 0.1), -60.0, -20.0)
+        between("the top of a swell on ${id}", strength(up, 0.8, 1.1) - strength(plain, 0.8, 1.1), 3.5, 8.0)
+    }
+    // A string that only rings can't follow. In a tremolo each stroke does.
+    assert touched("electric", 52, tone.Touch { swell: points([(0u64, -20.0f64)]) }, 0.5, 0.5) == touched("electric", 52, tone.Touch {}, 0.5, 0.5)
+    for (to, low, high) in [(-15.0f64, -18.0f64, -8.0f64), (0.0, -0.1, 0.1)] {
+        let (p, q) = (ready_player("mandolin", [("tremolo", 1.0), ("loose", 0.0)]), ready_player("mandolin", [("tremolo", 1.0), ("loose", 0.0)]))
+        p.on(69, 0.6, 1.0, 0, tone.Touch { swell: points([(0u64, 0.0f64), (24000, to)]) })
+        q.on(69, 0.6, 1.0, 0)
+        let (x, y) = (mono(blocks(mut p, 57600, [256])), mono(blocks(mut q, 57600, [256])))
+        between("tremolo", strength(x, 0.8, 1.2) - strength(y, 0.8, 1.2), low, high)
+    }
+    for about in all() { assert about.hears.swell == (make(about.id, 0).bowed || (about.id == "acoustic" || about.id == "electric" || about.id == "mandolin" || about.id == "banjo")) && about.hears.bend }
+}
+
+/// Six ways to play, for the tests of the contract.
+fn way(i: u64) -> tone.Touch {
+    let bend = points([(0u64, -1.0f64), (2000, 0.5), (2000, 1.0), (5000, 0.0)])
+    match i % 6 {
+        0 => tone.Touch { attack: 90.0, swell: points([(900u64, 0.0f64), (1900, -14.0)]) }
+        1 => tone.Touch { mute: 70.0, bend }
+        2 => tone.Touch { attack: -70.0, vibrato: .Some(90.0), join: .Some(.Slide) }
+        3 => tone.Touch { mute: 100.0, attack: 50.0, join: .Some(.New) }
+        4 => tone.Touch { join: .Some(.Same), vibrato: .Some(0.0), bend, swell: points([(0u64, -48.0f64), (4000, 12.0)]) }
+        _ => tone.Touch { attack: 100.0, bend: points([(0u64, 24.0f64), (4000, -24.0)]) }
+    }
+}
+fn handful(mut p: Player, sizes: [u64]) -> Vec<f32> {
+    let keys = grip(p.id)
+    for i in 0..keys.len() { p.on(keys[i], 0.8, 1.0, 50, way(i)) }
+    let out = blocks(mut p, 3072, sizes)
+    p.on(keys[0] + 3, 0.9, 1.0, 21, way(4))
+    p.off(keys[0], 90)
+    p.off(keys[1], 0)
+    p.on(keys[1] + 1, 0.9, 1.0, 0, way(2))
+    out.append_cloned(blocks(mut p, 3072, sizes))
+    p.off(keys[1] + 1, 5)
+    p.on(keys[1] + 4, 1.0, 1.0, 70, way(0))
+    out.append_cloned(blocks(mut p, 2048, sizes))
+    move out
+}
+test "touches keep the contract: any blocks, as new after hush, no memory, nothing wild" {
+    for id in IDS {
+        let (p, q) = (ready_player(id, [("force", 100.0)]), ready_player(id, [("force", 100.0)]))
+        let a = handful(mut p, [256])
+        if a != handful(mut q, [1, 7, 64, 200]) { wrong("${id} depends on the blocks") }
+        between("the loudest of ${id}", loudest(a), 0.01, 4.0)
+        p.hush()
+        if a != handful(mut p, [97]) { wrong("${id} is not new after hush") }
+        p.hush()
+        let out = Vec.filled<f32>(512, 0.0)
+        let keys = grip(id)
+        let before = std.perf.heap_allocs()
+        for turn in 0..12u64 {
+            for i in 0..keys.len() { p.on(keys[i] + turn.to_i64() % 3, 0.9, 1.0, i, way(turn + i)) }
+            for _ in 0..8u64 { p.run(mut out.items.slice_mut(0, 512)) }
+            for i in 0..keys.len() { p.off(keys[i] + turn.to_i64() % 3, i) }
+        }
+        assert std.perf.heap_allocs() == before
+        let t: u64 = 0
+        while !p.still() && t < 4000 { p.run(mut out.items.slice_mut(0, 512)); t += 1 }
+        if t == 4000 { wrong("${id} doesn't end") }
+    }
+}

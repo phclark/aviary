@@ -86,7 +86,7 @@ fn bright(x: [f64]) -> f64 { let (a, b): (f64, f64) = (0.0, 0.0); for i in 1..x.
 const CALM: [(str, f64); 2] = [("loose", 0.0), ("vibrato", 0.0)]
 
 test "every plucked note is in tune, soft and loud" {
-    for (id, low, high) in [("acoustic", 40i64, 83i64), ("electric", 40, 86), ("bass", 28, 64), ("upright", 28, 67), ("banjo", 50, 86), ("pizzicato", 55, 93)] {
+    for (id, low, high) in [("acoustic", 40i64, 83i64), ("electric", 40, 86), ("bass", 28, 64), ("upright", 28, 67), ("banjo", 50, 86), ("pizzicato", 55, 93), ("pluckedviola", 48, 88), ("pluckedcello", 36, 76)] {
         let key = low
         while key <= high {
             for v in [0.2f64, 0.9] {
@@ -105,7 +105,7 @@ test "every plucked note is in tune, soft and loud" {
 }
 
 test "every bowed note is in tune, at any velocity and pressure" {
-    for (id, low, high) in [("violin", 55i64, 100i64), ("arcobass", 28, 67)] {
+    for (id, low, high) in [("violin", 55i64, 100i64), ("viola", 48, 93), ("cello", 36, 81), ("arcobass", 28, 67)] {
         let key = low
         while key <= high {
             for (v, press) in [(0.2f64, 50.0f64), (0.9, 50.0), (0.6, 35.0), (0.6, 70.0)] {
@@ -155,7 +155,7 @@ test "overtones of stiff strings are sharp by as much as they should" {
 }
 
 test "a hard stroke is brighter, and the loudness of a clip changes nothing else" {
-    for (id, key) in [("acoustic", 52i64), ("electric", 52), ("bass", 33), ("upright", 33), ("mandolin", 69), ("banjo", 62), ("pizzicato", 69), ("violin", 69), ("arcobass", 40)] {
+    for (id, key) in [("acoustic", 52i64), ("electric", 52), ("bass", 33), ("upright", 33), ("mandolin", 69), ("banjo", 62), ("pizzicato", 69), ("violin", 69), ("viola", 62), ("cello", 50), ("arcobass", 40)] {
         let f = hertz(key.to_f64())
         let soft = sound(id, CALM, [Note { pitch: key, velocity: 0.2 }], 0.6)
         let hard = sound(id, CALM, [Note { pitch: key, velocity: 1.0 }], 0.6)
@@ -178,10 +178,75 @@ test "a hard stroke is brighter, and the loudness of a clip changes nothing else
     }
 }
 
+/// The middle of the spectrum in semitones over 1 Hz: where the power of the partials has its centre.
+fn centre(x: [f64], from: f64, n: u64, f: f64) -> f64 {
+    let (sum, all): (f64, f64) = (0.0, 0.0)
+    for k in 1..std.num.min(60, (10000.0 / f).to_u64()) { let (a, b) = partial(x, (from * HZ).to_u64(), n, k.to_f64() * f); sum += (a * a + b * b) * k.to_f64() * f; all += a * a + b * b }
+    12.0 * (sum / all).log2()
+}
+/// How many semitones the spectrum rises from a soft stroke to a hard one, on average over some notes.
+fn rises(id: str, notes: [i64], force: f64, soft: f64, hard: f64) -> f64 {
+    let sum = 0.0
+    for key in notes {
+        let f = hertz(key.to_f64())
+        let (from, n): (f64, u64) = if make(id, 0).bowed { (0.4, 9600) } else { (0.02, 9600) }
+        for (v, sign) in [(hard, 1.0f64), (soft, -1.0)] { sum += sign * centre(sound(id, [("loose", 0.0), ("vibrato", 0.0), ("force", force)], [Note { pitch: key, velocity: v }], 0.65), from, n, f) }
+    }
+    sum / notes.len.to_f64()
+}
+/// How strong what lies above 3 kHz is beside what lies below 1 kHz, in dB. Both are split off by simple filters, because the
+/// high partials of stiff strings aren't where a multiple would be.
+fn highs(x: [f64]) -> f64 {
+    let (a, b) = (1.0 - (-TAU * 3000.0 / HZ).exp(), 1.0 - (-TAU * 1000.0 / HZ).exp())
+    let (h1, h2, h3, l1, l2, low, high): (f64, f64, f64, f64, f64, f64, f64) = (0.0, 0.0, 0.0, 0.0, 0.0, 0.0, 0.0)
+    for v in x {
+        h1 += (v - h1) * a
+        h2 += (v - h1 - h2) * a
+        h3 += (v - h1 - h2 - h3) * a
+        l1 += (v - l1) * b
+        l2 += (l1 - l2) * b
+        let y = v - h1 - h2 - h3
+        high += y * y
+        low += l2 * l2
+    }
+    10.0 * (high / low).log10()
+}
+test "hard playing is brighter, more so with Force" {
+    // J. Meyer, "Tonal quality of violins", SMAC 83, 1985: from pp to ff in scales the middle of the spectrum of five violins
+    // rises by a little more than a whole tone for most, by almost nothing for one, and by more than a fourth for another.
+    // Without Force a violin is like most of them. With as much as the presets have it is like the last, and then goes beyond.
+    for (force, low, high) in [(0.0f64, 1.5f64, 4.0f64), (35.0, 3.0, 6.5), (100.0, 6.0, 11.0)] {
+        let r = rises("violin", [57, 64, 71, 78], force, 0.2, 1.0)
+        if r < low || r > high { wrong("a violin with Force ${force} rises by ${r} semitones") }
+    }
+    // Nobody seems to have published the same for the others, so they only have to follow.
+    for (id, notes, more) in [("viola", [50i64, 57, 64], 2.5f64), ("cello", [40, 47, 54], 3.5), ("arcobass", [31, 38, 45], 2.5)] {
+        let (plain, strong) = (rises(id, notes, 0.0, 0.2, 1.0), rises(id, notes, 100.0, 0.2, 1.0))
+        if plain < 0.2 || strong < plain + more { wrong("${id} rises by ${plain} and ${strong} semitones") }
+    }
+    // A pick mostly changes the highest partials, which hardly move that centre. So here it is what lies above 3 kHz against
+    // what lies below 1 kHz, in dB.
+    for (id, notes) in [("acoustic", [45i64, 52, 59]), ("electric", [45, 52, 59]), ("bass", [30, 35, 40]), ("banjo", [55, 62, 69]), ("pluckedcello", [40, 47, 54])] {
+        let more: [f64; 2] = [0.0, 0.0]
+        for (i, force) in [(0u64, 0.0f64), (1, 100.0)] { for key in notes { for (v, sign) in [(1.0f64, 1.0f64), (0.3, -1.0)] {
+            more[i] += sign * highs(sound(id, [("loose", 0.0), ("noise", 0.0), ("vibrato", 0.0), ("force", force)], [Note { pitch: key, velocity: v }], 0.3)) / 3.0
+        } } }
+        if more[0] < -3.0 || more[1] < more[0] + 3.0 { wrong("the highs of ${id} rise by ${more[0]} and ${more[1]} dB") }
+    }
+    // Hit as hard as it goes, a bass string rattles on its frets: 10 dB more between 3 and 4 kHz. A soft note doesn't.
+    for (v, low, high) in [(1.0f64, 6.0f64, 40.0f64), (0.5, -20.0, 3.0)] {
+        let (a, b) = (sound("bass", CALM, [Note { pitch: 33, velocity: v }], 0.4), sound("bass", [("loose", 0.0), ("vibrato", 0.0), ("force", 100.0)], [Note { pitch: 33, velocity: v }], 0.4))
+        let (x, y): (f64, f64) = (0.0, 0.0)
+        for i in 0..50u64 { let hz = 3000.0 + 20.0 * i.to_f64(); x += gain(level(a, 0.02, 9600, hz) * 2.0); y += gain(level(b, 0.02, 9600, hz) * 2.0) }
+        let db = 10.0 * (y / x).log10()
+        if db < low || db > high { wrong("the rattle of a bass at ${v}: ${db} dB") }
+    }
+}
+
 test "a bowed note speaks soon and keeps one pitch" {
     // K. Guettler and A. Askenfelt, "Acceptance limits for the duration of pre-Helmholtz transients in bowed string
     // attacks", JASA 101, 1997: 50 to 90 ms on a violin. A double bass needs a few turns of its slow string more.
-    for (id, key, most) in [("violin", 55i64, 0.12f64), ("violin", 62, 0.12), ("violin", 69, 0.12), ("violin", 81, 0.12), ("violin", 93, 0.12), ("arcobass", 28, 0.26), ("arcobass", 35, 0.22), ("arcobass", 45, 0.2), ("arcobass", 57, 0.2)] {
+    for (id, key, most) in [("violin", 55i64, 0.12f64), ("violin", 62, 0.12), ("violin", 69, 0.12), ("violin", 81, 0.12), ("violin", 93, 0.12), ("viola", 48, 0.13), ("viola", 60, 0.12), ("viola", 76, 0.12), ("cello", 36, 0.2), ("cello", 45, 0.16), ("cello", 60, 0.15), ("cello", 74, 0.15), ("arcobass", 28, 0.26), ("arcobass", 35, 0.22), ("arcobass", 45, 0.2), ("arcobass", 57, 0.2)] {
         for v in [0.3f64, 0.8] {
             let x = sound(id, [("loose", 0.0), ("vibrato", 0.0), ("hair", 0.0)], [Note { pitch: key, velocity: v }], 1.5)
             let f = hertz(key.to_f64())
@@ -198,7 +263,7 @@ test "a bowed note speaks soon and keeps one pitch" {
 }
 
 test "vibrato comes late and keeps its middle" {
-    for (id, key) in [("violin", 69i64), ("arcobass", 45)] {
+    for (id, key) in [("violin", 69i64), ("viola", 64), ("cello", 52), ("arcobass", 45)] {
         let x = sound(id, [("loose", 0.0), ("vibrato", 40.0)], [Note { pitch: key }], 2.4)
         let f = hertz(key.to_f64())
         let early = cents(x, 0.15, f, 2400)
@@ -210,8 +275,8 @@ test "vibrato comes late and keeps its middle" {
 }
 
 test "high notes do not fold back" {
-    for (id, key) in [("acoustic", 83i64), ("electric", 86), ("bass", 64), ("mandolin", 93), ("banjo", 86), ("pizzicato", 93), ("violin", 100), ("arcobass", 67)] {
-        let quiet: (str, f64) = if make(id, 0).bowed { ("hair", 0.0) } else if id == "bass" || id == "electric" || id == "pizzicato" { ("noise", 0.0) } else { ("open", 0.0) }
+    for (id, key) in [("acoustic", 83i64), ("electric", 86), ("bass", 64), ("mandolin", 93), ("banjo", 86), ("pizzicato", 93), ("violin", 100), ("viola", 93), ("cello", 81), ("pluckedviola", 88), ("pluckedcello", 76), ("arcobass", 67)] {
+        let quiet: (str, f64) = if make(id, 0).bowed { ("hair", 0.0) } else if id == "bass" || id == "electric" || id == "pizzicato" || id == "pluckedviola" || id == "pluckedcello" { ("noise", 0.0) } else { ("open", 0.0) }
         let x = sound(id, [("loose", 0.0), ("vibrato", 0.0), quiet], [Note { pitch: key, velocity: 0.9 }], 0.9)
         let f = hertz(key.to_f64())
         // What is folded lies between the partials, below the first one too.

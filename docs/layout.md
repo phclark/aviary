@@ -12,7 +12,7 @@
 | `packages/jacks` | Sound devices and MIDI ports through Windows and macOS, and what keeps several of them in step |
 | `packages/guests` | VST3 plug-ins, each in a process of its own |
 | `packages/tone` | How instruments and effects describe their controls, and the [contract](../packages/tone/README.md) they keep |
-| `packages/strings` | Guitars, basses, mandolin, banjo and violin as [physical models](../packages/strings/README.md), for Starling |
+| `packages/strings` | Guitars, basses, mandolin, banjo, violin, viola and cello as [physical models](../packages/strings/README.md), for Starling |
 | `packages/synth` | Starling's [synthesizer](../packages/synth/README.md): oscillators, filters, modulation, arpeggiator and its sounds |
 | `packages/effects` | Starling's [effects](../packages/effects/README.md), their presets and chains |
 | `packages/drummer` | A modeled drum kit for Starling, and a drummer who plays it by a few settings |

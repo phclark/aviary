@@ -17,6 +17,8 @@ namespace strings
     /// last, and those that it made.
     trim: f64 = 0.0, due: f64 = 0.0, heard: u64 = 0, mark: f64 = 0.0
     loud: f64 = 0.0, peak: f64 = 0.0, ends: f64 = 1.0
+    /// How this note is played, how much a finger on the string takes, and how much harder than its own force it is right now, in dB.
+    touch: tone.Touch = tone.Touch {}, dull: f64 = 0.0, more: f64 = 0.0
 }
 
 /// How a bowed string loses its waves. The player's finger is part of it while a note lasts.
@@ -26,13 +28,16 @@ priv fn Player.bow_losses(mut p: Player, s: u64, pitch: f64, rings: bool) {
     let f = hertz(pitch)
     let (length, _) = p.length(s, pitch)
     let worn = std.f64.exp2((50.0 - p.now[BRIGHT]) / 10.0)
-    let high = std.num.clamp(6.0 * f, if p.id == "violin" { 3000.0 } else { 900.0 }, 12000.0)
+    let high = std.num.clamp(6.0 * f, p.make.high, 12000.0)
     let stopped = if pitch > p.open[s].to_f64() + 0.5 { p.make.flesh } else { p.make.flesh * 0.2 }
     let at = [f, high]
+    let dull = p.arcs[s].dull
     let fades: [f64; 2] = [0.0, 0.0]
     for i in 0..2u64 {
         let n = at[i] / f
         fades[i] = c.r1 * 0.5 + (1.5 + 0.0045 * at[i]) * worn.sqrt() + p.palm() * 6.0 * (1.0 + at[i] * 0.003) + (if rings { stopped * (1.0 + 0.002 * at[i]) } else { 0.0 })
+        // A finger that lies on the string takes its share of every turn, however low the note is.
+        if dull > 0.0 { fades[i] += 0.42 * dull * dull * f * (0.8 + 0.3 * n) }
     }
     let rate = HZ * b.fine.to_f64()
     // The bridge takes a part, the nut or the finger the rest.
@@ -81,10 +86,16 @@ fn Player.stroke_bow(mut p: Player, s: u64, e: Event, joined: bool) {
     a.phase = 0.0
     a.ends = 1.0
     a.heard = 0
-    let bite = p.now[ATTACK] / 100.0
-    let ms = if joined { 14.0 } else { (150.0 * std.f64.pow(0.12, bite)) * (1.35 - 0.6 * a.velocity) * (if p.id == "violin" { 1.0 } else { 1.5 }) }
+    a.touch = e.touch
+    a.dull = e.touch.mute / 100.0
+    a.more = a.pushes(0)
+    // An accent puts the bow to the string with weight and pulls at once. A soft start sets it down as it moves.
+    let hard = e.touch.attack / 100.0
+    let bite = p.now[ATTACK] / 100.0 + 0.5 * hard
+    let ms = if joined { 14.0 } else { (150.0 * std.f64.pow(0.12, bite)) * (1.35 - 0.6 * a.velocity) * p.make.slow }
+    if hard != 0.0 { ms *= std.f64.exp2(-1.3 * hard) }
     a.rise = ms * 48.0 * (1.0 + 0.2 * loose * p.chance.near())
-    a.bite = 0.9 + 1.2 * bite
+    a.bite = 0.9 + 1.2 * bite + 0.8 * std.num.max(hard, 0.0)
     a.peak = 1.0
     p.arcs[s] = a
     p.bow_losses(s, pitch, false)
@@ -94,19 +105,24 @@ fn Player.stroke_bow(mut p: Player, s: u64, e: Event, joined: bool) {
 }
 
 /// Another note in the same stroke: the finger comes down, comes off or slides, and the bow goes on.
-fn Player.slur(mut p: Player, s: u64, key: i64, velocity: f64, level: f64) {
+fn Player.slur(mut p: Player, s: u64, key: i64, velocity: f64, level: f64, touch: tone.Touch) {
     let a = p.arcs[s]
-    if !a.on || !a.bowing { p.stroke_bow(s, Event { pitch: key, velocity, level }, true); return }
+    // A note that asks for the same stroke still gets it when the last one has just ended.
+    if a.on && goes_on(touch) && (a.brief || (!a.bowing && a.ends > 0.2)) { a.bowing = true; a.brief = false; p.wires[s].held = true }
+    if !a.on || !a.bowing { p.stroke_bow(s, Event { pitch: key, velocity, level, touch }, true); return }
     a.from = a.pitch
+    if a.touch.bend.len() > 0 { a.from += a.touch.bend.value(p.clock - p.wires[s].began) }
     a.aimed = key.to_f64()
     a.went = 0.0
-    a.goes = TICK.to_f64() / (48.0 * (if p.to[OVERLAP] > 1.0 { p.now[SLIDE] } else { 9.0 + 0.8 * (a.aimed - a.from).abs() }))
+    a.goes = TICK.to_f64() / (48.0 * (if p.overlaps(touch) > 1.0 { p.now[SLIDE] } else { 9.0 + 0.8 * (a.aimed - a.from).abs() }))
     a.velocity = velocity
     a.level = level
     // The hand goes on swaying, only a little less while the finger moves.
     a.held = (p.now[WAITS] * 33.0).to_u64()
     a.sway *= 0.5
     a.heard = 0
+    a.touch = touch
+    a.dull = touch.mute / 100.0
     p.wires[s].key = key
     p.wires[s].began = p.clock
     p.arcs[s] = a
@@ -142,7 +158,7 @@ fn Player.bow_tick(mut p: Player) -> bool {
         }
         // Vibrato comes in after a while and never goes quite evenly. Players sway about 30 cents from end to end, 5.5 to
         // 8 times a second: R. Timmers and P. Desain, "Vibrato: questions and answers from musicians and science", 2000.
-        let wants = if a.bowing && a.held.to_f64() > p.now[WAITS] * 48.0 { p.now[VIBRATO] / 100.0 * (1.0 + 0.5 * p.wheel) } else { 0.0 }
+        let wants = if a.bowing && a.held.to_f64() > p.now[WAITS] * 48.0 { (a.touch.vibrato ?? p.now[VIBRATO]) / 100.0 * (1.0 + 0.5 * p.wheel) } else { 0.0 }
         a.sway += (wants - a.sway) * 0.0032
         a.drift += (p.chance.even() - a.drift) * 0.01
         a.phase += TAU * p.now[WOBBLE] * (1.0 + 0.9 * loose * a.drift) * TICK.to_f64() / HZ
@@ -150,10 +166,12 @@ fn Player.bow_tick(mut p: Player) -> bool {
         let sway = a.sway * 0.45 * (a.phase.sin() + 0.12 * (2.0 * a.phase).sin())
         // The ear: how many turns should it have made, and how many did it make?
         let want = a.pitch + p.now[FINE] / 100.0 + p.bent + sway + 0.25 * loose * a.drift * 0.1
+        let since = p.clock - p.wires[s].began
+        if a.touch.bend.len() > 0 { want += a.touch.bend.value(since + TICK) }
         let f = hertz(want)
         let rate = HZ * b.fine.to_f64()
         a.due += f * TICK.to_f64() / HZ
-        if a.bowing && a.age > 3000 && a.went >= 1.0 {
+        if a.bowing && a.dull < 0.7 && a.age > 3000 && a.went >= 1.0 {
             let now = a.due - (b.clock.to_f64() - b.last) / rate * f
             if a.heard == 0 { a.heard = b.count; a.mark = now } else {
                 let made = (b.count - a.heard).to_f64()
@@ -170,10 +188,15 @@ fn Player.bow_tick(mut p: Player) -> bool {
         b.tune(hertz(want + a.trim / 100.0), place, over)
         // The arm. Loud notes have a faster bow with more weight.
         let force = a.velocity + (1.0 - a.velocity) * p.wheel * p.now[SWELL] / 100.0
+        // A swell or an accent is the same arm: it goes faster and weighs more. What is beyond the bow is left to the loudness.
+        a.more += (a.pushes(since + TICK) - a.more) * 0.15
+        let rest = 1.0
+        if a.more != 0.0 { let (f, r) = pushed(force, a.more); force = f; rest = r }
         // A long note blooms a little after it began.
         let bloom = 1.0 - 0.14 * (-a.age.to_f64() / 14000.0).exp()
         let fast = (0.14 + 0.36 * force) * bloom * (1.0 + 0.10 * loose * a.drift)
         let go = std.num.min(1.0, a.age.to_f64() / a.rise)
+        if a.bowing && a.ends < 1.0 { a.ends = std.num.min(1.0, a.ends + TICK.to_f64() / 384.0) }
         if !a.bowing { a.ends = std.num.max(0.0, a.ends - TICK.to_f64() / (48.0 * std.num.clamp(p.now[LETGO] * 0.4, 8.0, 250.0))) }
         let speed = a.way * fast * ramp(0.15 + 0.85 * go) * a.ends
         b.speed_step = (speed - b.speed) / over.to_f64()
@@ -181,8 +204,14 @@ fn Player.bow_tick(mut p: Player) -> bool {
         // "On the creation of the Helmholtz motion in bowed strings", Acta Acustica 88, 2002.
         // Thick strings need more of it, or they slip twice in each turn for a while.
         let up = std.num.clamp((a.pitch - p.open[0].to_f64()) / 40.0, 0.0, 1.0)
-        let usual = if p.id == "violin" { 0.25 - 0.04 * up } else { 0.41 - 0.08 * up }
+        let usual = p.make.weight - p.make.eases * up
         let press = usual * std.f64.exp2((p.now[PRESS] - 50.0) / 38.0) * (0.92 + 0.16 * force)
+        // A very slow bow needs a little more, or the string slips more than once in a turn.
+        if a.more < 0.0 { press *= 1.0 + 0.02 * std.num.min(-a.more, 15.0) }
+        // Force makes more of it: a loud note gets more weight still, a sharper corner, and grain from the hair.
+        let strong = p.now[FORCE] / 100.0
+        let over_half = force - 0.55
+        if strong > 0.0 && over_half > 0.0 { press *= std.f64.exp2(0.8 * strong * over_half) }
         let start = 1.0 + a.bite * (-a.age.to_f64() / 4800.0).exp()
         let load = press * start * (speed.abs() + 0.1 * fast * a.ends) / (place * (HOLDS - SLIDES))
         if a.ends <= 0.0 { load = 0.0 }
@@ -190,12 +219,18 @@ fn Player.bow_tick(mut p: Player) -> bool {
         // A heavy bow makes the corner of the wave sharp. L. Cremer, "The Physics of the Violin", 1984. With little
         // weight, and far from the bridge, it is round. So loud notes are brighter.
         let at = p.now[BOWED] / 50.0 - 1.0
-        let bright = (if p.id == "violin" { 1400.0 } else { 600.0 }) * std.f64.exp2(3.3 * force - 1.2 * (1.0 - go) + (p.now[PRESS] - 50.0) / 40.0 + (p.now[BRIGHT] - 50.0) / 14.0 + (if at < 0.0 { 3.6 } else { 1.5 }) * at)
+        let bright = p.make.corner * std.f64.exp2(3.3 * force + p.make.opens * strong * over_half - 1.2 * (1.0 - go) + (p.now[PRESS] - 50.0) / 40.0 + (p.now[BRIGHT] - 50.0) / 14.0 + (if at < 0.0 { 3.6 } else { 1.5 }) * at)
         b.sharp += (1.0 - (-TAU * bright / rate).exp() - b.sharp) * 0.1
         b.rough = p.now[HAIR] / 100.0 * 0.3
-        b.breath = p.now[HAIR] / 100.0 * p.now[HAIR] / 100.0 * (if p.id == "violin" { 3.6 } else { 7.0 })
+        b.edge = 0.0
+        b.split = 1.0 - (-TAU * p.make.splits / rate).exp()
+        if strong > 0.0 && over_half > 0.0 { b.edge = p.make.bites * strong * over_half; b.rough += 0.4 * strong * over_half }
+        if a.touch.attack > 0.0 { let t = 0.01 * a.touch.attack * (-since.to_f64() / 5300.0).exp(); b.edge += 0.35 * p.make.bites * t; b.rough += 0.2 * t }
+        b.breath = p.now[HAIR] / 100.0 * p.now[HAIR] / 100.0 * p.make.breath
+        // What is left of a dead note is mostly the scratch of the hair.
+        if a.dull > 0.0 { let d = a.dull * a.dull * a.dull * a.dull; b.breath += 5.0 * d * p.make.breath; rest *= 1.0 - 0.6 * d }
         // A string gives as much force as the bow has speed, over its place. Dynamics go a little further.
-        let loud = a.level * (0.35 + 0.65 * force) * place * 2.2
+        let loud = a.level * (0.35 + 0.65 * force) * place * 2.2 * rest
         b.loud_step = (loud - b.loud) / over.to_f64()
         if b.clock == 0 { b.loud = loud; b.loud_step = 0.0 }
         a.loud = loud

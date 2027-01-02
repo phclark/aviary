@@ -3,7 +3,7 @@
 namespace strings
 
 /// A pluck that is on its way.
-@derive(Copy) struct Cue { due: u64 = 0xffffffffffffffff, pitch: i64 = 0, velocity: f64 = 0.0, level: f64 = 1.0, up: bool = false, again: bool = false, brief: bool = false }
+@derive(Copy) struct Cue { due: u64 = 0xffffffffffffffff, pitch: i64 = 0, velocity: f64 = 0.0, level: f64 = 1.0, up: bool = false, again: bool = false, brief: bool = false, touch: tone.Touch = tone.Touch {} }
 
 /// The push of a finger or pick. Let go at the part b of its length, an ideal string pulls at the bridge with
 /// a pulse that lasts b of a turn (Fletcher and Rossing, 2.10). Its edges are as soft as the fingertip. A
@@ -34,6 +34,8 @@ const FADE: f64 = 1.0 / 192.0
     /// The key it plays, and the pitch on its way there.
     key: i64 = 0, pitch: f64 = 0.0, from: f64 = 0.0, aimed: f64 = 0.0, went: f64 = 1.0, goes: f64 = 1.0, steps: bool = false
     held: bool = false, began: u64 = 0, velocity: f64 = 0.0, level: f64 = 1.0
+    /// How this note is played, and how much its mute takes.
+    touch: tone.Touch = tone.Touch {}, dull: f64 = 0.0
     /// A hard pluck stretches the string, so it starts a little sharp. In cents.
     sharp: f64 = 0.0, off: f64 = 0.0, sway: f64 = 0.0, phase: f64 = 0.0
     /// What its lines move toward: their losses, stiffness, and the gain per turn of a hand on the string.
@@ -98,7 +100,7 @@ priv fn Player.string_up(mut p: Player, s: u64, set: u64, pitch: f64, count: u64
     let f = hertz(pitch)
     let (length, full) = p.length(s, pitch)
     let b = p.make.cords[s].stiff(p.make, length, full)
-    let palm = p.palm()
+    let palm = p.palm() + p.wires[s].dull
     for k in 0..count {
         let i = (s * 2 + set) * 4 + k
         let high = if k >= 2 { p.make.higher[s] } else { 0.0 }
@@ -120,13 +122,17 @@ priv fn Player.string_up(mut p: Player, s: u64, set: u64, pitch: f64, count: u64
 }
 
 fn Player.pluck(mut p: Player, s: u64, c: Cue) {
+    p.wires[s].touch = c.touch
+    p.wires[s].dull = dulls(c.touch.mute)
     let old = p.wires[s]
     // The finger or pick stops what still sounds on this string, in 4 ms.
     let set = 1 - old.live
     let loose = p.now[LOOSE] / 100.0
     let touched = p.to[TOUCHED].to_u64()
     let pitch = c.pitch.to_f64() + [0.0f64, 12.0, 19.0, 24.0][touched]
-    p.string_up(s, set, pitch + p.now[FINE] / 100.0 + p.bent, p.make.pairs * 2)
+    let bent = p.bent
+    if c.touch.bend.len() > 0 { bent += c.touch.bend.value(if c.again { p.clock - old.began } else { 0 }) }
+    p.string_up(s, set, pitch + p.now[FINE] / 100.0 + bent, p.make.pairs * 2)
     let w = old
     w.live = set
     w.on[1 - set] = old.on[1 - set]
@@ -150,7 +156,11 @@ fn Player.pluck(mut p: Player, s: u64, c: Cue) {
     let v = std.num.clamp(c.velocity * (1.0 + 0.12 * loose * p.chance.near()), 0.0, 1.0)
     // A harmonic needs a cleaner stroke, and loses less of it.
     let force = (0.02 + 0.98 * std.f64.pow(v, 1.5)) * (if v <= 0.0 { 0.0 } else if touched > 0 { 0.6 } else { 1.0 })
-    w.sharp = (if p.make.heard is .Coils { 5.0 } else { 3.0 }) * v * v
+    // An accent digs in, with more of the pick and an edge that lets go sooner. A soft start is the flesh of the finger.
+    let hard = if c.again { 0.0 } else { c.touch.attack / 100.0 }
+    let strong = p.now[FORCE] / 100.0
+    if hard != 0.0 { force *= 1.0 + (if hard > 0.0 { 0.5 } else { 0.4 }) * hard }
+    w.sharp = (if p.make.heard is .Coils { 5.0 } else { 3.0 }) * v * v * (1.0 + std.num.max(hard, 0.0) + 2.5 * strong)
     let f = hertz(pitch)
     let turn = HZ / f
     // Where the string is plucked, as a part of what sounds of it. The hand stays where it is when the left moves.
@@ -160,9 +170,10 @@ fn Player.pluck(mut p: Player, s: u64, c: Cue) {
     if touched > 0 { place = 0.3 } else if place > 0.5 { place = std.num.max(0.12, 1.0 - place) }
     place = std.num.clamp(place, 0.02, 0.5)
     let touch = if how == 1 { std.num.max(p.now[TOUCH], 75.0) } else { p.now[TOUCH] } / 100.0
-    let edge = p.make.soft * std.f64.pow(p.make.hard / p.make.soft, touch) * std.f64.exp2(1.5 - 2.4 * v) * (1.0 + 0.2 * loose * p.chance.near()) * 48.0
+    if hard != 0.0 { touch = std.num.clamp(touch + 0.3 * hard, 0.0, 1.2) }
+    let edge = p.make.soft * std.f64.pow(p.make.hard / p.make.soft, touch) * std.f64.exp2(1.5 - 2.4 * v - hard - 3.2 * strong * (v - 0.6)) * (1.0 + 0.2 * loose * p.chance.near()) * 48.0
     if touched > 0 { edge = std.num.max(edge, turn * 0.16) }
-    let scrape = p.now[NOISE] / 100.0 * force * (0.25 + 0.75 * touch) * 0.5
+    let scrape = p.now[NOISE] / 100.0 * force * (0.25 + 0.75 * touch) * 0.5 * (1.0 + std.num.max(hard, 0.0) + strong * v + 0.015 * c.touch.mute)
     let thumb = how == 2 && p.open[s] + 7 > c.pitch && s < 2
     for j in 0..p.make.pairs {
         let u = Push {
@@ -184,8 +195,10 @@ fn Player.pluck(mut p: Player, s: u64, c: Cue) {
     w.swing[set] = 0.0
     // Strings slapped against the frets can only go so far, and a hard pull on an upright bass meets its
     // fingerboard too, which makes it growl.
-    let fret = if how == 2 || p.id == "upright" { 0.5 } else { 0.0 }
-    for k in 0..p.make.pairs * 2 { p.lines[(s * 2 + set) * 4 + k].fret = fret }
+    let fret: f64 = if how == 2 || p.id == "upright" { 0.5 } else { 0.0 }
+    // Played hard enough, every string meets its frets.
+    if strong > 0.0 { let low = 0.92 - 0.42 * strong; fret = if fret > 0.0 { std.num.min(fret, low) - 0.1 * strong } else { low } }
+    for k in 0..p.make.pairs * 2 { p.lines[(s * 2 + set) * 4 + k].fret = fret; p.lines[(s * 2 + set) * 4 + k].rattle = 1.2 * strong; if strong > 0.0 { p.lines[(s * 2 + set) * 4 + k].chance = Chance { s: p.chance.next() } } }
     p.wires[s] = w
     if !c.again && old.key != c.pitch && old.on[1 - set] { p.shift(s, old.key, c.pitch, v) }
 }
@@ -203,14 +216,17 @@ priv fn Player.shift(mut p: Player, s: u64, from: i64, to: i64, v: f64) {
 }
 
 /// A new note on a string that sounds: a finger comes down, comes off or slides.
-fn Player.hammer(mut p: Player, s: u64, key: i64, velocity: f64, level: f64) {
+fn Player.hammer(mut p: Player, s: u64, key: i64, velocity: f64, level: f64, touch: tone.Touch) {
     if p.wires[s].cue.due != NEVER { p.wires[s].cue.pitch = key; return }
     let w = p.wires[s]
-    if !w.on[w.live] { p.pluck(s, Cue { pitch: key, velocity, level }); return }
-    let slide = p.to[OVERLAP] > 1.0
+    if !w.on[w.live] { p.pluck(s, Cue { pitch: key, velocity, level, touch }); return }
+    let slide = p.overlaps(touch) > 1.0
     let pitch = key.to_f64() + [0.0f64, 12.0, 19.0, 24.0][p.to[TOUCHED].to_u64()]
     let down = pitch < w.pitch
     w.from = w.pitch
+    if w.touch.bend.len() > 0 { w.from += w.touch.bend.value(p.clock - w.began) }
+    w.touch = touch
+    w.dull = dulls(touch.mute)
     w.key = key
     w.went = 0.0
     w.goes = TICK.to_f64() / (48.0 * (if slide { p.now[SLIDE] } else { 4.0 }))
@@ -223,7 +239,7 @@ fn Player.hammer(mut p: Player, s: u64, key: i64, velocity: f64, level: f64) {
     w.aimed = pitch
     w.settled = false
     let length = p.length(s, pitch)
-    for k in 0..p.make.pairs * 2 { w.aim[k] = p.losses(s, k % 2, pitch + (if k >= 2 { p.make.higher[s] } else { 0.0 }), p.palm()) }
+    for k in 0..p.make.pairs * 2 { w.aim[k] = p.losses(s, k % 2, pitch + (if k >= 2 { p.make.higher[s] } else { 0.0 }), p.palm() + w.dull) }
     let (len, full) = length
     let i = (s * 2 + w.live) * 4
     w.stiff = stiffness_for(hertz(pitch), p.make.cords[s].stiff(p.make, len, full), w.aim[0], p.lines[i].m)
@@ -266,8 +282,16 @@ priv fn Player.pick_again(mut p: Player) {
         any = true
         let loose = p.now[LOOSE] / 100.0
         let swell = 0.72 + 0.28 * (if p.to[WHEEL] > 0.0 && p.map.contains(WHEEL) { std.num.max(p.wheel, if p.to[TREMOLO] > 0.0 { 0.6 } else { 0.0 }) } else { 0.6 })
+        let level = w.level
+        if w.touch.swell.len() > 0 {
+            // Each stroke is as hard as the swell says, and louder still where the hardest isn't enough.
+            let db = w.touch.swell.value(p.clock - w.began)
+            let v = w.velocity * std.f64.exp2(db / 9.03)
+            if v > 1.0 { level *= std.f64.pow(v, 1.5) }
+            swell *= std.num.min(v, 1.0) / std.num.max(w.velocity, 0.001)
+        }
         p.wires[s].cue = Cue {
-            due: p.clock + j.to_u64(), pitch: w.key, velocity: w.velocity * swell * (if p.up { 0.9 } else { 1.0 }) * (1.0 + 0.16 * loose * p.chance.near()), level: w.level, up: p.up, again: true
+            due: p.clock + j.to_u64(), pitch: w.key, touch: w.touch, velocity: w.velocity * swell * (if p.up { 0.9 } else { 1.0 }) * (1.0 + 0.16 * loose * p.chance.near()), level, up: p.up, again: true
         }
         j += 70.0
     }
@@ -322,7 +346,7 @@ fn Player.pluck_tick(mut p: Player) -> bool {
                 if w.steps { let whole = x.floor(); x = whole + ramp((x - whole - 0.3) / 0.4) }
                 w.pitch = if w.went >= 1.0 { w.aimed } else { x }
             }
-            let depth = p.now[VIBRATO] / 100.0 * (if age.to_f64() > p.now[WAITS] * 48.0 { 1.0 } else { 0.0 })
+            let depth = (w.touch.vibrato ?? p.now[VIBRATO]) / 100.0 * (if age.to_f64() > p.now[WAITS] * 48.0 { 1.0 } else { 0.0 })
             if !(p.to[WHEEL] > 0.0) { depth = std.num.max(depth, p.wheel * 0.7) }
             w.sway += (depth - w.sway) * 0.005
             if w.sway < 0.0002 && depth == 0.0 { w.sway = 0.0 }
@@ -335,9 +359,10 @@ fn Player.pluck_tick(mut p: Player) -> bool {
             }
             if w.sharp > 0.0 { w.sharp *= 0.9935; if w.sharp < 0.05 { w.sharp = 0.0 } }
             let want = if w.echo { w.pitch } else { w.pitch + p.now[FINE] / 100.0 + p.bent + sway + (w.off + w.sharp) / 100.0 }
+            if w.touch.bend.len() > 0 && !w.echo { want += w.touch.bend.value(age + TICK) }
             let i = (s * 2 + w.live) * 4
             let count = if w.echo { 1 } else { p.make.pairs * 2 }
-            if (palm - p.palmed).abs() > 0.0001 && !w.echo { for k in 0..count { w.aim[k] = p.losses(s, k % 2, w.pitch + (if k >= 2 { p.make.higher[s] } else { 0.0 }), palm) }; w.settled = false }
+            if (palm - p.palmed).abs() > 0.0001 && !w.echo { for k in 0..count { w.aim[k] = p.losses(s, k % 2, w.pitch + (if k >= 2 { p.make.higher[s] } else { 0.0 }), palm + w.dull) }; w.settled = false }
             if want != w.tuned || !w.settled {
                 let most = 0.0
                 for k in 0..count {
@@ -364,6 +389,8 @@ fn Player.pluck_tick(mut p: Player) -> bool {
             // A free string begins to ring along.
             let set = w.live
             let pitch = p.open[s].to_f64() + p.now[FINE] / 100.0
+            w.dull = 0.0
+            w.touch = tone.Touch {}
             p.wires[s] = w
             p.string_up(s, set, pitch, 1)
             w = p.wires[s]
