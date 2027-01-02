@@ -1,0 +1,104 @@
+namespace darkroom
+
+test "a straightened crop never shows an empty corner, whatever the photo, turn and angle" {
+    for z in [Size { w: 4000, h: 3000 }, Size { w: 300, h: 900 }, Size { w: 61, h: 60 }] { for turns in 0..4u64 { for n in [-450i64, -87, -1, 1, 30, 222, 450] {
+        let s = Shape.of(z)
+        s.turn(turns)
+        assert s.apply(.Tilt { n }) == "" && s.holds(s.crop) && s.crop == s.most() && s.size == s.crop.size()
+        // As large as it can be: a few more pixels on each side would show a corner.
+        let c = s.crop
+        if c.x >= 3 && c.y >= 3 { assert !s.holds(Rect { x: c.x - 3, y: c.y - 3, right: c.right + 3, bottom: c.bottom + 3 }) }
+        for step in [Step.Ratio { a: 1, b: 1 }, .Ratio { a: 16, b: 9 }, .Turn { n: 1 }, .Across, .Down] { let t = s; assert t.apply(step) == "" && t.holds(t.crop) }
+        let t = s
+        assert t.apply(.Across) == "" && t.tilt == -n && t.crop == t.most()
+        assert s.apply(.Tilt { n: 0 }) == "" && s.crop == s.whole() && s.size == z.turned(turns)
+    } } }
+}
+
+test "a crop near a corner keeps its proportions and the spot in its middle while it can" {
+    let s = Shape.of(Size { w: 2000, h: 1000 })
+    assert s.apply(.Crop { box: Rect { x: 900, y: 300, right: 1300, bottom: 500 } }) == ""
+    let t = s
+    assert t.apply(.Tilt { n: 100 }) == "" && t.holds(t.crop)
+    let z = t.crop.size()
+    assert z.w >= 398 && z.w <= 400 && z.h >= 198 && z.h <= 200
+    let (x, y) = t.before((t.crop.x + t.crop.right).to_f64() / 2.0, (t.crop.y + t.crop.bottom).to_f64() / 2.0)
+    assert (x - 1100.0).abs() < 1.5 && (y - 400.0).abs() < 1.5
+    assert s.apply(.Crop { box: Rect { x: 0, y: 0, right: 400, bottom: 200 } }) == ""
+    assert s.apply(.Tilt { n: 200 }) == "" && s.holds(s.crop)
+    let q = s.crop.size()
+    assert (q.w.to_f64() / q.h.to_f64() - 2.0).abs() < 0.05
+}
+
+test "dragging the crop frame on a straightened photo stops at its edge" {
+    let s = Shape.of(Size { w: 400, h: 300 })
+    assert s.apply(.Tilt { n: 150 }) == ""
+    assert s.apply(.Crop { box: Rect { x: 0, y: 0, right: 400, bottom: 300 } }) == CROP_ERROR
+    let m = shell.Area { x: 0.0, y: 0.0, w: 400.0, h: 300.0 }
+    for (x, y) in [(0.0f32, 0.0f32), (400.0, 0.0), (400.0, 300.0), (0.0, 300.0), (200.0, 0.0)] {
+        for from in [(200.0f32, 150.0f32), (s.crop.x.to_f32(), s.crop.y.to_f32()), (s.crop.right.to_f32(), s.crop.bottom.to_f32())] {
+            let t = s
+            let g = t.grip(from.0, from.1, m)
+            for i in 1..9u64 { t.pull(mut g, from.0 + (x - from.0) * i.to_f32() / 8.0, from.1 + (y - from.1) * i.to_f32() / 8.0, m, 0); assert t.holds(t.crop) }
+        }
+    }
+    // A frame can't start outside the photo.
+    let g = s.grip(1.0, 1.0, m)
+    let was = s.crop
+    s.pull(mut g, 200.0, 150.0, m, 0)
+    assert s.crop == was
+}
+
+test "a drawn line says how far the photo leans" {
+    assert lean(100.0, 0.0) == 0 && lean(0.0, 100.0) == 0 && lean(0.0, 0.0) == 0
+    assert lean(1000.0, 17.455) == 10 && lean(-1000.0, -17.455) == 10 && lean(1000.0, -17.455) == -10
+    assert lean(-17.455, 1000.0) == 10 && lean(17.455, 1000.0) == -10 && lean(17.455, -1000.0) == 10
+}
+
+test "straightening turns the pixels clockwise, at full size, made smaller and after quarter turns" {
+    provide { std.tasks.PoolTasks } {
+        // A white photo with a dark line that leans 10 degrees counterclockwise through the middle.
+        let p = shell.Pixels { w: 600, h: 400, rgba: Vec.filled<u8>(600 * 400 * 4, 255u8) }
+        for y in 0..400u64 { for x in 0..600u64 {
+            let away = (x.to_f64() + 0.5 - 300.0) * 0.17365 + (y.to_f64() + 0.5 - 200.0) * 0.98481
+            if away.abs() < 4.0 { for c in 0..3u64 { p.rgba[(y * 600 + x) * 4 + c] = 0u8 } }
+        } }
+        for turns in 0..4u64 { for mirror in [false, true] { for small in [1u64, 3] {
+            let s = Shape.of(Size { w: 600, h: 400 })
+            s.turn(turns)
+            if mirror { let _ = s.apply(.Across) }
+            assert s.apply(.Tilt { n: if mirror { -100 } else { 100 } }) == ""
+            let z = s.crop.size()
+            let (w, h) = (z.w / small, z.h / small)
+            let q = shaped(p, s, s.crop, w, h)
+            assert q.w == w && q.h == h
+            let long = if turns % 2 == 0 { w } else { h }
+            for i in 2..(long - 2) {
+                let at = if turns % 2 == 0 { (h / 2 * w + i) * 4 } else { (i * w + w / 2) * 4 }
+                assert q.rgba[at] < 60u8 && q.rgba[at + 3] == 255u8
+            }
+            for (x, y) in [(0u64, 0u64), (w - 1, 0), (0, h - 1), (w - 1, h - 1)] { assert q.rgba[(y * w + x) * 4] > 245u8 && q.rgba[(y * w + x) * 4 + 3] == 255u8 }
+            // The whole frame, as the crop view shows it, has clear corners.
+            let f = s.frame()
+            let all = shaped(p, s, s.whole(), f.w, f.h)
+            assert all.rgba[3] == 0u8 && all.rgba[(f.h / 2 * f.w + f.w / 2) * 4 + 3] == 255u8
+        } } }
+    }
+}
+
+test "a zoomed part of a straightened photo matches the whole" {
+    provide { std.tasks.PoolTasks } {
+        let p = shell.Pixels.new(200, 150)
+        for y in 0..150u64 { for x in 0..200u64 { let i = (y * 200 + x) * 4; p.rgba[i] = (x + 20).to_u8(); p.rgba[i + 1] = (y + 30).to_u8(); p.rgba[i + 3] = 255u8 } }
+        let s = Shape.of(Size { w: 200, h: 150 })
+        assert s.apply(.Tilt { n: -75 }) == ""
+        let c = s.crop
+        let all = shaped(p, s, c, c.size().w, c.size().h)
+        let part = Rect { x: c.x + 30, y: c.y + 20, right: c.x + 90, bottom: c.y + 70 }
+        let some = shaped(p, s, part, 60, 50)
+        for y in 0..50u64 { for x in 0..60u64 { for k in 0..2u64 {
+            let (a, b) = (some.rgba[(y * 60 + x) * 4 + k].to_i64(), all.rgba[((y + 20) * all.w + x + 30) * 4 + k].to_i64())
+            assert (a - b).abs() <= 1
+        } } }
+    }
+}

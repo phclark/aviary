@@ -1,0 +1,202 @@
+/// Straightening: turning the photo by a few degrees inside its own frame. The crop shrinks just enough to
+/// keep the empty corners out.
+namespace darkroom
+
+/// The furthest a photo can be straightened either way, in tenths of a degree.
+pub const MOST_TILT: i64 = 450
+
+/// How far over the edge a crop may reach, in pixels. Edges lie on whole pixels, so some reach over a little.
+const SLACK: f64 = 0.75
+
+@derive(Copy)
+struct Box { x: f64, y: f64, right: f64, bottom: f64 }
+
+priv fn mix(a: f64, b: f64, t: f64) -> f64 { a + (b - a) * t }
+priv fn Box.toward(a: Box, b: Box, t: f64) -> Box { Box { x: mix(a.x, b.x, t), y: mix(a.y, b.y, t), right: mix(a.right, b.right, t), bottom: mix(a.bottom, b.bottom, t) } }
+priv fn Rect.box(r: Rect) -> Box { Box { x: r.x.to_f64(), y: r.y.to_f64(), right: r.right.to_f64(), bottom: r.bottom.to_f64() } }
+
+priv fn Shape.bend(s: Shape) -> (f64, f64) {
+    let a = s.tilt.to_f64() * 3.141592653589793 / 1800.0
+    (a.sin(), a.cos())
+}
+
+/// Where a point of the straightened picture lies in the picture before straightening.
+fn Shape.before(s: Shape, x: f64, y: f64) -> (f64, f64) {
+    let (sin, cos) = s.bend()
+    let f = s.frame()
+    let (cx, cy) = (f.w.to_f64() / 2.0, f.h.to_f64() / 2.0)
+    (cx + (x - cx) * cos + (y - cy) * sin, cy - (x - cx) * sin + (y - cy) * cos)
+}
+
+priv fn Shape.after(s: Shape, x: f64, y: f64) -> (f64, f64) { (Shape { original: s.original, angle: s.angle, tilt: -s.tilt }).before(x, y) }
+
+priv fn Shape.covers(s: Shape, b: Box, slack: f64) -> bool {
+    let f = s.frame()
+    let (w, h) = (f.w.to_f64() + slack, f.h.to_f64() + slack)
+    if b.x < -slack || b.y < -slack || b.right > w || b.bottom > h { return false }
+    if s.tilt == 0 { return true }
+    for (x, y) in [(b.x, b.y), (b.right, b.y), (b.right, b.bottom), (b.x, b.bottom)] {
+        let (u, v) = s.before(x, y)
+        if u < -slack || v < -slack || u > w || v > h { return false }
+    }
+    true
+}
+
+/// Whether this crop shows only photo, without an empty corner.
+pub fn Shape.holds(s: Shape, r: Rect) -> bool { r.inside(s.frame()) && s.covers(r.box(), SLACK) }
+
+fn Shape.holds_spot(s: Shape, x: u64, y: u64) -> bool { let (x, y) = (x.to_f64(), y.to_f64()); s.covers(Box { x, y, right: x, bottom: y }, 0.0) }
+
+/// Half the width and height of the largest upright frame around the middle, `w` by `h` in proportion.
+priv fn Shape.widest(s: Shape, w: f64, h: f64) -> (f64, f64) {
+    let (sin, cos) = s.bend()
+    let f = s.frame()
+    let k = std.num.min(f.w.to_f64() / 2.0 / (w * cos + h * sin.abs()), f.h.to_f64() / 2.0 / (w * sin.abs() + h * cos))
+    (w * k, h * k)
+}
+
+priv fn Shape.whole_pixels(s: Shape, b: Box) -> Rect {
+    let f = s.frame()
+    let x = std.num.clamp((b.x - 0.01).ceil(), 0.0, (f.w - 1).to_f64()).to_u64()
+    let y = std.num.clamp((b.y - 0.01).ceil(), 0.0, (f.h - 1).to_f64()).to_u64()
+    Rect { x, y, right: std.num.clamp((b.right + 0.01).floor().to_i64(), (x + 1).to_i64(), f.w.to_i64()).to_u64(), bottom: std.num.clamp((b.bottom + 0.01).floor().to_i64(), (y + 1).to_i64(), f.h.to_i64()).to_u64() }
+}
+
+/// The largest crop in the photo's own proportions.
+pub fn Shape.most(s: Shape) -> Rect {
+    if s.tilt == 0 { return s.whole() }
+    let f = s.frame()
+    let (w, h) = s.widest(f.w.to_f64(), f.h.to_f64())
+    let (cx, cy) = (f.w.to_f64() / 2.0, f.h.to_f64() / 2.0)
+    s.whole_pixels(Box { x: cx - w, y: cy - h, right: cx + w, bottom: cy + h })
+}
+
+/// How far from `from`, which fits, toward `to` the frame can go.
+priv fn Shape.reach(s: Shape, from: Box, to: Box, slack: f64) -> f64 {
+    if s.covers(to, slack) { return 1.0 }
+    let (low, high) = (0.0f64, 1.0f64)
+    for _ in 0..40u64 { let t = (low + high) / 2.0; if s.covers(from.toward(to, t), slack) { low = t } else { high = t } }
+    low
+}
+
+/// Straightens to `n` tenths of a degree, clockwise. A full crop stays as full as it can be. Any other keeps
+/// its proportions and the spot in its middle.
+fn Shape.level(mut s: Shape, n: i64) {
+    let full = s.crop == s.most()
+    let c = s.crop.box()
+    let (u, v) = s.before((c.x + c.right) / 2.0, (c.y + c.bottom) / 2.0)
+    s.tilt = std.num.clamp(n, -MOST_TILT, MOST_TILT)
+    if full { s.select(s.most()); return }
+    let (x, y) = s.after(u, v)
+    let (w, h) = ((c.right - c.x) / 2.0, (c.bottom - c.y) / 2.0)
+    let want = Box { x: x - w, y: y - h, right: x + w, bottom: y + h }
+    if s.tilt == 0 && s.covers(want, 0.5) {
+        let z = s.crop.size()
+        let f = s.frame()
+        let (l, t) = (std.num.clamp(want.x.round().to_i64(), 0, (f.w - z.w).to_i64()).to_u64(), std.num.clamp(want.y.round().to_i64(), 0, (f.h - z.h).to_i64()).to_u64())
+        s.select(Rect { x: l, y: t, right: l + z.w, bottom: t + z.h })
+        return
+    }
+    // Small enough to fit around the middle of the photo, then as near to the wanted place as it goes.
+    let f = s.frame()
+    let (mw, _) = s.widest(w, h)
+    let k = std.num.min(1.0, mw / w) * 0.9999
+    let (cx, cy) = (f.w.to_f64() / 2.0, f.h.to_f64() / 2.0)
+    let safe = Box { x: cx - w * k, y: cy - h * k, right: cx + w * k, bottom: cy + h * k }
+    s.select(s.whole_pixels(safe.toward(want, s.reach(safe, want, 0.0))))
+}
+
+/// The crop `to`, or as much of the way there from `from` as shows only photo. Without any, the crop stays.
+fn Shape.keep_in(s: Shape, from: Rect, to: Rect) -> Rect {
+    if s.tilt == 0 || s.holds(to) { return to }
+    let t = s.reach(from.box(), to.box(), SLACK)
+    // Whole pixels can lie a little further out, so step back until they fit.
+    for _ in 0..50u64 {
+        let b = from.box().toward(to.box(), t)
+        let r = Rect { x: b.x.round().to_u64(), y: b.y.round().to_u64(), right: b.right.round().to_u64(), bottom: b.bottom.round().to_u64() }
+        if r.right >= r.x + 4 && r.bottom >= r.y + 4 && s.holds(r) { return r }
+        t = std.num.max(0.0, t - 0.01)
+    }
+    s.crop
+}
+
+/// How far a line drawn from one point to another is from level or plumb, whichever is nearer, in tenths of
+/// a degree clockwise.
+pub fn lean(dx: f64, dy: f64) -> i64 {
+    let (x, y) = if dx.abs() >= dy.abs() { (dx, dy) } else { (dy, -dx) }
+    if x == 0.0 { 0 } else { ((y / x).atan() * 1800.0 / 3.141592653589793).round().to_i64() }
+}
+
+/// Smooth weights for four neighbors around a spot `t` of the way from the second to the third.
+priv fn cubic(t: f32) -> [f32; 4] {
+    let (a, b) = (t * t, t * t * t)
+    [(-b + 2.0 * a - t) / 2.0, (3.0 * b - 5.0 * a + 2.0) / 2.0, (-3.0 * b + 4.0 * a + t) / 2.0, (b - a) / 2.0]
+}
+
+/// Like `shaped`, for a straightened photo. Every pixel is read from the original only once at full size.
+/// What lies outside the photo is clear.
+fn leveled(full: shell.Pixels, s: Shape, part: Rect, w: u64, h: u64) -> shell.Pixels needs { std.tasks.Tasks } {
+    let f = s.frame()
+    let size = part.size()
+    let kx = size.w.to_f64() / w.to_f64()
+    let ky = size.h.to_f64() / h.to_f64()
+    let k = std.num.max(1.0, std.num.min(kx, ky))
+    let b = part.box()
+    let (left, top, right, bottom) = (f.w.to_f64(), f.h.to_f64(), 0.0f64, 0.0f64)
+    for (x, y) in [(b.x, b.y), (b.right, b.y), (b.right, b.bottom), (b.x, b.bottom)] {
+        let (u, v) = s.before(x, y)
+        left = std.num.min(left, u); right = std.num.max(right, u)
+        top = std.num.min(top, v); bottom = std.num.max(bottom, v)
+    }
+    let pad = 3.0 * k
+    let x0 = std.num.clamp((left - pad).floor(), 0.0, (f.w - 1).to_f64()).to_u64()
+    let y0 = std.num.clamp((top - pad).floor(), 0.0, (f.h - 1).to_f64()).to_u64()
+    let r = Rect { x: x0, y: y0, right: std.num.clamp((right + pad).ceil(), (x0 + 1).to_f64(), f.w.to_f64()).to_u64(), bottom: std.num.clamp((bottom + pad).ceil(), (y0 + 1).to_f64(), f.h.to_f64()).to_u64() }
+    let z = r.size()
+    let near = Size { w: std.num.max(1, (z.w.to_f64() / k).round().to_u64()), h: std.num.max(1, (z.h.to_f64() / k).round().to_u64()) }
+    let side = near.turned(s.angle)
+    let from = s.source(r)
+    let p = upright(scaled(cut(full, from), side.w, side.h), s.tag())
+    let (fx, fy) = (p.w.to_f64() / z.w.to_f64(), p.h.to_f64() / z.h.to_f64())
+    let (sin, cos) = s.bend()
+    let (fw, fh) = (f.w.to_f64(), f.h.to_f64())
+    let over = 2.0 * k
+    let out = shell.Pixels.new(w, h)
+    let rows = share(h)
+    std.tasks.par_for_chunks_mut(mut out.rgba.items.slice_mut(0, w * h * 4), rows * w * 4) { chunk, mut to =>
+        for row in 0..(to.len / (w * 4)) {
+            let y = chunk * rows + row
+            let (u0, v0) = s.before(b.x + 0.5 * kx, b.y + (y.to_f64() + 0.5) * ky)
+            for x in 0..w {
+                let u = u0 + x.to_f64() * kx * cos
+                let v = v0 - x.to_f64() * kx * sin
+                if u < -over || v < -over || u > fw + over || v > fh + over { continue }
+                let px = (u - r.x.to_f64()) * fx - 0.5
+                let py = (v - r.y.to_f64()) * fy - 0.5
+                let (ix, iy) = (px.floor(), py.floor())
+                let (wx, wy) = (cubic((px - ix).to_f32()), cubic((py - iy).to_f32()))
+                let sum: [f32; 4] = [0.0, 0.0, 0.0, 0.0]
+                for j in 0..4u64 {
+                    let sy = std.num.clamp(iy.to_i64() + j.to_i64() - 1, 0, p.h.to_i64() - 1).to_u64()
+                    for i in 0..4u64 {
+                        let sx = std.num.clamp(ix.to_i64() + i.to_i64() - 1, 0, p.w.to_i64() - 1).to_u64()
+                        let g = wx[i] * wy[j]
+                        let o = (sy * p.w + sx) * 4
+                        for c in 0..4u64 { sum[c] = sum[c] + p.rgba[o + c].to_f32() * g }
+                    }
+                }
+                for c in 0..4u64 { to[(row * w + x) * 4 + c] = (std.num.clamp(sum[c], 0.0, 255.0) + 0.5).to_u8() }
+            }
+        }
+    }
+    move out
+}
+
+/// Thin lines over a picture that covers `m`, to judge what is level and plumb.
+pub fn level_lines<Msg>(mut v: ui.View<Msg>, m: shell.Area) {
+    let thin = ui.Style { bg: .Some(shell.veil(0xffffff, 0.34)) }
+    let across = std.num.max(2, (m.w / 90.0).round().to_u64())
+    let down = std.num.max(2, (m.h / 90.0).round().to_u64())
+    for i in 1..across { shell.fill(mut v, "plumb ${i}", shell.Area { x: (m.x + m.w * i.to_f32() / across.to_f32()).round(), y: m.y, w: 1.0, h: m.h }, thin) }
+    for i in 1..down { shell.fill(mut v, "level ${i}", shell.Area { x: m.x, y: (m.y + m.h * i.to_f32() / down.to_f32()).round(), w: m.w, h: 1.0 }, thin) }
+}

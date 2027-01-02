@@ -38,6 +38,7 @@ fn App.menus(s: App) -> Vec<shell.Menu<Msg>> {
     ]
     let photo: Vec<shell.Item<Msg>> = [
         shell.option("Crop", shell.Keys.Plain { ch: key("c") }, some, s.tray == .Crop, Msg.Use { tool: .Crop })
+        shell.option("Rotate", .None, some, s.tray == .Rotate, Msg.Use { tool: .Rotate })
         shell.option("Resize", .None, some, s.tray == .Size, Msg.Use { tool: .Size })
         shell.gap<Msg>()
         shell.entry("Rotate Right", shell.Keys.Plain { ch: key("r") }, some, Msg.Shape { step: .Turn { n: 1 } })

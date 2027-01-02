@@ -109,16 +109,36 @@ test "on the board a click selects, Shift extends, a double click opens and the 
     assert !s.board && s.want == 3
 }
 
-test "a click on the photo waits before hiding the controls, and a click on a panel never does" {
+test "a click on the photo leaves the controls alone, and brings them back when they are hidden" {
     let s = sample()
     s.adjust = true
     let h = Hand.new(s)
     h.click(mut s, 700.0, 400.0)
-    assert s.tap > 0
-    s.tap = 0
-    let Option.Some(a) = s.plan().panel else { assert false; return }
-    h.click(mut s, a.x + 6.0, a.y + a.h - 6.0)
-    assert s.tap == 0
+    s.now += 2_000_000_000
+    h.frame(s)
+    assert !s.quiet && s.zoom == 1.0
+    s.act(.Hide)
+    h.frame(s)
+    assert s.quiet
+    h.click(mut s, 700.0, 400.0)
+    assert !s.quiet && s.zoom == 1.0
+}
+
+test "a line drawn along a leaning edge straightens the photo, a short one does nothing" {
+    let s = sample()
+    s.act(.Use { tool: .Rotate })
+    let h = Hand.new(s)
+    let m = s.plan().media
+    let (x, y) = (m.x + 60.0, m.y + m.h / 2.0)
+    h.click(mut s, x, y)
+    h.drag(mut s, x, y, x + 10.0, y + 6.0)
+    assert s.recipe().shape.tilt == 0 && s.undo.len() == 0 && !s.quiet
+    // It falls by 20 over 400, which is 2.9 degrees clockwise.
+    h.drag(mut s, x, y, x + 400.0, y + 20.0)
+    assert s.recipe().shape.tilt == -29 && s.undo.len() == 1 && s.grab is .None
+    // And one nearly upright, on top of that.
+    h.drag(mut s, x + 200.0, y - 150.0, x + 210.0, y + 150.0)
+    assert s.recipe().shape.tilt == -10 && s.undo.len() == 2
 }
 
 test "the update notice restarts only when asked, and keeping unsaved edits cancels the restart" {
@@ -286,9 +306,9 @@ test "a slow double click on the photo zooms in and back, and one on a slider re
     s.adjust = true
     let h = Hand.new(s)
     h.click(mut s, 700.0, 400.0)
-    assert s.zoom == 1.0 && s.tap > 0
+    assert s.zoom == 1.0
     h.again(mut s, 702.0, 400.0, 450)
-    assert s.zoom > 1.0 && s.tap == 0
+    assert s.zoom > 1.0
     // The third press starts again, and the fourth is the second of two.
     h.again(mut s, 702.0, 400.0, 450)
     assert s.zoom > 1.0

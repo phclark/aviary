@@ -80,6 +80,7 @@ fn App.named(s: App, step: str) -> Option<Msg> {
     for k in KINDS { if step == "Kind ${k.name()}" { return .Some(.Kind { kind: k }) } }
     for t in FITS { if step == "Fit ${t.1}" { return .Some(.Fit { fit: t.0 }) } }
     if step.starts_with("Tile ") { return .Some(.Tile { i: number(step[5..step.len()]), clicks: 1u32, extend: false }) }
+    if step.starts_with("Straighten ") { return .Some(.Level { slide: .Step { by: ((std.num.parse_f64(step[11..step.len()]) ?? 0.0) * 10.0).round().to_i64() - s.recipe().shape.tilt } }) }
     match step {
         "Apply" => .Some(.Apply), "Enter" => .Some(.Enter), "Escape" => .Some(.Escape), "Actual" => .Some(.Actual), "Plain" => .Some(.Plain)
         "Half" => .Some(.Percent { n: 50 }), "Check Now" => .Some(.About { step: .Look }), "Discard" => .Some(.Answer { yes: true }), "Keep" => .Some(.Answer { yes: false })
@@ -99,14 +100,14 @@ fn App.stock(mut s: App, mut sh: ui.Window, folder: str) needs { ui.WindowHost, 
     for id in s.art.ids { sh.release_image(id) }
     s.art = shell.Art {}
     s.art_scale = s.info.scale
-    let white: [(str, f32); 15] = [
-        ("columns-2", 18.0), ("layout-grid", 18.0), ("chevron-left", 18.0), ("chevron-right", 18.0), ("rotate-ccw", 17.0), ("rotate-cw", 17.0)
-        ("flip-horizontal-2", 17.0), ("flip-vertical-2", 17.0), ("link", 16.0), ("unlink", 16.0), ("x", 17.0), ("chevron-down", 14.0), ("minus", 14.0), ("plus", 14.0), ("image", 20.0)
+    let white: [(str, f32); 16] = [
+        ("columns-2", 18.0), ("layout-grid", 18.0), ("chevron-left", 18.0), ("chevron-right", 18.0), ("rotate-ccw", 17.0), ("rotate-cw-square", 17.0), ("rotate-ccw-square", 17.0), ("image", 20.0)
+        ("flip-horizontal-2", 17.0), ("flip-vertical-2", 17.0), ("link", 16.0), ("unlink", 16.0), ("x", 17.0), ("chevron-down", 14.0), ("minus", 14.0), ("plus", 14.0)
     ]
     for (name, size) in white { s.ink_icon(mut sh, folder, name, name, size, 0xfafafa) }
     for name in ["columns-2", "layout-grid"] { s.ink_icon(mut sh, folder, "${name} lit", name, 18.0, ACCENT) }
     for name in ["undo-2", "redo-2"] { s.ink_icon(mut sh, folder, name, name, 18.0, 0xfafafa); s.ink_icon(mut sh, folder, "${name} dim", name, 18.0, 0x767a84) }
-    for (_, _, name) in TOOLS { s.ink_icon(mut sh, folder, name, name, 21.0, 0xfafafa); s.ink_icon(mut sh, folder, "${name} lit", name, 21.0, ACCENT) }
+    for (_, _, name) in TOOLS { s.ink_icon(mut sh, folder, name, name, 24.0, 0xfafafa); s.ink_icon(mut sh, folder, "${name} lit", name, 24.0, ACCENT) }
     for name in ["sun", "palette", "scan"] { s.ink_icon(mut sh, folder, "${name} small", name, 17.0, 0xfafafa); s.ink_icon(mut sh, folder, "${name} small lit", name, 17.0, ACCENT) }
     s.ink_icon(mut sh, folder, "sliders-horizontal small lit", "sliders-horizontal", 17.0, ACCENT)
     s.ink_icon(mut sh, folder, "image small", "image", 13.0, 0xfafafa)
@@ -417,7 +418,6 @@ fn run(d: Desks, mut u: update.Updater, mut bad: bool) -> (bool, Vec<str>) needs
             bar_msgs = move msgs
             for i in desk.take_picks(handle) { if i < bar_msgs.len() { if bar_msgs[i].clone() is .Some(m) { s.act(move m); changed = true } } }
         }
-        if s.tap > 0 && s.now > s.tap && s.grab is .None { s.tap = 0; if s.ready() && !s.board && s.tray != .Crop && s.tray != .Size { s.quiet = !s.quiet; changed = true } }
         if s.note.len() > 0 && s.now > s.note_until { s.note = ""; changed = true }
         let size = (s.info.w, s.info.h, s.info.scale)
         if size != sized { sized = size; sized_at = s.now }
@@ -465,13 +465,16 @@ fn run(d: Desks, mut u: update.Updater, mut bad: bool) -> (bool, Vec<str>) needs
         }
         if step == o.steps.len() + 1 { r.invalidate(id); continue }
         if o.time && s.ready() {
+            s.dragging = true
+            let _ = r.with_window(id) { mut sh => let _ = s.sync(mut sh, true) }
             r.sample_clock()
             let from = r.now_ns()
             for n in 0..30i64 {
-                s.photos[s.at].recipe.edit.values = s.photos[s.at].recipe.edit.values.with(.Contrast, n)
+                if s.tray == .Rotate { s.straighten(n * 5 + 5) } else { s.photos[s.at].recipe.edit.values = s.photos[s.at].recipe.edit.values.with(.Contrast, n) }
                 let _ = r.with_window(id) { mut sh => let _ = s.sync(mut sh, true) }
             }
             r.sample_clock()
+            s.dragging = false
             std.sys.Stdio.write_out("${s.base.w}x${s.base.h} each_us=${(r.now_ns() - from) / 30_000}\n") ?? ()
         }
         if o.shot.len() > 0 { let _ = r.with_window(id) { mut sh => let _ = sh.screenshot(o.shot) } }

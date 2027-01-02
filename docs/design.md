@@ -35,7 +35,7 @@ Compact starts below 930 wide or 520 high. Rows are shorter when the panel has l
 
 - Glass is a blurred, smaller copy of the work, never of the interface, under 74% graphite `#101316`. It has a thin light edge, a faint reflection at the top, a soft shadow and corners of 18 to 19. Work that is mostly dark and thin, such as a song, runs on beneath every pane, and its clips shine through as soft light. Make a pane again only when what lies behind it has changed.
 - Type is Manrope: 19 for the app's name, 16 for panel titles, 14 for groups, 13 for names and values, 11 to 12 for small readings. Values line up on the right.
-- Icons are Lucide at 17 to 21.
+- Icons are Lucide, 24 in the rail, where their lines fall on whole pixels, and 16 to 18 elsewhere. Place them on whole points. Half a point makes them fuzzy on an ordinary screen.
 - One accent color marks what is chosen, active slider tracks, values and selection edges. Slider handles are white. Show what is active by shape too, not by color alone.
 - Labels stay readable over a bright sky and over a night scene.
 
@@ -44,7 +44,7 @@ Compact starts below 930 wide or 520 high. Rows are shorter when the panel has l
 - One drag is one undo step. A slider also takes a double-click to reset and arrow keys, and shows its value as it moves.
 - A double click counts within the time set in the system and 6 points. Ask `shell.Taps`, not the toolkit's own count, which is too quick for most hands.
 - Closing a panel keeps the changes. A change to one setting leaves the others alone.
-- I shows or hides details, Escape closes, H shows the work alone and Tab moves between controls.
+- I shows or hides details, Escape closes, H shows the work alone and Tab moves between controls. A click on the work brings hidden controls back. It never hides them.
 - Pointing at, focusing and disabling a control each look different.
 - Resting the pointer on a button shows its name and its shortcut, written as the system writes it. The shortcut comes from the menu row that does the same, so it is never written twice. A button that already says what it does and has no shortcut needs no note. Notes are for buttons that are switched off as well. Use `shell.hint`, and draw `shell.tip` last.
 - **About** is a row in the File menu, and on a Mac also in the menu with the app's name. Draw it with `shell.about`. It shows the version, the system it was made for, updates with a way to check now, the page on GitHub and the licenses. The version comes from the packaged app, so never write it in a second place. While the card is open, nothing behind it takes a click or a key.

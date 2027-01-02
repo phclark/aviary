@@ -54,6 +54,46 @@ test "cropping keeps the frame until it is applied, and one undo brings the phot
     assert s.recipe().shape.crop.size() == darkroom.Size { w: 400, h: 300 } && s.undo.len() == 0
 }
 
+test "straightening is one undo step for a drag, keeps its tray and gives the whole photo back at 0" {
+    let s = sample()
+    s.act(.Use { tool: .Rotate })
+    assert s.tray == .Rotate
+    s.act(.Level { slide: .Begin { n: 10 } })
+    for n in 11..80i64 { s.act(.Level { slide: .Move { n } }) }
+    s.act(.Level { slide: .End })
+    let r = s.recipe().shape
+    assert r.tilt == 79 && r.holds(r.crop) && r.crop.size().w < 400 && s.undo.len() == 1
+    s.act(.Level { slide: .Step { by: 1 } })
+    assert s.recipe().shape.tilt == 80 && s.undo.len() == 2
+    s.act(.Level { slide: .Reset })
+    assert s.recipe().shape == darkroom.Shape.of(darkroom.Size { w: 400, h: 300 })
+    s.act(.Undo)
+    s.act(.Undo)
+    assert s.recipe().shape == r && s.tray == .Rotate
+    s.act(.Undo)
+    assert s.recipe().shape.tilt == 0 && s.undo.len() == 0
+}
+
+test "a square crop comes back after straightening there and back, and cropping a straightened photo keeps its angle" {
+    let s = sample()
+    s.act(.Shape { step: .Ratio { a: 1, b: 1 } })
+    let was = s.recipe().shape
+    s.act(.Use { tool: .Rotate })
+    for n in [120i64, -300, 40] { s.act(.Level { slide: .Step { by: n - s.recipe().shape.tilt } }); assert s.recipe().shape.crop.size().w < 300 }
+    s.act(.Level { slide: .Reset })
+    assert s.recipe().shape == was
+    s.act(.Level { slide: .Step { by: 50 } })
+    s.act(.Shape { step: .Turn { n: 1 } })
+    s.act(.Enter)
+    assert s.tray == .Looks && s.recipe().shape.tilt == 50 && s.recipe().shape.angle == 1
+    s.act(.Use { tool: .Crop })
+    assert s.shape().tilt == 50 && s.shape().crop == s.shape().whole()
+    s.act(.Ratio { i: 4 })
+    s.act(.Enter)
+    let r = s.recipe().shape
+    assert r.tilt == 50 && r.holds(r.crop) && r.crop == s.recipe().shape.crop && r.size == r.crop.size()
+}
+
 test "resizing keeps proportions while the sides are linked" {
     let s = sample()
     s.act(.Use { tool: .Size })

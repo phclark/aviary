@@ -2,7 +2,7 @@
 namespace darkroom
 
 /// How many rows one worker takes at a time.
-priv fn share(h: u64) -> u64 { std.num.max(16, h / 24 + 1) }
+fn share(h: u64) -> u64 { std.num.max(16, h / 24 + 1) }
 
 /// Where a piece of the picture lies in the whole, in its own pixels, so zoomed views match the whole.
 /// `fine` is the size of its pixels beside those of the finished picture, for previews made smaller.

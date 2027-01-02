@@ -35,11 +35,12 @@ fn plan(w: f32, h: f32, pic: darkroom.Size, adjust: bool, tray: Tray, board: boo
     let rail_w = if compact { 48.0 } else { 56.0 }
     let rail = shell.Area { x: if compact { 10.0 } else { 18.0 }, y: std.num.max(header + 2.0, (h - rail_h) / 2.0).round(), w: rail_w, h: rail_h }
     let small = h < 720.0 || w < 930.0
-    let working = tray == .Crop || tray == .Size
+    let working = tray == .Crop || tray == .Rotate || tray == .Size
     let size: Option<(f32, f32)> = match tray {
         .None => .None
         .Looks => if h >= 625.0 || !adjust { .Some((if small { 664.0 } else { 862.0 }, if small { 116.0 } else { 162.0 })) } else { .None }
         .Crop => .Some((620.0, 96.0))
+        .Rotate => .Some((620.0, if board { 58.0 } else { 96.0 }))
         .Size => .Some((640.0, if board { 96.0 } else { 58.0 }))
     }
     let bar = if size is .Some(z) {
@@ -59,7 +60,7 @@ fn plan(w: f32, h: f32, pic: darkroom.Size, adjust: bool, tray: Tray, board: boo
         let ph = std.num.min(54.0 + chart_h + group_h * 3.0 + row_h * rows.to_f32(), bottom - top)
         Option<shell.Area>.Some(shell.Area { x: w - pw - (if w < 930.0 { 12.0 } else { 22.0 }), y: top, w: pw, h: ph })
     } else { Option<shell.Area>.None }
-    let room = if tray == .Crop && !board {
+    let room = if (tray == .Crop || tray == .Rotate) && !board {
         let x = rail.x + rail.w + 26.0
         shell.Area { x, y: header + 12.0, w: w - x - 30.0, h: bottom - header - 20.0 }
     } else { shell.Area { x: 0.0, y: 0.0, w, h } }
@@ -141,7 +142,7 @@ test "the board fills its width and shows only what fits" {
 test "the panels never overlap at any supported size" {
     for size in [(780.0f32, 500.0f32), (810.0, 565.0), (929.0, 640.0), (930.0, 625.0), (1376.0, 862.0), (2560.0, 1400.0)] {
         let (w, h) = size
-        for board in [false, true] { for tray in [Tray.None, .Looks, .Crop, .Size] { for adjust in [false, true] { for group in 0..4u64 {
+        for board in [false, true] { for tray in [Tray.None, .Looks, .Crop, .Rotate, .Size] { for adjust in [false, true] { for group in 0..4u64 {
             let p = plan(w, h, darkroom.Size { w: 1500, h: 1000 }, adjust, tray, board, group, 1.0, 0.0, 0.0)
             assert p.rail.y >= p.header && p.rail.y + p.rail.h <= h && p.cell >= 40.0
             assert (p.tool_top(TOOLS.len - 1) + p.cell + 6.0 - p.rail.y - p.rail.h).abs() < 0.5
@@ -154,7 +155,7 @@ test "the panels never overlap at any supported size" {
             if p.tray is .Some(t) {
                 assert t.x > p.rail.x + p.rail.w && t.y + t.h < h
                 if tray == .Looks { let last = p.thumb(5); assert last.x + last.w <= t.x + t.w - 19.0 && last.h > 30.0 }
-                if tray == .Crop && !board { assert p.media.y > p.header && p.media.y + p.media.h < t.y }
+                if (tray == .Crop || tray == .Rotate) && !board { assert p.media.y > p.header && p.media.y + p.media.h < t.y }
             }
         } } } }
     }

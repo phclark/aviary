@@ -76,8 +76,8 @@ pub fn tool<Msg>(mut v: ui.View<Msg>, key: str, label: str, a: Area, art: ui.Ima
         let name = bare(label)
         hint(mut v, name, if row == "" { name } else { row })
     }
-    let gap = (a.w - size) / 2.0
-    picture(mut v, "${key} icon", Area { x: a.x + gap, y: a.y + (a.h - size) / 2.0, w: size, h: size }, art)
+    // On whole points. Half a point smears every line of an icon over two pixels on an ordinary screen.
+    picture(mut v, "${key} icon", Area { x: (a.x + (a.w - size) / 2.0).round(), y: (a.y + (a.h - size) / 2.0).round(), w: size, h: size }, art)
 }
 
 /// A labelled button drawn over its own glass or a plain fill. It has a note when its menu row has a

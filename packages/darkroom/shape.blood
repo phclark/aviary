@@ -7,14 +7,17 @@ pub struct Size { w: u64 = 0, h: u64 = 0 }
 @derive(Copy, Eq)
 pub struct Rect { x: u64 = 0, y: u64 = 0, right: u64 = 0, bottom: u64 = 0 }
 
-/// `angle` counts clockwise quarter turns. The mirror comes after the turn, then the crop, then the size.
+/// `angle` counts clockwise quarter turns. The mirror comes after the turn, then `tilt`, tenths of a degree
+/// clockwise around the middle inside the same frame, then the crop, then the size.
 @derive(Copy, Eq)
-pub struct Shape { original: Size = Size {}, angle: u64 = 0, mirror: bool = false, crop: Rect = Rect {}, size: Size = Size {} }
+pub struct Shape { original: Size = Size {}, angle: u64 = 0, mirror: bool = false, crop: Rect = Rect {}, size: Size = Size {}, tilt: i64 = 0 }
 
 @derive(Copy, Eq)
 pub enum Step {
     Turn { n: u64 }
     Across, Down
+    /// Straightens to this many tenths of a degree, clockwise.
+    Tilt { n: i64 }
     Crop { box: Rect }
     Ratio { a: u64, b: u64 }
     Full
@@ -64,7 +67,7 @@ pub fn Shape.whole(s: Shape) -> Rect { let f = s.frame(); Rect { x: 0, y: 0, rig
 /// The same edit measured on a smaller copy of the photo, at one picture pixel per pixel.
 pub fn Shape.onto(s: Shape, small: Size) -> Shape {
     let crop = s.crop.project(s.frame(), small.turned(s.angle))
-    Shape { original: small, angle: s.angle, mirror: s.mirror, crop, size: crop.size() }
+    Shape { original: small, angle: s.angle, mirror: s.mirror, crop, size: crop.size(), tilt: s.tilt }
 }
 
 fn Shape.turn(mut s: Shape, turns: u64) {
@@ -105,12 +108,14 @@ pub fn Shape.apply(mut s: Shape, step: Step) -> str {
             let w = s.frame().w
             let r = s.crop
             s.mirror = !s.mirror
+            s.tilt = -s.tilt
             s.crop = Rect { x: w - r.right, y: r.y, right: w - r.x, bottom: r.bottom }
             if step == .Down { s.turn(2) }
         }
-        .Crop { box } => { if !box.inside(s.frame()) { return CROP_ERROR }; s.select(box) }
+        .Tilt { n } => s.level(n)
+        .Crop { box } => { if !s.holds(box) { return CROP_ERROR }; s.select(box) }
         .Ratio { a, b } => if a > 0 && b > 0 { s.center(a.to_f64() / b.to_f64()) }
-        .Full => { s.crop = s.whole(); s.size = s.frame() }
+        .Full => { s.crop = s.most(); s.size = s.crop.size() }
         .Exact { w, h } => s.size = Size { w, h }
         .Fill { w, h } => { if !(Size { w, h }).sane() { return SIZE_ERROR }; s.center(w.to_f64() / h.to_f64()); s.size = Size { w, h } }
         .Native => s.size = s.crop.size()
@@ -157,7 +162,7 @@ test "four turns and two flips come back to the start" {
     assert s.apply(.Percent { n: 200 }) == "" && s.size.w == 80 && s.apply(.Native) == "" && s.size == start.size
 }
 
-/// The part of the photo as shot that ends up at `r`, an area of the turned photo.
+/// The part of the photo as shot that ends up at `r`, an area of the turned photo before straightening.
 pub fn Shape.source(s: Shape, r: Rect) -> Rect {
     let f = s.frame()
     let (x, right) = if s.mirror { (f.w - r.right, f.w - r.x) } else { (r.x, r.right) }
@@ -176,7 +181,7 @@ pub fn Shape.tag(s: Shape) -> u64 {
     if s.mirror { mirrored[s.angle] } else { plain[s.angle] }
 }
 
-priv fn cut(p: shell.Pixels, r: Rect) -> shell.Pixels {
+fn cut(p: shell.Pixels, r: Rect) -> shell.Pixels {
     let s = r.size()
     let out = Vec.with_capacity<u8>(s.w * s.h * 4)
     for y in r.y..r.bottom { out.push_bytes(p.rgba.view_of()[((y * p.w + r.x) * 4)..((y * p.w + r.right) * 4)]) }
@@ -193,6 +198,7 @@ pub fn scaled(p: shell.Pixels, w: u64, h: u64) -> shell.Pixels {
 
 /// Part of the shaped photo at `w` by `h`. `part` is an area of the turned photo, inside the crop.
 pub fn shaped(full: shell.Pixels, s: Shape, part: Rect, w: u64, h: u64) -> shell.Pixels needs { std.tasks.Tasks } {
+    if s.tilt != 0 { return leveled(full, s, part, w, h) }
     let from = s.source(part)
     let turned = (Size { w, h }).turned(s.angle)
     let whole = from.x == 0 && from.y == 0 && from.right == full.w && from.bottom == full.h

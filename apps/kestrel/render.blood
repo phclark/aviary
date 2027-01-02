@@ -9,6 +9,7 @@ fn App.accept(mut s: App, id: u64, move full: shell.Pixels) {
     s.sized(id, darkroom.Size { w: full.w, h: full.h })
     s.full = move full
     s.base = shell.Pixels.new(0, 0)
+    s.quick = shell.Pixels.new(0, 0)
     s.shown = .None
     s.photo = id
     if s.index(id) is .Some(i) { s.at = i }
@@ -54,8 +55,15 @@ priv fn App.sync_photo(mut s: App, mut sh: ui.Window, settled: bool) -> bool nee
     let (w, h) = s.wanted()
     let shape = s.shape()
     let edit = s.photos[s.at].recipe.edit
-    if s.base.w == 0 || s.base_shape != shape || settled && (s.base.w != w || s.base.h != h) {
-        s.base = darkroom.shaped(s.full, shape, shape.crop, w, h)
+    if s.base.w == 0 || s.base_shape != shape || s.rough && !s.dragging || settled && (s.base.w != w || s.base.h != h) {
+        // Reading the whole photo for every step of a drag is too slow to follow the hand.
+        let side = std.num.max(w, h) * 2
+        s.rough = s.tray == .Rotate && s.dragging && std.num.max(s.full.w, s.full.h) > side
+        if s.rough {
+            if s.quick.w == 0 { let z = (darkroom.Size { w: s.full.w, h: s.full.h }).within(side); s.quick = darkroom.scaled(s.full, z.w, z.h) }
+            let small = shape.onto(darkroom.Size { w: s.quick.w, h: s.quick.h })
+            s.base = darkroom.shaped(s.quick, small, small.crop, w, h)
+        } else { s.base = darkroom.shaped(s.full, shape, shape.crop, w, h) }
         s.base_shape = shape
         put(mut sh, mut s.original, s.base)
         s.shown = .None

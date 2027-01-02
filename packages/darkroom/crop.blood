@@ -35,18 +35,20 @@ pub fn Shape.pull(mut s: Shape, mut grip: Grip, x: f32, y: f32, m: shell.Area, r
             let z = c.size()
             let nx = std.num.clamp(px.to_i64() - ox, 0, (f.w - z.w).to_i64()).to_u64()
             let ny = std.num.clamp(py.to_i64() - oy, 0, (f.h - z.h).to_i64()).to_u64()
-            s.crop = Rect { x: nx, y: ny, right: nx + z.w, bottom: ny + z.h }
+            s.crop = s.keep_in(c, Rect { x: nx, y: ny, right: nx + z.w, bottom: ny + z.h })
         }
         .Corner { i } => {
             let ax = if i == 0 || i == 3 { c.right } else { c.x }
             let ay = if i == 0 || i == 1 { c.bottom } else { c.y }
-            s.crop = drawn(ax, ay, px, py, f, RATIOS[ratio])
+            s.crop = s.keep_in(Rect { x: ax, y: ay, right: ax, bottom: ay }, drawn(ax, ay, px, py, f, RATIOS[ratio]))
             let left = px < ax.to_f32()
             let up = py < ay.to_f32()
             grip = .Corner { i: if up { if left { 0 } else { 1 } } else { if left { 3 } else { 2 } } }
         }
         .New { x: ax, y: ay } => if (px - ax.to_f32()).abs() * m.w / f.w.to_f32() > 8.0 && (py - ay.to_f32()).abs() * m.w / f.w.to_f32() > 8.0 {
-            s.crop = drawn(ax, ay, px, py, f, RATIOS[ratio])
+            let spot = Rect { x: ax, y: ay, right: ax, bottom: ay }
+            // On a straightened photo a press in an empty corner starts nothing.
+            if s.tilt == 0 || s.holds_spot(ax, ay) { s.crop = s.keep_in(spot, drawn(ax, ay, px, py, f, RATIOS[ratio])) }
         }
         .None => ()
     }

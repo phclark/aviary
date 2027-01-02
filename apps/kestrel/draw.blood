@@ -16,6 +16,7 @@ fn draw(_id: ui.app.Main, s: App, mut v: ui.View<Msg>) {
                     match s.tray {
                         .Looks => looks(mut v, s, p, t)
                         .Crop => crop_tray(mut v, s, t)
+                        .Rotate => rotate_tray(mut v, s, t)
                         .Size => if s.board { board_size(mut v, s, t) } else { photo_size(mut v, s, t) }
                         .None => ()
                     }
@@ -125,6 +126,13 @@ priv fn photo(mut v: ui.View<Msg>, s: App, p: Plan) {
     let near = s.zoom > 1.0 && s.tray != .Crop && s.close.w > 0 && s.close.photo == s.photo && s.close.shape == s.shape()
     if near && (s.comparing || s.close_edit is .Some(_)) { shell.loose(mut v, "close", close_area(s, m), if s.comparing { s.close_plain } else { s.close_art }) }
     if s.tray == .Crop && s.trial.known() { darkroom.crop_frame(mut v, s.trial, m) }
+    if s.tray == .Rotate && !s.comparing {
+        darkroom.level_lines(mut v, m)
+        if s.grab is .Line { x, y, to_x, to_y } {
+            let n = std.num.clamp(((to_x - x).abs() + (to_y - y).abs()) / 7.0, 1.0, 90.0).round().to_u64()
+            for i in 0..(n + 1) { let t = i.to_f32() / n.to_f32(); shell.fill(mut v, "line ${i}", shell.Area { x: x + (to_x - x) * t - 2.0, y: y + (to_y - y) * t - 2.0, w: 4.0, h: 4.0 }, ui.Style { corners: .Circle, bg: .Some(shell.ink(ACCENT)) }) }
+        }
+    }
     touchable(mut v, "photo touch", shell.Area { x: 0.0, y: 0.0, w: p.w, h: p.h }, s.taps)
 }
 
@@ -238,11 +246,11 @@ priv fn rail(mut v: ui.View<Msg>, s: App, p: Plan) {
     for i in 0..TOOLS.len {
         let (tool, name, art) = TOOLS[i]
         let on = match tool {
-            .Adjust => p.panel is .Some(_), .Looks => p.tray is .Some(_) && s.tray == .Looks, .Auto => false, .Crop => s.tray == .Crop, .Size => s.tray == .Size
+            .Adjust => p.panel is .Some(_), .Looks => p.tray is .Some(_) && s.tray == .Looks, .Auto => false, .Crop => s.tray == .Crop, .Rotate => s.tray == .Rotate, .Size => s.tray == .Size
         }
         let size = std.num.min(p.cell - 2.0, p.rail.w - 10.0)
         let a = shell.Area { x: p.rail.x + (p.rail.w - size) / 2.0, y: p.tool_top(i) + (p.cell - size) / 2.0, w: size, h: size }
-        shell.tool(mut v, "tool ${name}", name, a, s.art.get(if on { "${art} lit" } else { art }), 21.0, on, ACCENT, .Use { tool })
+        shell.tool(mut v, "tool ${name}", name, a, s.art.get(if on { "${art} lit" } else { art }), 24.0, on, ACCENT, .Use { tool })
     }
     for i in TOOL_GROUPS { shell.rule(mut v, "tool rule ${i}", p.rail.x + 13.0, (p.tool_top(i) - TOOL_GAP / 2.0).round(), p.rail.w - 26.0) }
 }
@@ -272,16 +280,41 @@ priv fn crop_tray(mut v: ui.View<Msg>, s: App, t: shell.Area) {
     }
     let y = t.y + 52.0
     x = t.x + 12.0
-    small_tool(mut v, s, "turn left", "Rotate left", x, y, "rotate-ccw", false, .Shape { step: .Turn { n: 3 } })
-    small_tool(mut v, s, "turn right", "Rotate right", x + 34.0, y, "rotate-cw", false, .Shape { step: .Turn { n: 1 } })
-    small_tool(mut v, s, "flip across", "Flip across", x + 68.0, y, "flip-vertical-2", false, .Shape { step: .Across })
-    small_tool(mut v, s, "flip down", "Flip upside down", x + 102.0, y, "flip-horizontal-2", false, .Shape { step: .Down })
-    shell.press(mut v, "full", "Full photo", shell.Area { x: x + 144.0, y: y + 1.0, w: 92.0, h: 30.0 }, 13.0, shell.veil(0xffffff, 0.07), shell.TEXT, .Shape { step: .Full })
+    shell.press(mut v, "full", "Full photo", shell.Area { x: x + 2.0, y: y + 1.0, w: 92.0, h: 30.0 }, 13.0, shell.veil(0xffffff, 0.07), shell.TEXT, .Shape { step: .Full })
     let z = s.trial.crop.size()
     let text = if s.board { "${s.picked()} selected" } else { "${z.w} × ${z.h}" }
-    shell.words(mut v, "crop size", shell.Area { x: x + 246.0, y: y + 1.0, w: 150.0, h: 30.0 }, text, 13.0, .Medium, shell.ink(shell.MUTED), .Left)
+    shell.words(mut v, "crop size", shell.Area { x: x + 106.0, y: y + 1.0, w: 200.0, h: 30.0 }, text, 13.0, .Medium, shell.ink(shell.MUTED), .Left)
     finish(mut v, t.x + t.w - 14.0, y + 1.0, if s.board { "Done" } else { "Cancel" }, !s.board)
 }
+
+/// Straightening, quarter turns and flips. They act at once, so the tray only has to be closed.
+priv fn rotate_tray(mut v: ui.View<Msg>, s: App, t: shell.Area) {
+    glass(mut v, "rotate glass", s, 2, t, 18.0)
+    let right = t.x + t.w - 14.0
+    if !s.board {
+        let n = s.recipe().shape.tilt
+        let y = t.y + 12.0
+        shell.words(mut v, "straighten", shell.Area { x: t.x + 18.0, y, w: 84.0, h: 30.0 }, "Straighten", 14.0, .Semi, shell.ink(shell.TEXT), .Left)
+        shell.slider(mut v, "level", "Straighten", shell.Area { x: t.x + 110.0, y: y + 2.0, w: t.w - 190.0, h: 26.0 }, 13.0, shell.Range { low: -darkroom.MOST_TILT, high: darkroom.MOST_TILT, value: n }, ACCENT, |m| Msg.Level { slide: m }, s.taps)
+        shell.words(mut v, "level value", shell.Area { x: right - 64.0, y, w: 60.0, h: 30.0 }, degrees(n), 13.0, .Semi, shell.ink(ACCENT), .Right)
+    }
+    let y = if s.board { t.y + 13.0 } else { t.y + 52.0 }
+    let x = t.x + 12.0
+    small_tool(mut v, s, "turn left", "Rotate left", x, y, "rotate-ccw-square", false, .Shape { step: .Turn { n: 3 } })
+    small_tool(mut v, s, "turn right", "Rotate right", x + 34.0, y, "rotate-cw-square", false, .Shape { step: .Turn { n: 1 } })
+    small_tool(mut v, s, "flip across", "Flip across", x + 68.0, y, "flip-vertical-2", false, .Shape { step: .Across })
+    small_tool(mut v, s, "flip down", "Flip upside down", x + 102.0, y, "flip-horizontal-2", false, .Shape { step: .Down })
+    let text = if s.board { "Open one photo to straighten it" } else { "Or draw a line along an edge that should be straight" }
+    shell.words(mut v, "rotate text", shell.Area { x: x + 148.0, y: y + 1.0, w: t.w - 262.0, h: 30.0 }, text, 13.0, .Medium, shell.ink(shell.MUTED), .Left)
+    finish(mut v, right, y + 1.0, "Done", false)
+}
+
+fn degrees(n: i64) -> str {
+    let m = n.abs()
+    "${if n > 0 { "+" } else if n < 0 { "−" } else { "" }}${m / 10}.${m % 10}°"
+}
+
+test "angles read with their sign and one decimal" { assert degrees(0) == "0.0°" && degrees(25) == "+2.5°" && degrees(-4) == "−0.4°" }
 
 fn typed_field(mut v: ui.View<Msg>, key: str, label: str, hint: str, value: str, x: f32, y: f32, w: f32, field: Field) {
     shell.input(mut v, key, label, hint, value, shell.Area { x, y, w, h: 30.0 }, |move text| Msg.Text { field, text: move text })
