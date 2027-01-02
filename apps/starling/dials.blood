@@ -9,11 +9,11 @@ enum Dial {
     /// A setting of the chosen clip's drummer.
     Beat { id: str }
     Knob { name: str }, Amount, Wet, ClipGain, FadeIn, FadeOut, Velocity, Length
-    Tail, Makeup, Finish, Level { slot: str }, Tick
+    Tail, Makeup, Finish, Level { slot: str }, Tick, Tempo
 }
 
 /// The lowest, highest and usual value.
-priv fn App.reach(s: App, d: Dial) -> (f64, f64, f64) {
+fn App.reach(s: App, d: Dial) -> (f64, f64, f64) {
     if s.control_of(d) is .Some(c) { return (c.low, c.high, c.usual) }
     match d {
         .Gain { .. } => (-60.0, 6.0, if s.tool == .Mix { 0.0 } else { -6.0 }), .Main => (-60.0, 6.0, 0.0), .Room => (-60.0, 6.0, 0.0)
@@ -21,7 +21,7 @@ priv fn App.reach(s: App, d: Dial) -> (f64, f64, f64) {
         .Knob { name } => (0.0, if name == "Root" { 127.0 } else { 100.0 }, s.usual_knob(name))
         .Amount | .Dose { .. } => (0.0, 100.0, 40.0), .Mix { fx } => (0.0, 100.0, s.usual_mix(fx)), .Ctl { .. } | .Gear { .. } | .Beat { .. } => (0.0, 0.0, 0.0), .Wet => (0.0, 100.0, 100.0), .ClipGain => (-48.0, 12.0, 0.0), .FadeIn => (0.0, 2000.0, 0.0), .FadeOut => (0.0, 2000.0, 0.0)
         .Velocity => (1.0, 127.0, 96.0), .Length => (1.0, 64.0, 1.0), .Tail => (0.0, 15.0, 3.0), .Makeup => (-12.0, 12.0, 0.0), .Finish => (0.0, 100.0, 0.0)
-        .Level { .. } => (-60.0, 0.0, -6.0), .Tick => (-60.0, 0.0, -15.0)
+        .Level { .. } => (-60.0, 0.0, -6.0), .Tick => (-60.0, 0.0, -15.0), .Tempo => (30.0, 300.0, 120.0)
     }
 }
 
@@ -61,7 +61,7 @@ fn App.dial_value(s: App, d: Dial) -> f64 {
         .FadeOut => if s.spot() is .Some(p) { song.tracks[p.0].clips[p.1].fade_out * 1000.0 } else { 0.0 }
         .Velocity => if s.chosen_note() is .Some(n) { n.velocity.to_f64() } else { 96.0 }
         .Length => if s.chosen_note() is .Some(n) { (n.length * 4.0).round_ties_even() } else { 1.0 }
-        .Tail => s.tail, .Makeup => s.makeup, .Finish => s.finish, .Tick => s.deck.click_gain
+        .Tail => s.tail, .Makeup => s.makeup, .Finish => s.finish, .Tick => s.deck.click_gain, .Tempo => song.bpm
         .Level { slot } => if slot == "Main" { s.deck.main_level } else { s.deck.head_level }
     }
 }
@@ -104,6 +104,8 @@ fn App.set_dial(mut s: App, d: Dial, v: f64) {
         .Finish => { s.finish = v; s.hear_master() }
         .Level { slot } => if slot == "Main" { s.deck.main_level = v } else { s.deck.head_level = v }
         .Tick => s.deck.click_gain = v
+        // It moves every clip, so it has a way of its own.
+        .Tempo => ()
     }
     s.deck.touched = true
 }

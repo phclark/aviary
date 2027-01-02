@@ -1,0 +1,286 @@
+/// The value of every slider can be typed. `shell.number` draws it and keeps what is being typed. This says
+/// what a value is called, how it reads in its field, what a typed text means, and which one comes next.
+namespace starling
+
+/// What a dial without a description of its own counts: its limits and its unit. Left and right are `lr`,
+/// and the length of a note is counted in sixteenths.
+priv fn App.measure(s: App, d: Dial) -> tone.Control {
+    if s.control_of(d) is .Some(c) { return c }
+    let (low, high, usual) = s.reach(d)
+    let unit = match d {
+        .Gain { .. } | .Main | .Room | .Cue { .. } | .ClipGain | .Makeup | .Level { .. } | .Tick => "dB"
+        .Pan { .. } => "lr", .FadeIn | .FadeOut => "ms", .Tail => "s", .Length => "1/16", .Tempo => "BPM", .Velocity => ""
+        .Knob { name } => if name == "Root" { "" } else { "%" }
+        _ => "%"
+    }
+    let whole = d is .Velocity | .Length || unit == ""
+    tone.Control { id: "", name: "", group: "", low, high, usual, unit, step: if whole { 1.0 } else { 0.0 } }
+}
+
+/// Where a track sits between left and right, in words.
+fn side_words(v: f64) -> str { let n = short_number(v.abs(), 1); if n == "0" { "Center" } else if v < 0.0 { "L$n" } else { "R$n" } }
+
+/// The value as its field opens: a plain number in the unit that is used when none is typed.
+fn plain_value(c: tone.Control, v: f64) -> str { if c.unit == "lr" { side_words(v) } else { short_number(v, if c.unit == "Hz" || c.unit == "ms" { 2 } else { 3 }) } }
+
+/// What a typed text means for a control, within its limits. The unit may follow or not, in the forms people
+/// use, and a comma may stand for the point. Nothing when it is no value of this control.
+fn read_value(c: tone.Control, typed: str) -> Option<f64> {
+    let t = std.text.lower(typed.trim()).replace("−", "-").replace(" ", "")
+    if t == "" { return .None }
+    if c.unit == "lr" {
+        for w in ["center", "centre", "middle", "mid", "c"] { if t == w { return .Some(0.0) } }
+        for (w, way) in [("left", -1.0f64), ("right", 1.0), ("l", -1.0), ("r", 1.0)] {
+            let rest = if t.starts_with(w) { t[w.len()..t.len()].clone() } else if t.ends_with(w) { t[0..t.len() - w.len()].clone() } else { continue }
+            if rest == "" { return .Some(if way < 0.0 { c.low } else { c.high }) }
+            let (n, tail) = leading_number(rest) ?? { return .None }
+            return if n < 0.0 || tail != "" && tail != "%" { .None } else { .Some(c.keep(n * way)) }
+        }
+    }
+    if t == "off" || c.unit == "dB" && (t == "-inf" || t == "-∞") { return .Some(if c.unit == "dB" { c.low } else { c.keep(0.0) }) }
+    let (n, tail) = leading_number(t) ?? { return .None }
+    // A note as a part of a whole one, such as 1/8.
+    if c.unit == "1/16" && tail.starts_with("/") {
+        let (under, rest) = leading_number(tail[1..tail.len()].clone()) ?? { return .None }
+        return if under <= 0.0 || rest != "" { .None } else { .Some(c.keep(n * 16.0 / under)) }
+    }
+    let own = std.text.lower(c.unit)
+    let times = if tail == "" || tail == own { 1.0 } else { unit_factor(c.unit, tail) }
+    if times == 0.0 { .None } else { .Some(c.keep(n * times)) }
+}
+
+/// How many of a control's own units the written one is, or 0 for one that doesn't belong here.
+priv fn unit_factor(unit: str, tail: str) -> f64 {
+    let known: Vec<(str, f64)> = match unit {
+        "Hz" => [("k", 1000.0), ("khz", 1000.0)]
+        "ms" => [("s", 1000.0), ("sec", 1000.0), ("second", 1000.0), ("seconds", 1000.0), ("msec", 1.0)]
+        "s" => [("sec", 1.0), ("second", 1.0), ("seconds", 1.0), ("ms", 0.001)]
+        "st" => [("semi", 1.0), ("semis", 1.0), ("semitone", 1.0), ("semitones", 1.0), ("halfstep", 1.0), ("halfsteps", 1.0), ("oct", 12.0), ("octave", 12.0), ("octaves", 12.0), ("cents", 0.01), ("ct", 0.01)]
+        "cents" => [("cent", 1.0), ("ct", 1.0), ("c", 1.0), ("st", 100.0), ("semitone", 100.0), ("semitones", 100.0)]
+        "oct" => [("octave", 1.0), ("octaves", 1.0), ("st", 1.0 / 12.0), ("semitones", 1.0 / 12.0)]
+        "1/16" => [("16th", 1.0), ("16ths", 1.0)]
+        "lr" | "" => [("%", 1.0)]
+        _ => [("${std.text.lower(unit)}s", 1.0), (if unit.len() > 1 { std.text.lower(unit[0..unit.len() - 1]) } else { "" }, 1.0)]
+    }
+    for k in known { if k.0 == tail { return k.1 } }
+    0.0
+}
+
+/// The number that a text starts with, and what follows it.
+priv fn leading_number(t: str) -> Option<(f64, str)> {
+    let end: u64 = 0
+    for i in 0..t.len() { let b = t.byte(i); if b >= 48u8 && b <= 57u8 || b == 46u8 || b == 44u8 || i == 0 && (b == 43u8 || b == 45u8) { end = i + 1 } else { break } }
+    let body = t[0..end].clone()
+    // A comma is a point, except where a point follows it.
+    body = if body.contains(".") { body.replace(",", "") } else { body.replace(",", ".") }
+    if body.starts_with("+") { body = body[1..body.len()].clone() }
+    let n = std.num.parse_f64(body) ?? { return .None }
+    if n.is_finite() { .Some((n, t[end..t.len()].clone())) } else { .None }
+}
+
+priv fn in_units(unit: str, low: f64, high: f64, step: f64) -> tone.Control { tone.Control { id: "a", name: "A", group: "", low, high, unit: unit.clone(), step } }
+
+test "a typed value is read with or without its unit, in the forms people use" {
+    let hz = in_units("Hz", 20.0, 20000.0, 0.0)
+    for (t, v) in [("1200", 1200.0f64), ("1.2k", 1200.0), ("1,2 kHz", 1200.0), (" 1.2 KHZ ", 1200.0), ("440 Hz", 440.0), ("5", 20.0), ("90k", 20000.0), ("+300", 300.0)] { assert (read_value(hz, t) ?? -1.0) - v < 1.0e-6 && v - (read_value(hz, t) ?? -1.0) < 1.0e-6 }
+    for t in ["", "k", "abc", "12 dB", "1.2.3", "--4", "12 ms"] { assert read_value(hz, t) is .None }
+    let ms = in_units("ms", 0.0, 20000.0, 0.0)
+    assert read_value(ms, "1.5 s") == .Some(1500.0) && read_value(ms, "80ms") == .Some(80.0) && read_value(ms, "2 sec") == .Some(2000.0) && read_value(ms, "off") == .Some(0.0)
+    assert read_value(in_units("s", 0.0, 15.0, 0.0), "500 ms") == .Some(0.5)
+    let db = in_units("dB", -60.0, 6.0, 0.0)
+    assert read_value(db, "−6,5 db") == .Some(-6.5) && read_value(db, "+3") == .Some(3.0) && read_value(db, "-inf") == .Some(-60.0) && read_value(db, "off") == .Some(-60.0) && read_value(db, "40") == .Some(6.0)
+    let lr = in_units("lr", -100.0, 100.0, 0.0)
+    for (t, v) in [("L30", -30.0f64), ("30 l", -30.0), ("left 30", -30.0), ("r 12.5%", 12.5), ("-40", -40.0), ("40", 40.0), ("center", 0.0), ("C", 0.0), ("0", 0.0), ("right", 100.0), ("L", -100.0), ("R300", 100.0)] { assert read_value(lr, t) == .Some(v) }
+    assert read_value(lr, "L-30") is .None && read_value(lr, "up") is .None
+    let note = in_units("1/16", 1.0, 64.0, 1.0)
+    assert read_value(note, "1/8") == .Some(2.0) && read_value(note, "3/16") == .Some(3.0) && read_value(note, "4") == .Some(4.0) && read_value(note, "1/0") is .None && read_value(note, "1/1") == .Some(16.0)
+    let st = in_units("st", -24.0, 24.0, 1.0)
+    assert read_value(st, "-7 semitones") == .Some(-7.0) && read_value(st, "1 oct") == .Some(12.0) && read_value(st, "3.4") == .Some(3.0)
+    assert read_value(in_units(":1", 1.0, 20.0, 0.0), "4:1") == .Some(4.0) && read_value(in_units(":1", 1.0, 20.0, 0.0), "4 : 1") == .Some(4.0) && read_value(in_units(":1", 1.0, 20.0, 0.0), "4") == .Some(4.0)
+    assert read_value(in_units("bits", 1.0, 16.0, 0.0), "8 bit") == .Some(8.0) && read_value(in_units("%", 0.0, 100.0, 0.0), "33,5 %") == .Some(33.5) && read_value(in_units("", 0.0, 9.0, 1.0), "4") == .Some(4.0)
+}
+
+test "a value opens as it would be typed, and reads back as itself" {
+    for (unit, v, want) in [("Hz", 1234.0f64, "1234"), ("ms", 2500.0, "2500"), ("dB", -6.5, "-6.5"), ("lr", -30.0, "L30"), ("lr", 0.0, "Center"), ("lr", 12.0, "R12"), ("%", 40.0, "40"), (":1", 6.0, "6"), ("1/16", 4.0, "4")] {
+        let c = in_units(unit, -100.0, 20000.0, 0.0)
+        assert plain_value(c, v) == want && read_value(c, want) == .Some(v)
+    }
+}
+
+priv fn App.track_name(s: App, id: str) -> str { if s.doc.song.find(id) is .Some(k) { s.doc.song.tracks[k].name.clone() } else { "Room" } }
+/// What a dial is called where its number is read out, and after “Number” in a step.
+fn App.number_name(s: App, d: Dial) -> str {
+    let song = s.doc.song
+    match d {
+        .Gain { id } => "Level ${s.track_name(id)}", .Pan { id } => "Pan ${s.track_name(id)}", .Send { id } => "Room ${s.track_name(id)}", .Cue { id } => "Headphones ${s.track_name(id)}"
+        .Main => "Level Main", .Room => "Level Room", .Level { slot } => "Output $slot", .Tick => "Click level", .Tempo => "Tempo"
+        .Knob { name } => name.clone(), .Amount | .Dose { .. } => "Amount", .Wet | .Mix { .. } => "Mix"
+        .ClipGain | .Makeup => "Gain", .FadeIn => "Fade in", .FadeOut => "Fade out", .Velocity => "Velocity", .Length => "Length", .Tail => "Tail", .Finish => "Saturation"
+        .Ctl { .. } | .Gear { .. } | .Beat { .. } => {
+            let c = match s.control_of(d) { .Some(c) => c, .None => { return "" } }
+            // A row of the modulation page, by its number.
+            if c.group == "Matrix" { return "Amount ${c.id.split("_")[0].replace("m", "")}" }
+            if d is .Ctl { .. } { if s.at() is .Some(i) { return control_title(song.tracks[i], c) } }
+            c.name.clone()
+        }
+    }
+}
+
+/// The controls of some cells that have a number: no choices, and none that follows a curve.
+priv fn App.typeable(s: App, t: Track, b: Table, cells: [Cell], dial: |str| -> Dial) -> Vec<Dial> {
+    let out: Vec<Dial> = []
+    for c in cells {
+        let k = b.controls[c.control]
+        let d = dial(k.id)
+        let name = match d { .Ctl { id } => id.clone(), .Gear { fx, id } => gear_lane(fx, id), _ => "" }
+        if k.choices.len() <= 1 && !(name != "" && has_curve(t, name)) { out.push(move d) }
+    }
+    out
+}
+priv fn has_curve(t: Track, name: str) -> bool { if lane(t.automation, name) is .Some(l) { l.points.len() > 0 } else { false } }
+
+/// Every number on screen, a list for each panel, in the order in which Tab goes through them.
+fn App.numbers(s: App) -> Vec<Vec<Dial>> {
+    let all: Vec<Vec<Dial>> = []
+    if !s.ready() { return all }
+    if !s.header().compact && !s.quiet { all.push([.Tempo]) }
+    if s.panel is .Some(p) {
+        let list: Vec<Dial> = match p {
+            .Export => [.Tail], .Mastering => [.Makeup, .Finish]
+            .Outputs => {
+                let list: Vec<Dial> = [.Level { slot: "Main" }, .Tick]
+                if !s.deck.paused { list.push(.Level { slot: "Headphones" }); if s.deck.custom && s.at() is .Some(_) { list.push(.Cue { id: s.selected.clone() }) } }
+                list
+            }
+            _ => []
+        }
+        all.push(move list)
+        return all
+    }
+    // The strips of the mixer are one panel.
+    let at = all.len()
+    for c in s.channels() {
+        if all.len() == at { all.push([]) }
+        if c.track is .Some(i) { let t = s.doc.song.tracks[i]; if !has_curve(t, "Pan") { all[at].push(.Pan { id: t.id.clone() }) }; if !has_curve(t, "Room") { all[at].push(.Send { id: t.id.clone() }) } }
+        if !c.auto { all[at].push(if c.id == "main" { .Main } else if c.track is .None { .Room } else { .Gain { id: c.id.clone() } }) }
+    }
+    if s.tool != .Song { return all }
+    let t = match s.at() { .Some(i) => s.doc.song.tracks[i].clone(), .None => { return all } }
+    if s.drawer() is .Some(_) { all.push(s.drawer_numbers(t)) }
+    if s.side_width() > 0.0 {
+        let list: Vec<Dial> = []
+        let (a, most) = s.details_box()
+        let y = -std.num.min(s.details_at, most)
+        for (d, h) in s.detail_rows() {
+            let id = t.id.clone()
+            if y + h > 0.0 && y < a.h - 46.0 { match d { .Level => if !has_curve(t, "Level") { list.push(.Gain { id }) }, .Pan => if !has_curve(t, "Pan") { list.push(.Pan { id }) }, .Room => if !has_curve(t, "Room") { list.push(.Send { id }) }, _ => () } }
+            y += h
+        }
+        all.push(move list)
+    }
+    all
+}
+
+priv fn App.drawer_numbers(s: App, t: Track) -> Vec<Dial> {
+    let out: Vec<Dial> = []
+    match s.edit {
+        .Instrument => {
+            if s.panel_table() is .Some(b) {
+                let f = s.face()
+                if f.moves is .Some(r) {
+                    let rows = moves_of(t)
+                    let (from, to) = moves_seen(rows.len(), r.h, s.moves_at)
+                    for m in rows[from..to] { out.push(.Ctl { id: "m${m.slot + 1}_amount" }) }
+                    return out
+                }
+                return s.typeable(t, b, f.cells, |id| Dial.Ctl { id: id.clone() })
+            }
+            for n in controls_of(t.kind) { if !has_curve(t, n) { out.push(.Knob { name: n.clone() }) } }
+        }
+        .Beat => if s.beat_panel() is .Some(f) { if s.atlas.find(DRUMMER) is .Some(b) { return s.typeable(t, b, f.cells, |id| Dial.Beat { id: id.clone() }) } }
+        .Chain => {
+            if s.whole && s.step < t.effects.len() {
+                let e = t.effects[s.step]
+                if s.atlas.find(e.gear) is .Some(b) { if mixes_apart(e, b) { out.push(.Mix { fx: e.id.clone() }) }; for d in s.typeable(t, b, s.face().cells, |id| Dial.Gear { fx: e.id.clone(), id: id.clone() }) { out.push(d.clone()) } }
+                return out
+            }
+            for c in s.rack() {
+                let e = t.effects[c.at]
+                if s.atlas.find(e.gear) is .Some(b) { for d in s.typeable(t, b, c.cells, |id| Dial.Gear { fx: e.id.clone(), id: id.clone() }) { out.push(d.clone()) }; continue }
+                if e.plugin == "" { out.push(.Dose { fx: e.id.clone() }) }
+                let carried = s.grab is .Card { from, x0, x, .. } && from == c.at && (x - x0).abs() >= 4.0
+                if e.plugin == "" || !carried { out.push(.Mix { fx: e.id.clone() }) }
+            }
+        }
+        .Audio => if s.spot() is .Some(_) { return [.ClipGain, .FadeIn, .FadeOut] }
+        .Notes | .Steps => if s.chosen_note() is .Some(_) { return [.Velocity, .Length] }
+        _ => ()
+    }
+    out
+}
+
+/// Turns a value into a field with the number selected.
+fn App.open_number(mut s: App, d: Dial) {
+    s.keep_number()
+    if d == .Tempo && s.deck.recording { s.tell("Stop recording before changing tempo."); return }
+    let d = d.clone()
+    // How much of an effect is heard only shows among all its controls.
+    if d is .Mix { fx } { if s.at() is .Some(i) { for k in 0..s.doc.song.tracks[i].effects.len() { let e = s.doc.song.tracks[i].effects[k]; if e.id == fx && e.gear != "" { if s.atlas.find(e.gear) is .Some(b) {
+        if !mixes_apart(e, b) { d = .Gear { fx: fx.clone(), id: "mix" } }
+        s.step = k
+        s.whole = true
+        break
+    } } } } }
+    let text = plain_value(s.measure(d), s.dial_value(d))
+    s.number.open(move d, shell.Form { low: 0, high: 0, value: 0, text })
+}
+
+/// Takes what was typed, as one step of undo. What is no value of this control leaves it as it was.
+fn App.keep_number(mut s: App) {
+    let d = match s.number.on { .Some(d) => d.clone(), .None => { return } }
+    let typed = s.number.field.value.trim().clone()
+    let same = typed == s.number.first
+    s.number.close()
+    if same { return }
+    let v = match read_value(s.measure(d), typed) { .Some(v) => v, .None => { return } }
+    if d == .Tempo { s.use_number(.Tempo, v); return }
+    s.begin()
+    s.set_dial(d, v)
+    s.finish()
+}
+
+fn App.enter_number(mut s: App, d: Dial, move step: shell.NumberStep) {
+    match step {
+        .Open => s.open_number(d)
+        .Typed { what } => s.number.typed(what)
+        .Keep => s.keep_number()
+        .Leave => s.number.close()
+        .Next { back } => {
+            s.keep_number()
+            for list in s.numbers() { if shell.follow(list, d, back) is .Some(to) { s.open_number(to); return } }
+        }
+    }
+}
+
+/// What everything else the person does means for the number being typed: it is kept, and only Escape leaves
+/// it. True when nothing else should come of it.
+fn App.hold_number(mut s: App, m: Msg) -> bool {
+    if s.number.on is .None { return false }
+    // A letter on its way to the computer keys belongs to the field.
+    if m is .KeyDown { .. } { return true }
+    if m is .Number { .. } | .Window { .. } | .Snap | .None | .KeyUp { .. } | .KeysOff { return false }
+    if m is .Touch { t, .. } { if t == .Move || t == .Up || t == .Lost { return false } }
+    let asked = s.ask is .Some(_) || s.busy is .Some(_)
+    if m is .Escape && !asked { s.number.close(); return true }
+    s.keep_number()
+    m is .Enter && !asked
+}
+
+/// The value beside a slider, `w` wide up to `right`. `y` is its middle.
+fn value_text(mut v: ui.View<Msg>, s: App, key: str, d: Dial, right: f32, y: f32, w: f32, shown: str, size: f32 = 13.0) {
+    let h: f32 = if size < 13.0 { 18.0 } else { 20.0 }
+    let own = d.clone()
+    shell.number(mut v, "$key value", s.number_name(d), area((right - w).round(), (y - h / 2.0).round(), w, h), s.number, d, shown, VIOLET, |move step| Msg.Number { dial: own.clone(), step: move step }, size)
+}
+/// How much room a slider's name has beside its value.
+fn App.name_room(s: App, d: Dial, w: f32, value: f32) -> f32 { if s.number.on is .Some(k) { if k == d { return w - std.num.max(value, 62.0) } }; w - value }

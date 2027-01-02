@@ -29,6 +29,7 @@ To prove a change in the window, use the [verify-starling](../../.agents/skills/
 | `plan.blood`, `places.blood` | Where everything is. Drawing and pointer handling both ask here |
 | `views.blood`, `edit.blood`, `notes.blood`, `ports.blood`, `asks.blood` | What the actions do: views, songs, notes and keys, devices, questions |
 | `hand.blood`, `dials.blood` | The pointer on the song, notes and faders, and every slider |
+| `numbers.blood` | The value of a slider as a field: units, what a typed text means, and the order of Tab. A new slider also goes into `App.numbers`, or its test fails |
 | `menus.blood`, `pops.blood` | The menu bar and the menus that buttons open |
 | `draw.blood`, `mixer.blood`, `editor.blood`, `panels.blood` | The window's controls |
 | `atlas.blood`, `finder.blood`, `choose.blood` | What the window knows of each instrument and effect, the browser for both, and what trying or using one does |

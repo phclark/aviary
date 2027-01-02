@@ -35,7 +35,11 @@ fn Hand.carry(mut h: Hand, mut s: App, move drv: ui.engine.InputDriver, move fir
     }
     h.frame(s)
     s.doubles.watch(h.scene)
+    h.settle(mut s)
 }
+
+/// What the loop does for a number being typed.
+fn Hand.settle(mut h: Hand, mut s: App) { match s.number.watch(mut h.scene) { .Same => (), .Drawn => h.frame(s), .Done => { s.keep_number(); h.frame(s) } } }
 
 fn Hand.send(mut h: Hand, mut s: App, ev: ui.Input, button: ui.Button = .Left) {
     h.time += 20_000_000
@@ -61,7 +65,7 @@ fn Hand.hold(mut h: Hand, mut s: App, x: f32, y: f32, to_x: f32, to_y: f32) {
 fn Hand.drag(mut h: Hand, mut s: App, x: f32, y: f32, to_x: f32, to_y: f32) { h.hold(mut s, x, y, to_x, to_y); h.send(mut s, .Up { x: to_x, y: to_y }) }
 fn Hand.key(mut h: Hand, mut s: App, c: u8) { h.send(mut s, .Key { key: .Char { ch: c.to_u32() } }) }
 /// Runs what an action would, then draws.
-fn Hand.do(mut h: Hand, mut s: App, move m: Msg) { s.act(move m); h.frame(s) }
+fn Hand.do(mut h: Hand, mut s: App, move m: Msg) { s.act(move m); h.frame(s); h.settle(mut s) }
 
 fn night(w: f32, h: f32) -> App {
     let (song, bank) = example(0, Ids.fixed(3))

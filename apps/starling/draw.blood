@@ -9,7 +9,7 @@ fn key_home() -> ui.Id { ui.Id.root().child("surface").child("key home").child("
 /// Where the keyboard goes after an action. A browser that just opened starts in its search field.
 /// `home` says that the action gives the keyboard back to the computer keys.
 fn App.focus_after(s: App, before: Option<Panel>, home: bool) -> Option<ui.Id> {
-    if s.ask is .Some(_) { return .None }
+    if s.ask is .Some(_) || s.number.on is .Some(_) { return .None }
     if before != s.panel && (s.panel == .Some(.Library) || s.panel == .Some(.Effects)) { return .Some(ui.Id.root().child("surface").child("find").child("text")) }
     if home && s.keys { .Some(key_home()) } else { .None }
 }
@@ -152,7 +152,8 @@ fn controls(mut v: ui.View<Msg>, s: App) {
     glass(mut v, s, "transport", t, 11.0)
     transport(mut v, s, t.x, h.compact)
     if h.compact { return }
-    button(mut v, s, "Tempo", t.x + 321.0, y, 85.0, "${short_number(s.doc.song.bpm)} BPM", "", Look { line: .Some(false), tip: "Change tempo" }, .Ask { aim: .Tempo })
+    if s.number.on == .Some(Dial.Tempo) { value_text(mut v, s, "tempo", .Tempo, t.x + 399.0, y, 70.0, "${short_number(s.doc.song.bpm)} BPM") }
+    else { button(mut v, s, "Tempo", t.x + 321.0, y, 85.0, "${short_number(s.doc.song.bpm)} BPM", "", Look { line: .Some(false), tip: "Change tempo" }, .Number { dial: .Tempo, step: .Open }) }
     button(mut v, s, "Click", t.x + 407.0, y, 65.0, "Click", "", Look { line: .Some(false), on: s.deck.click, tip: "Turn the metronome on or off" }, .Click)
 }
 
@@ -438,13 +439,13 @@ priv fn detail(mut v: ui.View<Msg>, s: App, t: Track, d: Detail, a: shell.Area) 
             let name = detail_name(d)
             if follows(mut v, s, t, name, a.x, y, a.w, "Details") { return }
             let id = t.id.clone()
-            let (dial, value) = match d { .Level => (Dial.Gain { id }, "${short_number(t.gain)} dB"), .Pan => (Dial.Pan { id }, short_number(t.pan)), _ => (Dial.Send { id }, "${short_number(t.send)}%") }
+            let (dial, value) = match d { .Level => (Dial.Gain { id }, "${short_number(t.gain)} dB"), .Pan => (Dial.Pan { id }, side_words(t.pan)), _ => (Dial.Send { id }, "${short_number(t.send)}%") }
             let (r, _) = s.dial(dial)
             text(mut v, "name", a.x, a.y + 10.0, name, 13.0, TEXT, .Left)
-            text(mut v, "value", a.x + a.w, a.y + 10.0, value, 13.0, VIOLET, .Right)
             let line = a.y + (if a.h < 40.0 { 25.0 } else { 29.0 })
             track_line(mut v, "line", a.x, line, a.w, r)
             slide(mut v, "${name} slider", name, area(a.x, std.num.min(line - 11.0, a.y + a.h - 22.0), a.w, 22.0), 0.0, r, dial, s.doubles)
+            value_text(mut v, s, name, dial, a.x + a.w, a.y + 10.0, 80.0, value)
         }
     }
 }

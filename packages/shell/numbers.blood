@@ -110,19 +110,20 @@ pub fn follow<K: std.Eq + std.Clone>(all: [K], now: K, back: bool) -> Option<K> 
     .None
 }
 
-/// A value, right-aligned in `a`. Draw it after its slider. `shown` is how it reads while it is closed.
-pub fn number<K: std.Eq, Msg>(mut v: ui.View<Msg>, key: str, label: str, a: Area, n: Number<K>, on: K, shown: str, accent: u32, send: |move NumberStep| -> Msg) {
+/// A value, right-aligned in `a`. Draw it after its slider. `shown` is how it reads while it is closed, and
+/// `size` is that of its letters, for panels with little room.
+pub fn number<K: std.Eq, Msg>(mut v: ui.View<Msg>, key: str, label: str, a: Area, n: Number<K>, on: K, shown: str, accent: u32, send: |move NumberStep| -> Msg, size: f32 = 13.0) {
     let open = if n.on is .Some(k) { k == on } else { false }
     // The text stays in place when the field opens around it.
     let edge = 7.0f32
     let letters = edge * 2.0
-    for i in 0..shown.len() { if (shown.byte(i) & 0xC0u8) != 0x80u8 { letters += 7.6 } }
+    for i in 0..shown.len() { if (shown.byte(i) & 0xC0u8) != 0x80u8 { letters += 7.6 * size / 13.0 } }
     letters = letters.round()
     let w = if open { std.num.max(64.0, letters) } else { letters }
     let box = Area { x: a.x + a.w + edge - w, y: a.y, w, h: a.h }
     if open {
         let style = v.style(ui.Style {
-            radius: 6.0, border_w: 1.0, font: type_face(13.0, .Semi), text_align: .Some(.Right), color: .Some(ink(TEXT)), pad: ui.Insets { left: 5.0, right: edge }
+            radius: 6.0, border_w: 1.0, font: type_face(size, .Semi), text_align: .Some(.Right), color: .Some(ink(TEXT)), pad: ui.Insets { left: 5.0, right: edge }
             bg: .Some(veil(0x000000, 0.35)), border: .Some(ink(accent)), pressed_border: .Some(ink(accent))
         })
         v.stack(key, at(box)) { mut v =>
@@ -139,5 +140,5 @@ pub fn number<K: std.Eq, Msg>(mut v: ui.View<Msg>, key: str, label: str, a: Area
         v.button_box("press", "", pt(box.w), pt(box.h), clear, send(.Open))
         v.describe_label("${label} ${shown}${TYPED}")
     }
-    words(mut v, "${key} text", a, shown, 13.0, .Semi, ink(accent), .Right)
+    words(mut v, "${key} text", a, shown, size, .Semi, ink(accent), .Right)
 }
