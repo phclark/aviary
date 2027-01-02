@@ -1,0 +1,6 @@
+/// Playable models of keyboard instruments: pianos.
+Package {
+    name: "keys"
+    version: "0.1.0"
+    deps: [Dep { name: "tone" }]
+}

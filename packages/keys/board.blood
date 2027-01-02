@@ -1,0 +1,163 @@
+/// The soundboard: many resonances that the strings push through the bridges, and above them a board so dense with
+/// resonances that it only colours. Their spacing and damping are those of real boards, and where each one lies is chance.
+/// X. Boutillon and K. Ege, "Vibroacoustics of the piano soundboard", J. Sound and Vibration 332, 2013, count about 0.05 to
+/// 0.06 of them in each Hz, with losses near 2 %.
+namespace keys
+
+const TICK: u64 = 32
+const HZ: f64 = 48000.0
+const PI: f64 = 3.141592653589793
+const TAU: f64 = 6.283185307179586
+const MODES: u64 = 128
+
+fn hertz(pitch: f64) -> f64 { 440.0 * std.f64.exp2((pitch - 69.0) / 12.0) }
+fn gain(db: f64) -> f64 { (db * 0.11512925464970229).exp() }
+fn zeros(n: u64) -> Vec<f64> { Vec.filled<f64>(n, 0.0) }
+
+/// A random number from a seed: SplitMix64, by Steele, Lea and Flood, 2014.
+@derive(Copy) struct Chance { s: u64 = 1 }
+@overflow(wrap) fn Chance.next(mut c: Chance) -> u64 {
+    c.s = c.s + 0x9e3779b97f4a7c15
+    let z = (c.s ^ (c.s >> 30)) * 0xbf58476d1ce4e5b9
+    z = (z ^ (z >> 27)) * 0x94d049bb133111eb
+    z ^ (z >> 31)
+}
+/// From -1 to 1, all equally likely.
+@inline fn Chance.even(mut c: Chance) -> f64 { (c.next() >> 11).to_f64() / 4503599627370496.0 - 1.0 }
+/// Mostly near 0 and never beyond 1.
+@inline fn Chance.near(mut c: Chance) -> f64 { (c.even() + c.even() + c.even()) / 3.0 }
+
+/// A level in dB between the points of a curve, straight over the logarithm of the frequency.
+fn along(curve: [(f64, f64)], hz: f64) -> f64 {
+    if hz <= curve[0].0 { return curve[0].1 }
+    for i in 1..curve.len {
+        let (a, b) = (curve[i - 1], curve[i])
+        if hz <= b.0 { return a.1 + (b.1 - a.1) * (hz / a.0).ln() / (b.0 / a.0).ln() }
+    }
+    curve[curve.len - 1].1
+}
+
+/// Two bridges push it: `low` at the bass end, `high` at the treble end.
+struct Board {
+    n: u64 = 0
+    a1: Vec<f64>, a2: Vec<f64>, low: Vec<f64>, high: Vec<f64>, left: Vec<f64>, right: Vec<f64>, y1: Vec<f64>, y2: Vec<f64>
+    /// The last two samples of each bridge.
+    x: [f64; 4] = [0.0f64; 4]
+    /// What goes straight through: without the lows, and fewer highs.
+    hk: f64 = 0.01, lk: f64 = 0.5, hp: [f64; 2] = [0.0f64; 2], lp: [f64; 2] = [0.0f64; 2]
+}
+
+/// How loud the board is beside what goes straight through it.
+const THROUGH: f64 = 0.55
+
+fn Board.new(m: Make, seed: u64) -> Board {
+    let b = Board { a1: zeros(MODES), a2: zeros(MODES), low: zeros(MODES), high: zeros(MODES), left: zeros(MODES), right: zeros(MODES), y1: zeros(MODES), y2: zeros(MODES) }
+    let c = Chance { s: seed }
+    let hz = m.from
+    while b.n < MODES && hz < 12000.0 {
+        let gap = m.gap + 0.02 * (hz - m.from)
+        let f = hz + gap * 0.35 * c.even()
+        let q = m.q * (1.0 + 0.35 * c.near()) * std.num.min(1.0, 0.45 + f / 400.0)
+        let r = (-PI * f / (q * HZ)).exp()
+        // The average level of many such resonances is their own times the root of how much they overlap.
+        let level = gain(along(m.slope, f) + 4.0 * c.near()) * (2.0 * gap * q / (PI * hz)).sqrt() * (1.0 - r * r) / 2.0
+        b.a1[b.n] = 2.0 * r * (TAU * f / HZ).cos()
+        b.a2[b.n] = -r * r
+        // Where the bridges touch a resonance: both push the lowest ones the same way, and the higher ones as it happens.
+        let far = std.num.min(1.0, f / 400.0)
+        let (one, two) = (c.even(), c.even())
+        b.low[b.n] = level * (1.0 - far + far * (if one > 0.0 { 1.0 } else { -1.0 }) * (1.0 - 0.5 * one.abs()))
+        b.high[b.n] = level * (1.0 - far + far * (if two > 0.0 { 1.0 } else { -1.0 }) * (1.0 - 0.5 * two.abs()))
+        let side = c.even() * std.num.min(0.85, f / 1500.0)
+        b.left[b.n] = (1.0 - side).sqrt()
+        b.right[b.n] = (1.0 + side).sqrt()
+        b.n += 1
+        hz += gap
+    }
+    b.hk = 1.0 - (-TAU * 220.0 / HZ).exp()
+    b.lk = 1.0 - (-TAU * 6500.0 / HZ).exp()
+    move b
+}
+
+/// How much of a steady force at `hz` is heard, as power, when `low` and `high` of it go to the bridges. The mean of both sides.
+fn Board.answers(b: Board, hz: f64, low: f64, high: f64) -> f64 {
+    let w = TAU * hz / HZ
+    let (c, s) = (w.cos(), w.sin())
+    let (c2, s2) = (c * c - s * s, 2.0 * c * s)
+    // 1 - k / (1 - (1 - k) z), and k / (1 - (1 - k) z), one after the other.
+    let (h, l) = (1.0 - b.hk, 1.0 - b.lk)
+    let top = Two { re: 1.0 }.sub(Two { re: b.hk }.over(Two { re: 1.0 - h * c, im: h * s }))
+    let all = top.mul(Two { re: b.lk }.over(Two { re: 1.0 - l * c, im: l * s })).by(THROUGH)
+    let (left, right) = (all.by(low * 0.9 + high * 0.45), all.by(low * 0.45 + high * 0.9))
+    for i in 0..b.n {
+        let g = b.low[i] * low + b.high[i] * high
+        let v = Two { re: 1.0 - c2, im: s2 }.over(Two { re: 1.0 - b.a1[i] * c - b.a2[i] * c2, im: b.a1[i] * s + b.a2[i] * s2 }).by(g)
+        left = left.add(v.by(b.left[i]))
+        right = right.add(v.by(b.right[i]))
+    }
+    0.5 * (left.re * left.re + left.im * left.im + right.re * right.re + right.im * right.im)
+}
+
+/// Lets `n` samples through. What the board answers is added to `l` and `r`, and what goes past it to `dl` and `dr`.
+fn Board.run(mut b: Board, low: [f64], high: [f64], mut l: [f64], mut r: [f64], mut dl: [f64], mut dr: [f64], n: u64) {
+    let (ea, eb): ([f64; 32], [f64; 32]) = ([0.0f64; 32], [0.0f64; 32])
+    for i in 0..n {
+        ea[i] = low[i] - b.x[1]
+        b.x[1] = b.x[0]
+        b.x[0] = low[i]
+        eb[i] = high[i] - b.x[3]
+        b.x[3] = b.x[2]
+        b.x[2] = high[i]
+        b.hp[0] += (low[i] - b.hp[0]) * b.hk
+        b.hp[1] += (high[i] - b.hp[1]) * b.hk
+        b.lp[0] += (low[i] - b.hp[0] - b.lp[0]) * b.lk
+        b.lp[1] += (high[i] - b.hp[1] - b.lp[1]) * b.lk
+        dl[i] += THROUGH * (0.9 * b.lp[0] + 0.45 * b.lp[1])
+        dr[i] += THROUGH * (0.45 * b.lp[0] + 0.9 * b.lp[1])
+    }
+    let (sl, sr): ([f64; 128], [f64; 128]) = ([0.0f64; 128], [0.0f64; 128])
+    let k: u64 = 0
+    while k < b.n {
+        let (b0, b1) = (std.simd.f64x4.load_slice(b.low, k), std.simd.f64x4.load_slice(b.low, k + 4))
+        let (c0, c1) = (std.simd.f64x4.load_slice(b.high, k), std.simd.f64x4.load_slice(b.high, k + 4))
+        let (p0, p1) = (std.simd.f64x4.load_slice(b.a1, k), std.simd.f64x4.load_slice(b.a1, k + 4))
+        let (q0, q1) = (std.simd.f64x4.load_slice(b.a2, k), std.simd.f64x4.load_slice(b.a2, k + 4))
+        let (l0, l1) = (std.simd.f64x4.load_slice(b.left, k), std.simd.f64x4.load_slice(b.left, k + 4))
+        let (r0, r1) = (std.simd.f64x4.load_slice(b.right, k), std.simd.f64x4.load_slice(b.right, k + 4))
+        let (y0, y1) = (std.simd.f64x4.load_slice(b.y1, k), std.simd.f64x4.load_slice(b.y1, k + 4))
+        let (z0, z1) = (std.simd.f64x4.load_slice(b.y2, k), std.simd.f64x4.load_slice(b.y2, k + 4))
+        for i in 0..n {
+            let (x, y) = (std.simd.f64x4.splat(ea[i]), std.simd.f64x4.splat(eb[i]))
+            let v0 = std.simd.f64x4.add(std.simd.f64x4.add(std.simd.f64x4.mul(p0, y0), std.simd.f64x4.mul(q0, z0)), std.simd.f64x4.add(std.simd.f64x4.mul(b0, x), std.simd.f64x4.mul(c0, y)))
+            let v1 = std.simd.f64x4.add(std.simd.f64x4.add(std.simd.f64x4.mul(p1, y1), std.simd.f64x4.mul(q1, z1)), std.simd.f64x4.add(std.simd.f64x4.mul(b1, x), std.simd.f64x4.mul(c1, y)))
+            z0 = y0
+            z1 = y1
+            y0 = v0
+            y1 = v1
+            std.simd.f64x4.store_slice(std.simd.f64x4.add(std.simd.f64x4.load_slice(sl, i * 4), std.simd.f64x4.add(std.simd.f64x4.mul(v0, l0), std.simd.f64x4.mul(v1, l1))), mut sl, i * 4)
+            std.simd.f64x4.store_slice(std.simd.f64x4.add(std.simd.f64x4.load_slice(sr, i * 4), std.simd.f64x4.add(std.simd.f64x4.mul(v0, r0), std.simd.f64x4.mul(v1, r1))), mut sr, i * 4)
+        }
+        std.simd.f64x4.store_slice(y0, mut b.y1, k)
+        std.simd.f64x4.store_slice(y1, mut b.y1, k + 4)
+        std.simd.f64x4.store_slice(z0, mut b.y2, k)
+        std.simd.f64x4.store_slice(z1, mut b.y2, k + 4)
+        k += 8
+    }
+    for i in 0..n {
+        l[i] += (sl[i * 4] + sl[i * 4 + 1]) + (sl[i * 4 + 2] + sl[i * 4 + 3])
+        r[i] += (sr[i * 4] + sr[i * 4 + 1]) + (sr[i * 4 + 2] + sr[i * 4 + 3])
+    }
+}
+
+/// True when nothing in it moves enough to be heard. It is then put to rest.
+fn Board.rest(mut b: Board, quiet: f64) -> bool {
+    for i in 0..b.n { if b.y1[i].abs() + b.y2[i].abs() > quiet { return false } }
+    b.clear()
+    true
+}
+fn Board.clear(mut b: Board) {
+    for i in 0..MODES { b.y1[i] = 0.0; b.y2[i] = 0.0 }
+    b.x = [0.0f64; 4]
+    b.hp = [0.0f64; 2]
+    b.lp = [0.0f64; 2]
+}

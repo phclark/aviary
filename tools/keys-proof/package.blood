@@ -1,0 +1,7 @@
+/// Renders the keyboard instruments to sound files and measures them. It never opens a device.
+Package {
+    name: "keysproof"
+    version: "0.1.0"
+    entry: "keysproof.main"
+    deps: [Dep { name: "keys" }, Dep { name: "tone" }]
+}

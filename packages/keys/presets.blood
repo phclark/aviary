@@ -1,0 +1,51 @@
+/// The sounds that come with each instrument, and the effects that suit some of them.
+namespace keys
+
+fn ready(name: str, group: str, values: Vec<(str, f64)>) -> tone.Preset { tone.Preset { name: name.clone(), group: group.clone(), values: values.clone() } }
+
+/// The ready-made sounds of the instrument `id`.
+pub fn presets(id: str) -> Vec<tone.Preset> {
+    match id {
+        "grand" => [
+            ready("Empty stage", "Concert", [])
+            ready("Last row", "Concert", [("lid", 50.0), ("body", 62.0), ("width", 35.0), ("ring", 65.0), ("hammers", 46.0)])
+            ready("Front edge", "Concert", [("lid", 88.0), ("hammers", 62.0), ("width", 62.0), ("noise", 40.0), ("level", -0.5)])
+            ready("After midnight", "Quiet", [("hammers", 30.0), ("lid", 48.0), ("dynamics", 42.0), ("noise", 45.0), ("level", 1.0)])
+            ready("Under felt", "Quiet", [("hammers", 8.0), ("lid", 30.0), ("noise", 90.0), ("dynamics", 30.0), ("soft", 60.0), ("level", 4.5)])
+            ready("Clear glass", "Bright", [("hammers", 76.0), ("lid", 92.0), ("detune", 14.0), ("body", 40.0), ("level", -1.0)])
+            ready("Big band", "Bright", [("hammers", 82.0), ("lid", 100.0), ("dynamics", 62.0), ("sustain", 46.0), ("dampers", 62.0), ("level", -1.5)])
+            ready("One string each", "Special", [("detune", 0.0), ("ring", 30.0), ("sustain", 64.0), ("width", 20.0), ("level", -1.5)])
+            ready("Cathedral floor", "Special", [("ring", 100.0), ("sustain", 78.0), ("dampers", 22.0), ("hammers", 38.0), ("lid", 58.0), ("width", 70.0)])
+            ready("No board", "Special", [("body", 0.0), ("hammers", 58.0), ("noise", 10.0), ("level", -5.0)])
+        ]
+        "uprightpiano" => [
+            ready("Living room", "Home", [])
+            ready("Grandmother's", "Home", [("hammers", 36.0), ("lid", 52.0), ("detune", 52.0), ("sustain", 42.0), ("dampers", 36.0), ("noise", 60.0), ("level", 1.5)])
+            ready("Evening practice", "Home", [("soft", 100.0), ("hammers", 20.0), ("lid", 35.0), ("noise", 75.0), ("dynamics", 40.0), ("level", 5.5)])
+            ready("Village school", "Home", [("hammers", 70.0), ("lid", 80.0), ("detune", 58.0), ("body", 44.0), ("level", 1.0)])
+            ready("Swinging door", "Bar", [("detune", 76.0), ("hammers", 84.0), ("lid", 90.0), ("sustain", 40.0), ("noise", 50.0), ("level", 1.5)])
+            ready("Nickel a song", "Bar", [("detune", 66.0), ("hammers", 100.0), ("lid", 100.0), ("dynamics", 26.0), ("sustain", 34.0), ("dampers", 70.0), ("level", 1.5)])
+            ready("Close and woolly", "Quiet", [("hammers", 4.0), ("lid", 22.0), ("noise", 100.0), ("dynamics", 34.0), ("width", 60.0), ("level", 2.5)])
+            ready("Songwriter", "Studio", [("hammers", 56.0), ("lid", 74.0), ("detune", 30.0), ("noise", 30.0), ("body", 46.0)])
+            ready("Backbeat", "Studio", [("hammers", 78.0), ("lid", 92.0), ("body", 34.0), ("dampers", 75.0), ("dynamics", 56.0), ("detune", 34.0), ("level", -1.0)])
+            ready("Left in the barn", "Special", [("detune", 96.0), ("hammers", 62.0), ("dampers", 8.0), ("sustain", 36.0), ("noise", 90.0), ("ring", 80.0), ("lid", 46.0), ("level", 3.5)])
+        ]
+        _ => []
+    }
+}
+
+fn step(effect: str, wet: f64, values: Vec<(str, f64)>) -> tone.Step { tone.Step { effect: effect.clone(), wet, values: values.clone() } }
+
+/// The effects that suit a sound, in their order, or nothing. They are only a suggestion: the names are those of the
+/// effects package, and a host leaves out what it does not have.
+pub fn suggests(id: str, preset: str) -> Vec<tone.Step> {
+    match (id, preset) {
+        ("grand", "Cathedral floor") => [step("hall", 36.0, [])]
+        ("grand", "Under felt" | "After midnight") => [step("room", 16.0, []), step("hall", 10.0, [])]
+        ("grand", "Big band") => [step("compressor", 60.0, []), step("plate", 12.0, [])]
+        ("grand", _) => [step("hall", 16.0, [])]
+        ("uprightpiano", "Songwriter" | "Backbeat") => [step("compressor", 70.0, []), step("plate", 12.0, [])]
+        ("uprightpiano", _) => [step("room", 18.0, [])]
+        _ => []
+    }
+}

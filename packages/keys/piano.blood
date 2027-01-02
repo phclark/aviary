@@ -1,0 +1,398 @@
+/// A piano: 88 keys with their hammers, strings and dampers, and the soundboard that all of them share.
+namespace keys
+
+@derive(Copy) struct Key {
+    /// How many times it is down. The same key can be down twice when two notes overlap.
+    down: u64 = 0
+    /// How much of its weight the damper has on the strings, and what else mutes them.
+    weight: f64 = 1.0, mute: f64 = 0.0, mute_to: f64 = 0.0
+    /// Whether it sounds, how many of its resonators do, and the loudest sample of late, in newtons.
+    awake: bool = false, live: u64 = 0, loud: f64 = 0.0
+    /// The sample of its blow that comes next, and how many there are.
+    at: u64 = 0, long: u64 = 0
+    /// Whether the hammer is still at work, and whether the string swings far enough to growl. Only a tick ends either, so that a
+    /// note is the same whatever the blocks.
+    struck: bool = false, growls: bool = false
+    /// How much of it goes to each bridge. This also makes all keys equally loud.
+    low: f64 = 0.0, high: f64 = 0.0
+    /// The strings are not yet what the controls ask for.
+    stale: bool = false
+    /// The sound that runs along the string, and what drives it.
+    y1: f64 = 0.0, y2: f64 = 0.0, x1: f64 = 0.0, x2: f64 = 0.0
+}
+/// A short noise: a key that hits its bed, a damper that lands, the pedal.
+@derive(Copy) struct Rustle { level: f64 = 0.0, keep: f64 = 0.99, k: f64 = 0.1, lp: f64 = 0.0, lq: f64 = 0.0, low: f64 = 0.5, high: f64 = 0.5, chance: Chance = Chance {} }
+
+/// What the controls ask of the piano now, from 0 to 1 where nothing else is said.
+@derive(Copy) struct Ask {
+    /// The weight that the pedal leaves on the dampers.
+    weight: f64 = 1.0
+    soft: f64 = 0.0, hard: f64 = 1.0, rings: f64 = 1.0, noise: f64 = 0.3, dynamics: f64 = 1.0
+}
+
+struct Piano {
+    make: Make, wires: [Wire; 128] = [Wire {}; 128], grand: bool = true
+    bank: Bank, board: Board, keys: Vec<Key>, tuned: Tuned = Tuned {}
+    /// The force of each key's blow, and room to work it out.
+    blows: Vec<f64>, work: Vec<f64>
+    /// What the felt of each key is worth in dB at each of SPEEDS, to be as loud as its neighbours.
+    voices: Vec<f64>
+    /// The force of each key on the bridge in this tick and in the last, each after the sample before it, and that of all.
+    own: Vec<f64>, all: Vec<f64>, flip: u64 = 0, pull: f64 = 0.0
+    rustles: [Rustle; 3] = [Rustle {}; 3]
+    asked: f64 = 1.0, turn: u64 = 0, next: u64 = 88
+}
+
+fn wakes(i: u64) -> u64 { if i + FIRST < 48 { 24 } else if i + FIRST < 72 { 16 } else { 8 } }
+fn eights(n: u64) -> u64 { (n + 7) / 8 * 8 }
+
+fn Piano.new(id: str, seed: u64) -> Piano {
+    let m = make(id)
+    let board = Board.new(m, 31)
+    let p = Piano {
+        make: move m, grand: id == "grand", bank: Bank.new(), board, keys: Vec.filled<Key>(COUNT, Key {}), blows: zeros(COUNT * (BLOW + 1)), work: zeros(STEPS * 2), voices: zeros(COUNT * ROW * 2), own: zeros(2 * COUNT * 33), all: zeros(66)
+    }
+    for r in 0..3u64 { p.rustles[r] = [Rustle { keep: (-1.0 / (0.011 * HZ)).exp(), k: 0.045 }, Rustle { keep: (-1.0 / (0.022 * HZ)).exp(), k: 0.12 }, Rustle { keep: (-1.0 / (0.07 * HZ)).exp(), k: 0.035 }][r] }
+    p.reseed(seed)
+    move p
+}
+fn Piano.reseed(mut p: Piano, seed: u64) { for k in 0..3u64 { p.rustles[k].chance = Chance { s: (seed ^ 0x5bd1e995) + k * 1000003 } } }
+
+/// Takes the tuning in cents and how much it is stretched. The strings follow one by one, or all at once.
+fn Piano.tune(mut p: Piano, t: Tuned, fine: f64, wide: f64, at_once: bool) {
+    p.tuned = t
+    for k in FIRST..FIRST + COUNT { p.wires[k] = p.make.wire(k) }
+    stretch(mut p.wires, p.make.meets, wide)
+    for k in FIRST..FIRST + COUNT { p.wires[k].f *= std.f64.exp2(fine / 1200.0) }
+    for i in 0..COUNT { p.keys[i].stale = true; if at_once { p.string(i) } }
+    p.next = if at_once { COUNT } else { 0 }
+}
+fn Piano.string(mut p: Piano, i: u64) {
+    if !p.keys[i].stale { return }
+    p.keys[i].stale = false
+    p.bank.lay(i + FIRST, p.wires[i + FIRST], p.tuned)
+    p.bank.press(i, SLOTS, p.keys[i].weight + p.keys[i].mute)
+}
+
+/// The speeds of the hammer, in m/s, for which a piano knows how loud each key gets.
+const SPEEDS: [f64; 5] = [0.5, 1.0, 1.9, 3.4, 6.0]
+const ROW: u64 = 5
+
+/// Makes every key as loud as the others, played softly or hard. A soundboard answers some notes much more than others, and a piano maker spends
+/// weeks with a needle on the felt of each hammer to make up for it. Here each key plays two notes to itself, and the
+/// resonances of the board tell how loud they would be.
+fn Piano.even(mut p: Piano) {
+    // All of it twice for a grand, without and with the soft pedal.
+    let loud = zeros(COUNT * ROW * 2)
+    let rows = if p.grand { ROW * 2 } else { ROW }
+    for i in 0..COUNT {
+        let k = i + FIRST
+        let w = p.wires[k]
+        let x = i.to_f64() / 87.0
+        // The bass goes over its own bridge.
+        let place = if k.to_i64() <= p.make.bass { 0.25 * x } else { 0.3 + 0.7 * x }
+        let (low, high) = ((1.0 - place).sqrt(), place.sqrt())
+        // How much of an even force each partial makes heard while the ear adds it up. Strings of a key that swing together begin
+        // in step, so their ways of swinging belong together.
+        let list: [(f64, f64, f64); 104] = [(0.0f64, 0.0f64, 0.0f64); 104]
+        let (s, end, many) = (i * SLOTS, i * SLOTS + p.bank.n[i], 0u64)
+        while s < end {
+            let (first, n) = (p.bank.way(s), 1u64)
+            while s + n < end && (p.bank.way(s + n).2 / first.2 - 1.0).abs() < 0.006 { n += 1 }
+            let size = 0.0
+            for a in s..s + n { for b in s..s + n {
+                let (x, y) = (p.bank.way(a), p.bank.way(b))
+                let turn = Two { re: -(x.1 + y.1), im: TAU * (x.2 - y.2) }
+                let e = (turn.re * HEARD).exp()
+                let grown = Two { re: e * (turn.im * HEARD).cos() - 1.0, im: e * (turn.im * HEARD).sin() }.over(turn)
+                size += x.0.mul(Two { re: y.0.re, im: -y.0.im }).mul(grown).re
+            } }
+            let hz = first.2
+            size *= p.board.answers(hz, low, high)
+            if many < PARTIALS { list[many] = (size, size * weighs(hz), (TAU * hz / HZ).cos()); many += 1 }
+            s += n
+        }
+        for at in 0..rows {
+            let soft = if at < ROW { 0.0f64 } else { 1.0 }
+            let n = w.strike(SPEEDS[at % ROW], softer(i, soft), fewer(w, soft), mut p.blows.items.slice_mut(0, BLOW), mut p.work)
+            let (plain, ear) = (0.0f64, 0.0f64)
+            for m in 0..many {
+                let (size, weighed, co) = list[m]
+                // The part of the blow at this partial, by Goertzel.
+                let (u, v) = (0.0f64, 0.0f64)
+                for j in 0..n { let t = p.blows[j] + 2.0 * co * u - v; v = u; u = t }
+                let much = u * u + v * v - 2.0 * co * u * v
+                plain += size * much
+                ear += weighed * much
+            }
+            loud[i * ROW * 2 + at] = 4.0 * (plain + 1.0e-20).log10() + 6.0 * (ear + 1.0e-20).log10()
+        }
+        p.keys[i].low = low
+        p.keys[i].high = high
+    }
+    // How a key of the middle grows from speed to speed.
+    let grows: [f64; 10] = [0.0f64; 10]
+    for at in 0..rows { for i in 20..50u64 { let row = i * ROW * 2; grows[at] += (loud[row + at] - 0.5 * (loud[row + 1] + loud[row + 3])) / 30.0 } }
+    for i in 0..COUNT {
+        let x = i.to_f64() / 87.0
+        let usual: [f64; 10] = [0.0f64; 10]
+        for at in 0..rows {
+            // How loud the keys around it are at this speed. Bass and treble do not grow alike, and that stays.
+            let (sum, count) = (0.0f64, 0.0f64)
+            for j in 0..COUNT { let d = (j.to_f64() - i.to_f64()) / 9.0; let much = (-d * d).exp(); sum += much * loud[j * ROW * 2 + at]; count += much }
+            usual[at] = sum / count
+        }
+        let mine = 0.5 * (usual[1] + usual[3])
+        // On the highest keys the pure numbers would make a hard blow a whip crack. They grow like the middle of the keyboard.
+        let top = std.num.clamp((x - 0.5) * 3.0, 0.0, 1.0)
+        for at in 0..rows { usual[at] += (mine + grows[at] - usual[at]) * top }
+        for at in 0..rows { p.voices[i * ROW * 2 + at] = std.num.clamp(usual[at] - loud[i * ROW * 2 + at], -16.0, 16.0) }
+        // The highest notes are softer on every piano: they are gone before they get loud, and as much of them as of the others
+        // would be all crack.
+        let g = gain(-(mine + 3.0 * x * x * x * x + 9.0 * std.num.max(0.0, x - 0.8) / 0.2)) * 0.0127 * p.make.loud
+        p.keys[i].low *= g
+        p.keys[i].high *= g
+    }
+    for j in 0..BLOW { p.blows[j] = 0.0 }
+}
+/// How long the ear adds up a sound for its loudness, in s.
+const HEARD: f64 = 0.2
+/// What a resonator makes of a blow: how strongly and where in its swing it begins, how fast it fades, and its frequency.
+fn Bank.way(b: Bank, k: u64) -> (Two, f64, f64) {
+    let r = b.r2[k].sqrt()
+    let co = std.num.clamp(b.c[k] / (2.0 * r), -1.0, 1.0)
+    let si = std.num.max((1.0 - co * co).sqrt(), 1.0e-6)
+    let angle = (si / std.num.max(co.abs(), 1.0e-9)).atan()
+    (Two { re: (b.b1[k] / r + co * b.b0[k]) / si, im: b.b0[k] }, -r.ln() * HZ, (if co < 0.0 { PI - angle } else { angle }) * HZ / TAU)
+}
+/// How the ear weighs a frequency, as power: the A curve of IEC 61672.
+fn weighs(hz: f64) -> f64 {
+    let f = hz * hz
+    let a = 1.2589 * 12194.0 * 12194.0 * f * f / ((f + 424.36) * ((f + 11599.29) * (f + 544496.41)).sqrt() * (f + 148693636.0))
+    a * a
+}
+/// What the soft pedal of a grand leaves of the hardness of the felt, and of the strings that a hammer hits. It moves the hammer
+/// aside, past one string of three, onto felt that no string has pressed hard.
+fn softer(i: u64, soft: f64) -> f64 { 1.0 - 0.4 * soft * (1.0 - i.to_f64() / 100.0) }
+fn fewer(w: Wire, soft: f64) -> f64 { w.n.to_f64() * (if w.n == 3 { 1.0 - 0.3333 * soft } else { 1.0 }) }
+
+/// Throws the hammer of a key.
+fn Piano.strike(mut p: Piano, i: u64, velocity: f64, level: f64, touch: tone.Touch, ask: Ask) {
+    p.string(i)
+    let key = p.keys[i]
+    let w = p.wires[i + FIRST]
+    let sharp_ = touch.attack / 100.0
+    // Dynamics moves the force toward or away from a middling one.
+    let v = speed_of(std.num.clamp(0.62 + (velocity - 0.62) * ask.dynamics, 0.02, 1.0)) * std.f64.exp2(0.35 * sharp_) * (if p.grand { 1.0 } else { 1.0 - 0.32 * ask.soft })
+    let muted = touch.mute / 100.0
+    let soft = if p.grand { ask.soft } else { 0.0 }
+    let hard = ask.hard * std.f64.exp2(sharp_ - 1.5 * muted) * softer(i, soft)
+    let base = i * (BLOW + 1)
+    let n = w.strike(v, hard, fewer(w, soft), mut p.blows.items.slice_mut(base, base + BLOW), mut p.work)
+    let to = 0u64
+    while to < ROW - 2 && v > SPEEDS[to + 1] { to += 1 }
+    let part = std.num.clamp((v / SPEEDS[to]).ln() / (SPEEDS[to + 1] / SPEEDS[to]).ln(), 0.0, 1.0)
+    let at = i * ROW * 2 + to
+    let usual = p.voices[at] * (1.0 - part) + p.voices[at + 1] * part
+    let other = if p.grand { p.voices[at + ROW] * (1.0 - part) + p.voices[at + ROW + 1] * part } else { usual }
+    let much = level * gain(usual + (other - usual) * soft)
+    for j in base..base + n { p.blows[j] *= much }
+    for s in i * SLOTS..i * SLOTS + eights(p.bank.n[i]) {
+        p.bank.d0[s] = p.bank.b0[s] + (p.bank.s0[s] - p.bank.b0[s]) * soft
+        p.bank.d1[s] = p.bank.b1[s] + (p.bank.s1[s] - p.bank.b1[s]) * soft
+    }
+    key.at = 0
+    key.struck = true
+    key.growls = w.along > 0.0
+    key.long = n
+    key.live = p.bank.n[i]
+    key.mute_to = 5.0 * muted * muted
+    // The damper is up before the hammer arrives.
+    if !key.awake { key.weight = 0.0; key.mute = key.mute_to; key.awake = true }
+    key.loud = std.num.max(key.loud, 0.01)
+    key.stale = false
+    p.keys[i] = key
+    p.bank.press(i, SLOTS, key.weight + key.mute)
+    p.rustle(0, i, v * level * ask.noise * 5.0)
+}
+fn Piano.rustle(mut p: Piano, kind: u64, i: u64, level: f64) {
+    let r = p.rustles[kind]
+    r.level = std.num.min((r.level * r.level + level * level).sqrt(), 200.0)
+    let g = 0.007 * p.make.loud
+    let x = i.to_f64() / 87.0
+    r.low = g * (1.0 - x).sqrt()
+    r.high = g * x.sqrt()
+    p.rustles[kind] = r
+}
+
+fn Piano.press(mut p: Piano, i: u64) { p.keys[i].down += 1 }
+fn Piano.lift(mut p: Piano, i: u64, ask: Ask) {
+    if p.keys[i].down == 0 { return }
+    p.keys[i].down -= 1
+    if p.keys[i].down == 0 && i.to_i64() + 21 <= p.make.damped {
+        // The damper lands on strings that swing.
+        let swing = std.num.min(p.keys[i].loud, 40.0)
+        p.rustle(1, i, ask.noise * ask.weight * (swing.sqrt() + 0.5))
+    }
+}
+
+/// Where the dampers are, what is still heard, and the next string to be tuned. Once every TICK samples. False when nothing sounds.
+fn Piano.tick(mut p: Piano, ask: Ask) -> bool {
+    p.flip = 1 - p.flip
+    let (is, was) = (p.flip, 1 - p.flip)
+    p.all[is * 33] = p.all[was * 33 + 32]
+    for j in 1..33u64 { p.all[is * 33 + j] = 0.0 }
+    p.turn += 1
+    if p.next < COUNT { p.string(p.next); p.next += 1 }
+    if (ask.weight < 0.5) != (p.asked < 0.5) { p.rustle(2, 20, ask.noise * (if ask.weight < 0.5 { 14.0 } else { 22.0 })) }
+    p.asked = ask.weight
+    let any = false
+    for i in 0..COUNT {
+        let key = p.keys[i]
+        let to = if key.down > 0 || i.to_i64() + 21 > p.make.damped { 0.0 } else { ask.weight }
+        let (weight, mute) = (key.weight, key.mute)
+        // The felt needs about 2 ms to settle, and less to leave.
+        key.weight += std.num.clamp(to - key.weight, -0.5, 0.34)
+        key.mute += std.num.clamp(key.mute_to - key.mute, -1.0, 1.0)
+        let open = key.weight < 0.97 && ask.rings > 0.0
+        if !key.awake {
+            if open && !key.stale && p.pull > 0.02 {
+                key.awake = true
+                key.live = wakes(i)
+                p.bank.press(i, SLOTS, key.weight + key.mute)
+            }
+        } else {
+            if key.at > key.long { key.struck = false }
+            key.growls = key.loud > 0.5 && p.wires[i + FIRST].along > 0.0
+            if key.weight != weight || key.mute != mute { p.bank.press(i, eights(key.live), key.weight + key.mute) }
+            if (p.turn + i) % 8 == 0 && !key.struck {
+                // Resonators that nobody hears stop, the highest first.
+                let least = 1.5e-6 / (key.low + key.high)
+                least *= least
+                let few = wakes(i)
+                while key.live > few && p.bank.swings(i * SLOTS + key.live - 1) < least { key.live -= 1; p.bank.stop(i * SLOTS + key.live) }
+                if key.live <= few && !(open && p.pull > 0.02) {
+                    let still = true
+                    for s in i * SLOTS..i * SLOTS + few { if p.bank.swings(s) > least { still = false; break } }
+                    if still { p.sleep(i, mut key) }
+                }
+            }
+            if key.awake {
+                p.own[(is * COUNT + i) * 33] = p.own[(was * COUNT + i) * 33 + 32]
+                any = true
+            }
+            key.loud *= 0.995
+        }
+        p.keys[i] = key
+    }
+    p.pull = 0.0
+    for k in 0..3u64 { if p.rustles[k].level > 1.0e-3 { any = true } else { p.rustles[k].level = 0.0 } }
+    any
+}
+fn Bank.stop(mut b: Bank, k: u64) { b.y1[k] = 0.0; b.y2[k] = 0.0 }
+fn Piano.sleep(mut p: Piano, i: u64, mut key: Key) {
+    key.awake = false
+    key.struck = false
+    key.growls = false
+    key.loud = 0.0
+    key.live = 0
+    key.mute = 0.0
+    key.mute_to = 0.0
+    key.y1 = 0.0
+    key.y2 = 0.0
+    key.x1 = 0.0
+    key.x2 = 0.0
+    for s in i * SLOTS..(i + 1) * SLOTS { p.bank.stop(s) }
+    for j in i * 33..(i + 1) * 33 { p.own[j] = 0.0; p.own[COUNT * 33 + j] = 0.0 }
+}
+
+/// The next `n` samples from `pos` in this tick: the board to `l` and `r`, and what goes past it to `dl` and `dr`.
+fn Piano.run(mut p: Piano, pos: u64, n: u64, ask: Ask, mut l: [f64], mut r: [f64], mut dl: [f64], mut dr: [f64]) {
+    let (low, high): ([f64; 32], [f64; 32]) = ([0.0f64; 32], [0.0f64; 32])
+    let (is, was) = (p.flip * 33, (1 - p.flip) * 33)
+    for i in 0..COUNT {
+        if !p.keys[i].awake { continue }
+        let key = p.keys[i]
+        let sum: [f64; 128] = [0.0f64; 128]
+        let (base, count, few) = (i * SLOTS, eights(key.live), wakes(i))
+        let (mine, before) = ((p.flip * COUNT + i) * 33, ((1 - p.flip) * COUNT + i) * 33)
+        if key.struck {
+            let push: [f64; 33] = [0.0f64; 33]
+            let from = i * (BLOW + 1)
+            if key.at > 0 && key.at <= key.long { push[0] = p.blows[from + key.at - 1] }
+            for j in 0..n { if key.at + j < key.long { push[j + 1] = p.blows[from + key.at + j] } }
+            p.bank.pushed(base, count, true, push, mut sum, n)
+            key.at += n
+        } else if key.weight < 0.97 && ask.rings > 0.0 {
+            // All that the other strings did to the bridge in the last tick.
+            let push: [f64; 33] = [0.0f64; 33]
+            for j in 0..n + 1 { push[j] = ask.rings * (p.all[was + pos + j] - p.own[before + pos + j]) }
+            p.bank.pushed(base, few, false, push, mut sum, n)
+            if count > few { p.bank.ring(base + few, count - few, mut sum, n) }
+        } else { p.bank.ring(base, count, mut sum, n) }
+        let most = 0.0
+        for j in 0..n {
+            let x = (sum[j * 4] + sum[j * 4 + 1]) + (sum[j * 4 + 2] + sum[j * 4 + 3])
+            p.own[mine + pos + j + 1] = x
+            p.all[is + pos + j + 1] += x
+            most = std.num.max(most, x.abs())
+            low[j] += x * key.low
+            high[j] += x * key.high
+        }
+        if key.growls {
+            // A string that swings far is stretched twice in each swing. That sends a sound along it, which rings where the
+            // string is as long as its waves, and puts a growl of its own into loud bass notes. H. Conklin, "Generation of partials
+            // due to nonlinear mixing in a stringed instrument", JASA 105(1), 1999.
+            let a = TAU * p.wires[i + FIRST].along / HZ
+            let fade = 1.0 - 0.011 * a
+            let (c, d) = (2.0 * fade * a.cos(), -fade * fade)
+            for j in 0..n {
+                let x = p.own[mine + pos + j + 1]
+                x *= x * GROWL
+                let y = c * key.y1 + d * key.y2 + 0.011 * a * (x - key.x2)
+                key.y2 = key.y1
+                key.y1 = y
+                key.x2 = key.x1
+                key.x1 = x
+                low[j] += y * key.low
+                high[j] += y * key.high
+            }
+        }
+        key.loud = std.num.max(key.loud, most)
+        p.keys[i] = key
+    }
+    for k in 0..3u64 {
+        let s = p.rustles[k]
+        if s.level == 0.0 { continue }
+        for j in 0..n {
+            s.level *= s.keep
+            s.lp += (s.level * s.chance.even() - s.lp) * s.k
+            s.lq += (s.lp - s.lq) * s.k
+            low[j] += s.lq * s.low
+            high[j] += s.lq * s.high
+            // Open strings hear it too.
+            p.all[is + pos + j + 1] += 0.15 * s.lq
+        }
+        p.rustles[k] = s
+    }
+    for j in 0..n { p.pull = std.num.max(p.pull, p.all[is + pos + j + 1].abs()) }
+    p.board.run(low, high, mut l, mut r, mut dl, mut dr, n)
+}
+/// How much of the sound along the string the bridge takes, for each newton squared.
+const GROWL: f64 = 0.012
+
+fn Piano.clear(mut p: Piano, seed: u64) {
+    for i in 0..COUNT {
+        let key = p.keys[i]
+        p.sleep(i, mut key)
+        p.keys[i] = Key { low: key.low, high: key.high, stale: key.stale }
+    }
+    for j in 0..66u64 { p.all[j] = 0.0 }
+    for k in 0..3u64 { p.rustles[k].level = 0.0; p.rustles[k].lp = 0.0; p.rustles[k].lq = 0.0 }
+    p.board.clear()
+    p.reseed(seed)
+    p.asked = 1.0
+    p.turn = 0
+    p.flip = 0
+    p.pull = 0.0
+}

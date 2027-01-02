@@ -1,0 +1,160 @@
+/// Renders the keyboard instruments to sound files. It never opens a device.
+///
+/// `render FILE INSTRUMENT SECONDS [control=value ...] [pitch:velocity:start:end ...]` renders notes, with
+/// times in seconds. A note can end in `:attack=80,mute=50`. `pedal@time=value` moves a control. A file that
+/// ends in .wav gets 24 bits, any other plain 32-bit floats.
+///
+/// `speed` measures how long each instrument takes for 256 samples of a full chord, and `demo FOLDER` writes a
+/// phrase of each.
+namespace keysproof
+
+@derive(Copy) struct Ask { at: u64, kind: u64, pitch: i64 = 0, v: f64 = 0.0, touch: tone.Touch = tone.Touch {} }
+
+fn number(s: str) -> f64 { std.num.parse_f64(s) ?? 0.0 }
+fn samples(s: str) -> u64 { (number(s) * 48000.0).round().to_u64() }
+
+/// Plays what `words` ask for into memory.
+fn render(id: str, seconds: f64, words: [str]) -> Vec<f32> {
+    let p = keys.Player.new(id, 7)
+    let asks = heed(mut p, id, words)
+    play(mut p, move asks, seconds, 120.0)
+}
+/// Sets the controls that `words` name, and gives the notes among them.
+fn heed(mut p: keys.Player, id: str, words: [str]) -> Vec<Ask> {
+    let list = keys.controls(id)
+    let asks: Vec<Ask> = []
+    for w in words {
+        if w.contains("@") {
+            let a = w.split("@")
+            let b = a[1].split("=")
+            for i in 0..list.len() { if list[i].id == a[0] { asks.push(Ask { at: samples(b[0]), kind: 2, pitch: i.to_i64(), v: number(b[1]) }) } }
+        } else if w.contains("=") && !w.contains(":") {
+            let a = w.split("=")
+            if a[0] == "preset" { for q in keys.presets(id) { if q.name == a[1] { for (c, v) in q.values { for i in 0..list.len() { if list[i].id == c { p.set(i, v) } } } } } }
+            for i in 0..list.len() { if list[i].id == a[0] { p.set(i, number(a[1])) } }
+        } else if w.contains(":") {
+            let a = w.split(":")
+            asks.push(Ask { at: samples(a[2]), kind: 1, pitch: number(a[0]).to_i64(), v: number(a[1]), touch: if a.len() > 4 { touch_of(a[4]) } else { tone.Touch {} } })
+            asks.push(Ask { at: samples(a[3]), kind: 0, pitch: number(a[0]).to_i64() })
+        }
+    }
+    move asks
+}
+fn touch_of(s: str) -> tone.Touch {
+    let t = tone.Touch {}
+    for w in s.split(",") {
+        let a = w.split("=")
+        match a[0] {
+            "attack" => t.attack = number(a[1])
+            "mute" => t.mute = number(a[1])
+            "vibrato" => t.vibrato = .Some(number(a[1]))
+            "join" => t.join = .Some(match a[1] { "same" => .Same, "slide" => .Slide, _ => .New })
+            "bend" => t.bend = line_of(a[1])
+            "swell" => t.swell = line_of(a[1])
+            _ => {}
+        }
+    }
+    t
+}
+fn line_of(s: str) -> tone.Path {
+    let p = tone.Path.of([])
+    for w in s.split(";") { let a = w.split("/"); p.add(samples(a[0]), number(a[1])) }
+    p
+}
+fn play(mut p: keys.Player, move asks: Vec<Ask>, seconds: f64, bpm: f64) -> Vec<f32> {
+    asks.sort_by { (a: Ask, b: Ask) -> std.Ordering => a.at.cmp(b.at) }
+    let n = (seconds * 48000.0).to_u64()
+    let pcm = Vec.filled<f32>(n * 2, 0.0)
+    let (at, k): (u64, u64) = (0, 0)
+    while at < n {
+        let size = std.num.min(n - at, tone.BLOCK)
+        // A block ends where a control moves.
+        for a in asks { if a.kind == 2 && a.at > at && a.at < at + size { size = a.at - at } }
+        while k < asks.len() && asks[k].at < at + size {
+            let a = asks[k]
+            match a.kind { 0 => p.off(a.pitch, a.at - at), 1 => p.on(a.pitch, a.v, 1.0, a.at - at, a.touch), _ => p.set(a.pitch.to_u64(), a.v) }
+            k += 1
+        }
+        p.place(tone.Place { beat: at.to_f64() / 48000.0 * bpm / 60.0, bpm, running: true })
+        p.run(mut pcm.items.slice_mut(at * 2, (at + size) * 2))
+        at += size
+    }
+    move pcm
+}
+
+/// A sound file with 24 bits, left and right.
+fn wave(pcm: [f32]) -> Vec<u8> {
+    let b = std.bytes.Bytes.with_capacity(pcm.len * 3 + 44)
+    b.push_str("RIFF")
+    b.push_u32_le((36 + pcm.len * 3).to_u32())
+    b.push_str("WAVEfmt ")
+    b.push_u32_le(16u32)
+    b.push_u16_le(1u16)
+    b.push_u16_le(2u16)
+    b.push_u32_le(48000u32)
+    b.push_u32_le(288000u32)
+    b.push_u16_le(6u16)
+    b.push_u16_le(24u16)
+    b.push_str("data")
+    b.push_u32_le((pcm.len * 3).to_u32())
+    for v in pcm { b.push_u24_le((std.num.clamp(v.to_f64(), -1.0, 1.0) * 8388607.0).round().to_i64().to_u32()) }
+    std.bytes.Bytes.into_vec(move b)
+}
+
+fn floats(pcm: [f32]) -> Vec<u8> {
+    let b = std.bytes.Bytes.with_capacity(pcm.len * 4)
+    for v in pcm { b.push_u32_le(v.to_bits()) }
+    std.bytes.Bytes.into_vec(move b)
+}
+
+/// What 256 samples cost: ten held keys, 64 keys that all ring with the pedal down, and the blow of ten keys at once.
+fn speed(id: str) -> str {
+    let out = Vec.filled<f32>(512, 0.0)
+    let line = id.clone()
+    for many in [10u64, 64] {
+        let p = keys.Player.new(id, 3)
+        if many > 10 { p.set(0, 100.0) }
+        // A chord, or every key from the lowest on.
+        for i in 0..many { p.on(if many == 10 { [28i64, 40, 47, 52, 56, 59, 64, 68, 71, 76][i] } else { 24 + i.to_i64() }, 0.9, 1.0, i * 7) }
+        let times: Vec<u64> = []
+        for _ in 0..900u64 {
+            let t = std.perf.now_ns()
+            p.run(mut out.items.slice_mut(0, 512))
+            times.push(std.perf.now_ns() - t)
+        }
+        let first = times[0]
+        times.sort()
+        line = "${line}  ${many} keys ${times[450] / 1000} us, 99% ${times[891] / 1000} us, with the blows ${first / 1000} us"
+    }
+    let t = std.perf.now_ns()
+    let p = keys.Player.new(id, 3)
+    line = "${line}  new ${(std.perf.now_ns() - t) / 1000} us"
+    let _ = p.still()
+    line
+}
+
+pub fn main() needs { std.sys.Fs, std.sys.Env, std.sys.Stdio } fails { std.sys.IoError } {
+    let a = std.os.args()
+    if a.len() == 1 && a[0] == "speed" { for x in keys.all() { std.sys.Stdio.write_out("${speed(x.id)}\n")? }; return }
+    if a.len() == 2 && a[0] == "demo" {
+        for f in phrases() {
+            let p = keys.Player.new(f.id, 7)
+            let _ = heed(mut p, f.id, ["preset=${f.preset}"])
+            let (asks, end) = notes_of(f)
+            let pcm = play(mut p, move asks, end + 2.5, f.bpm)
+            let peak = 0.0
+            for v in pcm { peak = std.num.max(peak, v.to_f64().abs()) }
+            std.sys.Fs.write("${a[1]}/${f.name}.wav", wave(pcm))?
+            std.sys.Stdio.write_out("${f.name}: ${end + 2.5} s, peak ${peak}\n")?
+        }
+        return
+    }
+    if a.len() < 4 || a[0] != "render" { std.sys.Stdio.eprintln("render FILE INSTRUMENT SECONDS [control=value ...] [pitch:velocity:start:end ...]"); return }
+    let t = std.perf.now_ns()
+    let pcm = render(a[2], number(a[3]), a[4..a.len()])
+    let took = (std.perf.now_ns() - t).to_f64() / 1.0e9
+    let peak = 0.0
+    for v in pcm { peak = std.num.max(peak, v.to_f64().abs()) }
+    std.sys.Stdio.write_out("peak ${peak}, ${took / number(a[3]) * 100.0}% of one core\n")?
+    std.sys.Fs.write(a[1], if a[1].ends_with(".wav") { wave(pcm) } else { floats(pcm) })?
+}

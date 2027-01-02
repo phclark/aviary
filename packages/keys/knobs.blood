@@ -1,0 +1,72 @@
+/// The controls of each instrument. Inside, every control has one fixed number whatever instrument shows it.
+namespace keys
+
+const PEDAL: u64 = 0
+const SOFT: u64 = 1
+const HAMMER: u64 = 2
+const LID: u64 = 3
+const DETUNE: u64 = 4
+const RINGS: u64 = 5
+const BODY: u64 = 6
+const DYNAMICS: u64 = 7
+const SUSTAIN: u64 = 8
+const DAMPERS: u64 = 9
+const NOISE: u64 = 10
+const STRETCH: u64 = 11
+const WIDTH: u64 = 12
+const FINE: u64 = 13
+const LEVEL: u64 = 14
+const KNOBS: u64 = 40
+
+fn plain(id: str, name: str, group: str, hint: str) -> tone.Control {
+    tone.Control { id: id.clone(), name: name.clone(), group: group.clone(), hint: hint.clone(), unit: "%" }
+}
+fn about(id: str, name: str, group: str, low: i64, high: i64, hint: str) -> tone.About {
+    // Once a hammer has hit, nothing but the damper can change the note: no vibrato, no bend, no swell and no slur.
+    tone.About { id: id.clone(), name: name.clone(), group: group.clone(), hint: hint.clone(), low, high, hears: tone.Hears { attack: true, mute: true } }
+}
+
+fn knob(k: u64, usual: f64, front: bool) -> tone.Control {
+    let t = match k {
+        PEDAL => plain("pedal", "Sustain pedal", "Pedals", "Lifts the dampers. Half way down they still touch the strings a little.")
+        SOFT => plain("soft", "Soft pedal", "Pedals", "Softer and rounder: a grand hits fewer strings, an upright from nearer.")
+        HAMMER => plain("hammers", "Hammers", "Strings", "From soft, woolly felt to hard, bright felt.")
+        LID => plain("lid", "Lid", "Body", "From closed and dull to open and bright.")
+        DETUNE => plain("detune", "Detuning", "Strings", "How far apart the strings of each key are. From pure to a bar piano.")
+        RINGS => plain("ring", "Ringing along", "Strings", "How much open strings answer the ones that are played.")
+        BODY => plain("body", "Soundboard", "Body", "From the bare strings to a big, warm board.")
+        DYNAMICS => plain("dynamics", "Dynamics", "Playing", "How much hard and soft playing differ.")
+        SUSTAIN => plain("sustain", "Ring time", "Strings", "How long the strings ring. 50 is like the real instrument.")
+        DAMPERS => plain("dampers", "Dampers", "Playing", "From worn felt that stops notes slowly to firm felt.")
+        NOISE => plain("noise", "Mechanical noise", "Playing", "The keys, the dampers and the pedal.")
+        STRETCH => plain("stretch", "Stretched tuning", "Strings", "How much wider than pure the octaves are. 100 is how a tuner does it.")
+        WIDTH => plain("width", "Width", "Output", "How far the low and high keys are apart.")
+        FINE => tone.Control { low: -100.0, high: 100.0, unit: "cents", ..plain("fine", "Fine tune", "Strings", "Tunes the whole instrument.") }
+        _ => tone.Control { low: -24.0, high: 12.0, unit: "dB", ..plain("level", "Level", "Output", "How loud the instrument is.") }
+    }
+    tone.Control { usual, front, ..move t }
+}
+
+/// The controls of an instrument: which, their usual value, and whether they are seen at once.
+fn panel(id: str) -> Vec<(u64, f64, bool)> {
+    let low = id == "uprightpiano"
+    [
+        (PEDAL, 0.0, true), (SOFT, 0.0, true), (HAMMER, 50.0, true), (LID, 70.0, true), (DETUNE, if low { 38.0 } else { 30.0 }, true), (RINGS, 50.0, true), (BODY, 50.0, true), (DYNAMICS, 50.0, true)
+        (SUSTAIN, 50.0, false), (DAMPERS, 50.0, false), (NOISE, if low { 40.0 } else { 30.0 }, false), (STRETCH, 100.0, false), (WIDTH, if low { 40.0 } else { 50.0 }, false), (FINE, 0.0, false), (LEVEL, 0.0, false)
+    ]
+}
+
+/// The instruments.
+pub fn all() -> Vec<tone.About> {
+    [
+        about("grand", "Grand piano", "Pianos", 21, 108, "A concert grand. Play it hard and it gets bright, softly and it sings.")
+        about("uprightpiano", "Upright piano", "Pianos", 21, 108, "The piano in the living room: closer, woodier and a little out of tune.")
+    ]
+}
+
+/// The controls of the instrument `id`, in the order of its panel.
+pub fn controls(id: str) -> Vec<tone.Control> {
+    let out: Vec<tone.Control> = []
+    for (k, usual, front) in panel(id) { out.push(knob(k, usual, front)) }
+    move out
+}

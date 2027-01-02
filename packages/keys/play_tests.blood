@@ -1,0 +1,190 @@
+/// How the instruments behave in the hands of Starling: what the contract in packages/tone asks for.
+namespace keys
+
+const IDS: [str; 2] = ["grand", "uprightpiano"]
+const GRIP: [i64; 10] = [28, 40, 47, 52, 56, 59, 64, 68, 71, 76]
+/// Runs a player into fresh memory, in blocks of the sizes given in turn.
+fn blocks(mut p: Player, n: u64, sizes: [u64]) -> Vec<f32> {
+    let out = Vec.filled<f32>(n * 2, 0.0)
+    let (at, k): (u64, u64) = (0, 0)
+    while at < n {
+        let size = std.num.min(sizes[k % sizes.len], n - at)
+        p.run(mut out.items.slice_mut(at * 2, (at + size) * 2))
+        at += size
+        k += 1
+    }
+    move out
+}
+fn loudest(pcm: [f32]) -> f64 { let m = 0.0; for v in pcm { if !(v.to_f64().abs() < 1.0e9) { wrong("not a number") }; m = std.num.max(m, v.to_f64().abs()) }; m }
+
+test "panels, presets and suggestions make sense" {
+    let family = all()
+    assert family.len() == IDS.len
+    for a in family {
+        assert controls(a.id).len() > 10 && a.low < a.high && a.hint.len() > 10
+        let list = controls(a.id)
+        let front: u64 = 0
+        for i in 0..list.len() {
+            let c = list[i]
+            assert c.keep(c.usual) == c.usual && c.low < c.high && c.hint.len() > 10 && c.group.len() > 0
+            assert c.choices.len() == 0 || c.high == (c.choices.len() - 1).to_f64()
+            if c.front { front += 1 }
+            for j in 0..i { assert list[j].id != c.id && list[j].name != c.name }
+        }
+        assert front >= 4 && front <= 8
+        let ready = presets(a.id)
+        if ready.len() < 6 || ready.len() > 12 { wrong("${a.id} has ${ready.len()} presets") }
+        for i in 0..ready.len() {
+            for j in 0..i { assert ready[j].name != ready[i].name }
+            for (id, v) in ready[i].values {
+                let found = false
+                for c in list { if c.id == id { found = true; assert c.keep(v) == v } }
+                if !found { wrong("${ready[i].name} asks for ${id}") }
+            }
+            assert suggests(a.id, ready[i].name).len() > 0
+        }
+    }
+    assert suggests("kazoo", "") == [] && presets("kazoo") == []
+}
+
+fn play(id: str, sizes: [u64]) -> Vec<f32> {
+    let p = Player.new(id, 11)
+    for k in GRIP { p.on(k, 0.7, 1.0, 100) }
+    let out = blocks(mut p, 2560, sizes)
+    p.set(0, 100.0)
+    p.off(40, 77)
+    p.on(43, 0.5, 1.0, 190)
+    out.append_cloned(blocks(mut p, 2560, sizes))
+    p.set(0, 0.0)
+    for k in GRIP { p.off(k, 33) }
+    out.append_cloned(blocks(mut p, 2560, sizes))
+    move out
+}
+
+test "the same calls give the same sound, whatever the blocks" {
+    for id in IDS {
+        let a = play(id, [256])
+        for b in [play(id, [1, 2, 31, 64]), play(id, [97]), play(id, [256])] { for i in 0..a.len() { if a[i] != b[i] { wrong("${id} depends on the blocks from sample ${i / 2}: ${a[i]} and ${b[i]}") } } }
+        // After hush it is like a new one with the same controls, even if those were turned while it sounded.
+        let (new, p) = (Player.new(id, 11), Player.new(id, 11))
+        for k in GRIP { p.on(k, 0.7, 1.0, 5) }
+        let _ = blocks(mut p, 3000, [256])
+        for i in 0..p.controls.len() { if p.controls[i].id != "level" { let v = p.controls[i].low * 0.4 + p.controls[i].high * 0.6; p.set(i, v); new.set(i, v) } }
+        for k in GRIP { new.on(k, 0.7, 1.0, 5) }
+        let first = blocks(mut new, 3000, [256])
+        let _ = blocks(mut p, 1111, [256])
+        p.hush()
+        assert p.still()
+        for k in GRIP { p.on(k, 0.7, 1.0, 5) }
+        if first != blocks(mut p, 3000, [256]) { wrong("${id} is not new after hush") }
+    }
+}
+
+test "a finished sound becomes exact silence" {
+    for id in IDS {
+        let p = Player.new(id, 3)
+        assert p.still()
+        for k in GRIP { p.on(k, 0.9, 1.0, 0) }
+        let _ = blocks(mut p, 9600, [256])
+        assert !p.still()
+        for k in GRIP { p.off(k, 0) }
+        let t: u64 = 0
+        while !p.still() && t < 1000 { let _ = blocks(mut p, 4800, [256]); t += 1 }
+        if t > 100 { wrong("${id} is not silent after ${t / 10} s") }
+        for v in blocks(mut p, 1000, [256]) { assert v == 0.0 }
+    }
+}
+
+test "only new asks for memory" {
+    for id in IDS {
+        let p = Player.new(id, 3)
+        let out = Vec.filled<f32>(512, 0.0)
+        let before = std.perf.heap_allocs()
+        for i in 0..p.map.len() { p.set(i, 60.0) }
+        for k in GRIP { p.on(k, 0.8, 1.0, 3) }
+        for i in 0..40u64 {
+            p.place(tone.Place { beat: i.to_f64() * 0.01, bpm: 120.0, running: true })
+            p.run(mut out.items.slice_mut(0, 512))
+            p.set(i % p.map.len(), 40.0)
+            if i == 20 { for k in GRIP { p.off(k, 9); p.on(k + 2, 0.6, 1.0, 20) } }
+            let _ = p.still()
+        }
+        p.hush()
+        assert std.perf.heap_allocs() == before
+    }
+}
+
+test "full chords stay below full scale" {
+    for id in IDS { for one in presets(id) {
+        let p = Player.new(id, 3)
+        for (name, v) in one.values { for i in 0..p.controls.len() { if p.controls[i].id == name { p.set(i, v) } } }
+        for k in GRIP { p.on(k, 1.0, 1.0, 0) }
+        let m = loudest(blocks(mut p, 14400, [256]))
+        if m > 1.0 || m < 0.03 { wrong("${one.name} of ${id} reaches ${m}") }
+    } }
+}
+
+test "no setting and no key breaks anything" {
+    for id in IDS {
+        let c = Chance { s: 77 }
+        for turn in 0..6u64 {
+            let p = Player.new(id, turn)
+            for i in 0..p.controls.len() {
+                let k = p.controls[i].clone()
+                p.set(i, match turn { 0 => k.low, 1 => k.high, _ => k.low + (k.high - k.low) * (c.even() * 0.5 + 0.5) })
+            }
+            let keys: [i64; 7] = [0, 127, 21, 60, 61, 72, 107]
+            for k in keys { p.on(k, 1.0, 1.0, 0) }
+            let m = loudest(blocks(mut p, 4800, [256]))
+            for k in keys { p.on(k + 1, 1.0, 1.0, 0) }
+            m = std.num.max(m, loudest(blocks(mut p, 4800, [256])))
+            for i in 0..p.controls.len() { let k = p.controls[i].clone(); p.set(i, k.low + (k.high - k.low) * (c.even() * 0.5 + 0.5)) }
+            for k in keys { p.off(k, 7); p.off(k + 1, 0) }
+            m = std.num.max(m, loudest(blocks(mut p, 9600, [256])))
+            // 12 dB more from the level, and seven keys at once.
+            if m > 16.0 { wrong("${id} reaches ${m} in turn ${turn}") }
+        }
+        // Numbers that are none.
+        let p = Player.new(id, 1)
+        p.on(60, 0.0 / 0.0, 0.0 / 0.0, 0)
+        p.on(-99999, 9.0, 1.0, 0)
+        p.on(99999, -9.0, 1.0, 0)
+        p.set(0, 0.0 / 0.0)
+        p.set(999, 1.0)
+        assert loudest(blocks(mut p, 2000, [256])) < 4.0
+    }
+}
+
+/// `keys-proof speed` measures it in a fast build: 0.3 ms with 64 keys. Tests are built with more checks and run beside each
+/// other, so this only notices when something is far off.
+test "64 keys that ring with the pedal down cost little" {
+    for id in IDS {
+        let best: u64 = 0xffffffff
+        let p = Player.new(id, 3)
+        let out = Vec.filled<f32>(512, 0.0)
+        p.set(0, 100.0)
+        for k in 30..94i64 { p.on(k, 0.9, 1.0, 0) }
+        for _ in 0..40u64 { let t = std.perf.now_ns(); p.run(mut out.items.slice_mut(0, 512)); best = std.num.min(best, std.perf.now_ns() - t) }
+        if best > 20000000 { wrong("${id} takes ${best} ns for 256 samples") }
+        let t = std.perf.now_ns()
+        let _ = Player.new(id, 3)
+        if std.perf.now_ns() - t > 600000000 { wrong("${id} takes too long to set up") }
+    }
+}
+
+fn heard(move p: Player) -> Vec<f32> { p.on(64, 0.7, 1.0, 9); p.on(71, 0.7, 1.0, 9); blocks(mut p, 9600, [256]) }
+test "players may be made on one thread and play on others, all at once" {
+    provide { std.tasks.PoolTasks } { for id in IDS {
+        let alone = heard(Player.new(id, 4))
+        let line = std.sync.Channel<Player>.new(4)
+        scope {
+            let (a, b) = (fork { let _ = line.try_send(Player.new(id, 4)) }, fork { let _ = line.try_send(Player.new(id, 4)) })
+            a.join_ok()
+            b.join_ok()
+            let (c, d) = (fork { match line.try_recv() { .Ok(p) => heard(move p), .Err(_) => [] } }, fork { match line.try_recv() { .Ok(p) => heard(move p), .Err(_) => [] } })
+            let (x, y) = (c.join_ok(), d.join_ok())
+            assert x == alone && y == alone
+        }
+        std.sync.Channel.release(move line)
+    } }
+}

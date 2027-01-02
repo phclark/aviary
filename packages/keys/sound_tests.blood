@@ -1,0 +1,193 @@
+/// What the pianos sound like, measured in what they play.
+namespace keys
+
+fn wrong(what: str) { let _ = dbg(what.clone()); assert false }
+@derive(Copy) struct Note { pitch: i64, velocity: f64 = 0.7, from: f64 = 0.0, to: f64 = 99.0, touch: tone.Touch = tone.Touch {} }
+/// A control that moves at a time in s.
+@derive(Copy) struct Move { at: f64, control: u64, to: f64 }
+
+fn ready_player(id: str, values: [(str, f64)]) -> Player {
+    let p = Player.new(id, 5)
+    for (name, v) in values { let found = false; for i in 0..p.controls.len() { if p.controls[i].id == name { p.set(i, v); found = true } }; if !found { wrong("no control ${name}") } }
+    move p
+}
+/// What a few notes sound like, in the middle between the sides.
+fn sound(id: str, values: [(str, f64)], notes: [Note], moves: [Move], seconds: f64) -> Vec<f64> {
+    let p = ready_player(id, values)
+    let n = (seconds * HZ).to_u64()
+    let pcm = Vec.filled<f32>(n * 2, 0.0)
+    let at: u64 = 0
+    while at < n {
+        let size = std.num.min(n - at, 256)
+        for m in moves { let t = (m.at * HZ).round().to_u64(); if t == at { p.set(m.control, m.to) } else if t > at && t < at + size { size = t - at } }
+        for e in notes {
+            let (a, b) = ((e.from * HZ).round().to_u64(), (e.to * HZ).round().to_u64())
+            if a >= at && a < at + size { p.on(e.pitch, e.velocity, 1.0, a - at, e.touch) }
+            if b >= at && b < at + size { p.off(e.pitch, b - at) }
+        }
+        p.run(mut pcm.items.slice_mut(at * 2, (at + size) * 2))
+        at += size
+    }
+    let out = zeros(n)
+    for i in 0..n { out[i] = (pcm[i * 2].to_f64() + pcm[i * 2 + 1].to_f64()) * 0.5 }
+    move out
+}
+/// The loudness in dB of 50 ms from a time on.
+fn loud_at(x: [f64], t: f64) -> f64 { let s = 1.0e-30; let a = (t * HZ).to_u64(); for i in a..a + 2400 { s += x[i] * x[i] }; 10.0 * (s / 2400.0).log10() }
+/// How strong a frequency is in `n` samples from a time on, in dB, and where in its swing it is.
+fn swing(x: [f64], t: f64, n: u64, hz: f64) -> Two {
+    let (re, im) = (0.0f64, 0.0f64)
+    let a = (t * HZ).to_u64()
+    for i in 0..n { let (w, h) = (TAU * hz * i.to_f64() / HZ, 0.5 - 0.5 * (TAU * i.to_f64() / n.to_f64()).cos()); re += x[a + i] * h * w.cos(); im -= x[a + i] * h * w.sin() }
+    Two { re: re * 4.0 / n.to_f64(), im: im * 4.0 / n.to_f64() }
+}
+fn level(x: [f64], t: f64, n: u64, hz: f64) -> f64 { let s = swing(x, t, n, hz); 10.0 * (s.re * s.re + s.im * s.im + 1.0e-30).log10() }
+/// The frequency near `hz`, from how far its swing turns in half the time.
+fn exactly(x: [f64], t: f64, n: u64, hz: f64) -> f64 {
+    let f = hz
+    for _ in 0..4u64 {
+        let (a, b) = (swing(x, t, n, f), swing(x, t + 0.1, n, f))
+        let turn = b.mul(Two { re: a.re, im: -a.im }).mul(Two { re: (TAU * f * 0.1).cos(), im: -(TAU * f * 0.1).sin() })
+        let angle = (turn.im / std.num.max((turn.re * turn.re + turn.im * turn.im).sqrt() + turn.re, 1.0e-30)).atan() * 2.0
+        f += angle / TAU / 0.1
+    }
+    f
+}
+/// The middle of the power in frequency, in Hz.
+fn bright(x: [f64]) -> f64 { let (a, b) = (0.0f64, 1.0e-30f64); for i in 1..x.len { let d = x[i] - x[i - 1]; a += d * d; b += x[i] * x[i] }; (a / b).sqrt() * HZ / TAU }
+
+const DRY: [(str, f64); 2] = [("noise", 0.0), ("ring", 0.0)]
+
+test "strings are tuned like those of a piano" {
+    for id in IDS {
+        let p = Player.new(id, 1)
+        let last = 0.0
+        for k in [33i64, 45, 57, 69, 81, 93] {
+            let w = p.piano.wires[k.to_u64()]
+            let x = sound(id, [("noise", 0.0), ("ring", 0.0), ("detune", 0.0)], [Note { pitch: k }], [], 1.6)
+            let (one, four) = (exactly(x, if k < 40 { 1.2 } else { 0.3 }, 9600, w.f), exactly(x, 0.1, 9600, 4.0 * w.f * sharp(w.b, 4.0)))
+            let off = 1200.0 * (one / w.f).log2()
+            if off.abs() > 0.8 { wrong("${id} ${k} is ${off} cents off") }
+            // Its fourth partial is higher than four times the first, by as much as the steel is stiff.
+            let wide = 1200.0 * (four / one / 4.0).log2()
+            if (wide - 1200.0 * sharp(w.b, 4.0).log2()).abs() > 1.0 { wrong("${id} ${k}: the fourth partial is ${wide} cents high") }
+            // Octaves are a little wider than pure.
+            let cents = 1200.0 * (w.f / hertz(k.to_f64())).log2()
+            if k > 33 && cents < last { wrong("${id} ${k}: an octave is too narrow") }
+            last = cents
+        }
+        assert (p.piano.wires[69].f - 440.0).abs() < 0.001
+        let (a0, c8) = (1200.0 * (p.piano.wires[21].f / 27.5).log2(), 1200.0 * (p.piano.wires[108].f / hertz(108.0)).log2())
+        if a0 > -5.0 || a0 < -35.0 || c8 < 12.0 || c8 > 40.0 { wrong("${id} is stretched from ${a0} to ${c8} cents") }
+    }
+}
+
+test "what the tables say agrees with what was measured" {
+    // J. Chabassier, A. Chaigne and P. Joly: the tension in N, and how stiff their strings are.
+    let m = make("grand")
+    for (k, pull, b) in [(27u64, 1781.0f64, 6.9e-5f64), (36, 865.0, 3.6e-5), (53, 774.0, 1.66e-4), (73, 684.0, 9.6e-4), (91, 587.0, 4.3e-3)] {
+        let w = m.wire(k)
+        let length = 0.0
+        for s in m.scale { if s.key == k.to_f64() { length = s.length } }
+        let t = w.z * 2.0 * length * w.f
+        if (t / pull - 1.0).abs() > 0.06 || (w.b / b - 1.0).abs() > 0.08 { wrong("key ${k}: ${t} N, ${w.b}") }
+    }
+}
+
+test "the hammer stays shorter on the strings when it comes faster" {
+    let (out, work) = (zeros(BLOW), zeros(STEPS * 2))
+    for id in IDS { let m = make(id); for (k, least, most) in [(21u64, 2.2f64, 5.0f64), (48, 1.8, 4.5), (72, 1.1, 3.0), (96, 0.5, 2.0), (108, 0.3, 1.6)] {
+        let w = m.wire(k)
+        let last = 99.0
+        for v in [0.5f64, 1.5, 3.0, 5.0] {
+            let n = w.strike(v, 1.0, w.n.to_f64(), mut out, mut work)
+            let (sum, ms) = (0.0f64, n.to_f64() / 48.0)
+            for i in 0..n { sum += out[i] }
+            if ms > last || ms > most || ms < least { wrong("${id} ${k} at ${v} m/s: ${ms} ms") }
+            // It cannot come back faster than it came.
+            let push = sum / HZ / w.mass / v
+            if push > 2.0 || push < 1.0 { wrong("${id} ${k} at ${v} m/s is pushed ${push} times") }
+            last = ms
+        }
+    } }
+}
+
+test "a harder blow is louder and brighter" {
+    for id in IDS { for k in [33i64, 52, 66, 78] {
+        let (loud, high) = (-200.0f64, 0.0f64)
+        for v in [0.2f64, 0.45, 0.7, 0.95] {
+            let x = sound(id, DRY, [Note { pitch: k, velocity: v }], [], 0.35)
+            let (l, b) = (loud_at(x, 0.1), bright(x))
+            if l < loud + 4.0 || b < high * 1.01 { wrong("${id} ${k} at ${v}: ${l} dB, ${b} Hz after ${loud} dB, ${high} Hz") }
+            loud = l
+            high = b
+        }
+    } }
+}
+
+/// How loud it is in dB, as the ear has it: between the plain power and the A curve.
+fn ears(x: [f64], from: f64, seconds: f64) -> f64 {
+    let n = (seconds * HZ).to_u64()
+    let a = (from * HZ).to_u64()
+    // What is above 450 Hz is close enough to the A curve here.
+    let (p, q, low) = (1.0e-30f64, 1.0e-30f64, 0.0f64)
+    for i in a..a + n { low += (x[i] - low) * 0.06; p += x[i] * x[i]; q += (x[i] - low) * (x[i] - low) }
+    4.0 * (p / n.to_f64()).log10() + 6.0 * (q / n.to_f64()).log10()
+}
+test "neighbouring keys are equally loud, soft or hard" {
+    for id in IDS { for v in [0.45f64, 0.8] {
+        let (row, k): (Vec<f64>, i64) = ([], 24)
+        while k <= 104 { row.push(ears(sound(id, DRY, [Note { pitch: k, velocity: v }], [], 0.55), 0.02, 0.5)); k += 2 }
+        for i in 2..row.len() - 2 {
+            let around = (row[i - 2] + row[i - 1] + row[i + 1] + row[i + 2]) / 4.0
+            if (row[i] - around).abs() > 4.0 { wrong("${id} ${24 + 2 * i} at ${v} is ${row[i] - around} dB off its neighbours") }
+        }
+        let (low, high) = (999.0f64, -999.0f64)
+        // Up to C6. Above that they are meant to get softer.
+        for i in 0..31u64 { low = std.num.min(low, row[i]); high = std.num.max(high, row[i]) }
+        if high - low > 7.0 { wrong("${id} at ${v}: ${high - low} dB from key to key") }
+    } }
+}
+
+test "a note fades fast at first and slowly later" {
+    // G. Weinreich measured about 8 dB a second at the start of D#4, and less than a quarter of it later.
+    for id in IDS { for k in [51i64, 56, 63, 68] {
+        let x = sound(id, DRY, [Note { pitch: k }], [], 5.2)
+        let (first, later) = ((loud_at(x, 0.1) - loud_at(x, 0.9)) / 0.8, (loud_at(x, 3.0) - loud_at(x, 5.0)) / 2.0)
+        if first < 4.0 || first > 26.0 || later > first * 0.75 || later < -2.0 { wrong("${id} ${k} fades by ${first} and then ${later} dB a second") }
+    } }
+    // Low strings ring much longer than high ones.
+    let (low, high) = (sound("grand", DRY, [Note { pitch: 28 }], [], 2.1), sound("grand", DRY, [Note { pitch: 100 }], [], 2.1))
+    assert loud_at(low, 0.1) - loud_at(low, 2.0) < 14.0 && loud_at(high, 0.1) - loud_at(high, 2.0) > 30.0
+}
+
+test "strings that swing together push the bridge together" {
+    // Two strings in tune: one way loses twice what each alone would, the other nothing.
+    let w = ways([-0.001, 0.001, 0.0], 2, Two { re: 1.0 }, [0.5, 0.5, 0.0], [0.5, 0.5, 0.0])
+    let (fast, slow) = if w[0].turn.re < w[1].turn.re { (w[0], w[1]) } else { (w[1], w[0]) }
+    assert (fast.turn.re + 2.0).abs() < 0.001 && slow.turn.re.abs() < 0.001 && (fast.hit.re - 1.0).abs() < 0.001
+    // Far apart they don't know of each other.
+    let f = ways([-50.0, 0.0, 50.0], 3, Two { re: 1.0 }, [0.3, 0.4, 0.3], [0.5, 0.5, 0.0])
+    for i in 0..3u64 { assert (f[i].turn.re + 1.0).abs() < 0.02 }
+    // However they hang together, a blow begins with the whole of it, and nothing grows.
+    let c = Chance { s: 3 }
+    for _ in 0..200u64 {
+        let n = 2 + c.next() % 2
+        let g = ways([-0.1 - 4.0 * c.even().abs(), 0.1 + 4.0 * c.even().abs(), c.even() * 0.09], n, Two { re: 0.02 + c.even().abs(), im: 0.3 * c.even() }, [0.4, 0.6, 0.0], [0.5, 0.5, 0.0])
+        let (sum, tied) = (Two {}, Two {})
+        for i in 0..n { sum = sum.add(g[i].hit); tied = tied.add(g[i].tied); assert g[i].turn.re < 1.0e-6 }
+        if (sum.re - 1.0).abs() > 1.0e-5 || sum.im.abs() > 1.0e-5 || (tied.re - n.to_f64()).abs() > 1.0e-4 { wrong("the ways add up to ${sum.re} and ${tied.re}") }
+    }
+}
+
+test "the soft pedal and the touch change the blow" {
+    for id in IDS { for k in [43i64, 60, 74] {
+        let usual = sound(id, DRY, [Note { pitch: k, velocity: 0.6, touch: tone.Touch {} }], [], 0.8)
+        let soft = sound(id, [("noise", 0.0), ("ring", 0.0), ("soft", 100.0)], [Note { pitch: k, velocity: 0.6, touch: tone.Touch {} }], [], 0.8)
+        let d = loud_at(usual, 0.1) - loud_at(soft, 0.1)
+        if d < 1.0 || d > 9.0 { wrong("${id} ${k}: the soft pedal takes ${d} dB") }
+        let (hard, slow, short) = (sound(id, DRY, [Note { pitch: k, velocity: 0.6, touch: tone.Touch { attack: 100.0 } }], [], 0.8), sound(id, DRY, [Note { pitch: k, velocity: 0.6, touch: tone.Touch { attack: -100.0 } }], [], 0.8), sound(id, DRY, [Note { pitch: k, velocity: 0.6, touch: tone.Touch { mute: 60.0 } }], [], 0.8))
+        if bright(hard) < bright(usual) * 1.02 || bright(slow) > bright(usual) * 0.99 { wrong("${id} ${k}: attack ${bright(slow)}, ${bright(usual)}, ${bright(hard)} Hz") }
+        if loud_at(short, 0.7) > loud_at(usual, 0.7) - 20.0 { wrong("${id} ${k}: a muted note rings") }
+    } }
+}

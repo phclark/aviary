@@ -1,0 +1,191 @@
+/// A player with an instrument: keys go in, sound comes out.
+namespace keys
+
+/// Events that can wait for one block.
+const WAITING: u64 = 256
+
+@derive(Copy) struct Event { at: u64 = 0, down: bool = false, pitch: i64 = 0, velocity: f64 = 0.0, level: f64 = 1.0, touch: tone.Touch = tone.Touch {} }
+
+pub struct Player {
+    priv id: str, priv seed: u64
+    priv map: Vec<u64>, priv controls: Vec<tone.Control>
+    /// Where the controls stand, and where they are going.
+    priv now: [f64; 40], priv to: [f64; 40]
+    priv clock: u64 = 0
+    priv events: Vec<Event>, priv waiting: u64 = 0
+    priv piano: Piano, priv ask: Ask = Ask {}
+    /// The strings that the controls ask for are not the usual ones. And those are to be worked out again.
+    priv other: bool = false, priv retune: bool = false
+    priv left: Vec<f64>, priv right: Vec<f64>, priv dry_left: Vec<f64>, priv dry_right: Vec<f64>
+    /// How loud the board, what goes past it, the highs and the sides are, and how they move in each sample.
+    priv mix: [f64; 4] = [0.0f64; 4], priv step: [f64; 4] = [0.0f64; 4]
+    priv shade: [f64; 2] = [0.0f64; 2]
+    priv peak: f64 = 0.0, priv silent: bool = true
+}
+
+/// Sets up one instrument with all the memory it will ever need.
+pub fn Player.new(id: str, seed: u64) -> Player {
+    let list = panel(id)
+    let p = Player {
+        id: id.clone(), seed, map: [x.0 for x in list], controls: controls(id), now: [0.0f64; 40], to: [0.0f64; 40], events: Vec.filled<Event>(WAITING, Event {}), piano: Piano.new(id, seed)
+        left: zeros(TICK), right: zeros(TICK), dry_left: zeros(TICK), dry_right: zeros(TICK)
+    }
+    for (k, usual, _) in list { p.now[k] = usual; p.to[k] = usual }
+    p.strings(true)
+    p.piano.even()
+    p.mix = p.mixes()
+    move p
+}
+
+/// Gives the strings what the controls ask for.
+fn Player.strings(mut p: Player, at_once: bool) {
+    let t = Tuned {
+        detune: if p.to[DETUNE] == 0.0 { 0.0 } else { 0.9 * std.f64.exp2((p.to[DETUNE] - 30.0) / 17.5) }, fade: std.f64.exp2((50.0 - p.to[SUSTAIN]) / 20.0), firm: p.piano.make.firm * std.f64.exp2((p.to[DAMPERS] - 50.0) / 20.0)
+        bridge: p.piano.make.bridge * std.f64.exp2((p.to[SUSTAIN] - 50.0) / 40.0)
+    }
+    p.piano.tune(t, p.to[FINE], p.to[STRETCH] / 100.0, at_once)
+}
+/// Whether a control changes the strings themselves.
+fn strung(k: u64) -> bool { k == DETUNE || k == SUSTAIN || k == DAMPERS || k == STRETCH || k == FINE }
+/// While nothing sounds: the usual strings are there at once, and others come one by one, so that it always begins the same way.
+fn Player.restring(mut p: Player) {
+    let other = false
+    for i in 0..p.map.len() { if strung(p.map[i]) && p.to[p.map[i]] != p.controls[i].usual { other = true } }
+    if other || p.other { p.strings(!other) }
+    p.other = other
+    p.retune = false
+}
+
+pub fn Player.set(mut p: Player, i: u64, v: f64) {
+    if i >= p.map.len() { return }
+    let k = p.map[i]
+    let was = p.to[k]
+    p.to[k] = p.controls[i].keep(v)
+    // The pedals move as fast as the foot, and strings are tuned one by one anyway.
+    if p.silent || k == PEDAL || k == SOFT || strung(k) { p.now[k] = p.to[k] }
+    if strung(k) && p.to[k] != was { if p.silent { p.restring() } else { p.other = true; p.retune = true } }
+    if p.silent { p.mix = p.mixes(); p.piano.asked = p.asks().weight }
+}
+
+pub fn Player.on(mut p: Player, pitch: i64, velocity: f64, level: f64, at: u64, touch: tone.Touch = tone.Touch {}) {
+    p.wait(Event { at: p.clock + at, down: true, pitch, velocity: tame(velocity, 1.0), level: tame(level, 4.0), touch: touch.keep() })
+}
+pub fn Player.off(mut p: Player, pitch: i64, at: u64) { p.wait(Event { at: p.clock + at, pitch }) }
+fn tame(v: f64, high: f64) -> f64 { if v >= 0.0 { std.num.min(v, high) } else { 0.0 } }
+
+/// Keeps events in the order of their time, and of their arrival where that is the same.
+priv fn Player.wait(mut p: Player, e: Event) {
+    // There are no keys beyond the ends of the keyboard.
+    if e.pitch < 21 || e.pitch > 108 || (!e.down && p.silent) { return }
+    p.silent = false
+    if p.waiting == WAITING {
+        if e.down { return }
+        // Nothing may hang, so a key that goes up takes the place of the last one that went down.
+        let i = WAITING
+        while i > 0 && !p.events[i - 1].down { i -= 1 }
+        if i == 0 { return }
+        for j in i..WAITING { p.events[j - 1] = p.events[j] }
+        p.waiting -= 1
+    }
+    let i = p.waiting
+    while i > 0 && p.events[i - 1].at > e.at { p.events[i] = p.events[i - 1]; i -= 1 }
+    p.events[i] = e
+    p.waiting += 1
+}
+
+/// Nothing bends a piano.
+pub fn Player.bend(_p: Player, _semitones: f64) {}
+/// Nor does the wheel do anything to it.
+pub fn Player.wheel(_p: Player, _v: f64) {}
+pub fn Player.place(_p: Player, _at: tone.Place) {}
+/// True when nothing sounds and nothing is about to.
+pub fn Player.still(p: Player) -> bool { p.silent }
+
+pub fn Player.hush(mut p: Player) {
+    p.clock = 0
+    p.waiting = 0
+    p.piano.clear(p.seed)
+    p.now = p.to
+    p.restring()
+    p.ask = Ask {}
+    p.piano.asked = p.asks().weight
+    p.mix = p.mixes()
+    p.step = [0.0f64; 4]
+    p.shade = [0.0f64; 2]
+    p.peak = 0.0
+    p.silent = true
+}
+
+pub fn Player.run(mut p: Player, mut out: [f32]) {
+    let n = out.len / 2
+    if p.silent { p.clock += n; return }
+    let at: u64 = 0
+    while at < n {
+        if p.clock % TICK == 0 { p.tick() }
+        p.hear()
+        let k = std.num.min(n - at, TICK - p.clock % TICK)
+        if p.waiting > 0 { k = std.num.min(k, p.events[0].at - p.clock) }
+        for i in 0..k { p.left[i] = 0.0; p.right[i] = 0.0; p.dry_left[i] = 0.0; p.dry_right[i] = 0.0 }
+        p.piano.run(p.clock % TICK, k, p.ask, mut p.left, mut p.right, mut p.dry_left, mut p.dry_right)
+        for i in 0..k {
+            for j in 0..4u64 { p.mix[j] += p.step[j] }
+            let l = p.left[i] * p.mix[0] + p.dry_left[i] * p.mix[1]
+            let r = p.right[i] * p.mix[0] + p.dry_right[i] * p.mix[1]
+            p.shade[0] += (l - p.shade[0]) * LIDDED
+            p.shade[1] += (r - p.shade[1]) * LIDDED
+            l = p.shade[0] + (l - p.shade[0]) * p.mix[2]
+            r = p.shade[1] + (r - p.shade[1]) * p.mix[2]
+            let (mid, side) = ((l + r) * 0.5, (l - r) * 0.5 * p.mix[3])
+            p.peak = std.num.max(p.peak, mid.abs() + side.abs())
+            out[(at + i) * 2] += (mid + side).to_f32()
+            out[(at + i) * 2 + 1] += (mid - side).to_f32()
+        }
+        p.clock += k
+        at += k
+    }
+}
+/// The lid takes the sound above about 1.8 kHz.
+const LIDDED: f64 = 0.21
+
+/// Takes the events of this very sample.
+priv fn Player.hear(mut p: Player) {
+    let used: u64 = 0
+    while used < p.waiting && p.events[used].at <= p.clock {
+        let e = p.events[used]
+        let i = (e.pitch - 21).to_u64()
+        if e.down { p.piano.press(i); p.piano.strike(i, e.velocity, e.level, e.touch, p.ask) } else { p.piano.lift(i, p.ask) }
+        used += 1
+    }
+    if used == 0 { return }
+    for i in used..p.waiting { p.events[i - used] = p.events[i] }
+    p.waiting -= used
+}
+
+/// The loudness of the board, of what goes past it, of the highs, and how wide it is.
+fn Player.mixes(p: Player) -> [f64; 4] {
+    let loud = gain(p.now[LEVEL])
+    let b = p.now[BODY]
+    [loud * std.num.min(b / 50.0, 0.6 + b / 125.0), loud * (if b < 50.0 { 1.0 + (50.0 - b) / 30.0 } else { 1.0 - (b - 50.0) / 80.0 }), gain((p.now[LID] - 70.0) * (if p.now[LID] < 70.0 { 0.17 } else { 0.13 })), p.now[WIDTH] / 50.0]
+}
+
+fn Player.asks(p: Player) -> Ask {
+    let half = std.num.clamp((70.0 - p.now[PEDAL]) / 40.0, 0.0, 1.0)
+    Ask {
+        weight: half * half, soft: p.now[SOFT] / 100.0, hard: std.f64.exp2((p.now[HAMMER] - 50.0) / 12.5), rings: if p.now[RINGS] < 50.0 { p.now[RINGS] / 50.0 } else { 0.4 + p.now[RINGS] * 0.012 }, noise: p.now[NOISE] / 30.0, dynamics: p.now[DYNAMICS] / 50.0
+    }
+}
+
+/// Everything slow: controls, dampers, and whether anything still sounds.
+priv fn Player.tick(mut p: Player) {
+    for k in 0..KNOBS { if p.now[k] != p.to[k] {
+        p.now[k] += (p.to[k] - p.now[k]) * 0.07
+        if (p.now[k] - p.to[k]).abs() < 0.01 { p.now[k] = p.to[k] }
+    } }
+    if p.retune { p.retune = false; p.strings(false) }
+    p.ask = p.asks()
+    let aim = p.mixes()
+    for j in 0..4u64 { p.step[j] = (aim[j] - p.mix[j]) / TICK.to_f64() }
+    let busy = p.piano.tick(p.ask)
+    if !busy && p.waiting == 0 && p.peak < 2.0e-6 && p.piano.board.rest(1.0e-6) { p.piano.clear(p.piano.rustles[0].chance.s); p.piano.asked = p.ask.weight; p.shade = [0.0f64; 2]; p.silent = true }
+    p.peak *= 0.95
+}

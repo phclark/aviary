@@ -1,0 +1,73 @@
+/// The hammer: what its felt does to the strings in the few milliseconds that it touches them. The felt is a spring that
+/// gets harder the more it is pressed, so a hard blow is short and bright and a soft one long and round. A. Chaigne and
+/// A. Askenfelt, "Numerical simulations of piano strings", JASA 95, 1994.
+namespace keys
+
+/// Most samples a blow lasts, 8.5 ms, and the steps of its calculation.
+const BLOW: u64 = 408
+const STEPS: u64 = 4096
+/// Felt follows a change only after a while, in s. So it is harder while it is pressed than while it comes back. Our estimate.
+const LAG: f64 = 0.00004
+
+/// How fast a hammer goes for a velocity from 0 to 1, in m/s. W. Goebl and R. Bresin, "Measurement and reproduction
+/// accuracy of computer-controlled grand pianos", JASA 114(4), 2003, give velocity = 52 + 25 log2(speed) for a recording grand.
+/// Pianists don't get far beyond 5 m/s (A. Askenfelt and E. Jansson, 1990), so the last steps come closer together.
+fn speed_of(velocity: f64) -> f64 {
+    let v = std.f64.exp2((127.0 * velocity - 52.0) / 25.0)
+    if v > 4.0 { 4.0 + 2.6 * (1.0 - (-(v - 4.0) / 2.6).exp()) } else { v }
+}
+
+/// Throws the hammer at the strings with `v` m/s and writes the force between them, in newtons for each sample, to `out`. Gives
+/// how many samples it lasts. `hard` makes the felt harder. `strings` is how many it hits. `work` has room for 2 STEPS numbers.
+///
+/// For the hammer, the string is something that gives way in proportion to the force, and sends it back from both ends
+/// a little later: D. Hall, "Piano string excitation in the case of small hammer mass", JASA 79(1), 1986.
+fn Wire.strike(w: Wire, v: f64, hard: f64, strings: f64, mut out: [f64], mut work: [f64]) -> u64 {
+    let over: u64 = if w.f < 130.0 { 2 } else if w.f < 1000.0 { 4 } else { 8 }
+    let dt = 1.0 / (HZ * over.to_f64())
+    let turn = std.num.max(2.0, 1.0 / (w.f * dt))
+    // The way to the near end and back, and to the far one.
+    let near = std.num.max(1.0, turn * w.strike)
+    let far = std.num.max(1.0, turn - near)
+    let give = 1.0 / (2.0 * w.z * strings)
+    let felt = w.felt * hard
+    let c = dt * give + dt * dt / w.mass
+    let (hammer, string, speed, moves): (f64, f64, f64, f64) = (0.0, 0.0, v, 0.0)
+    let most = std.num.min(BLOW * over, STEPS)
+    let (sum, last, free): (f64, u64, u64) = (0.0, 0, 0)
+    let (force, wave) = (0u64, STEPS)
+    for i in 0..most {
+        string += moves * dt
+        hammer += speed * dt
+        let x = hammer - string
+        let f = 0.0
+        let back = behind(work, wave, i, turn) + behind(work, force, i, turn) - behind(work, force, i, near) - behind(work, force, i, far)
+        if x > 0.0 {
+            let press = felt * std.f64.pow(x, w.power)
+            // Felt takes up some of the blow for itself. The force also pushes its own cause away within the step.
+            let lag = w.power * LAG / x
+            f = press * std.num.max(0.0, 1.0 + lag * (speed - back * give)) / (1.0 + press * (lag * give + c * w.power / x))
+            free = if f > 0.0 { 0 } else { free + 1 }
+        } else { free += 1 }
+        speed -= f / w.mass * dt
+        work[force + i] = f
+        work[wave + i] = f + back
+        moves = (f + back) * give
+        sum += f
+        if i % over == over - 1 {
+            out[i / over] = sum / over.to_f64()
+            if sum > 0.0 { last = i / over + 1 }
+            sum = 0.0
+        }
+        if free > 24 * over { break }
+    }
+    last
+}
+/// What was written `gap` steps ago, or nothing.
+@inline fn behind(x: [f64], base: u64, i: u64, gap: f64) -> f64 {
+    let whole = gap.floor()
+    let n = whole.to_u64()
+    if n + 1 > i { return 0.0 }
+    let part = gap - whole
+    x[base + i - n] * (1.0 - part) + x[base + i - n - 1] * part
+}

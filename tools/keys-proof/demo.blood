@@ -1,0 +1,120 @@
+/// A short phrase for each way to play, to hear what the models sound like. Tunes are old enough to be free, or made for this.
+namespace keysproof
+
+/// A phrase. Each voice is a row of notes: `64` for a key or `40+47+52` for a chord, then `:` and its length in
+/// beats, 1 when it is left out. `!90` after that is its velocity in percent, and it stays for what follows. `~` in
+/// front ties it to the next note, which begins before it ends. `-` is a rest, and `|` ends a bar.
+/// `{attack=80,mute=50}` is the touch of the one note or chord that follows, written as for `render`.
+struct Phrase {
+    name: str, id: str, preset: str = "", bpm: f64
+    voices: Vec<str>
+    /// Beats at which a pedal moves, and to where.
+    pedal: Vec<(f64, f64)> = [], soft: Vec<(f64, f64)> = []
+    /// Off-beat eighths come this much later, as a part of a beat.
+    swing: f64 = 0.0
+}
+/// The pedal comes up with every new harmony and goes down again right after: one change every `each` beats.
+fn legato(beats: f64, each: f64) -> Vec<(f64, f64)> {
+    let out: Vec<(f64, f64)> = [(0.05, 100.0)]
+    let t = each
+    while t < beats { out.push((t - 0.02, 0.0)); out.push((t + 0.16, 100.0)); t += each }
+    out.push((beats, 0.0))
+    move out
+}
+
+fn phrases() -> Vec<Phrase> {
+    [
+        // J. S. Bach, Prelude in C, 1722.
+        Phrase { name: "1 grand, prelude with pedal", id: "grand", preset: "Empty stage", bpm: 60.0, pedal: legato(11.0, 2.0), voices: [
+            "!50 60:2 | !50 60:2 | !50 59:2 | !50 60:2 | !50 48+60:3"
+            "!46 -:.25 64:1.75 | !46 -:.25 62:1.75 | !46 -:.25 62:1.75 | !46 -:.25 64:1.75 | -:3"
+            "!52 -:.5 67:.25 72:.25 !58 76:.25 !50 67:.25 72:.25 76:.25 | !52 -:.5 69:.25 74:.25 !58 77:.25 !50 69:.25 74:.25 77:.25 | !52 -:.5 67:.25 74:.25 !58 77:.25 !50 67:.25 74:.25 77:.25 | !52 -:.5 67:.25 72:.25 !58 76:.25 !50 67:.25 72:.25 76:.25 | !54 64+67+72:3"
+        ] }
+        // E. Satie, Gymnopédie no. 1, 1888.
+        Phrase { name: "2 grand, slow and soft", id: "grand", preset: "After midnight", bpm: 72.0, pedal: legato(18.0, 3.0), voices: [
+            "!40 43:3 | 38:3 | 43:3 | 38:3 | 43:3 | 38:3"
+            "!34 - 59+62+66:2 | - 57+61+66:2 | - 59+62+66:2 | - 57+61+66:2 | - 59+62+66:2 | - 57+61+66:2"
+            "!56 -:3 | -:3 | - ~78 ~81 | !54 ~79 ~78 ~73 | !50 ~71 ~73 ~74 | 69:3"
+        ] }
+        // Own.
+        Phrase { name: "3 grand, loud", id: "grand", preset: "Front edge", bpm: 104.0, pedal: legato(16.0, 2.0), voices: [
+            "!92 24+36:1.5 !84 24+36:.5 31+43:1 !88 34+46 | !94 27+39:1.5 !84 27+39:.5 34+46:1 !88 31+43 | !98 32+44:2 31+43:2 | !100 24+36:4"
+            "!86 60+63+67+72:.75 !70 67:.25 !84 63+67+75:.5 62+65+74:.5 !88 60+63+72:1 58+62+70:1 | !88 63+67+70+75:.75 !70 70:.25 !86 67+70+79:.5 65+68+77:.5 !90 63+67+75:1 62+65+74:1 | !92 60+63+68+72:1 !86 63+68+75+80:1 !92 62+65+71+77:1 65+71+74+83:1 | !100 60+63+67+72+84:4"
+        ] }
+        Phrase { name: "4 grand, soft to hard", id: "grand", preset: "Empty stage", bpm: 60.0, pedal: [], voices: [
+            "!12 48:.8 -:.2 !24 48:.8 -:.2 !36 48:.8 -:.2 !48 48:.8 -:.2 !60 48:.8 -:.2 !72 48:.8 -:.2 !86 48:.8 -:.2 !100 48:1.5 | !15 60+64+67+72 !40 60+64+67+72 !65 60+64+67+72 !90 60+64+67+72:2"
+        ] }
+        Phrase { name: "5 grand, the whole keyboard", id: "grand", preset: "Empty stage", bpm: 100.0, pedal: [], voices: [
+            "!62 ~21:.25 ~22:.25 ~23:.25 ~24:.25 ~25:.25 ~26:.25 ~27:.25 ~28:.25 ~29:.25 ~30:.25 ~31:.25 ~32:.25 ~33:.25 ~34:.25 ~35:.25 ~36:.25 ~37:.25 ~38:.25 ~39:.25 ~40:.25 ~41:.25 ~42:.25 ~43:.25 ~44:.25 ~45:.25 ~46:.25 ~47:.25 ~48:.25 ~49:.25 ~50:.25 ~51:.25 ~52:.25 ~53:.25 ~54:.25 ~55:.25 ~56:.25 ~57:.25 ~58:.25 ~59:.25 ~60:.25 ~61:.25 ~62:.25 ~63:.25 ~64:.25 ~65:.25 ~66:.25 ~67:.25 ~68:.25 ~69:.25 ~70:.25 ~71:.25 ~72:.25 ~73:.25 ~74:.25 ~75:.25 ~76:.25 ~77:.25 ~78:.25 ~79:.25 ~80:.25 ~81:.25 ~82:.25 ~83:.25 ~84:.25 ~85:.25 ~86:.25 ~87:.25 ~88:.25 ~89:.25 ~90:.25 ~91:.25 ~92:.25 ~93:.25 ~94:.25 ~95:.25 ~96:.25 ~97:.25 ~98:.25 ~99:.25 ~100:.25 ~101:.25 ~102:.25 ~103:.25 ~104:.25 ~105:.25 ~106:.25 ~107:.25 ~108:.25"
+        ] }
+        Phrase { name: "6 grand, no pedal, half, whole, and a quick change", id: "grand", preset: "Empty stage", bpm: 80.0, pedal: [(3.5, 50.0), (7.6, 0.0), (7.8, 100.0), (11.5, 0.0), (11.9, 100.0), (13.0, 0.0), (13.04, 100.0), (16.5, 0.0)], voices: [
+            "!70 36+48+55+64:.5 -:3.5 | 36+48+55+64:.5 -:3.5 | 36+48+55+64:.5 -:3.5 | 36+48+55+64:.5 -:5"
+        ] }
+        Phrase { name: "7 grand, soft pedal off and on", id: "grand", preset: "Empty stage", bpm: 76.0, pedal: legato(10.0, 2.0), soft: [(3.9, 100.0)], voices: [
+            "!50 ~72:.5 ~76:.5 ~79:1.5 77:.5 76:1 | ~72:.5 ~76:.5 ~79:1.5 77:.5 76:1 | !50 72:2"
+            "!42 48+55+64:2 50+53+59:2 | 48+55+64:2 50+53+59:2 | 48+52+55:2"
+        ] }
+        // S. Joplin, The Entertainer, 1902.
+        Phrase { name: "8 upright, a rag", id: "uprightpiano", preset: "Living room", bpm: 84.0, pedal: [], voices: [
+            "!64 62:.25 63:.25 | !72 64:.25 !78 72:.5 !66 64:.25 !78 72:.5 !66 64:.25 !82 72:.25 | -:1 !72 72+76+84:.25 74+77+86:.25 75+78+87:.25 | !78 76+79+88:.25 72+76+84:.25 74+77+86:.25 !84 76+79+88:.5 71+74+83:.25 !78 74+77+86:.5 | !84 72+76+84:1.5"
+            "-:.5 | !66 36+48:.5 !56 52+55+60:.5 !64 43:.5 !56 52+58+60:.5 | !66 41:.5 !56 53+57+60:.5 !64 40:.5 !56 52+55+60:.5 | !64 43:.5 !56 52+55+60:.5 !66 43:.5 !56 53+55+59:.5 | !68 36+48:.5 43:.5 36:.5"
+        ] }
+        // Own.
+        Phrase { name: "9 upright, after closing", id: "uprightpiano", preset: "Swinging door", bpm: 132.0, pedal: [], swing: 0.12, voices: [
+            "!76 72+76:.5 !60 73+77:.5 !78 74+78:.5 79:.5 !70 76:.5 !60 74:.5 72:.5 69:.5 | !80 70+74+77:1 -:.5 !66 69:.5 !78 72:.5 74:.5 !66 72:.5 69:.5 | !82 67+72+76:1 !70 70+74:.5 67+72:1.5 - | !88 60+64+70+76:3"
+            "!72 36 !60 55+58+64 !70 31 !60 55+58+64 | !72 41 !60 53+57+63 !70 36 !60 53+57+63 | !72 36 !60 55+58+64 !72 31 34:.5 35:.5 | !80 24+36:3"
+        ] }
+        Phrase { name: "10 upright, close and woolly", id: "uprightpiano", preset: "Close and woolly", bpm: 70.0, pedal: legato(12.0, 2.0), voices: [
+            "!40 45+52:2 41+48:2 | 48+55:2 43+50:2 | 45+52:4"
+            "!48 -:.5 64:.5 69:.5 71:.5 !52 72:1 69:1 | !46 -:.5 67:.5 !52 76:.5 74:.5 !48 74:1 71:1 | !44 69:4"
+        ] }
+    ]
+}
+fn late(beat: f64, swing: f64) -> f64 { let x = beat - beat.floor(); if (x - 0.5).abs() < 0.01 { beat + swing } else { beat } }
+/// Turns the voices of a phrase into what the player gets.
+fn notes_of(f: Phrase) -> (Vec<Ask>, f64) {
+    let asks: Vec<Ask> = []
+    let end = 0.0
+    for v in f.voices {
+        let (beat, velocity): (f64, f64) = (0.0, 0.7)
+        let touch = tone.Touch {}
+        for w in v.split(" ") {
+            if w == "" { continue }
+            if w == "|" { continue }
+            if w.starts_with("!") { velocity = number(w[1..w.len()]) / 100.0; continue }
+            if w.starts_with("{") { touch = touch_of(w[1..w.len() - 1]); continue }
+            let tied = w.starts_with("~")
+            let a = w.replace("~", "").split(":")
+            let long = if a.len() > 1 { number(a[1]) } else { 1.0 }
+            if a[0] != "-" {
+                let down = late(beat, f.swing) * 60.0 / f.bpm
+                let up = late(beat + long, f.swing) * 60.0 / f.bpm + (if tied { 0.04 } else { -0.015 })
+                for k in a[0].split("+") {
+                    asks.push(Ask { at: (down * 48000.0).round().to_u64(), kind: 1, pitch: number(k).to_i64(), v: velocity, touch })
+                    asks.push(Ask { at: (up * 48000.0).round().to_u64(), kind: 0, pitch: number(k).to_i64() })
+                }
+            }
+            touch = tone.Touch {}
+            beat += long
+        }
+        end = std.num.max(end, beat * 60.0 / f.bpm)
+    }
+    for (beat, v) in f.pedal { asks.push(Ask { at: (beat * 60.0 / f.bpm * 48000.0).round().to_u64(), kind: 2, pitch: 0, v }) }
+    for (beat, v) in f.soft { asks.push(Ask { at: (beat * 60.0 / f.bpm * 48000.0).round().to_u64(), kind: 2, pitch: 1, v }) }
+    (move asks, end)
+}
+
+test "every phrase is in order and suits its instrument" {
+    for f in phrases() {
+        let found = false
+        for p in keys.presets(f.id) { if p.name == f.preset { found = true } }
+        assert found
+        let (asks, end) = notes_of(f)
+        assert end > 5.0 && end < 24.0
+        let (low, high): (i64, i64) = (0, 127)
+        for a in keys.all() { if a.id == f.id { low = a.low; high = a.high } }
+        let (down, up): (u64, u64) = (0, 0)
+        for a in asks { if a.kind < 2 { assert a.pitch >= low && a.pitch <= high; if a.kind == 1 { down += 1 } else { up += 1 } } }
+        assert down == up && down > 5
+    }
+}
