@@ -24,7 +24,7 @@ pub fn beat(set: Settings, bars: u64, seed: u64) -> Vec<Stroke>
 `Settings` holds `style`, `player`, `values` (in the order of `dials()`), `bpm`, the meter as `top` and `bottom`, and `heard`, a list of `Accent { beat, strength }` from the track to follow. `Stroke` is `{ beat, key, velocity, length }`. Beats are quarter notes from the start of the region, in order of time. Velocity goes from 0 to 1.
 
 - The same settings, bars and seed always give the same notes. Another seed is another take.
-- `bpm` only matters for what is measured in ms: push, drag, looseness and flams.
+- `bpm` and `tempo` only matter for what is measured in ms: push, drag, looseness and flams.
 - Each decision by chance has a number of its own. Loudness changes only velocities. Swing, push and looseness move notes and never add or take one. Cymbals stay when kick and snare change.
 - Complexity moves between three written versions of each pattern, one note at a time, the strong ones first.
 - Notes never leave the region, so a push cannot move the first beat before its start.
@@ -74,6 +74,25 @@ pub fn beat(set: Settings, bars: u64, seed: u64) -> Vec<Stroke>
 | Drum and bass | `dnb` | 172 | Break | Two step, Old break, Roller, Half step, Ride out |
 
 Fills take a beat, two beats or a bar. They come first at the end of every second phrase, then of each phrase, then in the middle, then in every bar. Meters other than four keep the first beat and a backbeat before the next bar. 6/8, 9/8 and 12/8 count in groups of three.
+
+## The feel for other tracks
+
+```blood
+pub fn feel(set: Settings, bars: u64, seed: u64) -> Feel
+pub fn Feel.at(f: Feel, beat: f64, player: u64, amount: f64) -> Moved     // Moved { by, force }
+```
+
+`feel` takes what `beat` takes. `at` says what the drummer's feel does to a note written at this beat of the region: it starts `by` beats later (earlier when negative), and its force is multiplied by `force`, between about 0.85 and 1.1. `player` is a number of the track's own. `amount` goes from 0 to 100.
+
+- The track's notes stay as they are. Ask when they are played or shown, and following can be switched off.
+- All who follow share the swing, the push and where the drummer really was at that moment. The kick counts most, then the snare. Only 0.5 to 2.5 ms, more with more looseness, are each player's own.
+- Whole places move, never single notes. So a chord stays a chord, notes keep their order and a grace note stays in front of its note.
+- Swing leaves the places of a triplet alone. In styles that swing eighths, the middle one of six notes in a beat is also the second eighth, so it swings.
+- A note stays inside the region. Outside it, with amount 0 and for `Feel {}`, the answer is `Moved {}`: no change.
+- To keep the ends of notes together too, ask for the end as for a start.
+- `feel` asks for memory and belongs where the notes are made. `at` asks for none and can run anywhere.
+
+`Settings.tempo` is for a tempo that changes inside the region: a list of `Tempo { beat, bpm }`, each holding from that beat of the region on. Empty means `bpm` all through. Only milliseconds depend on it, so a tempo that glides needs no more than one entry for each beat. A region lies in one meter.
 
 ## The kit
 

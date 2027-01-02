@@ -1,0 +1,112 @@
+/// The drummer's feel for the other tracks. It says how far the drummer would move a note and how much harder
+/// or softer they would play it, without touching the note. Two tracks that follow the same region are
+/// together with the drummer and with each other: they share the swing, the push and where the drummer really
+/// was at that moment. Only a few milliseconds are each player's own.
+///
+/// A place is moved by one rising curve, never note by note. So a chord stays a chord, notes keep their order
+/// and a grace note stays in front of its note.
+namespace drummer
+
+/// What the feel does to a note: how many beats later it starts, and what to multiply its force by.
+@derive(Copy, Eq) pub struct Moved { by: f64 = 0.0, force: f64 = 1.0 }
+
+/// A moment at which the drummer plays: where it is once it swings, how many beats it comes late, how strong
+/// it is from 0 to 1, and how many beats a millisecond is there.
+@derive(Copy) struct Moment { at: f64, late: f64, strong: f64, ms: f64 }
+
+/// How the drummer plays one region. Made once by `feel`; an empty one changes nothing.
+pub struct Feel {
+    end: f64 = 0.0, bar: f64 = 4.0
+    /// 0 to 1, and whether eighths swing or sixteenths.
+    swing: f64 = 0.0, eighths: bool = false
+    /// How far the players go their own way, in milliseconds.
+    own: f64 = 0.0
+    seed: u64 = 0
+    moments: Vec<Moment> = []
+}
+
+/// The feel of the region that `beat` plays from the same settings, bars and seed. This asks for memory, so make
+/// it where the notes are made.
+pub fn feel(set: Settings, bars: u64, seed: u64) -> Feel {
+    let s = session(set, seed)
+    let f = Feel {
+        end: bars.to_f64() * s.meter.long, bar: s.meter.long, swing: if s.meter.threes { 0.0 } else { s.swing }, eighths: s.style.eighths || s.style.per == 3
+        own: 0.5 + 2.0 * set.at(.Looseness) / 100.0, seed
+    }
+    // Where several parts of the kit meet, the kick counts most, then the snare.
+    let (sum, late, strong) = (0.0f64, 0.0f64, 0.0f64)
+    let marks = s.marks(set, bars, seed)
+    for i in 0..marks.len() {
+        let m = marks[i]
+        if !m.grace {
+            let w: f64 = if m.key == 36 { 4.0 } else if m.own == 8 && m.force >= 6.0 { 2.0 } else if m.limb == .Other { 0.5 } else { 1.0 }
+            sum += w; late += w * s.late_of(set, m); strong = std.num.max(strong, std.num.clamp(m.force / 9.0, 0.0, 1.0))
+        }
+        if (i + 1 < marks.len() && marks[i + 1].at - m.at < 1.0e-3) || sum == 0.0 { continue }
+        let ms = set.ms_at(m.at)
+        let by = late / sum * ms
+        // However fast the drummer plays and however loosely, a later note stays later.
+        if f.moments.len() > 0 { let o = f.moments[f.moments.len() - 1]; by = std.num.max(by, o.late - 0.5 * (m.at - o.at)) }
+        f.moments.push(Moment { at: m.at, late: by, strong, ms })
+        sum = 0.0; late = 0.0; strong = 0.0
+    }
+    move f
+}
+
+/// What the drummer's feel does to a note that is written at this beat of the region. `player` is a number of the
+/// track's own, such as its place in the song, and `amount` goes from 0 to 100. Outside the region nothing
+/// changes. Asks for no memory.
+pub fn Feel.at(f: Feel, beat: f64, player: u64, amount: f64) -> Moved {
+    let much = std.num.clamp(amount, 0.0, 100.0) / 100.0
+    if !(beat >= 0.0 && beat < f.end) || !(much > 0.0) || f.moments.len() == 0 { return Moved {} }
+    let heard = beat + f.swung(beat)
+    let m = f.moment(heard)
+    // Each player drifts a little from half beat to half beat.
+    let x = heard * 2.0
+    let i = x.floor()
+    let drift = f.drift(player, i.to_u64()) + (f.drift(player, i.to_u64() + 1) - f.drift(player, i.to_u64())) * (x - i)
+    let to = std.num.clamp(heard + m.late + drift * f.own * m.ms, 0.0, std.num.max(beat, f.end - 0.02))
+    Moved { by: (to - beat) * much, force: 1.0 + (0.24 * (m.strong - 0.6)) * much }
+}
+
+/// -1 to 1.
+fn Feel.drift(f: Feel, player: u64, half: u64) -> f64 { luck(f.seed, half, player, 50) * 2.0 - 1.0 }
+
+/// The drummer at a place: between two moments, something between the two.
+fn Feel.moment(f: Feel, at: f64) -> Moment {
+    let (low, high): (u64, u64) = (0, f.moments.len())
+    while low < high { let mid = (low + high) / 2; if f.moments[mid].at <= at { low = mid + 1 } else { high = mid } }
+    if low == 0 { return f.moments[0] }
+    let a = f.moments[low - 1]
+    if low == f.moments.len() { return a }
+    let b = f.moments[low]
+    let t = (at - a.at) / (b.at - a.at)
+    Moment { at, late: a.late + (b.late - a.late) * t, strong: a.strong + (b.strong - a.strong) * t, ms: a.ms + (b.ms - a.ms) * t }
+}
+
+/// How much later full swing makes each place of a beat. Places of a triplet stay, for they are where swing
+/// leads to. What comes just before a swung note goes with it, like a grace note.
+const LONG_SHORT: [(f64, f64); 15] = [
+    (0.0, 0.0), (0.125, 0.041667), (0.166667, 0.0), (0.195, 0.083333), (0.25, 0.083333), (0.333333, 0.0), (0.375, 0.125), (0.44, 0.166667), (0.5, 0.166667), (0.666667, 0.0)
+    (0.695, 0.083333), (0.75, 0.083333), (0.833333, 0.0), (0.875, 0.041667), (1.0, 0.0)
+]
+/// The same for sixteenths, within half a beat.
+const SHORT: [(f64, f64); 8] = [(0.0, 0.0), (0.125, 0.041667), (0.166667, 0.0), (0.195, 0.083333), (0.25, 0.083333), (0.333333, 0.0), (0.375, 0.041667), (0.5, 0.0)]
+
+fn along(table: [(f64, f64)], x: f64) -> f64 {
+    for i in 1..table.len() {
+        let (a, b) = (table[i - 1], table[i])
+        if x < b.0 { return a.1 + (b.1 - a.1) * (x - a.0) / (b.0 - a.0) }
+    }
+    0.0
+}
+
+/// How many beats swing moves a place.
+fn Feel.swung(f: Feel, beat: f64) -> f64 {
+    if f.swing <= 0.0 { return 0.0 }
+    let inside = beat - (beat / f.bar).floor() * f.bar
+    let x = inside - inside.floor()
+    let by = if f.eighths { along(LONG_SHORT, x) } else { along(SHORT, if x < 0.5 { x } else { x - 0.5 }) }
+    // A meter may end with part of a beat. Nothing goes over the bar line.
+    std.num.min(by * f.swing, (f.bar - inside) * 0.5)
+}

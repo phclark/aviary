@@ -9,11 +9,17 @@ namespace drummer
 /// A note of another track to play along with: where it starts in the region, and how much it counts, 0 to 1.
 @derive(Copy) pub struct Accent { beat: f64, strength: f64 }
 
+/// The tempo from this beat of the region on. For a tempo that glides, one of these for each beat is plenty:
+/// it only turns the drummer's milliseconds into beats.
+@derive(Copy) pub struct Tempo { beat: f64, bpm: f64 }
+
 pub struct Settings {
     style: str = "rock", player: u64 = 0
     /// One value for each of `dials()`, in order.
     values: Vec<f64> = []
     bpm: f64 = 120.0
+    /// Where the tempo changes inside the region, in order of time. Empty when `bpm` holds all through.
+    tempo: Vec<Tempo> = []
     /// The meter, such as 4 and 4, or 6 and 8.
     top: u64 = 4, bottom: u64 = 4
     heard: Vec<Accent> = []
@@ -65,6 +71,13 @@ pub fn usual(style: str) -> Vec<f64> {
 pub fn Settings.new(style: str, player: u64) -> Settings { Settings { style: style.clone(), player, values: usual(style), bpm: tempo_for(style) } }
 /// Changes one setting by its id.
 pub fn Settings.set(mut s: Settings, id: str, v: f64) { let list = dials(); for i in 0..list.len() { if list[i].id == id { s.values[i] = list[i].keep(v) } } }
+
+/// How many beats a millisecond is at a place in the region.
+fn Settings.ms_at(s: Settings, beat: f64) -> f64 {
+    let bpm = s.bpm
+    for t in s.tempo { if t.beat <= beat + 1.0e-6 { bpm = t.bpm } }
+    std.num.clamp(bpm, 20.0, 400.0) / 60000.0
+}
 
 /// The first style stands in for a name that isn't there.
 fn style_of(id: str) -> Style { let list = style_list(); for s in list { if s.id == id { return s.clone() } }; list[0].clone() }
@@ -373,6 +386,10 @@ fn place_of(bar: u64, bars: u64, phrase: u64, closing: bool) -> f64 {
 /// The notes of a region of this many bars.
 pub fn beat(set: Settings, bars: u64, seed: u64) -> Vec<Stroke> {
     let s = session(set, seed)
+    s.finish(set, s.marks(set, bars, seed), bars.to_f64() * s.meter.long)
+}
+/// What the drummer means to play, before timing and force.
+fn Session.marks(s: Session, set: Settings, bars: u64, seed: u64) -> Vec<Mark> {
     let long = s.meter.long
     let (intro, ending) = form_of(set, bars)
     let closing = set.at(.Ending).to_u64()
@@ -423,7 +440,7 @@ pub fn beat(set: Settings, bars: u64, seed: u64) -> Vec<Stroke> {
             if i + 1 == last.len() { marks.push(Mark { at, key: 49, force: 9.0, limb: .Hand, own: 13 }) }
         }
     }
-    s.finish(set, two_hands(move marks), bars.to_f64() * long)
+    two_hands(move marks)
 }
 
 /// A crash and a kick where a part begins, in place of the cymbal that keeps time.
@@ -469,19 +486,25 @@ fn two_hands(move marks: Vec<Mark>) -> Vec<Mark> {
     move out
 }
 
+/// How many milliseconds a note comes after its place: push and drag, the player's way with the backbeat, and
+/// looseness. Feet hold the time more firmly than hands.
+fn Session.late_of(s: Session, set: Settings, m: Mark) -> f64 {
+    let place = (m.at * 96.0).round().to_u64()
+    let a = luck(s.seed, place, m.own, 40) - luck(s.seed, place, m.own, 41)
+    let held = if m.limb == .Foot { 0.6 } else { 1.0 }
+    set.at(.Push) * held + m.late + a * 16.0 * (set.at(.Looseness) / 100.0) * held - (if m.grace { 27.0 } else { 0.0 })
+}
+
 /// Velocity and timing: how hard the drummer plays, then push, drag and looseness.
 fn Session.finish(s: Session, set: Settings, marks: [Mark], end: f64) -> Vec<Stroke> {
-    let ms = std.num.clamp(set.bpm, 20.0, 400.0) / 60000.0
-    let (loud, loose, push) = (set.at(.Loudness) / 100.0, set.at(.Looseness) / 100.0, set.at(.Push))
+    let (loud, loose) = (set.at(.Loudness) / 100.0, set.at(.Looseness) / 100.0)
     let out: Vec<Stroke> = []
     for m in marks {
         let place = (m.at * 96.0).round().to_u64()
-        let (a, b) = (luck(s.seed, place, m.own, 40) - luck(s.seed, place, m.own, 41), luck(s.seed, place, m.own, 42) * 2.0 - 1.0)
+        let b = luck(s.seed, place, m.own, 42) * 2.0 - 1.0
         let written = std.f64.pow(std.num.clamp(m.force / 9.0, 0.0, 1.0), 1.15)
         let velocity = std.num.clamp((0.07 + 0.93 * written) * (0.36 + 0.68 * loud) * (1.0 + 0.16 * loose * b), 0.03, 1.0)
-        // Feet hold the time more firmly than hands.
-        let late = push * (if m.limb == .Foot { 0.6 } else { 1.0 }) + m.late + a * 16.0 * loose * (if m.limb == .Foot { 0.6 } else { 1.0 }) - (if m.grace { 27.0 } else { 0.0 })
-        let at = std.num.clamp(m.at + late * ms, 0.0, end - 0.02)
+        let at = std.num.clamp(m.at + s.late_of(set, m) * set.ms_at(m.at), 0.0, end - 0.02)
         let long = match m.key { 49 | 57 | 52 => 1.0, 46 | 51 | 53 => 0.45, 40 => if s.cymbal == 40 { 2.0 } else { 0.12 }, _ => 0.12 }
         out.push(Stroke { beat: at, key: m.key, velocity, length: std.num.min(long, end - at) })
     }

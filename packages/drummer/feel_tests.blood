@@ -1,0 +1,129 @@
+namespace drummer
+
+/// A way to play with everything set by chance, in any meter and at any tempo.
+fn anyhow(style: str, n: u64) -> Settings {
+    let set = Settings.new(style, n % 5)
+    let list = dials()
+    for i in 0..list.len() { if effects.chance(n * 97 + i) > -0.2 { set.values[i] = list[i].at(effects.chance(n * 131 + i) * 0.5 + 0.5) } }
+    let (top, bottom) = [(4u64, 4u64), (3, 4), (6, 8), (7, 8), (5, 4), (12, 8), (2, 4)][n % 7]
+    set.top = top; set.bottom = bottom
+    set.bpm = 50.0 + (effects.chance(n * 7) * 0.5 + 0.5) * 200.0
+    if n % 3 == 0 { for i in 0..8u64 { set.tempo.push(Tempo { beat: i.to_f64() * 1.5, bpm: 60.0 + (effects.chance(n + i) * 0.5 + 0.5) * 240.0 }) } }
+    move set
+}
+
+test "the feel keeps the order of notes, and chords, and the region" {
+    for s in styles() {
+        for n in 0..14u64 {
+            let set = anyhow(s.id, n)
+            let bars = 2 + n % 4
+            let f = feel(set, bars, n)
+            let (last, half) = (-1.0f64, -1.0f64)
+            for i in 0..(f.end * 96.0).to_u64() {
+                let x = i.to_f64() / 96.0
+                let to = x + f.at(x, n, 100.0).by
+                assert to >= last - 1.0e-9 && to >= 0.0 && to < f.end
+                last = to
+                let some = x + f.at(x, n, 40.0).by
+                assert some > half
+                half = some
+            }
+            assert f.at(-0.01, 1, 100.0) == Moved {} && f.at(f.end, 1, 100.0) == Moved {} && f.at(f.end + 3.0, 1, 100.0) == Moved {}
+        }
+    }
+}
+
+test "who follows is together with the drummer and with the others" {
+    let (worst, alone, apart) = (0.0f64, 0.0f64, 0.0f64)
+    let (near, far, count) = (0.0f64, 0.0f64, 0.0f64)
+    for s in styles() {
+        for push in [-25.0f64, 0.0, 25.0] {
+            let set = Settings.new(s.id, 1)
+            set.set("push", push); set.set("swing", 70.0)
+            let (f, d) = (feel(set, 8, 5), session(set, 5))
+            let ms = set.ms_at(0.0)
+            for m in d.marks(set, 8, 5) {
+                // The written places in fours and in threes that the drummer plays with the kick.
+                for i in 0..384u64 {
+                    let x = (if d.style.per == 3 && i % 2 == 0 { (i / 2).to_f64() / 3.0 } else { i.to_f64() / 4.0 })
+                    if x >= 31.0 || x < 0.5 || (x + f.swung(x) - m.at).abs() > 1.0e-3 || m.key != 36 { continue }
+                    let his = m.at + d.late_of(set, m) * ms
+                    let (a, b) = (x + f.at(x, 1, 100.0).by, x + f.at(x, 2, 100.0).by)
+                    worst = std.num.max(worst, (a - his).abs() / ms); alone = std.num.max(alone, (x - his).abs() / ms); apart = std.num.max(apart, (a - b).abs() / ms)
+                    near += (a - his).abs() / ms; far += (x - his).abs() / ms; count += 1.0
+                }
+            }
+        }
+    }
+    assert count > 1000.0 && worst < 9.0 && apart < 4.0 && near / count < far / count * 0.3
+}
+
+test "triplets stay even and a grace note stays in front of its note" {
+    for (style, sixths) in [("rock", false), ("hiphop", true), ("jazz", false), ("funk", true)] {
+        let set = Settings.new(style, 0)
+        set.set("swing", 100.0); set.set("looseness", 0.0); set.set("push", 0.0)
+        let f = feel(set, 4, 3)
+        f.own = 0.0
+        for m in mut f.moments { m.late = 0.0 }
+        for i in 0..48u64 {
+            let x = i.to_f64() / 3.0
+            assert f.at(x, 1, 100.0).by.abs() < 1.0e-5
+            if sixths { assert f.at(i.to_f64() / 6.0, 1, 100.0).by.abs() < 1.0e-5 }
+        }
+        // 25 ms at 120, before every eighth and sixteenth that swings.
+        for i in 0..40u64 {
+            let x = i.to_f64() / 4.0
+            if f.at(x, 1, 100.0).by < 0.01 { continue }
+            assert (f.at(x - 0.05, 1, 100.0).by - f.at(x, 1, 100.0).by).abs() < 1.0e-6
+        }
+    }
+    let rock = Settings.new("rock", 0)
+    rock.set("swing", 100.0)
+    let f = feel(rock, 4, 3)
+    assert f.swung(0.5) > 0.166 && f.swung(0.25) > 0.083 && f.swung(1.0) == 0.0
+}
+
+test "the amount goes from nothing to all, and the same question has the same answer" {
+    let set = Settings.new("soul", 2)
+    set.set("swing", 50.0); set.set("push", 15.0)
+    let (f, g) = (feel(set, 4, 9), feel(set, 4, 9))
+    for i in 0..60u64 {
+        let x = i.to_f64() * 0.25
+        let all = f.at(x, 3, 100.0)
+        assert f.at(x, 3, 0.0) == Moved {} && f.at(x, 3, 100.0) == all && g.at(x, 3, 100.0) == all && f.at(x, 3, 400.0) == all
+        assert (f.at(x, 3, 50.0).by * 2.0 - all.by).abs() < 1.0e-9
+        assert all.force > 0.84 && all.force < 1.1
+    }
+    assert Feel {}.at(1.0, 1, 100.0) == Moved {}
+    let before = std.perf.heap_allocs()
+    let sum = 0.0
+    for i in 0..1000u64 { sum += f.at(i.to_f64() / 64.0, 1, 80.0).by }
+    assert std.perf.heap_allocs() == before && sum != 0.0
+}
+
+test "a change of tempo keeps milliseconds what they are" {
+    let set = Settings.new("rock", 1)
+    set.set("looseness", 0.0); set.set("push", 30.0); set.set("fills", 0.0)
+    let same = Settings.new("rock", 1)
+    same.values = set.values.clone()
+    same.bpm = 77.0; same.tempo = [Tempo { beat: 0.0, bpm: 120.0 }]
+    set.bpm = 120.0
+    assert same_strokes(beat(set, 4, 1), beat(same, 4, 1))
+    // Half the tempo from the third bar on: the same 30 ms are half as many beats.
+    set.tempo = [Tempo { beat: 8.0, bpm: 60.0 }]
+    let f = feel(set, 4, 1)
+    f.own = 0.0
+    for s in beat(set, 4, 1) {
+        if s.key != 42 { continue }
+        let late = s.beat - (s.beat * 2.0).floor() / 2.0
+        let want: f64 = if s.beat < 7.99 { 0.06 } else { 0.03 }
+        assert (late - want).abs() < 1.0e-6
+    }
+    for (x, low, high) in [(1.5f64, 0.035f64, 0.0601f64), (9.5, 0.017, 0.0301)] { let by = f.at(x, 1, 100.0).by; assert by > low && by < high }
+}
+
+fn same_strokes(a: [Stroke], b: [Stroke]) -> bool {
+    if a.len() != b.len() { return false }
+    for i in 0..a.len() { if a[i].key != b[i].key || a[i].beat != b[i].beat || a[i].velocity != b[i].velocity || a[i].length != b[i].length { return false } }
+    true
+}
