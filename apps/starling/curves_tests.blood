@@ -109,3 +109,16 @@ test "one plan sets up a whole song" {
     assert planned(mut s, r#"[{"op":"effect","track":"v","effect":"hall","ref":"a"},{"op":"effect","track":"v","effect":"hall","ref":"a"}]"#).contains("Duplicate reference")
     assert planned(mut s, r#"[{"op":"effect","track":"v","effect":"hall","follow":"b"}]"#).contains("doesn't react")
 }
+
+test "a long curve reads the same from its middle as from its start" {
+    let n: u64 = 4096
+    let points: Vec<Point> = []
+    for k in 0..n { points.push(Point { at: k.to_f64() / 16.0, v: (k % 7).to_f64() }) }
+    let whole: Vec<f64> = Vec.filled<f64>(20000, 0.0)
+    trace(points, 0, 0, 300.0, 20000, mut whole)
+    for from in [0u64, 1, 7777, 18750, 19900] {
+        let part: Vec<f64> = Vec.filled<f64>(100, 0.0)
+        trace(points, from.to_i64(), 0, 300.0, 100, mut part)
+        assert part[0..100] == whole[from..from + 100]
+    }
+}

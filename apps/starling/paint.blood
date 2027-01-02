@@ -331,9 +331,25 @@ priv fn App.paint_lane(s: App, mut b: Board, g: Grid, i: u64, cy: f32) {
     b.fill(area(g.start, cy - g.row / 2.0, g.end - g.start, g.row), 0.0, 0x17161f, 0.76)
     let points = s.lane_points()
     if points.len() == 0 { let y = s.lane_y(g, cy, s.resting(s.doc.song.tracks[i], s.lane)); b.fill(area(g.start, y - 1.0, g.end - g.start, 2.0), 0.0, VIOLET, 1.0); return }
-    for k in 1..points.len() { b.line(g.x(points[k - 1].at), s.lane_y(g, cy, points[k - 1].v), g.x(points[k].at), s.lane_y(g, cy, points[k].v), 2.0, TEXT) }
-    for p in points { let a = area(g.x(p.at) - 4.0, s.lane_y(g, cy, p.v) - 4.0, 8.0, 8.0); b.fill(a, 4.0, VIOLET, 1.0); b.ring(a, 4.0, TEXT) }
+    // Only what is in sight, with one corner more at each side. A curve may have thousands.
+    let list: Vec<(f32, f32)> = []
+    for k in 0..points.len() {
+        if k + 1 < points.len() && g.x(points[k + 1].at) < g.start - 8.0 { continue }
+        list.push((g.x(points[k].at), s.lane_y(g, cy, points[k].v)))
+        if g.x(points[k].at) > g.end + 8.0 { break }
+    }
+    for k in 1..list.len() { b.line(list[k - 1].0, list[k - 1].1, list[k].0, list[k].1, 2.0, TEXT) }
+    // Corners closer than their dots are wide would only hide the line.
+    for k in 0..list.len() {
+        let (x, y) = list[k]
+        if k > 0 && near(list[k - 1], x, y) || k + 1 < list.len() && near(list[k + 1], x, y) { continue }
+        let a = area(x - 4.0, y - 4.0, 8.0, 8.0)
+        b.fill(a, 4.0, VIOLET, 1.0)
+        b.ring(a, 4.0, TEXT)
+    }
 }
+
+priv fn near(p: (f32, f32), x: f32, y: f32) -> bool { (p.0 - x) * (p.0 - x) + (p.1 - y) * (p.1 - y) < 36.0 }
 
 fn App.over_key(s: App, a: shell.Area) -> str {
     let h = s.song_stamp()

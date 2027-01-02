@@ -297,9 +297,9 @@ fn Score.lasts(s: Score, i: u64, bank: Bank, pitch: i64) -> (i64, i64) {
 
 /// Reads a curve for each sample from `start` on.
 fn trace(points: [Point], start: i64, origin: i64, spb: f64, n: u64, mut out: [f64]) {
-    let next: u64 = 0
     let first = (start - origin).to_f64() / spb
-    while next < points.len && points[next].at <= first { next += 1 }
+    let (next, hi): (u64, u64) = (0, points.len)
+    while next < hi { let m = (next + hi) / 2; if points[m].at <= first { next = m + 1 } else { hi = m } }
     for i in 0..n {
         let at = (start - origin + i.to_i64()).to_f64() / spb
         while next < points.len && points[next].at <= at { next += 1 }
