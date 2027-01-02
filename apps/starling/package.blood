@@ -1,7 +1,7 @@
 /// Starling, the music editor. Blood only.
 Package {
     name: "starling"
-    version: "0.1.0"
+    version: "0.2.0"
     entry: "starling.main"
     ffi: Ffi {
         windows: Link { ld_flags: ["-Wl,/SUBSYSTEM:WINDOWS"] }
