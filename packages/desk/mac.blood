@@ -379,6 +379,10 @@ fn mac_set_menus(window: u64, rows: Vec<MenuRow>) needs { Mac } {
     if !method(cls, c"hobbyMenuPick:", Mac.picked().raw(), c"v@:@") { return }
     if picks(window) is .None { Mac.associate(window, Mac.selector(c"hobbyMenuPicks"), Mac.array(Mac.array_class()).raw, 1) }
     let bar = if Mac.main_menu(Mac.app(Mac.app_class())) is .Some(b) { b } else { return }
+    fill_menus(bar, view, rows)
+}
+
+priv fn fill_menus(bar: Cocoa, view: Cocoa, rows: Vec<MenuRow>) needs { Mac } {
     // Take out the rows from last time. The window's own rows, such as Copy and Paste, stay.
     for i in 0..Mac.rows(bar) {
         if Mac.submenu(Mac.row(bar, i)) is .Some(m) {
@@ -387,6 +391,7 @@ fn mac_set_menus(window: u64, rows: Vec<MenuRow>) needs { Mac } {
         }
     }
     let menu: Option<Cocoa> = .None
+    let select_all: Option<Cocoa> = .None
     let name = ""
     let at: i64 = 0
     let place: i64 = 1
@@ -398,10 +403,16 @@ fn mac_set_menus(window: u64, rows: Vec<MenuRow>) needs { Mac } {
             if if name == "App" { Option<i64>.Some(0) } else { menu_named(bar, name) } is .Some(k) {
                 menu = Mac.submenu(Mac.row(bar, k))
                 place = k + 1
-                // Undo, redo and select all belong to the app now. The rows for text fields remain.
+                // Keep the host's text actions. Even a disabled app shortcut eats Command A in AppKit.
                 if name == "Edit" { if menu is .Some(m) {
                     let n = Mac.rows(m) - 1
-                    while n >= 0 { let t = copied(Mac.title(Mac.row(m, n))); if t == "Undo" || t == "Redo" || t == "Select All" { Mac.remove(m, n) }; n -= 1 }
+                    while n >= 0 {
+                        let item = Mac.row(m, n)
+                        let t = copied(Mac.title(item))
+                        if Mac.action(item) == Mac.selector(c"selectAll:") { select_all = .Some(item) }
+                        if t == "Undo" || t == "Redo" { Mac.remove(m, n) }
+                        n -= 1
+                    }
                 } }
             } else {
                 let fresh = Mac.later(Mac.fresh(Mac.menu_class()))
@@ -414,6 +425,11 @@ fn mac_set_menus(window: u64, rows: Vec<MenuRow>) needs { Mac } {
             }
             if menu is .Some(m) { Mac.auto_enable(m, name == "Edit" || name == "App") }
         }
+        // The field gets first use of selectAll:. Outside a field the window shortcut runs.
+        if name == "Edit" && r.key == "a" && !r.shift { if select_all is .Some(item) {
+            Mac.caption(item, cocoa_string(if r.on { r.label.clone() } else { "Select All" }))
+            continue
+        } }
         if menu is .Some(m) {
             let item = if r.label.len() == 0 { Mac.line(Mac.item_class()) } else { Mac.later(Mac.fresh(Mac.item_class())) }
             if r.label.len() > 0 {
@@ -565,3 +581,25 @@ pub fn title_press(view: u64, _cmd: u64, event: u64) needs { Mac } {
         Mac.mouse_down(v, Cocoa { raw: event })
     } else { Mac.mouse_down(v, Cocoa { raw: event }) }
 }
+
+@target(os: "macos")
+test "Command A goes through the same text responder as Cut, Copy and Paste" { provide { std.Unsafe } { provide { Mac } {
+    let token = Mac.pool()
+    defer Mac.drain(token)
+    let bar = Mac.later(Mac.fresh(Mac.menu_class()))
+    let edit = Mac.later(Mac.fresh(Mac.menu_class()))
+    let head = Mac.later(Mac.fresh(Mac.item_class()))
+    Mac.caption(edit, cocoa_string("Edit"))
+    Mac.set_submenu(head, edit)
+    Mac.append(bar, head)
+    let all = Mac.later(Mac.fresh(Mac.item_class()))
+    Mac.caption(all, cocoa_string("Select All"))
+    Mac.set_action(all, Mac.selector(c"selectAll:"))
+    Mac.append(edit, all)
+    for on in [true, false, true] {
+        fill_menus(bar, head, [MenuRow { menu: "Edit", label: "Select All Notes", key: "a", on }])
+        assert Mac.rows(edit) == 1
+        assert Mac.action(Mac.row(edit, 0)) == Mac.selector(c"selectAll:")
+        assert copied(Mac.title(Mac.row(edit, 0))) == if on { "Select All Notes" } else { "Select All" }
+    }
+} } }

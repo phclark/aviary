@@ -72,7 +72,11 @@ fn draw(_id: ui.app.Main, s: App, mut v: ui.View<Msg>) {
         let (x, y) = (ev.x, ev.y)
         let (alt, shift) = (ev.mods.opt, ev.mods.shift)
         let t: Option<Touch> = match ev.kind {
-            .Down { button, clicks } => if button == .Right { .Some(.Menu) } else if button == .Left { .Some(.Down { twice: twice.clicks(own, ev, clicks) == 2u32 }) } else { .None }
+            .Down { button, clicks } => {
+                if button == .Right || (button == .Left && ev.mods.ctrl && std.os.target() is .MacOs) { .Some(.Menu) }
+                else if button == .Left { .Some(.Down { twice: twice.clicks(own, ev, clicks) == 2u32 }) }
+                else { .None }
+            }
             .Move => if holding { .Some(.Move) } else { .None }
             .Up { button } => if button == .Left { .Some(.Up) } else { .None }
             .Cancel => .Some(.Lost)

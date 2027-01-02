@@ -203,3 +203,33 @@ test "every number of the touch panel opens by a click, and Tab goes round" {
         assert walk_screens(mut s, [("bend", [.Hand { step: .Page { side: .Bend } }, .Hand { step: .Walk { by: 1 } }, .Hand { step: .Walk { by: 1 } }])]) == ""
     }
 }
+
+test "Mac Touch: Control-click removes a curve point" {
+    if std.os.target() is .MacOs {
+        let s = fiddler(780.0, 500.0)
+        let h = Hand.new(s)
+        h.do(mut s, .Hand { step: .Page { side: .Wheels } })
+        let f = s.frame_of() ?? { fail std.NotFound {} }
+        h.click(mut s, f.x(2.0), f.y(1.0))
+        assert s.strand().len() == 2
+        h.mods = ui.Mods { ctrl: true }
+        h.click(mut s, f.x(2.0), f.y(1.0))
+        assert s.strand().len() == 1
+    }
+}
+
+test "Mac Touch: editing a number leaves the notes alone" {
+    let s = fiddler(780.0, 500.0)
+    let h = Hand.new(s)
+    h.do(mut s, .Hand { step: .Page { side: .Stroke } })
+    let (x, y) = note_spot(s, 1)
+    h.click(mut s, x, y)
+    h.number(mut s, "Vibrato")
+    h.write(mut s, "37")
+    h.send(mut s, .Key { key: .Char { ch: 97u32 }, mods: ui.Mods { cmd: true } })
+    h.write(mut s, "6")
+    assert s.number.field.value == "6"
+    h.named(mut s, .Backspace)
+    h.named(mut s, .Delete)
+    assert s.number.field.value == "" && s.picked() == [1] && now_notes(s).len() == 4
+}
