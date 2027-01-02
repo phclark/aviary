@@ -2,7 +2,7 @@
 /// assistant was given with the tools, before anything reaches the song.
 namespace starling
 
-pub struct Blow { at: f64, pitch: i64, length: f64, velocity: i64 = 96, how: Manner = Manner {}, trouble: str = "" }
+pub struct Blow { at: f64, pitch: i64, length: f64, velocity: i64 = 96, wish: Asked = Asked {} }
 /// Which notes of a clip: places in its list from the first to the last one, and the beats and keys they lie in.
 pub struct Chosen { places: Option<Vec<(u64, u64)>>, from: f64 = 0.0, to: f64 = 1.0e9, low: f64 = 0.0, high: f64 = 127.0 }
 
@@ -80,9 +80,7 @@ priv fn blows(list: std.json.DocNode) -> Vec<Blow> {
     let out: Vec<Blow> = []
     let it = list.elems()
     while it.next(list) is .Some(n) {
-        let b = Blow { at: amount(n, "beat") ?? 0.0, pitch: (amount(n, "pitch") ?? 0.0).to_i64(), length: amount(n, "length") ?? 0.0, velocity: (amount(n, "velocity") ?? 96.0).to_i64() }
-        // What is wrong with one note is said when the clip is made.
-        try { b.how = Manner {}.with(wish_in(n), b.length)? } catch { Trouble { why } => b.trouble = why }
+        let b = Blow { at: amount(n, "beat") ?? 0.0, pitch: (amount(n, "pitch") ?? 0.0).to_i64(), length: amount(n, "length") ?? 0.0, velocity: (amount(n, "velocity") ?? 96.0).to_i64(), wish: wish_in(n) }
         out.push(move b)
     }
     move out

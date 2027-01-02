@@ -10,7 +10,7 @@ priv fn App.measure(s: App, d: Dial) -> tone.Control {
     let unit = match d {
         .Gain { .. } | .Main | .Room | .Cue { .. } | .ClipGain | .Makeup | .Level { .. } | .Tick => "dB"
         .Pan { .. } => "lr", .FadeIn | .FadeOut => "ms", .Tail => "s", .Length => "1/16", .Tempo => "BPM", .Velocity | .Attack | .Mute => "", .Vibrato => "own", .DotAt => "beat"
-        .DotBy => if s.side() == .Some(.Swell) { "dB" } else if s.side() == .Some(.Clip) && s.wheel_side { "%" } else { "st" }
+        .DotBy => if s.side() == .Some(.Swell) { "dB" } else if s.side() == .Some(.Wheels) && s.wheel_side { "%" } else { "st" }
         .Knob { name } => if name == "Root" { "" } else { "%" }
         _ => "%"
     }

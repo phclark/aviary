@@ -12,9 +12,15 @@ priv fn plays_notes(kind: str) -> bool { kind == "Instrument" || controls_of(kin
 priv fn rising(beats: Vec<f64>) fails { Trouble } { for i in 1..beats.len() { if !(beats[i - 1] < beats[i]) { fail no("Use distinct beats in ascending order.") } } }
 priv fn busy_lane(t: Track, name: str) -> bool { if lane(t.automation, name) is .Some(l) { l.points.len() > 0 } else { false } }
 
-priv fn written(list: Vec<Blow>, length: f64) -> Vec<Note> fails { Trouble } {
-    for b in list { if b.at >= length { fail no("Note starts outside the clip.") }; if b.trouble != "" { fail no("Note at beat ${plain(b.at)}: ${b.trouble}") } }
-    [Note { start: b.at, pitch: b.pitch, length: b.length, velocity: b.velocity, how: b.how } for b in list]
+/// The notes of a clip that starts at a beat of the song.
+priv fn written(list: Vec<Blow>, length: f64, s: Song, start: f64) -> Vec<Note> fails { Trouble } {
+    let out: Vec<Note> = []
+    for b in list {
+        if b.at >= length { fail no("Note starts outside the clip.") }
+        let how = try { Manner {}.with(b.wish, b.length, s.bpm_at(start + b.at))? } catch { Trouble { why } => fail no("Note at beat ${plain(b.at)}: ${why}") }
+        out.push(Note { start: b.at, pitch: b.pitch, length: b.length, velocity: b.velocity, how })
+    }
+    move out
 }
 
 priv fn voice(mut t: Track, name: str) fails { Trouble } {
@@ -267,7 +273,7 @@ fn arrange(original: Song, acts: Vec<Act>, bank: Bank, mut ids: Ids) -> Arranged
                 added += notes.len() * copies
                 if added > 65536 { fail no("Too many notes in this edit.") }
                 for i in 0..copies {
-                    let c = Clip { start: start + length * i.to_f64(), length, notes: written(notes, length)?, id: ids.next() }
+                    let c = Clip { start: start + length * i.to_f64(), length, notes: written(notes, length, song, start + length * i.to_f64())?, id: ids.next() }
                     c.shape(song.tracks[at], curves, mut warnings)?
                     room(song.tracks[at], c, overlap, mut warnings)?
                     song.tracks[at].clips.push(move c)
@@ -293,7 +299,7 @@ fn arrange(original: Song, acts: Vec<Act>, bank: Bank, mut ids: Ids) -> Arranged
                     found += 1
                     if scale is .Some(r) { x.length = std.num.max(1.0 / 64.0, x.length * r) }
                     if velocity is .Some(v) { x.velocity = v.to_i64() }
-                    x.how = x.how.with(wish, x.length)?
+                    x.how = x.how.with(wish, x.length, song.bpm_at(song.tracks[at].clips[i].start + x.start))?
                     song.tracks[at].clips[i].notes[k] = x
                 }
                 if found == 0 { fail no("No note of the clip fits that choice.") }
@@ -333,7 +339,7 @@ fn arrange(original: Song, acts: Vec<Act>, bank: Bank, mut ids: Ids) -> Arranged
                             if expression == "clear" { c.midi = []; c.expression = []; c.controls = [] }
                         }
                         let _ = warnings.insert("Replace ${c.notes.len()} notes on ${name}.")
-                        c.notes = written(list, c.length)?
+                        c.notes = written(list, c.length, song, c.start)?
                     }
                     for n in mut c.notes { n.pitch += transpose; if n.pitch < 0 || n.pitch > 127 { fail no("Pitch out of range.") } }
                 }

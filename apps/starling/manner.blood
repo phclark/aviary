@@ -106,24 +106,39 @@ fn heard_parts(h: tone.Hears) -> Vec<str> { [n.0.clone() for n in [("attack", h.
 /// What a note says that an instrument doesn't follow.
 fn Manner.unheard(m: Manner, h: tone.Hears) -> Vec<str> { [n.0.clone() for n in [("attack", m.attack != 0 && !h.attack), ("vibrato", m.vibrato is .Some(_) && !h.vibrato), ("mute", m.mute != 0 && !h.mute), ("join", m.join is .Some(_) && !h.join), ("bend", m.bend.len() > 0 && !h.bend), ("swell", m.swell.len() > 0 && !h.swell)] if n.1] }
 
-/// The ready-made shapes, for a note of some beats.
+/// The ready-made shapes, for a note of some beats at a tempo. What an ear has to catch takes its time in seconds, so
+/// that it is heard at any tempo, and less in a note too short for it. The rest stretches with the note.
 const BEND_SHAPES: [str; 5] = ["Scoop", "Fall", "Doit", "Bend and release", "Slide in"]
 const SWELL_SHAPES: [str; 4] = ["fp", "Swell", "Fade away", "Grow"]
-fn shaped(name: str, length: f64) -> Line8 {
-    let (quick, n) = (std.num.min(length * 0.5, 0.25), length)
+/// So long, and never more than its part of a short note.
+priv fn no_more(wanted: f64, most: f64) -> f64 { std.num.min(wanted, most) }
+fn shaped(name: str, length: f64, bpm: f64) -> Line8 {
+    let (n, second) = (length, bpm / 60.0)
     let p: Vec<(f64, f64)> = match name {
-        "Scoop" => [(0.0, -1.5), (quick * 0.5, -0.6), (quick, 0.0)]
-        "Slide in" => [(0.0, -3.0), (quick, 0.0)]
-        "Fall" => [(0.0, 0.0), (n * 0.55, 0.0), (n * 0.8, -1.5), (n, -5.0)]
-        "Doit" => [(0.0, 0.0), (n * 0.55, 0.0), (n * 0.8, 1.0), (n, 4.0)]
-        "Bend and release" => [(0.0, 0.0), (n * 0.2, 2.0), (n * 0.55, 2.0), (n * 0.75, 0.0)]
-        "fp" => [(0.0, 0.0), (quick * 0.5, 0.0), (quick * 1.4, -14.0)]
+        "Scoop" => [(0.0, -1.5), (no_more(0.07 * second, n * 0.25), -0.6), (no_more(0.14 * second, n * 0.5), 0.0)]
+        "Slide in" => [(0.0, -3.0), (no_more(0.18 * second, n * 0.5), 0.0)]
+        "Fall" => [(0.0, 0.0), (n - no_more(0.4 * second, n * 0.6), 0.0), (n - no_more(0.2 * second, n * 0.3), -1.5), (n, -5.0)]
+        "Doit" => [(0.0, 0.0), (n - no_more(0.4 * second, n * 0.6), 0.0), (n - no_more(0.2 * second, n * 0.3), 1.0), (n, 4.0)]
+        "Bend and release" => [(0.0, 0.0), (no_more(0.2 * second, n * 0.25), 2.0), (n * 0.55, 2.0), (n * 0.55 + no_more(0.3 * second, n * 0.3), 0.0)]
+        // The string or the reed needs its time to speak before it can sink.
+        "fp" => [(0.0, 0.0), (no_more(0.15 * second, n * 0.3), 0.0), (no_more(0.3 * second, n * 0.6), FP_SINKS)]
         "Swell" => [(0.0, -12.0), (n * 0.5, 0.0), (n, -12.0)]
         "Fade away" => [(0.0, 0.0), (n * 0.3, 0.0), (n, -30.0)]
         "Grow" => [(0.0, -15.0), (n, 0.0)]
         _ => []
     }
     Line8.of([Point { at: (x.0 * 1000.0).round() / 1000.0, v: x.1 } for x in p])
+}
+priv const FP_SINKS: f64 = -14.0
+/// An fp begins with an accent, or its loud part wouldn't stand out.
+const FP_ATTACK: i32 = 60
+fn Manner.is_fp(m: Manner) -> bool { m.swell.len() == 3 && m.swell.point(0).v == 0.0 && m.swell.point(1).v == 0.0 && m.swell.point(2).v == FP_SINKS }
+/// Another ready-made swell, or none. The accent comes and goes with the fp, unless the note has one of its own.
+fn Manner.swelled(m: Manner, l: Line8) -> Manner {
+    let out = Manner { swell: l, ..m }
+    if m.is_fp() && !out.is_fp() && m.attack == FP_ATTACK { out.attack = 0 }
+    if out.is_fp() && !m.is_fp() && m.attack == 0 { out.attack = FP_ATTACK }
+    out
 }
 
 /// What someone wants of how notes are played. Nothing said leaves a part as it is. A vibrato below 0 and the join
@@ -138,15 +153,15 @@ priv fn wished(what: str, list: [Point], lo: f64, hi: f64) -> Line8 fails { Trou
     }
     Line8.of(list)
 }
-/// How a note of some beats is played once the wish is granted.
-fn Manner.with(m: Manner, w: Asked, length: f64) -> Manner fails { Trouble } {
+/// How a note of some beats is played once the wish is granted, at the tempo it has there.
+fn Manner.with(m: Manner, w: Asked, length: f64, bpm: f64) -> Manner fails { Trouble } {
     let out = m
-    if w.attack is .Some(v) { out.attack = v.to_i32() }
     if w.vibrato is .Some(v) { out.vibrato = if v < 0.0 { .None } else { .Some(v.to_i32()) } }
     if w.mute is .Some(v) { out.mute = v.to_i32() }
     if w.join != "" { out.join = join_of(w.join) }
-    if w.bend is .Some(l) { out.bend = wished("bend", l, -BENDS, BENDS)? } else if w.bend_shape != "" { out.bend = shaped(w.bend_shape, length) }
-    if w.swell is .Some(l) { out.swell = wished("swell", l, QUIETEST, LOUDEST)? } else if w.swell_shape != "" { out.swell = shaped(w.swell_shape, length) }
+    if w.bend is .Some(l) { out.bend = wished("bend", l, -BENDS, BENDS)? } else if w.bend_shape != "" { out.bend = shaped(w.bend_shape, length, bpm) }
+    if w.swell is .Some(l) { out = out.swelled(wished("swell", l, QUIETEST, LOUDEST)?) } else if w.swell_shape != "" { out = out.swelled(shaped(w.swell_shape, length, bpm)) }
+    if w.attack is .Some(v) { out.attack = v.to_i32() }
     out
 }
 

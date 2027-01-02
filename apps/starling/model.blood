@@ -241,6 +241,9 @@ fn Track.split(mut t: Track, beat: f64, mut ids: Ids, only: Option<u64> = .None)
 /// The interface channel an audio track or a hardware return listens to.
 fn Track.audio_channel(t: Track) -> i64 { if t.kind == "External" { t.return_channel } else { t.channel } }
 
+/// The tempo at a beat.
+fn Song.bpm_at(s: Song, _beat: f64) -> f64 { s.bpm }
+
 /// Samples in a beat.
 fn Song.spb(s: Song) -> f64 { HZ * 60.0 / s.bpm }
 

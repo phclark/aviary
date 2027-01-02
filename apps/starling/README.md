@@ -44,9 +44,9 @@ Choose **Add Track → Drummer**. Pick a style and a player, then drag the dot: 
 Open the notes of a clip and press **Touch** beside **Quantize**. What you set there belongs to the chosen notes and to no others.
 
 - **Choose notes.** Click one, or drag across the grid with Shift held to take several. Shift-click puts a note to the others or takes it out, and Ctrl+A (⌘A on a Mac) takes all. Moving, deleting, **Velocity**, **Length** and everything under **Touch** then work on all of them, as one step of undo.
-- **Stroke** has the quick marks **Staccato**, **Accent**, **fz**, **Slur** and **fp**. Press a mark again to take it away. Below are sliders for the attack, the vibrato and the mute: about 50 is a palm mute, and 100 a dead note. **Joins the note before** chooses between a new stroke, the same one and a slide.
+- **Stroke** has the quick marks **Staccato**, **Accent**, **fz**, **Slur** and **fp**. Press a mark again to take it away. **fp** sets an accent too, holds it for 0.15 s and is soft after 0.3 s, at any tempo. Below are sliders for the attack, the vibrato and the mute: about 50 is a palm mute, and 100 a dead note. **Joins the note before** chooses between a new stroke, the same one and a slide.
 - **Bend** and **Swell** draw the pitch and the loudness within a note. Start with a ready-made shape, such as **Scoop** or **Fade away**. Click the curve to add a point, drag a point to move it, and right-click it to remove it. Alt moves it freely. A curve takes up to 8 points, and every chosen note gets it over its own length.
-- **Clip** draws the pitch and modulation wheels for the whole clip, a bar at a time.
+- **Wheels** draws the pitch and modulation wheels for the whole clip, a bar at a time.
 
 The panel shows only what the track's instrument follows. Strings follow all of it, plucked ones no swell. Notes show what they have: a light edge for an accent, a line to the note before for a slur, a curve for a bend and a darker part where the note is softer. A plug-in or an external instrument gets bends, swells and slurs as MIDI. MIDI bends and swells a whole channel, so only notes that sound alone get them, and attack, vibrato and mute can't be sent.
 

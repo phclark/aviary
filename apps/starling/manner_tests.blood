@@ -87,14 +87,14 @@ test "bends, swells and slurs of single notes go out as MIDI, and a chord stays 
 }
 
 test "ready-made shapes end at the written pitch or at the end of the note" {
-    for name in BEND_SHAPES { for n in [0.125f64, 1.0, 7.0] {
-        let l = shaped(name, n)
+    for name in BEND_SHAPES { for n in [0.125f64, 1.0, 7.0] { for bpm in [60.0f64, 180.0] {
+        let l = shaped(name, n, bpm)
         let p = l.points()
         assert p.len() >= 2 && p[0].at == 0.0 && p[p.len() - 1].at <= n
         if name == "Scoop" || name == "Slide in" || name == "Bend and release" { assert p[p.len() - 1].v == 0.0 } else { assert p[0].v == 0.0 }
         for i in 1..p.len() { assert p[i - 1].at < p[i].at }
-    } }
-    for name in SWELL_SHAPES { let p = shaped(name, 2.0).points(); assert p.len() >= 2 && p[0].at == 0.0 }
+    } } }
+    for name in SWELL_SHAPES { let p = shaped(name, 2.0, 120.0).points(); assert p.len() >= 2 && p[0].at == 0.0 }
 }
 
 priv fn solo_app() -> App {
@@ -114,7 +114,7 @@ test "an assistant writes how each note is played, and reads the same back" {
     let _ = made(mut s, order)
     let c = s.doc.song.tracks[0].clips[0].clone()
     assert told.contains("\"notes_with_touch\":{\"before\":null,\"after\":2}") && c.notes[0].how.attack == -20 && c.notes[0].how.vibrato == .Some(0) && c.notes[0].how.join == .Some(tone.Join.Same)
-    assert c.notes[1].how.bend == shaped("Fall", 2.0) && c.notes[1].how.swell == shaped("fp", 2.0) && c.notes[1].how.join is .None
+    assert c.notes[1].how.bend == shaped("Fall", 2.0, 120.0) && c.notes[1].how.swell == shaped("fp", 2.0, 120.0) && c.notes[1].how.join is .None
     let page = said(asked(mut s, r#"{"tool":"read_track","track":"v","clip":"c"}"#))
     assert page.contains(note) && said(asked(mut s, r#"{"tool":"inspect_song"}"#)).contains(r#""hears":["attack","vibrato","mute","join","bend","swell"]"#)
     // A new phrase takes them too, in every copy.
@@ -154,4 +154,57 @@ test "a plan says what an instrument doesn't follow, and which sound a track got
     let _ = made(mut s, order)
     assert told.contains(r#""first_sounds":{"g":"Front porch","k":""#) && told.contains("Keys plays an instrument that doesn't follow mute, swell of a note") && !told.contains("Guitar plays an instrument")
     assert (knob(s.doc.song.tracks[1].params, "force") ?? 0.0) > 0.0
+}
+
+test "what moves in a ready-made shape takes long enough to be heard at any tempo" {
+    for bpm in [60.0f64, 120.0, 180.0] {
+        let second = bpm / 60.0
+        // In a note of a second: from the first to the last corner that the pitch or the loudness moves between.
+        for (name, from, to) in [("Scoop", 0u64, 2u64), ("Slide in", 0, 1), ("Fall", 1, 3), ("Doit", 1, 3), ("Bend and release", 0, 1), ("Bend and release", 2, 3), ("fp", 1, 2)] {
+            let p = shaped(name, second, bpm).points()
+            let took = (p[to].at - p[from].at) / second
+            assert took > 0.12 && took < 0.45
+        }
+        assert (shaped("fp", second, bpm).points()[1].at / second - 0.15).abs() < 0.001 && (shaped("fp", second, bpm).points()[2].at / second - 0.3).abs() < 0.001
+        // A note of a quarter of a second gets half of it.
+        assert (shaped("fp", second / 4.0, bpm).points()[2].at / second - 0.15).abs() < 0.001
+    }
+}
+
+/// How loud each 50 ms of a note of a second are, in decibels.
+priv fn loudness(instrument: str, pitch: i64, how: Manner) -> Vec<f64> {
+    let t = one_note(how, 2.0, instrument)
+    for x in instrument_presets(instrument)[0].values { t.params.push(Knob { name: x.0.clone(), v: x.1 }) }
+    t.clips[0].notes[0].pitch = pitch
+    t.clips[0].notes[0].velocity = 90
+    let (g, s) = (Singer.new(instrument, 1), Staff.new(t, 24000.0))
+    let out: Vec<f64> = []
+    let pcm = Vec.filled<f32>(4800, 0.0)
+    for k in 0..12i64 {
+        for i in 0..4800u64 { pcm[i] = 0.0 }
+        // 2400 samples reach over the edges of the chunks.
+        let (at, done) = (k * 2400, 0i64)
+        while done < 2400 { let n = std.num.min(2400 - done, CHUNK.to_i64() - (at + done) % CHUNK.to_i64()); g.sing(s, at + done, mut pcm[(done * 2).to_u64()..((done + n) * 2).to_u64()]); done += n }
+        let sum = 0.0
+        for v in pcm { sum += v.to_f64() * v.to_f64() }
+        out.push(10.0 * (sum / 4800.0 + 1.0e-12).log10())
+    }
+    move out
+}
+
+test "an fp is first as loud as the plain note, and then soft" {
+    for (id, pitch) in [("strings/violin", 69i64), ("strings/viola", 60), ("strings/cello", 48)] {
+        let plain_one = loudness(id, pitch, Manner {})
+        let fp = loudness(id, pitch, Manner {}.with(Asked { swell_shape: "fp" }, 2.0, 120.0)?)
+        let (top, loud) = (-200.0f64, -200.0f64)
+        for v in plain_one { top = std.num.max(top, v) }
+        for v in fp { loud = std.num.max(loud, v) }
+        assert (loud - top).abs() < 3.0 && fp[8] < loud - 10.0 && fp[8] < plain_one[8] - 10.0 && fp[11] < loud - 10.0
+    }
+}
+
+test "the accent of an fp comes and goes with it" {
+    let fp = Manner {}.with(Asked { swell_shape: "fp" }, 1.0, 100.0)?
+    assert fp.attack == FP_ATTACK && fp.is_fp() && fp.with(Asked { swell: .Some([]) }, 1.0, 100.0)? == Manner {} && fp.with(Asked { swell_shape: "Grow" }, 1.0, 100.0)?.attack == 0
+    assert Manner {}.with(Asked { swell_shape: "fp", attack: .Some(0.0) }, 1.0, 100.0)?.attack == 0 && Manner { attack: 20 }.with(Asked { swell_shape: "fp" }, 1.0, 100.0)?.attack == 20
 }

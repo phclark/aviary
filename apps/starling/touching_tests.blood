@@ -85,7 +85,7 @@ test "the quick marks and sliders change every chosen note as one step" {
         assert h.tap_on(mut s, "Slur: ")
         let n = now_notes(s)
         assert n[0].how.join is .None && n[1].how.join == .Some(tone.Join.Same) && n[3].how.join == .Some(tone.Join.Same) && [k.length for k in n] == [1.0f64, 1.0, 1.0, 0.5] && s.doc.past.len() == 4
-        assert h.tap_on(mut s, "fp: ") && now_notes(s)[3].how.swell == shaped("fp", 0.5) && now_notes(s)[0].how.swell == shaped("fp", 1.0)
+        assert h.tap_on(mut s, "fp: ") && now_notes(s)[3].how.swell == shaped("fp", 0.5, 120.0) && now_notes(s)[0].how.swell == shaped("fp", 1.0, 120.0) && now_notes(s)[0].how.attack == FP_ATTACK
         assert h.tap_on(mut s, "Staccato: ") && [k.length for k in now_notes(s)] == [0.5f64, 0.5, 0.5, 0.25]
         assert h.tap_on(mut s, "Slide: ") && !(now_notes(s).any { k => k.how.join != .Some(tone.Join.Slide) })
         // Typed numbers, and a vibrato that goes back to the track's.
@@ -153,7 +153,7 @@ test "a bend is drawn by hand, scaled to every chosen note, and a ninth point is
         h.time += 1_000_000_000
         h.press(mut s, g.x(0.0), g.y(0.0), .Right)
         assert now_notes(s)[0].how.bend.len() == 7
-        assert h.tap_on(mut s, "Shape Fall") && now_notes(s)[0].how.bend == shaped("Fall", 0.9)
+        assert h.tap_on(mut s, "Shape Fall") && now_notes(s)[0].how.bend == shaped("Fall", 0.9, 120.0)
         assert h.tap_on(mut s, "Clear curve") && now_notes(s)[0].how.bend.len() == 0
     }
 }
@@ -161,7 +161,7 @@ test "a bend is drawn by hand, scaled to every chosen note, and a ninth point is
 test "the clip's own bend and wheel are drawn in the bar on show" {
     let s = fiddler(780.0, 500.0)
     let h = Hand.new(s)
-    h.do(mut s, .Hand { step: .Page { side: .Clip } })
+    h.do(mut s, .Hand { step: .Page { side: .Wheels } })
     h.do(mut s, .Step { by: 1 })
     let f = s.frame_of() ?? { fail std.NotFound {} }
     assert f.from == 4.0 && f.to == 8.0
@@ -181,7 +181,7 @@ test "the panel offers only what the instrument follows, and nothing leaves the 
         s.know_sounds()
         let h = Hand.new(s)
         h.do(mut s, .AllNotes)
-        for side in [Side.Stroke, .Bend, .Swell, .Clip] {
+        for side in [Side.Stroke, .Bend, .Swell, .Wheels] {
             h.do(mut s, .Hand { step: .Page { side } })
             if s.side() != .Some(side) { continue }
             h.do(mut s, .Hand { step: .Shape { name: "Scoop" } })
@@ -199,7 +199,7 @@ test "every number of the touch panel opens by a click, and Tab goes round" {
         let s = fiddler(w, high)
         s.all_notes()
         assert walk_screens(mut s, [("stroke", [.Hand { step: .Page { side: .Stroke } }])]) == ""
-        s.doc.song.tracks[0].clips[0].notes[0].how.bend = shaped("Scoop", 1.0)
+        s.doc.song.tracks[0].clips[0].notes[0].how.bend = shaped("Scoop", 1.0, 120.0)
         assert walk_screens(mut s, [("bend", [.Hand { step: .Page { side: .Bend } }, .Hand { step: .Walk { by: 1 } }, .Hand { step: .Walk { by: 1 } }])]) == ""
     }
 }
