@@ -1,0 +1,87 @@
+/// Numbers typed beside the sliders, through the drawn window.
+namespace swift
+
+priv fn Hand.type(mut h: Hand, mut s: App, text: str) { for i in 0..text.len() { let c = text.byte(i); h.key(mut s, if c == 32u8 { ui.KeyIn.Space } else { letter(c) }) } }
+/// The value at the right end of a slider's row.
+priv fn value_at(s: App, name: str) -> (f32, f32) { let a = slide_area(s, name); (a.x + a.w - 8.0, a.y - 10.0) }
+
+test "a number beside a slider can be typed, and no shortcut hears it" {
+    let s = sample_app()
+    let h = Hand.new(s)
+    let edits = s.undo.len()
+    let (x, y) = value_at(s, "Speed")
+    h.click(mut s, x, y)
+    assert s.number.on == .Some(Dial.Speed) && s.number.field.value == "1"
+    h.type(mut s, "1.5 x")
+    assert s.p.clips.len() == 2 && !s.playing && s.p.clips[0].rate == 1.0 && s.undo.len() == edits
+    h.key(mut s, .Enter)
+    assert s.number.on is .None && s.p.clips[0].rate == 1.5 && s.undo.len() == edits + 1
+    s.act(.Undo)
+    h.frame(s)
+    assert s.p.clips[0].rate == 1.0
+    // Too much goes to the limit, and Escape leaves everything as it was.
+    h.click(mut s, x, y)
+    h.type(mut s, "90")
+    h.key(mut s, .Escape)
+    assert s.p.clips[0].rate == 1.0 && s.undo.len() == edits && s.lane == .Clip
+    h.click(mut s, x, y)
+    h.type(mut s, "90")
+    // A click on the timeline keeps the number first, for the clip it was typed for.
+    let (_f, r, film) = lanes(s)
+    h.click(mut s, r.x(6.0), film)
+    assert s.p.clips[0].rate == 2.0 && s.p.clips[1].rate == 1.0 && s.index == 1 && s.number.on is .None
+    // Without the field the keys are shortcuts again.
+    h.key(mut s, letter('s'))
+    assert s.p.clips.len() == 3
+}
+
+test "Tab goes through the numbers of the sidebar, trims too, and scrolls to them" {
+    let s = sample_app()
+    s.info = ui.WindowInfo { w: 780.0, h: 500.0, scale: 1.0 }
+    let h = Hand.new(s)
+    s.act(.Number { dial: .Begin, step: .Open })
+    h.turn(mut s)
+    h.key(mut s, .Tab)
+    assert s.number.on == .Some(Dial.End)
+    h.type(mut s, "0:03.25")
+    for want in [Dial.Speed, .Volume, .FadeIn, .FadeOut] { h.key(mut s, .Tab); assert s.number.on == .Some(want) }
+    assert about(s.p.clips[0].end, 3.25) && s.p.clips[0].begin == 0.0 && s.scroll > 0.0
+    h.type(mut s, "0,5")
+    h.key(mut s, .Tab)
+    assert s.p.clips[0].fade_out == 0.5 && s.number.on == .Some(Dial.Begin)
+    assert s.scroll == 0.0
+    h.send(mut s, .Key { key: .Tab, mods: ui.Mods { shift: true } }, .Left, false)
+    assert s.number.on == .Some(Dial.FadeOut)
+    // Its own row scrolled out of sight takes nothing away.
+    h.type(mut s, "1")
+    s.act(.Scroll { by: -400.0 })
+    assert s.number.on is .None && s.p.clips[0].fade_out == 1.0
+}
+
+test "numbers of the crop, of adjustments and of texts" {
+    let s = picture_app()
+    let h = Hand.new(s)
+    let _ = h.crop_view(mut s)
+    s.act(.Number { dial: .Tilt, step: .Open })
+    h.turn(mut s)
+    h.type(mut s, "-3.5")
+    h.key(mut s, .Enter)
+    // The first Enter is for the number only. The second one is for the crop.
+    assert s.crop.on && s.crop.tilt == -3.5
+    h.key(mut s, .Escape)
+    assert !s.crop.on
+    s.act(.Show { side: .Adjust, flip: false })
+    h.frame(s)
+    let (x, y) = value_at(s, "Exposure")
+    h.click(mut s, x, y)
+    h.type(mut s, "+1")
+    h.key(mut s, .Enter)
+    assert s.p.clips[0].retouch.edit().values.get(.Exposure) == 220
+    s.act(.AddText)
+    h.frame(s)
+    s.act(.Number { dial: .Letters, step: .Open })
+    h.turn(mut s)
+    h.type(mut s, "20%")
+    h.key(mut s, .Enter)
+    assert s.p.texts[0].size == 20
+}

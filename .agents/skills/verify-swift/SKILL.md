@@ -41,6 +41,7 @@ $X --home $P/home --do "Try Sample;Seek 7;Split;Set Speed=150;Style Honey;Adjust
 | `Menu Clip` | Opens that menu, so the picture shows it |
 | `Seek 3.2` | Moves the playhead to that second and selects the clip there |
 | `Set Speed=150` | Moves a slider. In, Out, Start, Fade in and Fade out are in hundredths of a second, Duration in tenths. The others, in the numbers shown: Speed, Volume, Text size, Scale, Horizontal, Vertical, Hue, Strength, Brightness |
+| `Number Speed` | Opens the value beside that slider as a field, as a click on it does. The names are those of `Set`, and `Straighten` |
 | `Adjust Contrast=18` | Moves a slider in Adjust, by its name there. Exposure is in hundredths of a stop |
 | `Style Honey`, `Style Strength=50` | Chooses a style for the selected clip, and its strength |
 | `Straighten=3.5`, `Ratio Square`, `Full Picture`, `Apply` | In the crop view, which `Crop` opens. Only `Apply` or `Enter` keeps the crop |

@@ -119,7 +119,7 @@ fn crop_tools(mut v: ui.View<Msg>, s: App) {
     let n = match s.setting(.Tilt) { .Some(n) => move n, .None => { return } }
     shell.words(mut v, "straighten name", shell.Area { x: t.x + 18.0, y, w: 90.0, h: 32.0 }, "Straighten", 13.0, .Semi, shell.ink(shell.TEXT), .Left)
     shell.slider(mut v, "straighten", "Straighten", shell.Area { x: t.x + 104.0, y, w: t.w - 182.0, h: 32.0 }, 16.0, shell.Range { low: n.low, high: n.high, value: n.value }, ACCENT, |slide| Msg.Turn { dial: .Tilt, slide }, s.taps)
-    shell.words(mut v, "straighten value", shell.Area { x: t.x + t.w - 74.0, y, w: 56.0, h: 32.0 }, n.text, 13.0, .Semi, shell.ink(ACCENT), .Right)
+    number(mut v, s, "straighten value", "Straighten", shell.Area { x: t.x + t.w - 74.0, y: y + 5.0, w: 56.0, h: 22.0 }, .Tilt, n.text)
     let low = t.y + 94.0
     x = t.x + 12.0
     small_tool(mut v, s, "turn left", "Rotate left", x, low, "rotate-ccw", .Rotate { by: 3 })

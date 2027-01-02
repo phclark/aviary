@@ -58,6 +58,8 @@ fn App.named(s: App, step: str) -> Vec<Msg> {
         for k in 0..menus[i].items.len() { if menus[i].items[k].label == step { if menus[i].items[k].msg is .Some(m) { return [m.clone()] } } }
     }
     for d in DIALS { if step.starts_with("Set ${d.0}=") { let n = step[(d.0.len() + 5)..step.len()].parse_i64() ?? 0; return [Msg.Turn { dial: d.1, slide: .Begin { n } }, Msg.Turn { dial: d.1, slide: .End }] } }
+    if step == "Number Straighten" { return [Msg.Number { dial: .Tilt, step: .Open }] }
+    for d in DIALS { if step == "Number ${d.0}" { return [Msg.Number { dial: d.1, step: .Open }] } }
     if step.starts_with("Adjust ") { for k in darkroom.KEYS { if step.starts_with("Adjust ${k.name()}=") { let n = step[(k.name().len() + 8)..step.len()].parse_i64() ?? 0; return [Msg.Turn { dial: .Tune { key: k }, slide: .Begin { n } }, Msg.Turn { dial: .Tune { key: k }, slide: .End }] } } }
     if step.starts_with("Style Strength=") { return [Msg.Turn { dial: .Grade, slide: .Begin { n: step[15..step.len()].parse_i64() ?? 100 } }, Msg.Turn { dial: .Grade, slide: .End }] }
     if step.starts_with("Straighten=") { return [Msg.Turn { dial: .Tilt, slide: .Begin { n: ((std.num.parse_f64(step[11..step.len()]) ?? 0.0) * 10.0).round().to_i64() } }, Msg.Turn { dial: .Tilt, slide: .End }] }
@@ -602,12 +604,13 @@ fn run(k: Desks, mut u: update.Updater, mut bad: bool) -> (bool, str) needs { st
                 if drawn { changed = true }
                 // The field takes the keyboard as soon as it is there.
                 if s.typing && w.session.scene.slab.v.decl.id.contains(field_id()) { s.typing = false; let _ = w.session.scene.eph.focus_to(field_id()); changed = true }
+                match s.number.watch(mut w.session.scene) { .Same => (), .Drawn => changed = true, .Done => { s.keep_number(); changed = true } }
                 r.restore_slot(at, move w)
             }
         }
         if changed { r.invalidate(id) }
         let waiting = s.loading is .Some(_) || s.making || d.waves > 0 || s.shown.got != s.shown.sent
-        r.set_idle_wait_ms(if s.playing || s.shown.got != s.shown.sent { 3 } else if waiting || s.typing || s.pull.moved { 8 } else { 40 })
+        r.set_idle_wait_ms(if s.playing || s.shown.got != s.shown.sent { 3 } else if waiting || s.typing || s.number.on is .Some(_) || s.pull.moved { 8 } else { 40 })
         if d.leaving && !s.making { r.request_quit() }
         if s.snap && !changed {
             s.snap = false

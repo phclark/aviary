@@ -73,6 +73,8 @@ pub enum Msg {
     Show { side: Side, flip: bool }
     Sidebar, Crop, ResetClip
     Turn { dial: Dial, slide: shell.Slide }
+    /// The number beside a slider, typed.
+    Number { dial: Dial, step: shell.NumberStep }
     AddText
     /// The whole text at once, for checks, and what a key or a paste did to it.
     Write { text: str }
@@ -220,6 +222,7 @@ struct App {
     field: ui.TextField = ui.TextField {}, typing: bool = false
     fonts: Vec<Family> = [], carry: Option<Carry> = .None
     tint: [f64; 3] = [0.0, 0.0, 1.0]
+    number: shell.Number<Dial> = shell.no_number<Dial>()
     /// The open group of adjustments, or 3 when all are closed.
     section: u64 = 0
     crop: Cropping = Cropping {}
@@ -308,6 +311,7 @@ fn App.take(mut s: App, move p: Project, path: str) {
     s.draft = .None
     s.wording = .None
     s.carry = .None
+    s.number.close()
     s.t = 0.0
     s.lane = .Clip
     s.index = 0
@@ -383,6 +387,7 @@ fn App.preview(mut s: App, move c: Clip) { s.comparing = false; s.draft = .Some(
 fn App.finish(mut s: App) {
     // A drag that is still going on must not reach whatever is selected next.
     s.sliding = false
+    s.keep_number()
     match std.mem.replace(mut s.draft, Option<Clip>.None) { .None => (), .Some(c) => if s.selected() is .Some(old) { if old != c { s.apply(.Update { item: c.clone() }) } } }
     match std.mem.replace(mut s.wording, Option<Text>.None) { .None => (), .Some(t) => if s.lane == .Text && s.index < s.p.texts.len() { if s.p.texts[s.index] != t { s.apply_text(.Update { item: t.clone() }) } } }
 }
@@ -438,8 +443,9 @@ fn App.append(mut s: App, items: Vec<Clip>) {
     s.board = false
 }
 
-/// How a slider stands: its limits, its value and where double-clicking takes it.
-struct Setting { low: i64, high: i64, value: i64, plain: i64, text: str }
+/// How a slider stands: its limits, its value and where double-clicking takes it. `text` is how the value
+/// reads, `per` how many steps make 1 and `unit` what it counts.
+struct Setting { low: i64, high: i64, value: i64, plain: i64, text: str, per: i64 = 1, unit: str = "%" }
 
 fn hundredth(v: f64) -> i64 { (v * 100.0).round().to_i64() }
 fn fade_text(v: f64) -> str { if v <= 0.0 { "Off" } else { "${plain(hundredth(v))} s" } }
@@ -450,24 +456,45 @@ fn App.setting(s: App, d: Dial) -> Option<Setting> {
     let most = hundredth(c.length)
     let half = std.num.max(1, (c.seconds() * 50.0).to_i64())
     .Some(match d {
-        .Begin => Setting { low: 0, high: most, value: hundredth(c.begin), plain: 0, text: clock(c.begin) }
-        .End => Setting { low: 0, high: most, value: hundredth(c.end), plain: most, text: clock(c.end) }
-        .Start => Setting { low: 0, high: hundredth(std.num.max(std.num.max(s.length, c.offset), 1.0)), value: hundredth(c.offset), plain: 0, text: "${plain(hundredth(c.offset))} s" }
+        .Begin => Setting { low: 0, high: most, value: hundredth(c.begin), plain: 0, text: clock(c.begin), per: 100, unit: "s" }
+        .End => Setting { low: 0, high: most, value: hundredth(c.end), plain: most, text: clock(c.end), per: 100, unit: "s" }
+        .Start => Setting { low: 0, high: hundredth(std.num.max(std.num.max(s.length, c.offset), 1.0)), value: hundredth(c.offset), plain: 0, text: "${plain(hundredth(c.offset))} s", per: 100, unit: "s" }
         .Duration => { let n = (c.seconds() * 10.0).round().to_i64(); Setting { low: 1, high: std.num.max(300, n), value: n, plain: 50, text: "${plain(hundredth(c.seconds()))} s" } }
-        .Speed => Setting { low: 50, high: 200, value: hundredth(c.rate), plain: 100, text: "${plain(hundredth(c.rate))}×" }
+        .Speed => Setting { low: 50, high: 200, value: hundredth(c.rate), plain: 100, text: "${plain(hundredth(c.rate))}×", per: 100, unit: "×" }
         .Volume => Setting { low: 0, high: 200, value: hundredth(c.volume), plain: 100, text: "${hundredth(c.volume)}%" }
-        .FadeIn => Setting { low: 0, high: half, value: hundredth(c.fade_in), plain: 0, text: fade_text(c.fade_in) }
-        .FadeOut => Setting { low: 0, high: half, value: hundredth(c.fade_out), plain: 0, text: fade_text(c.fade_out) }
+        .FadeIn => Setting { low: 0, high: half, value: hundredth(c.fade_in), plain: 0, text: fade_text(c.fade_in), per: 100, unit: "s" }
+        .FadeOut => Setting { low: 0, high: half, value: hundredth(c.fade_out), plain: 0, text: fade_text(c.fade_out), per: 100, unit: "s" }
 
         .Scale => Setting { low: 10, high: 400, value: hundredth(c.zoom), plain: 100, text: "${hundredth(c.zoom)}%" }
         .Across => Setting { low: 0, high: 100, value: hundredth(c.x), plain: 50, text: "${hundredth(c.x)}%" }
         .Down => Setting { low: 0, high: 100, value: hundredth(c.y), plain: 50, text: "${hundredth(c.y)}%" }
 
-        .Tune { key } => { let n = c.retouch.edit().values.get(key); Setting { low: key.low(), high: key.high(), value: n, plain: 0, text: key.shown(n) } }
+        .Tune { key } => { let n = c.retouch.edit().values.get(key); Setting { low: key.low(), high: key.high(), value: n, plain: 0, text: key.shown(n), per: if key == .Exposure { 220 } else { 1 }, unit: "" } }
         .Grade => Setting { low: 0, high: 100, value: c.retouch.strength, plain: 100, text: "${c.retouch.strength}%" }
-        .Tilt => { let n = (s.crop.tilt * 10.0).round().to_i64(); Setting { low: -450, high: 450, value: n, plain: 0, text: "${if n > 0 { "+" } else { "" }}${plain(n * 10)}°" } }
+        .Tilt => { let n = (s.crop.tilt * 10.0).round().to_i64(); Setting { low: -450, high: 450, value: n, plain: 0, text: "${if n > 0 { "+" } else { "" }}${plain(n * 10)}°", per: 10, unit: "°" } }
         .Letters | .Hue | .Depth | .Light => { return .None }
     })
+}
+
+/// What was typed beside a slider, as one edit.
+fn App.keep_number(mut s: App) { if s.number.take() is .Some((d, by)) { s.turn(d, .Step { by }); s.finish() } }
+
+fn App.open_number(mut s: App, d: Dial) {
+    s.pause()
+    s.finish()
+    let n = match s.setting(d) { .Some(n) => move n, .None => { return } }
+    s.number.open(d, shell.Form { low: n.low, high: n.high, value: n.value, per: n.per, unit: n.unit.clone(), text: if d == .Begin || d == .End { n.text.clone() } else { "" } })
+    if !s.crop.on { s.show_dial(d) }
+}
+
+fn App.enter_number(mut s: App, d: Dial, step: shell.NumberStep) {
+    match step {
+        .Open => s.open_number(d)
+        .Typed { what } => s.number.typed(what)
+        .Keep => s.keep_number()
+        .Leave => s.number.close()
+        .Next { back } => { s.keep_number(); if shell.follow(s.dials(), d, back) is .Some(to) { s.open_number(to) } }
+    }
 }
 
 fn App.turn(mut s: App, d: Dial, slide: shell.Slide) {
@@ -578,8 +605,14 @@ fn App.go_on(mut s: App, move next: Next) {
 fn App.act(mut s: App, move msg: Msg) {
     if !(msg is .Window { .. } | .Menu { .. } | .Snap | .Hover { .. }) { s.menu = shell.MenuAt {} }
     if s.blocked(msg) { return }
+    // Anything else the person does keeps the number they typed.
+    if s.number.on is .Some(_) && !(msg is .Number { .. } | .Window { .. } | .Snap | .Hover { .. }) {
+        if msg is .Escape { s.number.close(); return }
+        s.keep_number()
+        if msg is .Enter { return }
+    }
     // Whatever has nothing to do with cropping leaves the crop as it was.
-    if s.crop.on && !(msg is .Window { .. } | .Menu { .. } | .About { .. } | .Snap | .Full | .NotNow | .Mute | .StopMaking | .Compare { .. } | .Turn { .. } | .Rotate { .. } | .Flip { .. } | .Ratio { .. } | .Whole | .Apply | .Frame { .. } | .Enter | .Escape) {
+    if s.crop.on && !(msg is .Window { .. } | .Menu { .. } | .About { .. } | .Snap | .Full | .NotNow | .Mute | .StopMaking | .Compare { .. } | .Turn { .. } | .Number { .. } | .Rotate { .. } | .Flip { .. } | .Ratio { .. } | .Whole | .Apply | .Frame { .. } | .Enter | .Escape) {
         s.crop.on = false
         if msg == Msg.Crop { return }
     }
@@ -633,6 +666,7 @@ fn App.act(mut s: App, move msg: Msg) {
             c.end = c.length
         }) }
         .Turn { dial, slide } => s.turn(dial, slide)
+        .Number { dial, step } => s.enter_number(dial, step)
         .AddText => s.add_text()
         .Write { .. } | .Typed { .. } | .Style { .. } | .Align { .. } | .Font { .. } | .Paint { .. } => s.write(move msg)
         .Fonts => if s.lane == .Text { s.finish(); s.listing = !s.listing; s.scroll = if s.listing { s.font_row() } else { 0.0 } }
