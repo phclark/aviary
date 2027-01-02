@@ -39,7 +39,7 @@ fn Render.new(s: Song, bank: Bank, range: Range, cue: Cue, mut ids: Ids, tail: f
     from += score.late.to_i64()
     to += score.late.to_i64()
     let graph = Graph.new(score)
-    Render { score: move score, graph: move graph, at: from, from, to, most: if range is .Whole && s.edition() == 2 && tail > 0.0 { to + RATE.to_i64() * 12 } else { to }, phones: cue.custom, cast: cast_of(s, cue) }
+    Render { score: move score, graph: move graph, at: from, from, to, most: if range is .Whole && s.edition() >= 2 && tail > 0.0 { to + RATE.to_i64() * 12 } else { to }, phones: cue.custom, cast: cast_of(s, cue) }
 }
 
 /// Adds the next stretch to `pcm`. False once the end is reached.

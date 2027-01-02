@@ -43,6 +43,8 @@ Choose **Add Track → Drummer**. Pick a style and a player, then drag the dot: 
 
 Open a song or start with an empty window. Ask your agent to inspect the open Starling song and edit it. For example, select a clip and ask “Repeat this clip twice and raise the last copy one octave.” The timeline, piano roll and mixer reflect the changes. Use Undo to revert a whole agent edit and Save to keep it in your project.
 
+An agent can also shape a phrase: pitch bends, the modulation wheel, brightness and the controls of an instrument as curves, and volume or effects as automation. A song with written bends or wheel curves opens in Starling 0.3.0 and later.
+
 Starling connects automatically while open. A local MCP client launches the included `StarlingMCP.exe` on Windows or `Starling.app/Contents/Helpers/StarlingMCP` on macOS, with no arguments. The helper connects to the running app. It never launches another editor. If there are multiple windows, the agent can select the intended song by ID.
 
 Stop playback, recording or Live and finish any active gesture or preview before applying edits. If you change the song while the agent is preparing a change, it must read the new version and plan again. Changing or closing the project invalidates its pending edits.

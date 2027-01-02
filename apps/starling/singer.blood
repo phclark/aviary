@@ -7,7 +7,7 @@ namespace starling
 /// A clip that moves something: its own curves for controls, and its expression.
 /// Where the pitch wheel (in semitones) and the modulation wheel (0 to 1) are from a moment on.
 priv struct Nudge { at: i64, bend: f64, wheel: f64 }
-priv struct Swell { from: i64, to: i64, glow: Vec<Point> = [], bends: Vec<(u64, Vec<Point>)> = [] }
+priv struct Swell { from: i64, to: i64, glow: Vec<Point> = [], bends: Vec<(u64, Vec<Point>)> = [], lean: Vec<Point> = [], push: Vec<Point> = [] }
 
 struct Staff {
     instrument: str = "", spb: f64 = 24000.0, bpm: f64 = 120.0
@@ -33,16 +33,18 @@ fn Staff.new(t: Track, spb: f64) -> Staff {
             s.notes.push(Sung { at, to, pitch: n.pitch, velocity: n.velocity.to_f64() / 127.0, level: db(c.gain) })
         }
         let w = Swell { from: a, to: b, glow: c.expression.clone() }
+        for l in c.controls { if l.name == BEND { w.lean = l.points.clone() } else if l.name == WHEEL { w.push = l.points.clone() } }
         for l in c.controls { if l.points.len() > 0 { if place_of_control(controls, l.name) is .Some(i) { w.bends.push((i, l.points.clone())) } } }
         let (bend, wheel): (f64, f64) = (0.0, 0.0)
         for m in c.midi {
             if m.at < 0.0 || m.at >= c.length { continue }
-            if bend_by(m.bytes) is .Some(v) { bend = v } else if wheel_by(m.bytes) is .Some(v) { wheel = v } else { continue }
+            // What was written takes the place of what was played.
+            if bend_by(m.bytes) is .Some(v) { bend = if w.lean.len() > 0 { 0.0 } else { v } } else if wheel_by(m.bytes) is .Some(v) { wheel = if w.push.len() > 0 { 0.0 } else { v } } else { continue }
             s.nudges.push(Nudge { at: a + samples(m.at, spb), bend, wheel })
         }
         // The next clip begins with both at rest.
         if bend != 0.0 || wheel != 0.0 { s.nudges.push(Nudge { at: b, bend: 0.0, wheel: 0.0 }) }
-        if w.glow.len() > 0 || w.bends.len() > 0 { s.swells.push(move w) }
+        if w.glow.len() > 0 || w.bends.len() > 0 || w.lean.len() > 0 || w.push.len() > 0 { s.swells.push(move w) }
     }
     s.notes.sort_by { (x: Sung, y: Sung) -> Ordering => x.at.cmp(y.at) }
     s.nudges.sort_by { (x: Nudge, y: Nudge) -> Ordering => x.at.cmp(y.at) }
@@ -91,7 +93,13 @@ priv fn Singer.turn_all(mut g: Singer, s: Staff, at: i64) {
     let (bend, wheel) = s.nudged(at)
     bend += g.pull
     wheel = std.num.max(wheel, g.push)
-    for w in s.swells { if w.glow.len() > 0 && w.from <= at && at < w.to { wheel = std.num.max(wheel, curve(w.glow, (at - w.from).to_f64() / s.spb) / 100.0) } }
+    for w in s.swells {
+        if !(w.from <= at && at < w.to) { continue }
+        let beat = (at - w.from).to_f64() / s.spb
+        if w.glow.len() > 0 { wheel = std.num.max(wheel, curve(w.glow, beat) / 100.0) }
+        if w.push.len() > 0 { wheel = std.num.max(wheel, curve(w.push, beat) / 100.0) }
+        if w.lean.len() > 0 { bend += curve(w.lean, beat) }
+    }
     if wheel != g.wheel { g.wheel = wheel; g.player.wheel(wheel) }
     if bend != g.bent { g.bent = bend; g.player.bend(bend) }
 }

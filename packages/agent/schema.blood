@@ -34,17 +34,26 @@ priv fn choices(list: std.json.DocNode) -> str {
     move out
 }
 
+/// Whether a rule is about values of this kind at all.
+priv fn suits(root: std.json.DocNode, rule: std.json.DocNode, v: std.json.DocNode) -> bool {
+    let other = named(word(rule, "$$ref"))
+    if other != "" { if root.get("$$defs") is .Some(all) { if all.get(other) is .Some(one) { return suits(root, one, v) } } }
+    match word(rule, "type") { "object" => v.is_object(), "array" => v.is_array(), "string" => v.as_str() is .Some(_), "integer" | "number" => v.is_number(), "boolean" => v.is_bool(), _ => true }
+}
+
 /// Adds what is wrong with `v` to `out`.
 fn look(root: std.json.DocNode, rule: std.json.DocNode, v: std.json.DocNode, at: str, deep: u64, mut out: Vec<Fault>) {
     if deep > DEEP || out.len() >= 100 { return }
     let other = named(word(rule, "$$ref"))
     if other != "" { if root.get("$$defs") is .Some(all) { if all.get(other) is .Some(one) { look(root, one, v, at, deep + 1, mut out) } }; return }
     if rule.get("anyOf") is .Some(any) {
-        // Always one rule or nothing at all.
+        // Nothing at all, the first rule for values of this kind, or else the first rule.
         let it = any.elems()
         while it.next(any) is .Some(one) { if word(one, "type") == "null" { if v.is_null() { return } } }
         let again = any.elems()
-        while again.next(any) is .Some(one) { if word(one, "type") != "null" { look(root, one, v, at, deep + 1, mut out); return } }
+        while again.next(any) is .Some(one) { if word(one, "type") != "null" && suits(root, one, v) { look(root, one, v, at, deep + 1, mut out); return } }
+        let last = any.elems()
+        while last.next(any) is .Some(one) { if word(one, "type") != "null" { look(root, one, v, at, deep + 1, mut out); return } }
         return
     }
     if rule.get("discriminator") is .Some(d) {
@@ -224,7 +233,7 @@ priv fn meaning(kind: str, x: std.json.DocNode) -> str {
 
 test "faults name the place, the limit and the choices" {
     let root = std.json.Doc.parse(r##"{"$defs":{"A":{"type":"object","title":"A","additionalProperties":false,"properties":{"op":{"const":"a","type":"string"},"n":{"anyOf":[{"type":"integer","minimum":0,"maximum":100},{"type":"null"}]},"x":{"type":"number","exclusiveMinimum":0}},"required":["op","x"]},"B":{"type":"object","title":"B","properties":{"op":{"const":"b","type":"string"}},"required":["op"]}},
-"type":"object","properties":{"list":{"type":"array","minItems":1,"maxItems":2,"items":{"discriminator":{"mapping":{"a":"#/$defs/A","b":"#/$defs/B"},"propertyName":"op"},"oneOf":[{"$ref":"#/$defs/A"},{"$ref":"#/$defs/B"}]}},"name":{"type":"string","minLength":1,"maxLength":3},"kind":{"type":"string","enum":["x","y","z"]}},"required":["list"]}"##)?
+"type":"object","properties":{"list":{"type":"array","minItems":1,"maxItems":2,"items":{"discriminator":{"mapping":{"a":"#/$defs/A","b":"#/$defs/B"},"propertyName":"op"},"oneOf":[{"$ref":"#/$defs/A"},{"$ref":"#/$defs/B"}]}},"name":{"type":"string","minLength":1,"maxLength":3},"kind":{"type":"string","enum":["x","y","z"]},"at":{"type":"array","items":{"anyOf":[{"type":"array","items":{"type":"number"},"minItems":2,"maxItems":2},{"$ref":"#/$defs/A"}]}}},"required":["list"]}"##)?
     for (text, want) in [
         (r#"{"list":[{"op":"a","x":1}]}"#, ""),
         (r#"{}"#, "list: Field required"),
@@ -237,6 +246,9 @@ test "faults name the place, the limit and the choices" {
         (r#"{"list":[{"op":"a","x":true,"n":null}]}"#, "list.0.a.x: Input should be a valid number"),
         (r#"{"list":[{"op":"b"}],"name":"","kind":"w"}"#, "name: String should have at least 1 character|kind: Input should be 'x', 'y' or 'z'"),
         (r#"{"list":[{"op":"b"}],"name":"äöüß"}"#, "name: String should have at most 3 characters"),
+        // Either form of a corner, each with its own rules.
+        (r#"{"list":[{"op":"b"}],"at":[[1,2],{"op":"a","x":1}]}"#, ""),
+        (r#"{"list":[{"op":"b"}],"at":[[1],{"op":"a"},"z"]}"#, "at.0: List should have at least 2 items after validation, not 1|at.1.x: Field required|at.2: Input should be a valid list"),
     ] {
         let v = std.json.Doc.parse(text)?
         let got = std.text.join(["${f.at}: ${f.text}" for f in faults(root.root(), root.root(), v.root())], "|")

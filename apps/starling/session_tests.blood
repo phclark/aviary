@@ -1,7 +1,7 @@
 /// An assistant and a person with the same song: who may do what, and when.
 namespace starling
 
-priv fn asked(mut s: App, order: str) -> Result<str, str> {
+fn asked(mut s: App, order: str) -> Result<str, str> {
     s.session()
     let doc = match try std.json.Doc.parse(request_rules()) { .Ok(d) => move d, .Err(_) => { return .Err("no rules") } }
     let text = "{\"song_id\":\"${s.session.id}\",\"command\":${order.replace("VERSION", s.version())}}"
@@ -10,16 +10,16 @@ priv fn asked(mut s: App, order: str) -> Result<str, str> {
         .Ok(r) => { let (song, request) = move r; match s.serve(Knock { id: 1, until: 0, song: move song, request: move request }) { .Now { answer } => answer.clone(), .Later => .Ok("later") } }
     }
 }
-priv fn said(r: Result<str, str>) -> str { match r { .Ok(t) => t.clone(), .Err(t) => t.clone() } }
+fn said(r: Result<str, str>) -> str { match r { .Ok(t) => t.clone(), .Err(t) => t.clone() } }
 /// Plans an edit and makes it.
-priv fn made(mut s: App, actions: str) -> str {
+fn made(mut s: App, actions: str) -> str {
     // The loop has saved the recovery file since the last edit.
     s.jobs.clear()
     let plan = match asked(mut s, "{\"tool\":\"plan_edit\",\"version\":\"VERSION\",\"actions\":${actions}}") { .Ok(t) => t.clone(), .Err(t) => { return t.clone() } }
     let at = plan.find("\"proposal\":\"") ?? 0
     said(asked(mut s, "{\"tool\":\"apply_edit\",\"proposal\":\"${plan[at + 12..at + 44]}\"}"))
 }
-priv fn opened_example() -> App {
+fn opened_example() -> App {
     let s = App {}
     let (song, bank) = example(0, Ids.fixed(5))
     s.take(move song, move bank, "")
@@ -107,7 +107,7 @@ test "nothing changes while the person is busy, and reading always works" {
             _ => s.deck.asking = .Some(Asking { name: "", track: "", port: Port { id: "", name: "" } })
         }
         let before = s.doc.song.clone()
-        for order in ["{\"tool\":\"plan_edit\",\"version\":\"VERSION\",\"actions\":${RETITLE}}", r#"{"tool":"history","version":"VERSION","undo":true}"#, r#"{"tool":"save_copy","version":"VERSION"}"#] { assert said(asked(mut s, order)) == HANDS_OFF }
+        for order in ["{\"tool\":\"plan_edit\",\"version\":\"VERSION\",\"actions\":${RETITLE}}", r#"{"tool":"history","version":"VERSION","undo":true}"#, r#"{"tool":"save_copy","version":"VERSION"}"#] { let t = said(asked(mut s, order)); assert t.ends_with(HANDS_OFF) && t.len() > HANDS_OFF.len() + 10 }
         assert asked(mut s, r#"{"tool":"inspect_song"}"#) is .Ok(_) && asked(mut s, r#"{"tool":"catalog"}"#) is .Ok(_)
         assert s.doc.song == before
         n += 1

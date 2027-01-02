@@ -6,16 +6,16 @@ pub struct Blow { at: f64, pitch: i64, length: f64, velocity: i64 = 96 }
 
 /// One change to the song. Empty words and missing numbers leave what was there.
 pub enum Act {
-    Setup { title: str, bpm: Option<f64>, sections: Option<Vec<Section>> }
+    Setup { title: str, bpm: Option<f64>, key: str, scale: str, sections: Option<Vec<Section>> }
     Add { ref_: str, name: str, kind: str, instrument: str, sound: str, sample: str }
     Mix { track: str, name: str, gain: Option<f64>, pan: Option<f64>, mute: Option<bool>, solo: Option<bool>, send: Option<f64>, instrument: str, sound: str, params: Vec<Knob>, pack: str, chain: str, bus: str }
     Insert { track: str, effect: str, amount: Option<f64>, wet: Option<f64>, bypass: Option<bool>, values: Vec<Knob>, follow: str }
-    NewEffect { track: str, effect: str, values: Vec<Knob>, wet: Option<f64>, before: str }
+    NewEffect { track: str, effect: str, values: Vec<Knob>, wet: Option<f64>, before: str, follow: str, ref_: str }
     RemoveEffect { track: str, effect: str }
     Drum { track: str, wish: BeatWish }
-    Phrase { track: str, start: f64, length: f64, notes: Vec<Blow>, copies: u64, overlap: bool }
+    Phrase { track: str, start: f64, length: f64, notes: Vec<Blow>, copies: u64, overlap: bool, curves: Curves }
     Recording { track: str, media: str, start: f64, overlap: bool }
-    EditClip { track: str, clip: str, start: Option<f64>, length: Option<f64>, muted: Option<bool>, transpose: i64, notes: Option<Vec<Blow>>, duplicate: bool, overlap: bool, expression: str }
+    EditClip { track: str, clip: str, start: Option<f64>, length: Option<f64>, muted: Option<bool>, transpose: i64, notes: Option<Vec<Blow>>, duplicate: bool, overlap: bool, expression: str, curves: Curves }
     RemoveClip { track: str, clip: str }
     RemoveTrack { track: str }
     Automation { track: str, lane: str, points: Vec<Point> }
@@ -27,12 +27,15 @@ pub enum Request {
     Inspect
     /// The whole catalog in short, or all of one thing in it.
     Catalog { item: str }
-    Read { track: str, clip: str, offset: u64, lane: str }
+    Read { track: str, clip: str, offset: u64, lane: str, most: u64 = 128 }
     Plan { version: str, acts: Vec<Act> }
     Apply { proposal: str }
     History { version: str, undo: bool }
     Copy { version: str, wave: bool, midi: bool }
 }
+
+/// How many changes one edit may have.
+const MOST_ACTS: u64 = 1024
 
 const UNREADABLE: str = "Command failed. Check Starling and inspect the song again."
 
@@ -40,7 +43,7 @@ const UNREADABLE: str = "Command failed. Check Starling and inspect the song aga
 const COMMANDS: str = r##"{"discriminator":{"propertyName":"tool","mapping":{"inspect_song":"#/$defs/InspectSong","catalog":"#/$defs/Catalog","read_track":"#/$defs/ReadTrack","plan_edit":"#/$defs/PlanEdit","apply_edit":"#/$defs/ApplyEdit","history":"#/$defs/HistoryEdit","save_copy":"#/$defs/SaveCopy"}},"oneOf":[{"$ref":"#/$defs/InspectSong"},{"$ref":"#/$defs/Catalog"},{"$ref":"#/$defs/ReadTrack"},{"$ref":"#/$defs/PlanEdit"},{"$ref":"#/$defs/ApplyEdit"},{"$ref":"#/$defs/HistoryEdit"},{"$ref":"#/$defs/SaveCopy"}],"$defs":{
 "InspectSong":{"type":"object","additionalProperties":false,"properties":{"tool":{"type":"string","const":"inspect_song"}},"required":["tool"]},
 "Catalog":{"type":"object","additionalProperties":false,"properties":{"tool":{"type":"string","const":"catalog"},"item":{"type":"string","maxLength":80}},"required":["tool"]},
-"ReadTrack":{"type":"object","additionalProperties":false,"properties":{"tool":{"type":"string","const":"read_track"},"track_id":{"type":"string","minLength":1,"maxLength":80},"clip_id":{"type":"string"},"offset":{"type":"integer","minimum":0},"lane":{"type":"string"}},"required":["tool","track_id"]},
+"ReadTrack":{"type":"object","additionalProperties":false,"properties":{"tool":{"type":"string","const":"read_track"},"track_id":{"type":"string","maxLength":80},"track":{"type":"string","maxLength":80},"clip_id":{"type":"string"},"clip":{"type":"string"},"offset":{"type":"integer","minimum":0},"limit":{"type":"integer","minimum":1,"maximum":1024},"lane":{"type":"string"}},"required":["tool"]},
 "PlanEdit":{"type":"object","additionalProperties":false,"properties":{"tool":{"type":"string","const":"plan_edit"},"version":{"type":"string","minLength":1,"maxLength":80},"actions":ACTIONS},"required":["tool","version","actions"]},
 "ApplyEdit":{"type":"object","additionalProperties":false,"properties":{"tool":{"type":"string","const":"apply_edit"},"proposal":{"type":"string","minLength":1,"maxLength":80}},"required":["tool","proposal"]},
 "HistoryEdit":{"type":"object","additionalProperties":false,"properties":{"tool":{"type":"string","const":"history"},"version":{"type":"string","minLength":1,"maxLength":80},"undo":{"type":"boolean"}},"required":["tool","version","undo"]},
@@ -58,7 +61,7 @@ fn request_rules() -> str {
             let all = defs.encode()
             // The list's own length is the window's rule.
             let list = a.encode()
-            return "${COMMANDS.replace("ACTIONS", "{\"minItems\":1,\"maxItems\":128,${list[1..list.len()]}")}${all[1..all.len()]}}"
+            return "${COMMANDS.replace("ACTIONS", "{\"minItems\":1,\"maxItems\":${MOST_ACTS},${list[1..list.len()]}")}${all[1..all.len()]}}"
         } } } }
     }
     "{}"
@@ -67,6 +70,8 @@ fn request_rules() -> str {
 priv fn text_in(n: std.json.DocNode, key: str) -> str { if n.get(key) is .Some(v) { v.as_str() ?? "" } else { "" } }
 priv fn amount(n: std.json.DocNode, key: str) -> Option<f64> { if n.get(key) is .Some(v) { v.as_f64() } else { .None } }
 priv fn choice(n: std.json.DocNode, key: str) -> Option<bool> { if n.get(key) is .Some(v) { v.as_bool() } else { .None } }
+
+priv fn either(n: std.json.DocNode, a: str, b: str) -> str { let first = text_in(n, a); if first != "" { first } else { text_in(n, b) } }
 
 priv fn blows(list: std.json.DocNode) -> Vec<Blow> {
     let out: Vec<Blow> = []
@@ -81,6 +86,39 @@ priv fn knobs_in(n: std.json.DocNode, key: str) -> Vec<Knob> {
     move out
 }
 
+/// Corners as `[beat, value]` or as `{"beat": beat, "value": value}`.
+priv fn corners(list: std.json.DocNode) -> Vec<Point> {
+    let out: Vec<Point> = []
+    let it = list.elems()
+    while it.next(list) is .Some(p) {
+        if !p.is_array() { out.push(Point { at: amount(p, "beat") ?? 0.0, v: amount(p, "value") ?? 0.0 }); continue }
+        let (at, v): (f64, f64) = (0.0, 0.0)
+        let both = p.elems()
+        if both.next(p) is .Some(x) { at = x.as_f64() ?? 0.0 }
+        if both.next(p) is .Some(x) { v = x.as_f64() ?? 0.0 }
+        out.push(Point { at, v })
+    }
+    move out
+}
+priv fn curve_in(n: std.json.DocNode, key: str) -> Option<Vec<Point>> { if n.get(key) is .Some(list) { if list.is_array() { return .Some(corners(list)) } }; .None }
+priv fn curves_in(n: std.json.DocNode) -> Curves {
+    let w = Curves { bend: curve_in(n, "bend"), wheel: curve_in(n, "wheel"), brightness: curve_in(n, "brightness") }
+    if n.get("controls") is .Some(all) { let it = all.fields(); while it.next(all) is .Some(f) { w.controls.push(Lane { name: f.key_str(), points: corners(f.value) }) } }
+    if n.get("midi") is .Some(list) { if list.is_array() {
+        let all: Vec<Played> = []
+        let it = list.elems()
+        while it.next(list) is .Some(m) {
+            let p = Played { at: 0.0, bytes: [] }
+            let both = m.elems()
+            if both.next(m) is .Some(x) { p.at = x.as_f64() ?? 0.0 }
+            if both.next(m) is .Some(x) { let each = x.elems(); while each.next(x) is .Some(b) { p.bytes.push(std.num.clamp(b.as_f64() ?? 255.0, 0.0, 255.0).to_u8()) } }
+            all.push(move p)
+        }
+        w.midi = .Some(move all)
+    } }
+    move w
+}
+
 priv fn act_of(n: std.json.DocNode) -> Act {
     let track = text_in(n, "track")
     let overlap = choice(n, "allow_overlap") ?? false
@@ -93,14 +131,14 @@ priv fn act_of(n: std.json.DocNode) -> Act {
                 while it.next(list) is .Some(s) { all.push(Section { at: amount(s, "beat") ?? 0.0, name: text_in(s, "name") }) }
                 sections = .Some(move all)
             } }
-            .Setup { title: text_in(n, "title"), bpm: amount(n, "bpm"), sections: move sections }
+            .Setup { title: text_in(n, "title"), bpm: amount(n, "bpm"), key: text_in(n, "key"), scale: text_in(n, "scale"), sections: move sections }
         }
         "track" => .Add { ref_: text_in(n, "ref"), name: text_in(n, "name"), kind: text_in(n, "kind"), instrument: text_in(n, "instrument"), sound: text_in(n, "sound"), sample: text_in(n, "sample") }
         "mix" => {
             .Mix { track, name: text_in(n, "name"), gain: amount(n, "gain_db"), pan: amount(n, "pan"), mute: choice(n, "mute"), solo: choice(n, "solo"), send: amount(n, "send"), instrument: text_in(n, "instrument"), sound: text_in(n, "sound"), params: knobs_in(n, "parameters"), pack: text_in(n, "append_pack"), chain: text_in(n, "append_chain"), bus: text_in(n, "bus") }
         }
         "insert" => .Insert { track, effect: text_in(n, "effect"), amount: amount(n, "amount"), wet: amount(n, "wet"), bypass: choice(n, "bypass"), values: knobs_in(n, "values"), follow: text_in(n, "follow") }
-        "effect" => .NewEffect { track, effect: text_in(n, "effect"), values: knobs_in(n, "values"), wet: amount(n, "wet"), before: text_in(n, "before") }
+        "effect" => .NewEffect { track, effect: text_in(n, "effect"), values: knobs_in(n, "values"), wet: amount(n, "wet"), before: text_in(n, "before"), follow: text_in(n, "follow"), ref_: text_in(n, "ref") }
         "remove_effect" => .RemoveEffect { track, effect: text_in(n, "effect") }
         "drummer" => {
             let off: Option<Vec<str>> = .None
@@ -112,20 +150,16 @@ priv fn act_of(n: std.json.DocNode) -> Act {
             } }
             .Drum { track, wish: BeatWish { clip: text_in(n, "clip"), start: amount(n, "start"), length: amount(n, "length"), style: text_in(n, "style"), player: amount(n, "player"), settings: knobs_in(n, "settings"), off: move off, take: amount(n, "take"), follow: text_in(n, "follow"), overlap } }
         }
-        "phrase" => .Phrase { track, start: amount(n, "start") ?? 0.0, length: amount(n, "length") ?? 0.0, notes: if n.get("notes") is .Some(list) { blows(list) } else { [] }, copies: (amount(n, "copies") ?? 1.0).to_u64(), overlap }
+        "phrase" => .Phrase { track, start: amount(n, "start") ?? 0.0, length: amount(n, "length") ?? 0.0, notes: if n.get("notes") is .Some(list) { blows(list) } else { [] }, copies: (amount(n, "copies") ?? 1.0).to_u64(), overlap, curves: curves_in(n) }
         "recording" => .Recording { track, media: text_in(n, "media"), start: amount(n, "start") ?? 0.0, overlap }
         "clip" => .EditClip {
             track, clip: text_in(n, "clip"), start: amount(n, "start"), length: amount(n, "length"), muted: choice(n, "muted"), transpose: (amount(n, "transpose") ?? 0.0).to_i64()
             notes: if n.get("replace_notes") is .Some(list) { if list.is_array() { .Some(blows(list)) } else { .None } } else { .None }
-            duplicate: choice(n, "duplicate") ?? false, overlap, expression: text_in(n, "expression")
+            duplicate: choice(n, "duplicate") ?? false, overlap, expression: text_in(n, "expression"), curves: curves_in(n)
         }
         "remove_clip" => .RemoveClip { track, clip: text_in(n, "clip") }
         "remove_track" => .RemoveTrack { track }
-        _ => {
-            let points: Vec<Point> = []
-            if n.get("points") is .Some(list) { let it = list.elems(); while it.next(list) is .Some(p) { points.push(Point { at: amount(p, "beat") ?? 0.0, v: amount(p, "value") ?? 0.0 }) } }
-            .Automation { track, lane: text_in(n, "lane"), points: move points }
-        }
+        _ => .Automation { track, lane: text_in(n, "lane"), points: curve_in(n, "points") ?? [] }
     }
 }
 
@@ -141,7 +175,12 @@ fn read_request(rules: std.json.DocNode, text: [u8]) -> Result<(str, Request), s
     let order: Request = match text_in(c, "tool") {
         "inspect_song" => .Inspect
         "catalog" => .Catalog { item: text_in(c, "item") }
-        "read_track" => .Read { track: text_in(c, "track_id"), clip: text_in(c, "clip_id"), offset: (amount(c, "offset") ?? 0.0).to_u64(), lane: text_in(c, "lane") }
+        "read_track" => {
+            // By the names that `plan_edit` has for them, too.
+            let (track, clip) = (either(c, "track_id", "track"), either(c, "clip_id", "clip"))
+            if track == "" { return .Err("Invalid edit: Give track_id, the ID of a track from inspect_song.") }
+            .Read { track, clip, offset: (amount(c, "offset") ?? 0.0).to_u64(), lane: text_in(c, "lane"), most: (amount(c, "limit") ?? 128.0).to_u64() }
+        }
         "plan_edit" => {
             let acts: Vec<Act> = []
             if c.get("actions") is .Some(list) { let it = list.elems(); while it.next(list) is .Some(a) { acts.push(act_of(a)) } }

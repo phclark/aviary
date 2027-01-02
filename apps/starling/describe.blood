@@ -51,9 +51,8 @@ fn clip_fields(c: Clip) -> Fields {
     f.put("notes", "${c.notes.len()}")
     if c.groove is .Some(g) { f.put("drummer", groove_json(g)) }
     f.put("gain_db", plain(c.gain))
-    f.put("midi", "${c.midi.len()}")
-    f.put("expression", "${c.expression.len()}")
-    f.put("controls", counts(c.controls))
+    f.put("curves", counts(c.curves()))
+    f.put("midi", "${c.rest().len()}")
     move f
 }
 
@@ -84,10 +83,13 @@ priv fn lane_changes(before: Vec<Lane>, after: Vec<Lane>) -> Option<str> {
 /// At most `n` points from place `from`.
 fn part(list: Vec<Point>, from: u64, n: u64) -> Vec<Point> { [list[i] for i in from..std.num.max(from, std.num.min(list.len(), from + n))] }
 
+fn key_json(s: Song) -> str { q("${NAMES[std.num.clamp(s.key, 0, 11).to_u64()]} ${if s.minor { "minor" } else { "major" }}") }
+
 priv fn heading(s: Song) -> Fields {
     let f = Fields {}
     f.put("title", q(s.title))
     f.put("bpm", plain(s.bpm))
+    f.put("key", key_json(s))
     f.put("sections", sections_json(s))
     move f
 }
@@ -117,6 +119,7 @@ fn describe_edit(before: Song, after: Song) -> str {
             if changed > 8 { continue }
             let details = delta(match was { .Some(w) => clip_fields(w), .None => Fields {} }, clip_fields(c))
             if was is .Some(w) { if w.notes != c.notes { details.put("pitch_examples", "{\"before\":${pitches(w)},\"after\":${pitches(c)}}") } }
+            if lane_changes(match was { .Some(w) => w.curves(), .None => [] }, c.curves()) is .Some(l) { details.put("curve_points", l) }
             examples.push("{\"id\":${q(c.id)},\"changes\":${details.json()}}")
         }
         tracks.push("{\"id\":${q(t.id)},\"name\":${q(t.name)},\"changes\":${changes.json()},\"clips_changed\":${changed},\"removed_clips\":${array([clip_fields(c).json() for c in gone])},\"examples\":${array(examples)}}")
@@ -132,6 +135,7 @@ fn song_json(s: Song, id: str, version: str, more: Fields) -> str {
     f.put("version", q(version))
     f.put("title", q(s.title))
     f.put("bpm", plain(s.bpm))
+    f.put("key", key_json(s))
     f.put("sections", sections_json(s))
     f.put("end_beat", plain(s.end()))
     for p in more.list { f.put(p.0, p.1) }
@@ -142,8 +146,8 @@ fn song_json(s: Song, id: str, version: str, more: Fields) -> str {
     f.json()
 }
 
-/// 128 items of a track, a clip or a lane, from `offset` on.
-fn read_json(s: Song, version: str, track: str, clip: str, offset: u64, name: str) -> Result<str, str> {
+/// `most` items of a track, a clip or a lane, from `offset` on.
+fn read_json(s: Song, version: str, track: str, clip: str, offset: u64, name: str, most: u64 = 128) -> Result<str, str> {
     let t = match s.find(track) { .Some(i) => s.tracks[i].clone(), .None => { return .Err("Invalid track or offset.") } }
     let f = Fields {}
     f.put("version", q(version))
@@ -152,21 +156,28 @@ fn read_json(s: Song, version: str, track: str, clip: str, offset: u64, name: st
     if name != "" {
         let points = match lane(t.automation, name) { .Some(l) => l.points.clone(), .None => { return .Err("Choose one existing track automation lane.") } }
         if clip != "" { return .Err("Choose one existing track automation lane.") }
-        f.put("points", pairs(part(points, offset, 128)))
+        f.put("points", pairs(part(points, offset, most)))
         f.put("total", "${points.len()}")
     } else if clip != "" {
         let c = match clip_named(t.clips, clip) { .Some(c) => c.clone(), .None => { return .Err("Invalid clip.") } }
-        let upto = std.num.max(offset, std.num.min(c.notes.len(), offset + 128))
+        let upto = std.num.max(offset, std.num.min(c.notes.len(), offset + most))
         f.put("notes", array(["{\"beat\":${plain(c.notes[i].start)},\"pitch\":${c.notes[i].pitch},\"length\":${plain(c.notes[i].length)},\"velocity\":${c.notes[i].velocity}}" for i in offset..upto]))
         f.put("total", "${c.notes.len()}")
-        f.put("midi", array(["[${plain(c.midi[i].at)},${array(["${b}" for b in c.midi[i].bytes])}]" for i in offset..std.num.max(offset, std.num.min(c.midi.len(), offset + 128))]))
-        f.put("expression", pairs(part(c.expression, offset, 128)))
+        // The same names and the same form as `phrase` and `clip` take.
+        let (curves, controls) = (c.curves(), Fields {})
+        for name in ["bend", "wheel", "brightness"] { f.put(name, match lane(curves, name) { .Some(l) => pairs(part(l.points, offset, most)), .None => "[]" }) }
+        for l in c.controls { if !l.name.starts_with("$$") { controls.put(l.name, pairs(part(l.points, offset, most))) } }
+        f.put("controls", controls.json())
+        let rest = c.rest()
+        f.put("midi", array(["[${plain(rest[i].at)},${array(["${b}" for b in rest[i].bytes])}]" for i in offset..std.num.max(offset, std.num.min(rest.len(), offset + most))]))
+        // How many there are of each, for the next pages.
         let all = Fields {}
-        for l in c.controls { all.put(l.name, pairs(part(l.points, offset, 128))) }
-        f.put("controls", all.json())
+        for l in curves { all.put(l.name, "${l.points.len()}") }
+        all.put("midi", "${rest.len()}")
+        f.put("totals", all.json())
     } else {
         let list: Vec<str> = []
-        for i in offset..std.num.max(offset, std.num.min(t.clips.len(), offset + 128)) { let x = clip_fields(t.clips[i]); x.put("media", or_null(t.clips[i].audio)); list.push(x.json()) }
+        for i in offset..std.num.max(offset, std.num.min(t.clips.len(), offset + most)) { let x = clip_fields(t.clips[i]); x.put("media", or_null(t.clips[i].audio)); list.push(x.json()) }
         f.put("clips", array(list))
         f.put("total", "${t.clips.len()}")
     }

@@ -1,0 +1,151 @@
+/// The curves of a clip that move its notes: the pitch wheel, the modulation wheel, the brightness and the
+/// controls of its instrument. A take holds the wheels' messages the way they were played. What an
+/// assistant writes are corners with straight lines between them, in lanes of `Clip.controls`.
+namespace starling
+
+/// The lanes of the two wheels: semitones, and 0 to 100.
+const BEND: str = "$$bend"
+const WHEEL: str = "$$wheel"
+/// How many points a curve may have, and how far a bend goes.
+const MOST_POINTS: u64 = 4096
+const WIDEST: f64 = 12.0
+/// A message holds until the next one. As a curve it stays level until this many beats before that.
+priv const PAUSE: f64 = 0.015625
+
+/// What someone wants of a clip's curves. Nothing leaves one as it is, and one without points clears it.
+/// `midi` is what else was played: pressure, pedals and other controllers.
+pub struct Curves { bend: Option<Vec<Point>> = .None, wheel: Option<Vec<Point>> = .None, brightness: Option<Vec<Point>> = .None, controls: Vec<Lane> = [], midi: Option<Vec<Played>> = .None }
+fn Curves.any(w: Curves) -> bool { w.bend is .Some(_) || w.wheel is .Some(_) || w.brightness is .Some(_) || w.controls.len() > 0 || w.midi is .Some(_) }
+priv fn off(why: str) -> Trouble { Trouble { why: why.clone() } }
+priv fn of_wheels(bytes: [u8]) -> bool { bend_by(bytes) is .Some(_) || wheel_by(bytes) is .Some(_) }
+priv fn said_by(name: str, bytes: [u8]) -> Option<f64> { if name == BEND { bend_by(bytes) } else if wheel_by(bytes) is .Some(v) { .Some(v * 100.0) } else { .None } }
+
+/// One of the wheels as corners, whether it was played or written.
+fn Clip.line(c: Clip, name: str) -> Vec<Point> {
+    if lane(c.controls, name) is .Some(l) { return l.points.clone() }
+    let out: Vec<Point> = []
+    // Before its first message a wheel rests.
+    let (at, was): (f64, f64) = (0.0, 0.0)
+    for m in c.midi {
+        let v = match said_by(name, m.bytes) { .Some(v) => (v * 10000.0).round() / 10000.0, .None => continue }
+        if m.at - at > PAUSE * 4.0 && v != was { if out.len() == 0 { out.push(Point { at, v: was }) }; out.push(Point { at: m.at - PAUSE, v: was }) }
+        if out.len() > 0 && out[out.len() - 1].at >= m.at { out[out.len() - 1].v = v } else { out.push(Point { at: m.at, v }) }
+        at = m.at
+        was = v
+    }
+    move out
+}
+/// What was played besides the wheels.
+fn Clip.rest(c: Clip) -> Vec<Played> { [Played { at: m.at, bytes: m.bytes.clone() } for m in c.midi if !of_wheels(m.bytes)] }
+/// All curves of a clip by name, for an assistant.
+fn Clip.curves(c: Clip) -> Vec<Lane> {
+    let out: Vec<Lane> = [Lane { name: "bend", points: c.line(BEND) }, Lane { name: "wheel", points: c.line(WHEEL) }, Lane { name: "brightness", points: c.expression.clone() }]
+    for l in c.controls { if !(l.name == BEND || l.name == WHEEL) { out.push(Lane { name: l.name.clone(), points: l.points.clone() }) } }
+    out.retain { l => l.points.len() > 0 }
+    move out
+}
+/// Whether a clip has curves that `w` says nothing about.
+fn Clip.leaves(c: Clip, w: Curves) -> bool {
+    w.bend is .None && c.line(BEND).len() > 0 || w.wheel is .None && c.line(WHEEL).len() > 0 || w.brightness is .None && c.expression.len() > 0 || w.midi is .None && c.rest().len() > 0
+        || c.controls.any { l => !l.name.starts_with("$$") && lane(w.controls, l.name) is .None }
+}
+/// True when a clip has a curve that Starling 0.2.0 would pass over.
+fn Clip.drawn(c: Clip) -> bool { c.controls.any { l => l.name == BEND || l.name == WHEEL } }
+
+/// Refuses corners that are out of order, outside the clip or out of range.
+priv fn checked_points(what: str, list: [Point], length: f64, lo: f64, hi: f64) fails { Trouble } {
+    if list.len > MOST_POINTS { fail off("${what} takes up to ${MOST_POINTS} points.") }
+    for i in 0..list.len {
+        let p = list[i]
+        if i > 0 && !(list[i - 1].at < p.at) { fail off("${what}: use distinct beats in ascending order.") }
+        if !(p.at >= 0.0 && p.at <= length) { fail off("${what}: beat ${plain(p.at)} lies outside the clip. Beats count from its start.") }
+        if !(p.v >= lo && p.v <= hi) { fail off("${what} goes from ${plain(lo)} to ${plain(hi)}.") }
+    }
+}
+
+priv fn Clip.draw(mut c: Clip, name: str, points: Vec<Point>) { c.controls.retain { l => l.name != name }; if points.len() > 0 { c.controls.push(Lane { name: name.clone(), points: points.clone() }) } }
+
+/// Gives a clip new curves. Those that aren't named stay.
+fn Clip.shape(mut c: Clip, t: Track, w: Curves, mut warnings: Set<str>) fails { Trouble } {
+    if !w.any() { return }
+    if c.audio != "" { fail off("Curves of a clip require notes. Use automation for recordings.") }
+    for name in [BEND, WHEEL] { if (if name == BEND { w.bend.clone() } else { w.wheel.clone() }) is .Some(list) {
+        let what = if name == BEND { "bend" } else { "wheel" }
+        if list.len() > 0 && t.kind != "Instrument" { fail off("${t.name} doesn't follow a $what. Only tracks of kind Instrument do.") }
+        if name == BEND { checked_points(what, list, c.length, -WIDEST, WIDEST)? } else { checked_points(what, list, c.length, 0.0, 100.0)? }
+        if c.line(name).len() > 0 { let _ = warnings.insert("${if list.len() > 0 { "Replace" } else { "Clear" }} the $what of a clip on ${t.name}.") }
+        c.midi.retain { m => said_by(name, m.bytes) is .None }
+        c.draw(name, list)
+    } }
+    if w.brightness is .Some(list) {
+        if list.len() > 0 && !(t.kind == "Instrument" || t.kind == "Synth") { fail off("${t.name} has no brightness that a clip can move.") }
+        checked_points("brightness", list, c.length, 0.0, 100.0)?
+        if c.expression.len() > 0 { let _ = warnings.insert("${if list.len() > 0 { "Replace" } else { "Clear" }} the brightness of a clip on ${t.name}.") }
+        c.expression = list.clone()
+    }
+    for l in w.controls {
+        let (lo, hi): (f64, f64) = match if lane_parts(l.name) is .Some(_) { Option<(f64, f64)>.None } else { lane_ends(t, l.name) } {
+            .Some(e) => e
+            .None => if controls_of(t.kind).contains(l.name) { (0.0, if l.name == "Root" { 127.0 } else { 100.0 }) } else { fail off("${t.name} has no control ${l.name}. See the catalog.") }
+        }
+        checked_points(l.name, l.points, c.length, lo, hi)?
+        c.draw(l.name, l.points)
+    }
+    if w.midi is .Some(list) {
+        let last = 0.0
+        if list.len() > MOST_POINTS { fail off("midi takes up to ${MOST_POINTS} messages.") }
+        for m in list {
+            if !is_expression(m.bytes) { fail off("midi takes controllers, key pressure and channel pressure as [beat, [bytes]].") }
+            if of_wheels(m.bytes) { fail off("Write the two wheels with bend and wheel.") }
+            if !(m.at >= last && m.at < c.length) { fail off("midi: use ascending beats inside the clip.") }
+            last = m.at
+        }
+        c.midi.retain { m => of_wheels(m.bytes) }
+        for m in list { c.midi.push(Played { at: m.at, bytes: m.bytes.clone() }) }
+        c.midi.sort_by { (a: Played, b: Played) -> Ordering => by_number(a.at, b.at) }
+    }
+}
+
+/// A curve as single steps, no more of them than can be told apart, and at rest again at the clip's end.
+priv fn stairs(points: [Point], length: f64, grain: f64) -> Vec<Point> {
+    let out: Vec<Point> = [Point { at: 0.0, v: points[0].v }]
+    for i in 1..points.len {
+        let (a, b) = (points[i - 1], points[i])
+        if a.v == b.v { continue }
+        let n = std.num.max(1.0, std.num.min((b.v - a.v).abs() / grain, (b.at - a.at) * 96.0).ceil()).to_u64()
+        for k in 1..n + 1 { let part = k.to_f64() / n.to_f64(); let at = a.at + (b.at - a.at) * part; if at < length { out.push(Point { at, v: a.v + (b.v - a.v) * part }) } }
+    }
+    if out[out.len() - 1].v != 0.0 { out.push(Point { at: length, v: 0.0 }) }
+    move out
+}
+fn bend_bytes(v: f64, span: f64) -> Vec<u8> { let n = std.num.clamp((v / span * 8192.0).round_ties_even().to_i64() + 8192, 0, 16383); [0xE0u8, (n & 127).to_u8(), (n >> 7).to_u8()] }
+
+/// What a clip sends besides its notes, in order, with the channel left at 0 for what was written. `span` is
+/// how many semitones the other side's wheel bends.
+fn Clip.messages(c: Clip, span: f64 = 2.0) -> Vec<Played> {
+    let out: Vec<Played> = []
+    for m in c.midi {
+        if !(0.0 <= m.at && m.at < c.length) || m.bytes.len() == 0 || m.bytes[0] >= 0xF0u8 { continue }
+        let wide = if span != 2.0 { bend_by(m.bytes) } else { Option<f64>.None }
+        out.push(Played { at: m.at, bytes: if wide is .Some(v) { bend_bytes(v, span) } else { m.bytes.clone() } })
+    }
+    if !c.drawn() { return out }
+    if lane(c.controls, BEND) is .Some(l) { for p in stairs(l.points, c.length, span / 8192.0) { out.push(Played { at: p.at, bytes: bend_bytes(p.v, span) }) } }
+    if lane(c.controls, WHEEL) is .Some(l) { for p in stairs(l.points, c.length, 100.0 / 127.0) { out.push(Played { at: p.at, bytes: [0xB0u8, 1u8, std.num.clamp((p.v * 1.27).round_ties_even().to_i64(), 0, 127).to_u8()] }) } }
+    out.sort_by { (a: Played, b: Played) -> Ordering => by_number(a.at, b.at) }
+    move out
+}
+
+/// How far the wheel has to reach for everything a track bends: two semitones, as everywhere, or more.
+fn Track.span(t: Track) -> f64 {
+    let far = 0.0
+    for c in t.clips { if lane(c.controls, BEND) is .Some(l) { for p in l.points { far = std.num.max(far, p.v.abs()) } } }
+    if far <= 2.0 { 2.0 } else if far <= 12.0 { 12.0 } else { 48.0 }
+}
+
+/// Takes in bends from a file whose wheel reaches `span` semitones.
+fn Clip.widen(mut c: Clip, span: f64) {
+    let line = [Point { at: p.at, v: p.v * span / 2.0 } for p in c.line(BEND)]
+    c.midi.retain { m => !(bend_by(m.bytes) is .Some(_) || m.bytes.len() == 3 && (m.bytes[0] & 0xF0u8) == 0xB0u8 && (m.bytes[1] == 101u8 || m.bytes[1] == 100u8 || m.bytes[1] == 6u8 || m.bytes[1] == 38u8)) }
+    c.draw(BEND, line)
+}

@@ -27,8 +27,7 @@ fn posts_of(t: Track, spb: f64) -> Vec<Sent> {
     let c = channel_byte(t.channel.to_u64())
     for k in t.clips {
         if k.muted { continue }
-        for m in k.midi {
-            if m.at < 0.0 || m.at >= k.length || m.bytes.len() == 0 || m.bytes[0] >= 0xF0u8 { continue }
+        for m in k.messages() {
             let b = [(m.bytes[0] & 0xF0u8) | c, 0u8, 0u8]
             for i in 1..std.num.min(3, m.bytes.len()) { b[i] = m.bytes[i] }
             out.push(Sent { at: samples(k.start + m.at, spb), bytes: b })

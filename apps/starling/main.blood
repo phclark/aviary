@@ -146,6 +146,8 @@ struct Desk {
     /// Where plug-ins are installed.
     plugs: Vec<str> = []
     timing: Timing = Timing {}
+    /// Requests of assistants that wait until the window has finished what it does.
+    patient: Vec<Knock> = []
     /// The person asked for the newer version.
     wants: bool = false, restarts: bool = false
 }
@@ -239,12 +241,12 @@ fn App.collect(mut s: App, mut d: Desk, k: Desks, move done: Done) {
         }
         .Saved { song, path, next } => {
             s.doc.song.title = song.title.clone()
-            let newly = s.path != "" && s.saved.edition() == 1 && song.edition() == 2
+            let newly = s.path != "" && s.saved.edition() < song.edition()
             s.path = path.clone()
             s.saved = move song
             s.never_saved = false
             if s.recovered != "" && s.recovered != path { let _ = k.chores.try_send(.Forget { path: s.recovered.clone(), quietly: true }); s.recovered = "" }
-            s.tell(if newly { "Saved ${tail_of(path)} · Starling 0.1.0 can't open it any more, because it has new sounds" } else { "Saved ${tail_of(path)}" })
+            s.tell(if newly { "Saved ${tail_of(path)} · Starling ${if s.saved.edition() == 3 { "0.2.0" } else { "0.1.0" }} can't open it any more, because it has new ${if s.saved.edition() == 3 { "expression" } else { "sounds" }}" } else { "Saved ${tail_of(path)}" })
             if next is .Some(n) { s.go_on(n.clone()) }
         }
         .Exported { path } => { s.exported = path; s.show(.Exported) }
@@ -358,6 +360,8 @@ fn App.work(mut s: App, mut d: Desk, k: Desks, move job: Job) needs { std.sys.Fs
 
 /// Answers an assistant. One that has waited too long has been told so already, and nothing happens then.
 fn App.open_to(mut s: App, mut d: Desk, k: Desks, move x: Knock) needs { std.sys.Clock } {
+    // A second before the other side gives up, it hears what the window is busy with.
+    if s.soon(x.request) && std.sys.Clock.now() + 1_000_000_000 < x.until { d.patient.push(move x); return }
     if std.sys.Clock.now() > x.until { let _ = k.said.try_send(Said { id: x.id, json: answer_json(.Err(AGENT_BUSY)) }); return }
     match s.serve(x) {
         .Now { answer } => { let _ = k.said.try_send(Said { id: x.id, json: answer_json(answer) }) }
@@ -523,6 +527,8 @@ fn run(k: Desks, o: Launch, home: str, folder: str, rooms: str, mut u: update.Up
         }
         if s.grip.take() is .Some(ask) { match ask { .Zoom => desk.zoom_window(d.handle), .Drag => desk.drag_window(d.handle) } }
         if begun && s.busy is .None && s.jobs.len() == 0 { k.at_home.store(true, .Relaxed) }
+        let patient = std.mem.take(mut d.patient)
+        for x in move patient { s.open_to(mut d, k, move x) }
         loop { if k.knocks.try_recv() is .Ok(x) { s.open_to(mut d, k, move x); changed = true } else { break } }
         let i: u64 = 0
         while i < s.taps.len() { if s.now < s.taps[i].0 { i += 1; continue }; let t = s.taps.try_remove(i) ?? (0, "", 0); s.sound_note(t.1, t.2, false) }

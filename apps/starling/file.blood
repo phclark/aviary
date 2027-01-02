@@ -1,6 +1,7 @@
 /// Project files. A `.starling` file is a ZIP archive with `project.json`, each recording as a 48 kHz float
 /// WAV file, and the file each recording came from. A song that uses nothing newer than Starling 0.1.0 is
-/// written as version 1, which that one opens. Any other is version 2, which it refuses.
+/// written as version 1, which that one opens, and one that Starling 0.2.0 plays in full as version 2. Any
+/// other is version 3. Each Starling refuses a version that is newer than what it knows.
 namespace starling
 
 priv const LIMITS: zip.Options = zip.Options { max_entries: 20_000, max_archive_bytes: 16_000_000_000, max_entry_bytes: 8_000_000_000, max_inflated_bytes: 16_000_000_000, max_inflate_bytes: 8_000_000_000 }
@@ -147,8 +148,11 @@ priv fn put_track(mut o: std.bytes.Bytes, t: Track) {
     o.push_byte(125u8)
 }
 
-/// The version its file has: 2 if it uses anything that Starling 0.1.0 would lose.
-fn Song.edition(s: Song) -> u64 { if (s.tracks.any { t => t.instrument != "" || t.kind == "Instrument" || t.groove is .Some(_) || t.clips.any { c => c.groove is .Some(_) } || t.effects.any { e => e.gear != "" } }) { 2 } else { 1 } }
+/// The version its file has: 3 if it uses anything that Starling 0.2.0 would lose, and 2 for 0.1.0.
+fn Song.edition(s: Song) -> u64 {
+    if (s.tracks.any { t => t.clips.any { c => c.drawn() } || t.takes.any { c => c.drawn() } }) { return 3 }
+    if (s.tracks.any { t => t.instrument != "" || t.kind == "Instrument" || t.groove is .Some(_) || t.clips.any { c => c.groove is .Some(_) } || t.effects.any { e => e.gear != "" } }) { 2 } else { 1 }
+}
 
 /// The song as `project.json`.
 fn encode(s: Song) -> Vec<u8> {
@@ -384,8 +388,8 @@ fn decode(text: [u8]) -> Song fails { Trouble } {
     let s = try {
         let c = std.json.Cursor.new(text)
         let version = c.field("version")?.as_f64()?
-        if version > 2.0 { fail Trouble { why: LATER } }
-        if version != 1.0 && version != 2.0 { fail Trouble { why: "Unknown Starling project version." } }
+        if version > 3.0 { fail Trouble { why: LATER } }
+        if version != 1.0 && version != 2.0 && version != 3.0 { fail Trouble { why: "Unknown Starling project version." } }
         get_song(c.field("song")?)?
     } catch { std.json.Bad { .. } => fail Trouble { why: "This project's contents can't be read." }, Trouble { why } => fail Trouble { why } }
     s.check()?

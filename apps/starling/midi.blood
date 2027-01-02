@@ -31,7 +31,8 @@ priv fn title(b: [u8]) -> str {
     out
 }
 
-priv struct Heard { channel: u8, notes: Vec<Note> = [], played: Vec<Played> = [] }
+/// `coarse` and `fine` are the registered parameter that was chosen, and `span` how far the wheel bends.
+priv struct Heard { channel: u8, notes: Vec<Note> = [], played: Vec<Played> = [], coarse: u8 = 127u8, fine: u8 = 127u8, span: f64 = 2.0 }
 priv struct Down { channel: u8, pitch: u8, at: f64, velocity: u8 }
 
 priv fn of_channel(mut list: Vec<Heard>, channel: u8) -> u64 {
@@ -114,6 +115,10 @@ priv fn read_part(b: [u8], move s: Scan, ticks: f64, mut out: Vec<Track>, mut pr
         } else {
             let bytes: Vec<u8> = if kind == 13u8 { [status, one] } else { [status, one, two] }
             let k = of_channel(mut heard, channel)
+            if kind == 11u8 {
+                if one == 101u8 { heard[k].coarse = two } else if one == 100u8 { heard[k].fine = two }
+                else if one == 6u8 && heard[k].coarse == 0u8 && heard[k].fine == 0u8 && two > 0u8 { heard[k].span = two.to_f64() }
+            }
             heard[k].played.push(Played { at: beat, bytes: move bytes })
         }
     }
@@ -123,7 +128,9 @@ priv fn read_part(b: [u8], move s: Scan, ticks: f64, mut out: Vec<Track>, mut pr
         for n in h.notes { length = std.num.max(length, n.start + n.length) }
         h.notes.sort_by { (x: Note, y: Note) -> Ordering => by_number(x.start, y.start) }
         let t = Track { name: if name != "" { name.clone() } else { "Channel ${channel + 1u8}" }, id: ids.next() }
-        t.clips.push(Clip { length, notes: h.notes.clone(), midi: h.played.clone(), id: ids.next() })
+        let c = Clip { length, notes: h.notes.clone(), midi: h.played.clone(), id: ids.next() }
+        if h.span != 2.0 { c.widen(h.span) }
+        t.clips.push(move c)
         t.suit(programs[channel.to_u64()], channel == 9u8)
         out.push(move t)
     }
@@ -149,10 +156,12 @@ fn write_midi(s: Song) -> Vec<u8> {
     for t in s.tracks {
         let channel = if t.drums() { 9u8 } else { std.num.clamp(t.channel - 1, 0, 15).to_u8() }
         let due: Vec<Due> = []
+        let span = t.span()
+        // Registered parameter 0 says how far the wheel bends.
+        if span != 2.0 { for (k, v) in [(101u8, 0u8), (100u8, 0u8), (6u8, span.to_u8()), (38u8, 0u8)] { due.push(Due { tick: 0, rank: 0, bytes: [176u8 | channel, k, v] }) } }
         for c in t.clips {
             if c.muted { continue }
-            for m in c.midi {
-                if !(0.0 <= m.at && m.at < c.length) { continue }
+            for m in c.messages(span) {
                 let bytes = m.bytes.clone()
                 bytes[0] = (bytes[0] & 240u8) | channel
                 due.push(Due { tick: ((c.start + m.at) * 480.0).round_ties_even().to_i64(), rank: 1, bytes: move bytes })

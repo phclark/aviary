@@ -47,6 +47,7 @@ To prove a change in the window, use the [verify-starling](../../.agents/skills/
 | `listening.blood` | The outputs and levels that this computer keeps |
 | `session.blood` | The open song as assistants see it, and the thread that holds the connection |
 | `orders.blood`, `arrange.blood`, `assist.blood`, `describe.blood` | What assistants may ask for, the edits that come of it, and the answers |
+| `curves.blood` | The curves of a clip: bends, the wheel, brightness and controls, as an assistant writes them and as MIDI |
 | `tools`, `helper` | The tools' descriptions, and the program StarlingMCP that assistants start |
 | `renewal.blood` | Newer versions, and what is left to do after the step from 0.1.0 |
 | `pace.blood` | Times the engine |

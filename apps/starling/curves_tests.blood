@@ -1,0 +1,111 @@
+/// Curves of a clip: written through the tools, heard, kept in files, and sent as MIDI.
+namespace starling
+
+/// A song with one violin whose clip has two notes.
+priv fn violin_song() -> App {
+    let s = App {}
+    s.take(Song { bpm: 120.0, tracks: [Track { name: "Solo", kind: "Instrument", instrument: "strings/violin", id: "v", clips: [Clip { start: 0.0, length: 4.0, notes: [Note { start: 0.0, pitch: 69, length: 2.0 }, Note { start: 2.0, pitch: 71, length: 2.0 }], id: "c" }] }] }, Bank {}, "")
+    s.jobs.clear()
+    move s
+}
+priv fn planned(mut s: App, actions: str) -> str { s.jobs.clear(); said(asked(mut s, "{\"tool\":\"plan_edit\",\"version\":\"VERSION\",\"actions\":${actions}}")) }
+priv fn clip_page(mut s: App, track: str, clip: str) -> str { said(asked(mut s, "{\"tool\":\"read_track\",\"track\":\"$track\",\"clip\":\"$clip\"}")) }
+
+test "curves come back the way they were written" {
+    let s = violin_song()
+    let curves = r#""bend":[[0,-1.5],[0.25,0],[3.5,0.125]],"wheel":[[0,0],[4,80]],"brightness":[[1,20],[2,90]],"controls":{"bow":[[0,10],[3,70]]},"midi":[[0.5,[208,64]],[1,[176,64,127]]]"#
+    let _ = made(mut s, r#"[{"op":"phrase","track":"v","start":4,"length":4,"copies":2,"notes":[{"beat":0,"pitch":69,"length":4}],CURVES}]"#.replace("CURVES", curves))
+    let list = s.doc.song.tracks[0].clips.clone()
+    assert list.len() == 3 && list[1].curves() == list[2].curves() && list[1].curves().len() == 4
+    assert clip_page(mut s, "v", list[1].id).contains(curves)
+    assert clip_page(mut s, "v", list[1].id).contains(r#""totals":{"bend":3,"wheel":2,"brightness":2,"bow":2,"midi":2}"#)
+    // What was read can be written as it is, and corners may also be objects.
+    let _ = made(mut s, r#"[{"op":"clip","track":"v","clip":"c",CURVES}]"#.replace("CURVES", curves))
+    assert s.doc.song.tracks[0].clips[0].curves() == list[1].curves() && s.doc.song.tracks[0].clips[0].notes.len() == 2
+    let _ = made(mut s, r#"[{"op":"clip","track":"v","clip":"c","bend":[{"beat":1,"value":2}],"wheel":[],"controls":{"bow":[]}}]"#)
+    let c = s.doc.song.tracks[0].clips[0].clone()
+    assert c.line(BEND) == [Point { at: 1.0, v: 2.0 }] && c.line(WHEEL).len() == 0 && lane(c.controls, "bow") is .None && c.expression.len() == 2 && c.midi.len() == 2
+    // A page at a time.
+    let page = said(asked(mut s, r#"{"tool":"read_track","track_id":"v","clip_id":"c","offset":1,"limit":1}"#))
+    assert page.contains(r#""notes":[{"beat":2,"pitch":71,"length":2,"velocity":96}]"#) && page.contains(r#""brightness":[[2,90]]"#) && page.contains(r#""bend":[]"#)
+    assert said(asked(mut s, r#"{"tool":"read_track"}"#)).contains("track_id")
+    // In a file it is version 3, which Starling 0.2.0 refuses, and everything is still there.
+    let data = encode(s.doc.song)
+    assert s.doc.song.edition() == 3 && (std.text.from_utf8(data.clone()) ?? "").starts_with("{\"version\":3,")
+    assert decode(data)? == s.doc.song
+}
+
+test "new notes keep or clear the curves that came without them" {
+    let notes = r#""replace_notes":[{"beat":0,"pitch":60,"length":1}]"#
+    let old = violin_song()
+    old.doc.song.tracks[0].clips[0].midi = [Played { at: 0.0, bytes: [0xE2u8, 0u8, 96u8] }, Played { at: 2.0, bytes: [0xE2u8, 0u8, 64u8] }, Played { at: 1.0, bytes: [0xB2u8, 1u8, 127u8] }]
+    old.doc.song.tracks[0].clips[0].expression = [Point { at: 0.0, v: 50.0 }]
+    // Played bends read as a curve that stays level up to the next message.
+    assert old.doc.song.tracks[0].clips[0].line(BEND) == [Point { at: 0.0, v: 1.0 }, Point { at: 1.984375, v: 1.0 }, Point { at: 2.0, v: 0.0 }]
+    for (more, bend, wheel, glow) in [(r#","expression":"keep""#, 3u64, 3u64, 1u64), (r#","expression":"clear""#, 0, 0, 0), (r#","expression":"keep","bend":[[0,1]]"#, 1, 3, 1), (r#","expression":"clear","bend":[[0,1]]"#, 1, 0, 0), (r#","bend":[[0,1]],"wheel":[],"brightness":[[0,1],[1,2]]"#, 1, 0, 2)] {
+        let s = App {}
+        s.take(old.doc.song.clone(), Bank {}, "")
+        let told = made(mut s, "[{\"op\":\"clip\",\"track\":\"v\",\"clip\":\"c\",$notes$more}]")
+        let c = s.doc.song.tracks[0].clips[0].clone()
+        if c.notes.len() != 1 || c.line(BEND).len() != bend || c.line(WHEEL).len() != wheel || c.expression.len() != glow { assert "$more: $told" == "" }
+    }
+    for (order, why) in [
+        ("\"bend\":[[0,1]],$notes", "keep or clear"), (r#""bend":[[0,13]]"#, "goes from -12 to 12"), (r#""wheel":[[1,1],[1,2]]"#, "ascending"), (r#""brightness":[[5,1]]"#, "outside the clip")
+        (r#""controls":{"Cutoff":[[0,1]]}"#, "no control"), (r#""midi":[[0,[224,0,64]]]"#, "with bend and wheel"), (r#""midi":[[0,[144,60,64]]]"#, "takes controllers"), (r#""bend":[[0]]"#, "at least 2")
+    ] { let t = planned(mut old, "[{\"op\":\"clip\",\"track\":\"v\",\"clip\":\"c\",$order}]"); if !t.contains(why) { assert "$order: $t" == "" } }
+    // The instruments of 0.1.0 have no wheels.
+    old.doc.song.tracks.push(Track { name: "Pad", id: "p" })
+    assert planned(mut old, r#"[{"op":"phrase","track":"p","start":0,"length":1,"notes":[{"beat":0,"pitch":60,"length":1}],"bend":[[0,1]]}]"#).contains("Only tracks of kind Instrument")
+    assert !planned(mut old, r#"[{"op":"phrase","track":"p","start":0,"length":1,"notes":[{"beat":0,"pitch":60,"length":1}],"brightness":[[0,1]]}]"#).contains("error")
+}
+
+priv fn rendered(s: Song) -> Vec<f32> needs { guests.Mem, guests.WinRoom, guests.MacRoom } fails { Trouble } {
+    let r = Render.new(s, Bank {}, .Whole, Cue {}, mut Ids.fixed(1), 0.0)?
+    while r.step(Bank {})? {}
+    move r.pcm
+}
+
+test "a written bend and wheel sound like played ones" {
+    provide { guests.Mem, guests.WinRoom, guests.MacRoom } {
+        let s = violin_song().doc.song.clone()
+        let plain = rendered(s)?
+        let played = s.clone()
+        played.tracks[0].clips[0].midi = [Played { at: 0.0, bytes: [0xE0u8, 0u8, 96u8] }, Played { at: 0.0, bytes: [0xB0u8, 1u8, 127u8] }]
+        let drawn = s.clone()
+        drawn.tracks[0].clips[0].controls = [Lane { name: BEND, points: [Point { at: 0.0, v: 1.0 }] }, Lane { name: WHEEL, points: [Point { at: 0.0, v: 100.0 }] }]
+        let (a, b) = (rendered(played)?, rendered(drawn)?)
+        assert a == b && a != plain
+    }
+}
+
+test "a MIDI file carries wide bends out and back" {
+    let s = violin_song().doc.song.clone()
+    s.tracks[0].clips[0].start = 4.0
+    s.tracks[0].clips[0].controls = [Lane { name: BEND, points: [Point { at: 0.0, v: -7.0 }, Point { at: 1.0, v: 0.0 }] }, Lane { name: WHEEL, points: [Point { at: 0.0, v: 0.0 }, Point { at: 2.0, v: 100.0 }] }]
+    let back = read_midi(write_midi(s), mut Ids.fixed(2))?[0].clips[0].clone()
+    let (bend, wheel) = (back.line(BEND), back.line(WHEEL))
+    assert bend.len() > 50 && bend.len() < 120 && wheel.len() > 50 && back.rest().len() == 0
+    for at in [0.0f64, 0.3, 0.7, 1.5] {
+        assert (curve(bend, 4.0 + at) - curve(s.tracks[0].clips[0].line(BEND), at)).abs() < 0.1
+        assert (curve(wheel, 4.0 + at) - curve(s.tracks[0].clips[0].line(WHEEL), at)).abs() < 1.5
+    }
+    // Two semitones are what every wheel does, so nothing more is said about them.
+    s.tracks[0].clips[0].controls[0].points[0].v = -2.0
+    let small = read_midi(write_midi(s), mut Ids.fixed(2))?[0].clips[0].clone()
+    assert !small.drawn() && (curve(small.line(BEND), 4.0) + 2.0).abs() < 0.001 && curve(small.line(BEND), 8.0) == 0.0
+}
+
+test "one plan sets up a whole song" {
+    let s = violin_song()
+    let told = planned(mut s, r#"[{"op":"song","bpm":151.9,"key":"Bb","scale":"minor"},{"op":"track","ref":"b","name":"Bass","kind":"Instrument","instrument":"synth"},
+        {"op":"effect","track":"b","effect":"compressor","follow":"v","ref":"duck"},{"op":"effect","track":"b","effect":"hall","before":"duck","ref":"space"},{"op":"insert","track":"b","effect":"duck","values":{"ratio":8}},
+        {"op":"automation","track":"b","lane":"space/mix","points":[[0,10],[4,40]]},{"op":"automation","track":"b","lane":"Level","points":[[0,-6],[4,0]]},{"op":"effect","track":"v","effect":"hall","ref":"gone"},{"op":"remove_effect","track":"v","effect":"gone"}]"#)
+    assert told.contains("\"new_effects\":{\"duck\":") && told.contains("Level automation on Bass takes the place of its fader (-6 dB)") && told.contains("\"after\":\"A♯ minor\"")
+    let at = told.find("\"proposal\":\"") ?? 0
+    let _ = asked(mut s, "{\"tool\":\"apply_edit\",\"proposal\":\"${told[at + 12..at + 44]}\"}")
+    let (song, b) = (s.doc.song.clone(), s.doc.song.tracks[1].clone())
+    assert song.bpm == 151.9 && song.key == 10 && song.minor && song.tracks[0].effects.len() == 0
+    assert b.effects[0].gear == "hall" && b.effects[1].key == "v" && knob(b.effects[1].params, "ratio") == .Some(8.0) && b.automation[0].name == gear_lane(b.effects[0].id, "mix")
+    assert planned(mut s, r#"[{"op":"effect","track":"v","effect":"hall","ref":"a"},{"op":"effect","track":"v","effect":"hall","ref":"a"}]"#).contains("Duplicate reference")
+    assert planned(mut s, r#"[{"op":"effect","track":"v","effect":"hall","follow":"b"}]"#).contains("doesn't react")
+}

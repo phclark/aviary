@@ -34,15 +34,34 @@ fn App.session(mut s: App) {
 
 fn App.version(s: App) -> str { "${s.session.id}.${s.doc.revision}" }
 
-/// The person is doing something that an edit would disturb.
-fn App.hands_on(s: App) -> bool {
-    s.busy is .Some(_) || s.jobs.len() > 0 || s.panel is .Some(_) || s.about.open || s.ask is .Some(_) || s.pop is .Some(_) || s.menu.open is .Some(_) || s.doc.open() || s.holding() || s.held.len() > 0 || s.taps.len() > 0
-        || s.trying is .Some(_) || s.comparing || s.listening is .Some(_) || s.after is .Some(_) || s.deck.asking is .Some(_) || s.deck.playing || s.deck.recording || s.deck.settling || s.deck.live.len() > 0
+/// What the person is doing that an edit would disturb, or nothing.
+fn App.in_the_way(s: App) -> str {
+    if s.panel is .Some(p) { return "${p.title()} is open in Starling." }
+    if s.about.open || s.ask is .Some(_) { return "A dialog is open in Starling." }
+    if s.pop is .Some(_) || s.menu.open is .Some(_) { return "A menu is open in Starling." }
+    if s.deck.recording { return "Starling is recording." }
+    if s.deck.playing { return "Starling is playing." }
+    if s.deck.live.len() > 0 { return "A track is live." }
+    if s.trying is .Some(_) || s.comparing || s.listening is .Some(_) { return "A sound is being tried out." }
+    if s.doc.open() || s.holding() || s.held.len() > 0 { return "An edit is under way." }
+    if s.after is .Some(_) || s.deck.asking is .Some(_) { return "Starling waits for an answer." }
+    ""
 }
+/// Work that is over by itself in a moment, such as opening a song.
+fn App.in_passing(s: App) -> str {
+    if s.busy is .Some(b) { return "Starling is busy: ${b.0}." }
+    if s.jobs.len() > 0 || s.taps.len() > 0 || s.deck.settling { return "Starling is finishing something." }
+    ""
+}
+fn App.hands_on(s: App) -> bool { s.in_the_way() != "" || s.in_passing() != "" }
+/// Whether a request had better wait a little than be refused.
+fn App.soon(s: App, r: Request) -> bool { (r is .Plan { .. } | .Apply { .. } | .History { .. } | .Copy { .. }) && s.in_the_way() == "" && s.in_passing() != "" }
 
 priv fn App.may(s: App, version: str) -> Option<str> {
     if version != s.version() { return .Some("Song changed. Inspect it and plan again.") }
-    if s.hands_on() { return .Some(HANDS_OFF) }
+    let why = s.in_the_way()
+    if why == "" { why = s.in_passing() }
+    if why != "" { return .Some("$why $HANDS_OFF") }
     .None
 }
 
@@ -74,7 +93,7 @@ fn App.serve(mut s: App, k: Knock) -> Served {
     let answer: Result<str, str> = match k.request {
         .Inspect | .Who => .Ok(s.inspect())
         .Catalog { item } => if item == "" { .Ok(catalog_json()) } else { item_json(item) }
-        .Read { track, clip, offset, lane } => read_json(s.doc.song, s.version(), track, clip, offset, lane)
+        .Read { track, clip, offset, lane, most } => read_json(s.doc.song, s.version(), track, clip, offset, lane, most)
         .Plan { version, acts } => s.plan_edit(version, acts)
         .Apply { proposal } => s.apply_edit(proposal)
         .History { version, undo } => s.turn_back(version, undo)
@@ -95,9 +114,11 @@ priv fn App.plan_edit(mut s: App, version: str, acts: Vec<Act>) -> Result<str, s
     let token = s.ids.next()
     let refs = Fields {}
     for r in made.refs { refs.put(r.0, agent.quoted(r.1)) }
+    let gears = Fields {}
+    for r in made.effects { gears.put(r.0, agent.quoted(r.1)) }
     let clips: u64 = 0
     for t in made.song.tracks { clips += t.clips.len() }
-    let said = "{\"proposal\":${agent.quoted(token)},\"version\":${agent.quoted(version)},\"new_tracks\":${refs.json()},\"end_beat\":${plain(made.song.end())},\"tracks\":${made.song.tracks.len()},\"clips\":${clips},\"changes\":${describe_edit(s.doc.song, made.song)},\"warnings\":${array([agent.quoted(w) for w in made.warnings])}}"
+    let said = "{\"proposal\":${agent.quoted(token)},\"version\":${agent.quoted(version)},\"new_tracks\":${refs.json()},\"new_effects\":${gears.json()},\"end_beat\":${plain(made.song.end())},\"tracks\":${made.song.tracks.len()},\"clips\":${clips},\"changes\":${describe_edit(s.doc.song, made.song)},\"warnings\":${array([agent.quoted(w) for w in made.warnings])}}"
     s.session.plan = .Some((move token, version.clone(), made.song.clone()))
     .Ok(move said)
 }
