@@ -38,7 +38,7 @@ For expression, send a `phrase` with `"bend":[[0,-1],[0.5,0]]` and `"wheel":[[0,
 
 `./nest test starling starlingmcp starlingtools agent` proves the rules, the schemas, the limits and who may connect.
 
-For stems, call `save_copy` with `"wav":true,"stems":true,"name":"Draft"`. All files under `stems` are equally long, and their sum is the mix before Main. Call it again with the name alone: `Song.starling` and `Copy.json` are all that is left. A file that another program has open stays until a later copy.
+For stems, call `save_copy` with `"wav":true,"stems":true,"name":"Draft"`. All files under `stems` are equally long, and their sum is the mix before Main. Call it again with the name alone: `Song.starling` and `Copy.json` are all that is left. A file that another program has open stays until a later copy. Open `Song.starling` of that copy in a window and call `save_copy` with the name again: the answer names `Draft 2`, and the opened copy is unchanged.
 
 ## Gotchas
 

@@ -192,7 +192,7 @@ fn session_folder(home: str) -> str needs { std.sys.Clock, std.sys.Random } {
 
 /// A copy that is being written. `render` is its mix, or empty without one. `own` are the recordings once the window has gone on to another song.
 /// `old` are the files of the copy it replaces, and `files` those it has.
-struct Copying { id: u64, round: u64, folder: str, said: Fields, want: Wanted, old: Vec<str> = [], files: Vec<str> = [], render: Vec<Render> = [], mill: Vec<Mill> = [], own: Option<Bank> = .None }
+struct Copying { id: u64, round: u64, folder: str, said: Fields, want: Wanted, old: Vec<Written> = [], files: Vec<str> = [], render: Vec<Render> = [], mill: Vec<Mill> = [], own: Option<Bank> = .None }
 
 /// A path the way the system writes it.
 priv fn local(path: str) -> str { if std.os.target() is .Windows { path.replace("/", "\\") } else { path.clone() } }
@@ -203,15 +203,19 @@ pub struct Wanted { wave: bool = false, midi: bool = false, stems: bool = false,
 /// Writes what is quick and prepares the mix.
 priv fn start_copy(id: u64, song: Song, version: str, want: Wanted, seats: Result<Vec<(str, guests.Seat)>, str>, round: u64, bank: Bank, home: str, mut ids: Ids) -> Copying needs { std.sys.Fs } fails { Trouble } {
     let (wave, midi) = (want.wave || want.stems, want.midi)
-    let folder = "${home}Agent exports/${if want.name != "" { want.name.clone() } else { "Starling-${ids.next()[0..8]}" }}"
-    let old = copied(folder)?
+    let name = if want.name != "" { want.name.clone() } else { "Starling-${ids.next()[0..8]}" }
+    let folder = "${home}Agent exports/$name"
+    let old: Vec<Written> = []
+    // A copy that a person opened or changed is theirs. The next free name takes its place.
+    for k in 2..1000u64 { match copied(folder)? { .Some(list) => { old = list.clone(); break }, .None => folder = "${home}Agent exports/$name $k" } }
     try { std.sys.Fs.make_dir_all(folder)? } catch { std.sys.IoError { kind, .. } => fail Trouble { why: "${folder} can't be made: ${kind.message()}" } }
     let c = Copying { id, round, folder: folder.clone(), said: Fields {}, want: want.clone(), old: move old, files: ["Song.starling"] }
-    c.keep_list()?
+    c.keep_list(false)?
     save_project("${folder}/Song.starling", song, bank)?
     c.said.put("version", agent.quoted(version))
     c.said.put("folder", agent.quoted(local(folder)))
     c.said.put("project", agent.quoted(local("${folder}/Song.starling")))
+    if want.name != "" && tail_of(folder) != name { c.said.put("note", agent.quoted("The copy called $name was opened or changed since, so it stays as it is. This copy is called ${tail_of(folder)}.")) }
     if midi { write_file("${folder}/Notes.mid", write_midi(song))?; c.said.put("midi", agent.quoted(local("${folder}/Notes.mid"))); c.files.push("Notes.mid") }
     if wave { try { let list = match seats { .Ok(l) => l.clone(), .Err(why) => fail Trouble { why: why.clone() } }; let r = Render.new(song, bank, .Whole, Cue { seats: move list }, mut ids, 3.0, want.stems)?; c.mill = [Mill.open(r, folder, want.wave, want.stems, "/Stems")?]; c.render = [move r] } catch { Trouble { why } => c.said.put("render_error", agent.quoted(why)) } }
     move c
@@ -248,36 +252,61 @@ priv fn Copying.step(mut c: Copying, bank: Bank) -> bool needs { guests.Mem, gue
 /// The name of the list that each copy keeps of its files.
 priv const COPY_LIST: str = "Copy.json"
 
-/// The files of the copy in a folder. Nothing when there is no such folder, and a refusal when it holds something else.
-priv fn copied(folder: str) -> Vec<str> needs { std.sys.Fs } fails { Trouble } {
-    if !(std.sys.Fs.exists(folder) ?? true) { return [] }
-    let out: Vec<str> = []
+/// A file of a copy as it was when it was written. Without a size it isn't finished.
+@derive(Eq) priv struct Written { name: str, size: u64 = 0, time: i64 = 0 }
+priv fn written_at(folder: str, name: str) -> Written needs { std.sys.Fs } {
+    match try std.sys.Fs.stat("$folder/$name") { .Ok(s) => Written { name: name.clone(), size: s.len, time: s.modified.ns }, .Err(_) => Written { name: name.clone() } }
+}
+
+/// The files of the copy in a folder, or none where there is no folder. Nothing at all when a person opened the copy or
+/// changed a file of it. A refusal when the folder holds something else.
+priv fn copied(folder: str) -> Option<Vec<Written>> needs { std.sys.Fs } fails { Trouble } {
+    if !(std.sys.Fs.exists(folder) ?? true) { return .Some([]) }
+    let out: Vec<Written> = []
     let why = "There is a folder called ${tail_of(folder)} that isn't a copy by an assistant. Choose another name."
     let text = match try std.sys.Fs.read("$folder/$COPY_LIST") { .Ok(b) => move b, .Err(_) => fail Trouble { why } }
     let doc = match try std.json.Doc.parse_bytes(text) { .Ok(d) => move d, .Err(_) => fail Trouble { why } }
     let root = doc.root()
     let list = match root.get("files") { .Some(l) => l, .None => fail Trouble { why } }
+    if root.get("opened") is .Some(_) { return .None }
     let it = list.elems()
     while it.next(list) is .Some(f) {
-        let name = f.as_str() ?? ""
+        let name = if f.get("name") is .Some(n) { n.as_str() ?? "" } else { "" }
+        let w = Written { name: name.clone(), size: if f.get("size") is .Some(n) { n.as_u64() ?? 0 } else { 0 }, time: if f.get("time") is .Some(n) { (n.as_str() ?? "").parse_i64() ?? 0 } else { 0 } }
         // Only what a copy can have written.
-        if name == "Song.starling" || name == "Notes.mid" || name == "Mix.wav" || name.starts_with("Stems/") && name.ends_with(".wav") && !name.contains("..") && !name.contains(":") && !name.contains("\\") { out.push(move name) }
+        if !(name == "Song.starling" || name == "Notes.mid" || name == "Mix.wav" || name.starts_with("Stems/") && name.ends_with(".wav") && !name.contains("..") && !name.contains(":") && !name.contains("\\")) { return .None }
+        if std.sys.Fs.exists("$folder/$name") ?? true { if w.size == 0 || written_at(folder, name) != w { return .None }; out.push(move w) }
     }
-    move out
+    .Some(move out)
 }
-priv fn Copying.keep_list(c: Copying) needs { std.sys.Fs } fails { Trouble } {
-    let all = c.files.clone()
-    for f in c.old { if !all.contains(f) { all.push(f.clone()) } }
-    write_file("${c.folder}/$COPY_LIST", std.bytes.of_str("{\"files\":${array([agent.quoted(f) for f in all])}}"))?
+/// Writes the list. `done` adds how the files are now, and until then they count as changed.
+priv fn Copying.keep_list(c: Copying, done: bool) needs { std.sys.Fs } fails { Trouble } {
+    let all: Vec<Written> = [if done { written_at(c.folder, f) } else { Written { name: f.clone() } } for f in c.files]
+    for w in c.old { if !c.files.contains(w.name) { all.push(w.clone()) } }
+    let text = array(["{\"name\":${agent.quoted(w.name)},\"size\":${w.size},\"time\":\"${w.time}\"}" for w in all])
+    write_file("${c.folder}/$COPY_LIST", std.bytes.of_str("{${if opened(c.folder) { "\"opened\":true," } else { "" }}\"files\":$text}"))?
 }
 /// Ends a copy: files that are half written go, and so do those of the copy before that this one doesn't have.
 priv fn Copying.give_up(mut c: Copying) needs { std.sys.Fs } {
     for m in mut c.mill { m.drop() }
-    for f in c.old { if !c.files.contains(f) { std.sys.Fs.remove("${c.folder}/$f") ?? () } }
+    // One that was opened in the meantime keeps everything.
+    if !opened(c.folder) { for w in c.old { if !c.files.contains(w.name) { std.sys.Fs.remove("${c.folder}/${w.name}") ?? () } } }
     // One that another program has open stays on the list, for the next time.
-    c.old.retain { f => std.sys.Fs.exists("${c.folder}/$f") ?? false }
+    c.old.retain { w => std.sys.Fs.exists("${c.folder}/${w.name}") ?? false }
     for d in ["Stems/$APART", "Stems"] { if (std.sys.Fs.exists("${c.folder}/$d") ?? false) && (std.sys.Fs.list("${c.folder}/$d") ?? [std.sys.DirEntry { name: "", kind: .File }]).len() == 0 { std.sys.Fs.remove_tree("${c.folder}/$d") ?? () } }
-    c.keep_list() ?? ()
+    c.keep_list(true) ?? ()
+}
+/// Whether a person opened the copy in this folder.
+priv fn opened(folder: str) -> bool needs { std.sys.Fs } {
+    if (try std.sys.Fs.read("$folder/$COPY_LIST")) is .Ok(b) { if (try std.json.Doc.parse_bytes(b)) is .Ok(d) { return d.root().get("opened") is .Some(_) } }
+    false
+}
+/// A person opens a song. If it is a copy by an assistant, it is theirs from now on.
+fn take_over(path: str) needs { std.sys.Fs } {
+    let folder = folder_of(path.replace("\\", "/"))
+    if !folder.contains("/Agent exports/") || opened(folder) { return }
+    let text = match try std.sys.Fs.read("$folder/$COPY_LIST") { .Ok(b) => std.text.from_utf8(b) ?? "", .Err(_) => { return } }
+    if text.starts_with("{\"files\":") { try { write_file("$folder/$COPY_LIST", std.bytes.of_str("{\"opened\":true,${text[1..text.len()]}")) ? } catch { _ => () } }
 }
 
 priv fn waiting_chore(inbox: std.sync.Channel<Chore>) -> Option<Chore> { match inbox.try_recv() { .Ok(c) => .Some(move c), .Err(_) => .None } }
@@ -330,7 +359,7 @@ priv fn chore_done(move chore: Chore, mut bank: Bank, mut held: Option<(str, Vec
         .Copy { .. } => move quiet
         .Fresh => { bank = Bank {}; held = .None; move quiet }
         .Sound { name, sound } => { bank.add(name, move sound); move quiet }
-        .Open { path } => { let (song, b) = open_project(path)?; .Opened { song: move song, bank: move b, path, left: false } }
+        .Open { path } => { let (song, b) = open_project(path)?; take_over(path); .Opened { song: move song, bank: move b, path, left: false } }
         .Recover { path } => { let (song, b) = restore(path, mut ids)?; .Opened { song: move song, bank: move b, path, left: true } }
         .Import { paths, sampler } => {
             let tracks: Vec<Track> = []

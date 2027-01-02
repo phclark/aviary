@@ -76,6 +76,8 @@ priv fn copies(home: str, list: Vec<(Song, Wanted)>) -> Vec<Result<str, str>> ne
     scope {
         let a = fork { clerk(inbox, out, progress, home, "${home}Recovery/now", house, troupes) }
         for (song, want) in list {
+            // Without a name this stands for a person who opens the copy called Draft.
+            if want.name == "" { let _ = inbox.try_send(.Open { path: "${home}Agent exports/Draft/Song.starling" }); let _ = try { out.recv()? } catch { _ => break }; continue }
             let _ = inbox.try_send(.Copy { id: 1, song: song.clone(), version: "v", want: want.clone(), roles: [] })
             loop { if (try { out.recv()? } catch { _ => break }) is .Copied { answer, .. } { got.push(answer.clone()); break } }
         }
@@ -84,6 +86,46 @@ priv fn copies(home: str, list: Vec<(Song, Wanted)>) -> Vec<Result<str, str>> ne
     }
     inbox.release(); out.release(); house.release(); troupes.release()
     move got
+}
+
+priv fn draft_of(a: Result<str, str>) -> u64 { match a { .Ok(t) => if t.contains("Draft 3") { 3 } else if t.contains("Draft 2/") || t.contains("Draft 2\\") { 2 } else { 1 }, .Err(_) => 0 } }
+
+test "a copy that a person opened or changed is never replaced" {
+    provide { std.sys.Host, std.tasks.PoolTasks } { provide { std.Unsafe } { provide { guests.Mem, guests.WinRoom, guests.MacRoom, reel.Win, reel.Mac } {
+        let dir = std.r#test.TempDir.with_prefix("aviary-theirs")?
+        defer { let _ = try std.r#test.TempDir.close(move dir) }
+        let home = "${dir.path().replace("\\", "/")}/"
+        let at = "${home}Agent exports"
+        let (one, two) = (band_song(), band_song())
+        two.title = "Two"
+        let draft = Wanted { midi: true, name: "Draft" }
+        assert [draft_of(a) for a in copies(home, [(one.clone(), draft.clone()), (two.clone(), draft.clone())])] == [1, 1]
+        // The person saves over the song. The next copies go elsewhere and replace each other there.
+        write_file("$at/Draft/Song.starling", [65u8])?
+        let got = copies(home, [(one.clone(), draft.clone()), (two.clone(), draft.clone())])
+        assert [draft_of(a) for a in got] == [2, 2] && match got[1] { .Ok(t) => t.contains("\"note\":\"The copy called Draft was opened or changed"), .Err(_) => false }
+        assert read_file("$at/Draft/Song.starling")? == [65u8] && open_project("$at/Draft 2/Song.starling")?.0.title == "Two"
+        // Any other file counts as well, and so does a list of an earlier build, or one of a copy that was broken off.
+        write_file("$at/Draft 2/Notes.mid", [65u8])?
+        assert draft_of(copies(home, [(one.clone(), draft.clone())])[0]) == 3 && read_file("$at/Draft 2/Notes.mid")? == [65u8]
+        write_file("$at/Draft 3/Copy.json", std.bytes.of_str("{\"files\":[\"Song.starling\"]}"))?
+        assert match copies(home, [(one.clone(), draft.clone())])[0] { .Ok(t) => t.contains("Draft 4"), .Err(_) => false }
+    } } }
+}
+
+test "a copy that is open in a window stays as it is" {
+    provide { std.sys.Host, std.tasks.PoolTasks } { provide { std.Unsafe } { provide { guests.Mem, guests.WinRoom, guests.MacRoom, reel.Win, reel.Mac } {
+        let dir = std.r#test.TempDir.with_prefix("aviary-open")?
+        defer { let _ = try std.r#test.TempDir.close(move dir) }
+        let home = "${dir.path().replace("\\", "/")}/"
+        let (one, two) = (band_song(), band_song())
+        two.title = "Two"
+        let draft = Wanted { name: "Draft" }
+        let got = copies(home, [(one.clone(), draft.clone()), (one.clone(), Wanted {}), (two.clone(), draft.clone()), (two.clone(), draft.clone())])
+        assert got.len() == 3 && !(got.any { a => a is .Err(_) })
+        assert open_project("${home}Agent exports/Draft/Song.starling")?.0.title == one.title && open_project("${home}Agent exports/Draft 2/Song.starling")?.0.title == "Two"
+        assert !std.sys.Fs.exists("${home}Agent exports/Draft 3")?
+    } } }
 }
 
 test "a copy with a name replaces only the one it made before" {

@@ -45,7 +45,7 @@ Open a song or start with an empty window. Ask your agent to inspect the open St
 
 An agent can also shape a phrase: pitch bends, the modulation wheel, brightness and the controls of an instrument as curves, and volume or effects as automation. A song with written bends or wheel curves opens in Starling 0.3.0 and later.
 
-It can export a copy as WAV, stems and MIDI as well. Each copy gets a folder of its own that stays, unless the agent names it: the next copy of that name then replaces it.
+It can export a copy as WAV, stems and MIDI as well. Each copy gets a folder of its own that stays, unless the agent names it: the next copy of that name then replaces it. A copy that you opened or changed is yours and stays. The next one is then called “Draft 2”, for example.
 
 Starling connects automatically while open. A local MCP client launches the included `StarlingMCP.exe` on Windows or `Starling.app/Contents/Helpers/StarlingMCP` on macOS, with no arguments. The helper connects to the running app. It never launches another editor. If there are multiple windows, the agent can select the intended song by ID.
 
