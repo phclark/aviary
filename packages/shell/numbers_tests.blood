@@ -1,0 +1,115 @@
+namespace shell
+
+test "a number is read with or without its unit, and kept within its limits" {
+    let seconds = Form { low: 10, high: 1000, value: 375, per: 100, unit: "s" }
+    for (typed, want) in [("2.5", 250i64), ("2,5 s", 250), (" 2.50s ", 250), ("2 sec", 200), ("0", 10), ("-4", 10), ("99999999999999999999", 1000), ("1:02", 1000), ("0:04.5", 450), (".5", 50), ("+3", 300)] { assert seconds.read(typed) == .Some(want) }
+    for typed in ["", "s", "abc", "5 apples", "1-2", "1.2.3", "--2", "1:-2"] { assert seconds.read(typed) is .None }
+    let tilt = Form { low: -450, high: 450, value: -125, per: 10, unit: "°" }
+    assert tilt.plain() == "-12.5" && tilt.read("-3.26°") == .Some(-33) && tilt.read("−7 deg") == .Some(-70) && tilt.read("180") == .Some(450)
+    let share = Form { low: 0, high: 100, value: 40, unit: "%" }
+    assert share.plain() == "40" && share.read("55%") == .Some(55) && share.read("55.6") == .Some(56) && share.read("Off") == .Some(0) && share.read("1,000") == .Some(1)
+    // Exposure counts 220 steps to a stop.
+    let stops = Form { low: -660, high: 660, value: 11, per: 220 }
+    assert stops.plain() == "0.05" && stops.read("+1") == .Some(220) && stops.read("-0.5") == .Some(-110)
+    assert Form { low: 0, high: 900, value: 300, per: 100 }.plain() == "3" && Form { low: 0, high: 900, value: 205, per: 100 }.plain() == "2.05"
+}
+
+priv enum Sent { Slide { i: u64, s: Slide }, Num { i: u64, step: NumberStep }, Key }
+priv struct Board { number: Number<u64> = no_number<u64>(), values: [i64; 3] = [250, 40, 7], edits: u64 = 0, keys: u64 = 0 }
+
+priv fn forms(s: Board, i: u64) -> Form { Form { low: 0, high: 1000, value: s.values[i], per: if i == 0 { 100 } else { 1 }, unit: "s" } }
+priv fn Board.settle(mut s: Board) { if s.number.take() is .Some((i, by)) { s.values[i] = s.values[i] + by; s.edits += 1 } }
+priv fn Board.act(mut s: Board, move m: Sent) {
+    match m {
+        .Slide { i, s: slide } => { s.settle(); if slide is .Step { by } { s.values[i] = s.values[i] + by } }
+        .Key => s.keys += 1
+        .Num { i, step } => match step {
+            .Open => { s.settle(); let f = forms(s, i); s.number.open(i, f) }
+            .Typed { what } => s.number.typed(what)
+            .Keep => s.settle()
+            .Leave => s.number.close()
+            .Next { back } => { s.settle(); let all: Vec<u64> = [0, 1, 2]; if follow(all, i, back) is .Some(k) { let f = forms(s, k); s.number.open(k, f) } }
+        }
+    }
+}
+
+priv fn paint_board(s: Board, mut v: ui.View<Sent>) {
+    v.stack("root", ui.Box { w: pt(400.0), h: pt(300.0) }) { mut v =>
+        for i in 0..3u64 {
+            let y = 10.0 + i.to_f32() * 50.0
+            slider(mut v, "slide ${i}", "Row ${i}", Area { x: 20.0, y: y + 20.0, w: 200.0, h: 22.0 }, 10.0, Range { low: 0, high: 1000, value: s.values[i] }, 0xffffff, |m| Sent.Slide { i, s: m })
+            number(mut v, "number ${i}", "Row ${i}", Area { x: 140.0, y, w: 80.0, h: 20.0 }, s.number, i, "${s.values[i]} s", 0xffffff, |move step| Sent.Num { i, step: move step })
+        }
+    }
+    v.key(.Space, ui.Mods {}, .Key)
+    v.key(.Char { ch: 115u32 }, ui.Mods {}, .Key)
+    for k in [ui.KeyIn.Enter, .Escape, .Tab] { v.key(k, ui.Mods {}, .Key) }
+}
+
+priv struct Desk4 { scene: ui.Scene<Sent>, screen: ui.Window }
+priv fn Desk4.new(s: Board) -> Desk4 {
+    let scene = ui.Scene.open<Sent>(256u64, 400.0, 300.0)
+    scene.prefer(.Instant)
+    let d = Desk4 { scene: move scene, screen: ui.Window.headless(.Dark) }
+    d.frame(s)
+    move d
+}
+priv fn Desk4.frame(mut d: Desk4, s: Board) { d.scene.invalidate(); let _ = d.scene.step_with(s, mut d.screen, ui.OutlineText {}, paint_board) }
+/// One input, and the turn of the loop after it.
+priv fn Desk4.send(mut d: Desk4, mut s: Board, ev: ui.Input) {
+    d.scene.input_with(mut s, ev, paint_board, |mut s: Board, move m: Sent, move c: ui.Cmds<Sent>| -> ui.Cmds<Sent> { s.act(move m); c })
+    d.frame(s)
+    if s.number.watch(mut d.scene) == .Done { s.settle() }
+    d.frame(s)
+}
+priv fn Desk4.click(mut d: Desk4, mut s: Board, x: f32, y: f32) { d.send(mut s, .Move { x, y }); d.send(mut s, .Down { x, y }); d.send(mut s, .Up { x, y }) }
+priv fn Desk4.type(mut d: Desk4, mut s: Board, text: str) { for i in 0..text.len() { let c = text.byte(i); d.send(mut s, .Key { key: if c == 32u8 { .Space } else { .Char { ch: c.to_u32() } } }) } }
+
+test "a click on a value types over it, and Enter, Escape, Tab and a click elsewhere end it" {
+    let s = Board {}
+    let d = Desk4.new(s)
+    d.click(mut s, 205.0, 20.0)
+    assert s.number.on == .Some(0u64) && s.number.field.value == "2.5"
+    // The whole number is selected, and no shortcut hears the keys, not even the space bar or S.
+    d.type(mut s, "3.5 s")
+    assert s.number.field.value == "3.5 s" && s.keys == 0 && s.values[0] == 250
+    d.send(mut s, .Key { key: .Enter })
+    assert s.number.on is .None && s.values[0] == 350 && s.edits == 1 && s.keys == 0
+    d.type(mut s, "s")
+    assert s.keys == 1
+    d.click(mut s, 205.0, 20.0)
+    d.type(mut s, "9")
+    d.send(mut s, .Key { key: .Escape })
+    assert s.number.on is .None && s.values[0] == 350 && s.edits == 1 && s.keys == 1
+    // Tab goes on to the next one, and round at the end.
+    d.click(mut s, 205.0, 20.0)
+    d.type(mut s, "4")
+    d.send(mut s, .Key { key: .Tab })
+    assert s.values[0] == 400 && s.number.on == .Some(1u64) && s.number.field.value == "40"
+    d.type(mut s, "5000")
+    d.send(mut s, .Key { key: .Tab })
+    d.send(mut s, .Key { key: .Tab })
+    assert s.values[1] == 1000 && s.number.on == .Some(0u64) && s.edits == 3 && s.keys == 1
+    // A click on nothing at all, on another value and on a slider.
+    d.type(mut s, "1")
+    d.click(mut s, 350.0, 250.0)
+    assert s.number.on is .None && s.values[0] == 100
+    d.click(mut s, 205.0, 20.0)
+    d.type(mut s, "2")
+    d.click(mut s, 205.0, 120.0)
+    assert s.values[0] == 200 && s.number.on == .Some(2u64)
+    d.type(mut s, "nothing")
+    d.click(mut s, 100.0, 40.0)
+    assert s.number.on is .None && s.values[2] == 7
+}
+
+test "a click inside the field stays in it, and a value that isn't changed moves nothing" {
+    let s = Board { values: [333, 40, 7] }
+    let d = Desk4.new(s)
+    d.click(mut s, 205.0, 20.0)
+    d.click(mut s, 190.0, 20.0)
+    assert s.number.on == .Some(0u64)
+    d.send(mut s, .Key { key: .Enter })
+    assert s.number.on is .None && s.values[0] == 333 && s.edits == 0
+    assert follow([1u64, 2, 3], 1, true) == .Some(3u64) && follow([1u64, 2, 3], 3, false) == .Some(1u64) && follow([1u64], 9, false) is .None
+}

@@ -1,11 +1,11 @@
 /// Real pointer input, sent through the drawn window.
 namespace swift
 
-priv fn paint(s: App, mut v: ui.View<Msg>) { draw(ui.app.Main {}, s, mut v) }
+fn paint(s: App, mut v: ui.View<Msg>) { draw(ui.app.Main {}, s, mut v) }
 
-priv struct Hand { scene: ui.Scene<Msg>, screen: ui.Window, time: u64 = 1_000_000_000 }
+struct Hand { scene: ui.Scene<Msg>, screen: ui.Window, time: u64 = 1_000_000_000 }
 
-priv fn Hand.new(s: App) -> Hand {
+fn Hand.new(s: App) -> Hand {
     let scene = ui.Scene.open<Msg>(1024u64, s.info.w, s.info.h)
     scene.prefer(.Instant)
     let h = Hand { scene: move scene, screen: ui.Window.headless(.Dark) }
@@ -13,10 +13,10 @@ priv fn Hand.new(s: App) -> Hand {
     move h
 }
 
-priv fn Hand.frame(mut h: Hand, s: App) { h.scene.invalidate(); let _ = h.scene.step_with(s, mut h.screen, ui.OutlineText {}, paint) }
+fn Hand.frame(mut h: Hand, s: App) { h.scene.invalidate(); let _ = h.scene.step_with(s, mut h.screen, ui.OutlineText {}, paint) }
 
 /// Sends one input and draws the next frame, like the running app.
-priv fn Hand.send(mut h: Hand, mut s: App, ev: ui.Input, button: ui.Button, shift: bool) {
+fn Hand.send(mut h: Hand, mut s: App, ev: ui.Input, button: ui.Button, shift: bool) {
     h.time += 20_000_000
     s.taps.watch(h.scene)
     let (drv, first) = ui.engine.InputDriver.begin_input_with_meta(mut h.scene, ev, 0, ui.engine.InputMeta { button, mods: ui.Mods { shift }, time_ns: h.time })
@@ -33,19 +33,25 @@ priv fn Hand.send(mut h: Hand, mut s: App, ev: ui.Input, button: ui.Button, shif
             }
         }
     }
-    h.frame(s)
+    h.turn(mut s)
 }
 
-priv fn Hand.move_to(mut h: Hand, mut s: App, x: f32, y: f32) { h.send(mut s, .Move { x, y }, .Left, false) }
-priv fn Hand.press(mut h: Hand, mut s: App, x: f32, y: f32, button: ui.Button, shift: bool) {
+/// The end of a turn of the window's loop: the next frame, and the keyboard where it belongs.
+fn Hand.turn(mut h: Hand, mut s: App) {
+    h.frame(s)
+    match s.number.watch(mut h.scene) { .Same => (), .Drawn => h.frame(s), .Done => { s.keep_number(); h.frame(s) } }
+}
+
+fn Hand.move_to(mut h: Hand, mut s: App, x: f32, y: f32) { h.send(mut s, .Move { x, y }, .Left, false) }
+fn Hand.press(mut h: Hand, mut s: App, x: f32, y: f32, button: ui.Button, shift: bool) {
     h.move_to(mut s, x, y)
     h.send(mut s, .Down { x, y }, button, shift)
     h.send(mut s, .Up { x, y }, button, shift)
 }
-priv fn Hand.click(mut h: Hand, mut s: App, x: f32, y: f32) { h.time += 1_000_000_000; h.press(mut s, x, y, .Left, false) }
+fn Hand.click(mut h: Hand, mut s: App, x: f32, y: f32) { h.time += 1_000_000_000; h.press(mut s, x, y, .Left, false) }
 /// A second press `ms` milliseconds after the one before it. Most people's double clicks take 200 to 500.
-priv fn Hand.again(mut h: Hand, mut s: App, x: f32, y: f32, ms: u64) { h.time += (ms - 60) * 1_000_000; h.press(mut s, x, y, .Left, false) }
-priv fn Hand.drag(mut h: Hand, mut s: App, x: f32, y: f32, to_x: f32, to_y: f32) {
+fn Hand.again(mut h: Hand, mut s: App, x: f32, y: f32, ms: u64) { h.time += (ms - 60) * 1_000_000; h.press(mut s, x, y, .Left, false) }
+fn Hand.drag(mut h: Hand, mut s: App, x: f32, y: f32, to_x: f32, to_y: f32) {
     h.time += 1_000_000_000
     h.move_to(mut s, x, y)
     h.send(mut s, .Down { x, y }, .Left, false)
@@ -53,13 +59,13 @@ priv fn Hand.drag(mut h: Hand, mut s: App, x: f32, y: f32, to_x: f32, to_y: f32)
     h.send(mut s, .Up { x: to_x, y: to_y }, .Left, false)
 }
 
-priv fn Hand.wheel(mut h: Hand, mut s: App, x: f32, y: f32, dy: f32) { h.move_to(mut s, x, y); h.send(mut s, .Wheel { x, y, dy }, .Left, false) }
-priv fn Hand.key(mut h: Hand, mut s: App, key: ui.KeyIn) { h.send(mut s, .Key { key }, .Left, false) }
-priv fn letter(c: u8) -> ui.KeyIn { .Char { ch: c.to_u32() } }
+fn Hand.wheel(mut h: Hand, mut s: App, x: f32, y: f32, dy: f32) { h.move_to(mut s, x, y); h.send(mut s, .Wheel { x, y, dy }, .Left, false) }
+fn Hand.key(mut h: Hand, mut s: App, key: ui.KeyIn) { h.send(mut s, .Key { key }, .Left, false) }
+fn letter(c: u8) -> ui.KeyIn { .Char { ch: c.to_u32() } }
 
 /// The timeline as it is drawn now, and a height inside the film.
-priv fn lanes(s: App) -> (Foot, Reach, f32) { let f = s.foot(); (f, s.reach(), f.lane + f.tall / 2.0) }
-priv fn about(a: f64, b: f64) -> bool { (a - b).abs() < 0.03 }
+fn lanes(s: App) -> (Foot, Reach, f32) { let f = s.foot(); (f, s.reach(), f.lane + f.tall / 2.0) }
+fn about(a: f64, b: f64) -> bool { (a - b).abs() < 0.03 }
 
 test "a press on the film selects, its edges trim, its middle moves it and Escape lets go" {
     let s = sample_app()
@@ -118,7 +124,7 @@ test "a right press on a clip opens its menu, which stays while the pointer move
 }
 
 /// Where a slider of the sidebar is, by its place among the rows.
-priv fn slide_area(s: App, name: str) -> shell.Area {
+fn slide_area(s: App, name: str) -> shell.Area {
     let Option.Some(a) = s.panel() else { return shell.Area { x: 0.0, y: 0.0, w: 0.0, h: 0.0 } }
     let y = a.y + HEAD - s.scroll
     for r in s.rows() { if r is .Slide { name: n, .. } { if n == name { return shell.Area { x: a.x + 16.0, y: y + 20.0, w: a.w - 32.0, h: 22.0 } } }; y += r.tall(s) }
@@ -286,20 +292,20 @@ test "every icon button has a note with the shortcut of its menu row" {
 }
 
 /// The sample with pictures of a known size, as after opening files.
-priv fn picture_app() -> App {
+fn picture_app() -> App {
     let s = sample_app()
     for c in s.p.clips { s.media.push(Media { item: c.clone(), picture: shell.Pixels.new(0, 0), size: Size { w: 1600, h: 900 } }) }
     move s
 }
 /// The crop view as it stands once its picture has come.
-priv fn Hand.crop_view(mut h: Hand, mut s: App) -> shell.Area {
+fn Hand.crop_view(mut h: Hand, mut s: App) -> shell.Area {
     h.key(mut s, letter('c'))
     s.shown.whole = true
     s.shown.size = Size { w: 1600, h: 900 }
     h.frame(s)
     s.crop_screen()
 }
-priv fn near(a: f64, b: f64) -> bool { (a - b).abs() < 0.004 }
+fn near(a: f64, b: f64) -> bool { (a - b).abs() < 0.004 }
 
 test "a corner of the crop frame follows the pointer, and Enter makes one edit of everything" {
     let s = picture_app()
@@ -490,7 +496,7 @@ test "a double click on the empty header zooms the window on a Mac, a drag moves
     assert s.grip.take() is .None
 }
 
-priv fn says(s: App, words: str) -> bool {
+fn says(s: App, words: str) -> bool {
     let h = Hand.new(s)
     let b = h.scene.slab.v.decl.bytes.len()
     (std.text.from_utf8(h.scene.slab.v.decl.bytes.items.slice(0, b).to_vec()) ?? "").contains(words)
@@ -531,7 +537,7 @@ test "with the controls hidden, the top edge still moves the window on a Mac and
 }
 
 /// The sample with a text in the picture, as the helper reports it.
-priv fn text_app() -> App {
+fn text_app() -> App {
     let s = sample_app()
     s.seek(1.0, true)
     s.act(.AddText)

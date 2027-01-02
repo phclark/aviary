@@ -39,6 +39,7 @@ $K apps/kestrel/proof/scene.png --do "Crop;Ratio Square;Apply" --shot .work/proo
 | `Menu File` | Opens that menu, so the picture shows it |
 | `Look Honey`, `Ratio 4:5`, `Kind PNG`, `Tile 2` | Picks that look, crop shape, export format or photo on the board, counted from 0 |
 | `Straighten 3.5` | Straightens the photo by that many degrees, clockwise |
+| `Number Exposure` | Opens the value beside that slider as a field, as a click on it does. Also `Number Strength`, `Number Straighten` and `Number Quality`. The slider must be on screen |
 | `Apply`, `Enter`, `Escape`, `Discard`, `Keep` | The button or key |
 | `Check Now` | Presses the button of that name in About. Set `AVIARY_UPDATE_URL=http://127.0.0.1:9/list` to see it without an answer |
 | `Tip Undo` | Shows the note beside the button with that name, as the pointer would, and keeps it open. Put it last |

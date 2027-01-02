@@ -57,15 +57,15 @@ priv fn row(mut v: ui.View<Msg>, s: App, r: Row, w: f32, h: f32, top: bool) {
             grip(mut v, s, "out", "Trim out", area, mid, w - mid, .End)
             let y = high + 6.0
             shell.words(mut v, "in name", shell.Area { x: 0.0, y, w: 20.0, h: 18.0 }, "In", 12.0, .Medium, shell.ink(shell.MUTED), .Left)
-            shell.words(mut v, "in time", shell.Area { x: 18.0, y, w: 70.0, h: 18.0 }, clock(c.begin), 12.0, .Medium, shell.ink(ACCENT), .Left)
-            shell.words(mut v, "out name", shell.Area { x: w - 100.0, y, w: 34.0, h: 18.0 }, "Out", 12.0, .Medium, shell.ink(shell.MUTED), .Right)
-            shell.words(mut v, "out time", shell.Area { x: w - 64.0, y, w: 64.0, h: 18.0 }, clock(c.end), 12.0, .Medium, shell.ink(ACCENT), .Right)
+            number(mut v, s, "in time", "Trim in", shell.Area { x: 18.0, y, w: 58.0, h: 19.0 }, .Begin, clock(c.begin))
+            shell.words(mut v, "out name", shell.Area { x: w - 108.0, y, w: 34.0, h: 18.0 }, "Out", 12.0, .Medium, shell.ink(shell.MUTED), .Right)
+            number(mut v, s, "out time", "Trim out", shell.Area { x: w - 64.0, y, w: 64.0, h: 19.0 }, .End, clock(c.end))
         }
         .Slide { dial, name, ends } => {
             let n = match s.setting(dial) { .Some(n) => move n, .None => { return } }
             shell.words(mut v, "name", shell.Area { x: 0.0, y: 0.0, w: w - 60.0, h: 22.0 }, name, 13.0, .Semi, shell.ink(shell.TEXT), .Left)
-            shell.words(mut v, "value", shell.Area { x: w - 80.0, y: 0.0, w: 80.0, h: 22.0 }, n.text, 13.0, .Semi, shell.ink(ACCENT), .Right)
             shell.slider(mut v, "slide", name, shell.Area { x: 0.0, y: 20.0, w, h: 22.0 }, 10.0, shell.Range { low: n.low, high: n.high, value: n.value }, ACCENT, |slide| Msg.Turn { dial, slide }, s.taps)
+            number(mut v, s, "value", name, shell.Area { x: w - 80.0, y: 0.0, w: 80.0, h: 21.0 }, dial, n.text)
             if ends is .Some(e) {
                 for i in 0..23u64 { shell.fill(mut v, "mark ${i}", shell.Area { x: ((w - 1.0) * i.to_f32() / 22.0).round(), y: 38.0, w: 1.0, h: if i == 0 || i == 22 { 6.0 } else { 4.0 } }, ui.Style { bg: .Some(shell.veil(0xffffff, 0.35)) }) }
                 shell.words(mut v, "low", shell.Area { x: 0.0, y: 44.0, w: 60.0, h: 18.0 }, e.0, 11.0, .Medium, shell.ink(shell.TEXT), .Left)
@@ -163,6 +163,9 @@ priv fn row(mut v: ui.View<Msg>, s: App, r: Row, w: f32, h: f32, top: bool) {
         }
     }
 }
+
+/// The value of a slider. A click makes it a field.
+fn number(mut v: ui.View<Msg>, s: App, key: str, label: str, a: shell.Area, dial: Dial, shown: str) { shell.number(mut v, key, label, a, s.number, dial, shown, ACCENT, |move step| Msg.Number { dial, step: move step }) }
 
 /// A button with its picture before its name.
 fn pressed(mut v: ui.View<Msg>, s: App, key: str, label: str, a: shell.Area, art: str, move msg: Msg) {

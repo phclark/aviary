@@ -296,7 +296,7 @@ priv fn rotate_tray(mut v: ui.View<Msg>, s: App, t: shell.Area) {
         let y = t.y + 12.0
         shell.words(mut v, "straighten", shell.Area { x: t.x + 18.0, y, w: 84.0, h: 30.0 }, "Straighten", 14.0, .Semi, shell.ink(shell.TEXT), .Left)
         shell.slider(mut v, "level", "Straighten", shell.Area { x: t.x + 110.0, y: y + 2.0, w: t.w - 190.0, h: 26.0 }, 13.0, shell.Range { low: -darkroom.MOST_TILT, high: darkroom.MOST_TILT, value: n }, ACCENT, |m| Msg.Level { slide: m }, s.taps)
-        shell.words(mut v, "level value", shell.Area { x: right - 64.0, y, w: 60.0, h: 30.0 }, degrees(n), 13.0, .Semi, shell.ink(ACCENT), .Right)
+        typed_number(mut v, s, "level value", "Straighten", shell.Area { x: right - 64.0, y: y + 4.0, w: 60.0, h: 22.0 }, .Level, degrees(n))
     }
     let y = if s.board { t.y + 13.0 } else { t.y + 52.0 }
     let x = t.x + 12.0
@@ -307,6 +307,11 @@ priv fn rotate_tray(mut v: ui.View<Msg>, s: App, t: shell.Area) {
     let text = if s.board { "Open one photo to straighten it" } else { "Or draw a line along an edge that should be straight" }
     shell.words(mut v, "rotate text", shell.Area { x: x + 148.0, y: y + 1.0, w: t.w - 262.0, h: 30.0 }, text, 13.0, .Medium, shell.ink(shell.MUTED), .Left)
     finish(mut v, right, y + 1.0, "Done", false)
+}
+
+/// The value of a slider, which a click turns into a field.
+fn typed_number(mut v: ui.View<Msg>, s: App, key: str, label: str, a: shell.Area, dial: Dial, shown: str) {
+    shell.number(mut v, key, label, a, s.number, dial, shown, ACCENT, |move step| Msg.Number { dial, step: move step })
 }
 
 fn degrees(n: i64) -> str {
@@ -375,7 +380,7 @@ priv fn looks(mut v: ui.View<Msg>, s: App, p: Plan, t: shell.Area) {
     if any && edit.look != .Original {
         let x = t.x + t.w - 214.0
         shell.slider(mut v, "strength", "Style strength", shell.Area { x, y: cy - 13.0, w: 136.0, h: 26.0 }, 13.0, shell.Range { low: 0, high: 100, value: edit.strength }, ACCENT, |m| Msg.Strength { slide: m }, s.taps)
-        shell.words(mut v, "strength value", shell.Area { x: t.x + t.w - 69.0, y: cy - 12.0, w: 50.0, h: 24.0 }, "${edit.strength}%", 13.0, .Semi, shell.ink(shell.TEXT), .Right)
+        typed_number(mut v, s, "strength value", "Style strength", shell.Area { x: t.x + t.w - 69.0, y: cy - 11.0, w: 50.0, h: 22.0 }, .Strength, "${edit.strength}%")
     }
     shell.rule(mut v, "looks rule", t.x + 17.0, cy + (if p.tray_small { 13.0 } else { 21.0 }), t.w - 34.0)
     for i in 0..darkroom.LOOKS.len {
@@ -435,8 +440,8 @@ priv fn adjust(mut v: ui.View<Msg>, s: App, p: Plan, a: shell.Area) {
             let n = edit.values.get(k)
             let line = if p.short { 25.0 } else { 29.0 }
             shell.words(mut v, "field ${i}", shell.Area { x, y, w: 130.0, h: 20.0 }, k.name(), 13.0, .Semi, shell.ink(shell.TEXT), .Left)
-            shell.words(mut v, "value ${i}", shell.Area { x: x + w - 70.0, y, w: 70.0, h: 20.0 }, if s.mixed(k) { "Mixed" } else { k.shown(n) }, 13.0, .Semi, shell.ink(ACCENT), .Right)
             shell.slider(mut v, "slider ${i}", k.name(), shell.Area { x, y, w, h: p.row_h }, line, shell.Range { low: k.low(), high: k.high(), value: n }, ACCENT, |m| Msg.Turn { key: k, slide: m }, s.taps)
+            typed_number(mut v, s, "value ${i}", k.name(), shell.Area { x: x + w - 70.0, y, w: 70.0, h: 20.0 }, .Tune { key: k }, if s.mixed(k) { "Mixed" } else { k.shown(n) })
             y += p.row_h
         }
     }

@@ -13,7 +13,7 @@ priv fn Hand.new(s: App) -> Hand {
     move h
 }
 
-priv fn Hand.frame(mut h: Hand, s: App) { let _ = h.scene.step_with(s, mut h.screen, ui.OutlineText {}, paint) }
+priv fn Hand.frame(mut h: Hand, s: App) { h.scene.invalidate(); let _ = h.scene.step_with(s, mut h.screen, ui.OutlineText {}, paint) }
 
 /// Sends one input and draws the next frame, like the running app.
 priv fn Hand.send(mut h: Hand, mut s: App, ev: ui.Input, button: ui.Button, shift: bool) {
@@ -34,7 +34,11 @@ priv fn Hand.send(mut h: Hand, mut s: App, ev: ui.Input, button: ui.Button, shif
         }
     }
     h.frame(s)
+    h.settle(mut s)
 }
+
+/// What the app's loop does after a turn.
+priv fn Hand.settle(mut h: Hand, mut s: App) { match s.number.watch(mut h.scene) { .Same => (), .Drawn => h.frame(s), .Done => { s.keep_number(); h.frame(s) } } }
 
 priv fn Hand.move_to(mut h: Hand, mut s: App, x: f32, y: f32) { h.send(mut s, .Move { x, y }, .Left, false) }
 priv fn Hand.press(mut h: Hand, mut s: App, x: f32, y: f32, button: ui.Button, shift: bool) {
@@ -326,4 +330,63 @@ test "a slow double click on the photo zooms in and back, and one on a slider re
     assert s.recipe().edit.values != (darkroom.Adjust {})
     h.again(mut s, at.0, at.1, 450)
     assert s.recipe().edit.values == (darkroom.Adjust {})
+}
+
+priv fn Hand.key(mut h: Hand, mut s: App, key: ui.KeyIn) { h.send(mut s, .Key { key }, .Left, false) }
+priv fn Hand.type(mut h: Hand, mut s: App, text: str) { for i in 0..text.len() { h.key(mut s, .Char { ch: text.byte(i).to_u32() }) } }
+
+test "numbers beside the sliders can be typed, Tab goes on, Escape leaves, and no shortcut hears it" {
+    let s = sample()
+    s.adjust = true
+    let h = Hand.new(s)
+    let Option.Some(a) = s.plan().panel else { assert false; return }
+    // The first slider's value, at the right end of its row.
+    let p = s.plan()
+    let y = a.y + 46.0 + p.chart_h + p.group_h + 10.0
+    h.click(mut s, a.x + a.w - 24.0, y)
+    assert s.number.on == .Some(Dial.Tune { key: .Exposure }) && s.number.field.value == "0"
+    h.move_to(mut s, 500.0, 400.0)
+    h.type(mut s, "1")
+    h.key(mut s, .Tab)
+    assert s.edit().values.get(.Exposure) == 220 && s.number.on == .Some(Dial.Tune { key: .Brightness }) && s.undo.len() == 1
+    // G, C and H are shortcuts, but not in a field. Words are no number.
+    h.type(mut s, "gch")
+    h.key(mut s, .Enter)
+    assert !s.board && !s.quiet && s.tray == .Looks && s.edit().values.get(.Brightness) == 0 && s.undo.len() == 1 && s.number.on is .None
+    s.act(.Number { dial: .Tune { key: .Contrast }, step: .Open })
+    h.frame(s)
+    h.settle(mut s)
+    h.type(mut s, "-500")
+    // A click on the photo keeps it.
+    h.click(mut s, 500.0, 400.0)
+    assert s.edit().values.get(.Contrast) == -100 && s.number.on is .None && s.undo.len() == 2
+    s.act(.Use { tool: .Rotate })
+    s.act(.Number { dial: .Level, step: .Open })
+    h.frame(s)
+    h.settle(mut s)
+    h.type(mut s, "2.5")
+    h.key(mut s, .Escape)
+    assert s.recipe().shape.tilt == 0 && s.tray == .Rotate
+    s.act(.Number { dial: .Level, step: .Open })
+    h.frame(s)
+    h.settle(mut s)
+    h.type(mut s, "-2.5")
+    h.key(mut s, .Enter)
+    assert s.recipe().shape.tilt == -25 && s.tray == .Rotate && s.undo.len() == 3
+}
+
+test "on the board a typed number goes to every selected photo, also when they disagreed" {
+    let s = sample()
+    s.act(.Turn { key: .Contrast, slide: .Step { by: 10 } })
+    s.act(.Board)
+    s.act(.PickAll)
+    s.adjust = true
+    assert s.mixed(.Contrast)
+    let h = Hand.new(s)
+    s.act(.Number { dial: .Tune { key: .Contrast }, step: .Open })
+    h.frame(s)
+    h.settle(mut s)
+    h.type(mut s, "10.0")
+    h.key(mut s, .Enter)
+    for i in 0..3u64 { assert s.photos[i].recipe.edit.values.get(.Contrast) == 10 }
 }

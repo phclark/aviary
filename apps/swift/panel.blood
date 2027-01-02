@@ -143,6 +143,31 @@ fn Row.tall(r: Row, s: App) -> f32 {
     }
 }
 
+/// The values of the sidebar that can be typed, in order, and where the row of each starts.
+priv fn App.typable(s: App) -> Vec<(Dial, f32, f32)> {
+    let out: Vec<(Dial, f32, f32)> = []
+    let y: f32 = 0.0
+    for r in s.rows() {
+        let h = r.tall(s)
+        match r { .Film => { out.push((.Begin, y, h)); out.push((.End, y, h)) }, .Slide { dial, .. } => out.push((dial, y, h)), _ => () }
+        y += h
+    }
+    move out
+}
+/// The order in which Tab goes from one value to the next.
+fn App.dials(s: App) -> Vec<Dial> {
+    if s.crop.on { return [.Tilt] }
+    let out: Vec<Dial> = []
+    for (d, _, _) in s.typable() { out.push(d) }
+    move out
+}
+/// Scrolls until the row of this value is in sight.
+fn App.show_dial(mut s: App, to: Dial) {
+    let room = s.plan().side.h - HEAD
+    for (d, y, h) in s.typable() { if d == to { s.scroll = std.num.clamp(s.scroll, std.num.max(0.0, y + h + 6.0 - room), std.num.max(0.0, y - 6.0)) } }
+    s.scroll = std.num.clamp(s.scroll, 0.0, s.panel_most())
+}
+
 /// Everything below the sidebar's head.
 fn App.panel_tall(s: App) -> f32 { let n: f32 = 14.0; for r in s.rows() { n += r.tall(s) }; n }
 

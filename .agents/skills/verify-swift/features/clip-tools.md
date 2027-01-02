@@ -9,6 +9,7 @@ The sidebar on the right has everything for the selected clip, sound or text. [P
 - `tool-fade` has the seconds to fade in and to fade out, each by itself.
 - `tool-text` adds any number of texts, with font, size, bold, italic, underline, strikethrough, color, alignment and fades. Drag one in the picture to place it. Lines show when it is in the middle. A double click starts typing.
 - `tool-resize` sets fit or fill, scale, place and the movie's shape. A button leads to the export window, which has the movie's size in pixels.
+- `tool-number` types the value beside a slider, In and Out too. Enter, Tab and a click elsewhere keep it, Escape doesn't.
 - `tool-reset` puts the clip back, or one slider with a double click.
 
 ## How to get to it (user POV)

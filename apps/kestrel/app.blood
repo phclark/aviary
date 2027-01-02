@@ -53,6 +53,10 @@ pub enum Touch { Down { clicks: u32 }, Menu, Move, Up, Wheel { by: f32 } }
 @derive(Copy, Eq)
 enum Grab { None, Pan { x: f32, y: f32, from_x: f32, from_y: f32 }, Frame { grip: darkroom.Grip }, Line { x: f32, y: f32, to_x: f32, to_y: f32 } }
 
+/// The sliders whose number can be typed.
+@derive(Copy, Eq)
+pub enum Dial { Tune { key: darkroom.Key }, Strength, Level, Quality }
+
 @derive(Copy, Eq)
 pub enum Ask { Remove, CloseAll, Quit }
 
@@ -70,6 +74,8 @@ pub enum Msg {
     Strength { slide: shell.Slide }
     /// Straightens the photo.
     Level { slide: shell.Slide }
+    /// The number beside a slider, typed.
+    Number { dial: Dial, step: shell.NumberStep }
     Pick { look: darkroom.Look }
     Group { i: u64 }
     Undo, Redo, Reset, ResetPhoto
@@ -157,6 +163,7 @@ pub struct App {
     shown: Option<darkroom.Edit> = .None
     before: Vec<Change> = [], dragging: bool = false
     menu: shell.MenuAt = shell.MenuAt {}
+    number: shell.Number<Dial> = shell.no_number<Dial>()
     adjust: bool = false, tray: Tray = .Looks, group: u64 = 0
     quiet: bool = false, comparing: bool = false
     /// What the last straightening made and what it started from, so turning back brings the whole crop back.
@@ -311,6 +318,45 @@ fn App.straighten(mut s: App, n: i64) {
 
 /// Straightens in one undo step.
 fn App.straighten_once(mut s: App, n: i64) { if !s.dragging { s.begin() }; s.straighten(n); s.settle() }
+
+/// Opens the number of a slider for typing.
+fn App.open_number(mut s: App, d: Dial) {
+    s.settle()
+    let form = match d {
+        .Tune { key } => shell.Form { low: key.low(), high: key.high(), value: s.edit().values.get(key), per: if key == .Exposure { 220 } else { 1 } }
+        .Strength => shell.Form { low: 0, high: 100, value: s.edit().strength, unit: "%" }
+        .Level => shell.Form { low: -darkroom.MOST_TILT, high: darkroom.MOST_TILT, value: s.recipe().shape.tilt, per: 10, unit: "°" }
+        .Quality => shell.Form { low: 1, high: 100, value: s.sending.quality }
+    }
+    s.number.open(d, form)
+}
+
+/// What was typed beside a slider, as one undo step.
+fn App.keep_number(mut s: App) {
+    // Photos that disagree all take the number, also when the first of them already has it.
+    let even = if s.number.on is .Some(.Tune { key }) { s.mixed(key) && s.number.field.value.trim() != s.number.first && s.number.form.read(s.number.field.value) == .Some(s.number.form.value) } else { false }
+    let on = s.number.on
+    let change = s.number.take()
+    if even { if on is .Some(d) { change = .Some((d, 0)) } }
+    if change is .Some((d, by)) {
+        s.act(match d { .Tune { key } => Msg.Turn { key, slide: .Step { by } }, .Strength => .Strength { slide: .Step { by } }, .Level => .Level { slide: .Step { by } }, .Quality => .Quality { slide: .Step { by } } })
+    }
+}
+
+fn App.enter_number(mut s: App, d: Dial, move step: shell.NumberStep) {
+    match step {
+        .Open => s.open_number(d)
+        .Typed { what } => s.number.typed(what)
+        .Keep => s.keep_number()
+        .Leave => s.number.close()
+        .Next { back } => {
+            s.keep_number()
+            let all: Vec<Dial> = []
+            if d is .Tune { .. } && s.group < 3 { let (from, to) = darkroom.GROUP_KEYS[s.group]; for i in from..to { all.push(.Tune { key: darkroom.KEYS[i] }) } } else { all.push(d) }
+            if shell.follow(all.view_of(), d, back) is .Some(to) { s.open_number(to) }
+        }
+    }
+}
 
 /// Turns, flips, crops or resizes every target. All of them must accept the step, or nothing changes.
 fn App.reshape(mut s: App, step: darkroom.Step) {
@@ -617,7 +663,7 @@ fn blocked(s: App, msg: Msg) -> bool {
     if s.asking is .Some(_) { return match msg { .Answer { .. } | .Escape | .Enter => false, _ => true } }
     if s.sending.open {
         return match msg {
-            .Escape | .Enter | .Text { .. } | .Kind { .. } | .Quality { .. } | .Fine | .Actual | .Plain | .Browse { .. } | .Send | .Touch { .. } | .StopSending | .Quit => false
+            .Escape | .Enter | .Number { .. } | .Text { .. } | .Kind { .. } | .Quality { .. } | .Fine | .Actual | .Plain | .Browse { .. } | .Send | .Touch { .. } | .StopSending | .Quit => false
             _ => true
         }
     }
@@ -631,12 +677,21 @@ fn update(mut s: App, move msg: Msg, mut _cmds: ui.Cmds<Msg>) { s.tips.hush(); s
 priv fn Msg.edits(m: Msg) -> bool {
     match m {
         .Use { tool } => tool != .Adjust
-        .Section { .. } | .Turn { .. } | .Strength { .. } | .Pick { .. } | .Shape { .. } | .Ratio { .. } | .Apply | .Export | .Reset | .ResetPhoto => true
+        .Section { .. } | .Number { .. } | .Turn { .. } | .Strength { .. } | .Pick { .. } | .Shape { .. } | .Ratio { .. } | .Apply | .Export | .Reset | .ResetPhoto => true
         _ => false
     }
 }
 
 fn App.act(mut s: App, move msg: Msg) {
+    // Anything else the person does keeps the number they were typing. Only moving the pointer doesn't count.
+    if s.number.on is .Some(_) {
+        let idle = match msg { .Number { .. } | .Window { .. } | .Snap => true, .Touch { touch, .. } => touch == .Move || touch == .Up, _ => false }
+        if !idle {
+            if msg is .Escape { s.number.close(); return }
+            s.keep_number()
+            if msg is .Enter { return }
+        }
+    }
     // Anything chosen closes the open menu. Moving the pointer over the photo behind it does not.
     match msg { .Window { .. } | .Menu { .. } | .Snap => (), .Touch { touch, .. } => match touch { .Move | .Up => if s.menu.open is .Some(_) { return }, _ => s.menu = shell.MenuAt {} }, _ => s.menu = shell.MenuAt {} }
     if blocked(s, msg) { return }
@@ -674,6 +729,7 @@ fn App.act(mut s: App, move msg: Msg) {
         }
         .Section { i } => if s.adjust && s.group == i { s.adjust = false } else { s.quiet = false; s.leave_tray(); s.adjust = true; s.group = i; if s.info.h < 625.0 { s.tray = .None } }
         .Turn { key, slide } => s.slide(slide, shell.Range { low: key.low(), high: key.high(), value: s.edit().values.get(key) }, |e, n| darkroom.Edit { values: e.values.with(key, n), look: e.look, strength: e.strength }, 0)
+        .Number { dial, step } => s.enter_number(dial, step.clone())
         .Level { slide } => match slide {
             .Begin { n } => { s.begin(); s.straighten(n) }
             .Move { n } => s.straighten(n)
