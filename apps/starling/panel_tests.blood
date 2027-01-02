@@ -159,6 +159,31 @@ priv fn with_chain(w: f32, h: f32) -> App {
 }
 priv fn order_of(s: App) -> str { std.text.join([e.gear.clone() for e in s.doc.song.tracks[s.at() ?? 0].effects], " ") }
 
+test "B opens the sounds ready for typing, and so do the effects" {
+    let s = with_synth(1376.0, 862.0)
+    let h = Hand.new(s)
+    h.key(mut s, 98u8)
+    h.lift(mut s, 98u8)
+    assert s.panel == .Some(.Library) && s.sounds.find == ""
+    for c in std.bytes.of_str("warm pad") { h.key(mut s, c); h.lift(mut s, c) }
+    assert s.sounds.find == "warm pad" && !s.deck.playing && !(s.jobs.any { j => j is .Play })
+    h.do(mut s, .Panel { panel: .Library })
+    h.do(mut s, .Panel { panel: .Effects })
+    h.key(mut s, 101u8)
+    assert s.panel == .Some(.Effects) && match s.finds() { .Some(f) => f.0.find == "e", .None => false }
+}
+
+test "an effect is carried to the front of the row, and back with one step" {
+    let s = with_chain(1376.0, 862.0)
+    let h = Hand.new(s)
+    while s.rack()[0].at > 0 { h.send(mut s, .Wheel { x: s.rack()[0].area.x + 50.0, y: s.rack()[0].area.y + 19.0, dy: 40.0 }) }
+    let row = s.rack()
+    h.drag(mut s, row[1].area.x + 80.0, row[1].area.y + 19.0, row[0].area.x + 20.0, row[0].area.y + 30.0)
+    assert order_of(s) == "compressor equalizer delay hall"
+    h.do(mut s, .Undo)
+    assert order_of(s) == "equalizer compressor delay hall"
+}
+
 test "a card turns, switches and carries its effect, and the row rolls" {
     for (w, hh) in [(780.0f32, 500.0f32), (1376.0, 862.0)] {
         let s = with_chain(w, hh)

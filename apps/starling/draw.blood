@@ -6,6 +6,14 @@ priv fn playing_key(held: Vec<i64>, ch: u32) -> bool { if piano_key(ch) is .Some
 /// What takes the keyboard while computer keys play notes.
 fn key_home() -> ui.Id { ui.Id.root().child("surface").child("key home").child("press") }
 
+/// Where the keyboard goes after an action. A browser that just opened starts in its search field.
+/// `home` says that the action gives the keyboard back to the computer keys.
+fn App.focus_after(s: App, before: Option<Panel>, home: bool) -> Option<ui.Id> {
+    if s.ask is .Some(_) { return .None }
+    if before != s.panel && (s.panel == .Some(.Library) || s.panel == .Some(.Effects)) { return .Some(ui.Id.root().child("surface").child("find").child("text")) }
+    if home && s.keys { .Some(key_home()) } else { .None }
+}
+
 fn draw(_id: ui.app.Main, s: App, mut v: ui.View<Msg>) {
     let p = s.plan()
     let holding = s.holding()

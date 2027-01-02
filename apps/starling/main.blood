@@ -472,7 +472,7 @@ fn run(k: Desks, o: Launch, home: str, folder: str, rooms: str, mut u: update.Up
         sh.on_close(Msg.Quit)
         sh.on_change(|info| Msg.Window { info })
         sh.on_quit(Msg.Quit)
-    }, draw, |mut s, move msg, mut c| { s.tips.hush(); let full = s.full; let home = s.takes_keys(msg); s.act(move msg); if s.full != full { c.fullscreen() }; if home && s.keys && s.ask is .None { c.focus(key_home()) } }) {
+    }, draw, |mut s, move msg, mut c| { s.tips.hush(); let full = s.full; let before = s.panel; let home = s.takes_keys(msg); s.act(move msg); if s.full != full { c.fullscreen() }; if s.focus_after(before, home) is .Some(id) { c.focus(id) } }) {
         r.sample_clock()
         s.now = r.now_ns()
         let changed = false

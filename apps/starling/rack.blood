@@ -163,7 +163,7 @@ priv fn whole_view(mut v: ui.View<Msg>, s: App, t: Track, e: Effect, a: shell.Ar
 /// Before which effect a card that is let go here belongs.
 fn App.card_slot(s: App, x: f32) -> u64 {
     let out: u64 = 0
-    for c in s.rack() { if out == 0 { out = c.at }; if x > c.area.x + c.area.w / 2.0 { out = c.at + 1 } }
+    for c in s.rack() { if x <= c.area.x + c.area.w / 2.0 { return c.at }; out = c.at + 1 }
     out
 }
 

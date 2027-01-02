@@ -24,9 +24,10 @@ fn Hand.carry(mut h: Hand, mut s: App, move drv: ui.engine.InputDriver, move fir
             .Draw => { show(s, mut h.scene.draft); pump = drv.after_draw(mut h.scene) }
             .On { msg } => {
                 let out = ui.dispatch_prepare(mut h.scene)
+                let before = s.panel
                 let home = s.takes_keys(msg)
                 s.act(move msg)
-                if home && s.keys && s.ask is .None { out.focus(key_home()) }
+                if s.focus_after(before, home) is .Some(id) { out.focus(id) }
                 ui.dispatch_enqueue(mut h.scene, move out)
                 pump = drv.after_on(mut h.scene)
             }
