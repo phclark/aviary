@@ -54,14 +54,14 @@ pub fn presets(id: str) -> Vec<tone.Preset> {
             ready("Giant", "Special", [("size", 28.0), ("body", 64.0), ("sustain", 65.0), ("width", 60.0), ("level", -3.0), ("force", 30.0)])
         ]
         "arcobass" => [
-            ready("Singing low", "Solo", [("force", 50.0)])
-            ready("Lone voice", "Solo", [("vibrato", 55.0), ("wait", 220.0), ("bow", 58.0), ("overlap", 2.0), ("slide", 110.0), ("force", 50.0)])
-            ready("Plain section", "Ensemble", [("vibrato", 12.0), ("attack", 42.0), ("width", 65.0), ("body", 58.0), ("force", 50.0)])
-            ready("Short strokes", "Ensemble", [("overlap", 0.0), ("attack", 88.0), ("letgo", 60.0), ("vibrato", 0.0), ("pressure", 56.0), ("force", 60.0)])
-            ready("Dark bed", "Ensemble", [("attack", 12.0), ("bow", 28.0), ("mute", 30.0), ("letgo", 320.0), ("width", 70.0), ("force", 25.0)])
-            ready("Ground drone", "Special", [("vibrato", 0.0), ("hair", 50.0), ("pressure", 58.0), ("letgo", 400.0), ("body", 66.0), ("force", 40.0)])
-            ready("Rust", "Special", [("bow", 92.0), ("pressure", 74.0), ("hair", 75.0), ("vibrato", 0.0), ("bright", 80.0), ("force", 60.0)])
-            ready("Under cloth", "Special", [("mute", 85.0), ("bright", 30.0), ("attack", 25.0), ("force", 20.0)])
+            ready("Singing low", "Solo", [("force", 50.0), ("even", 100.0)])
+            ready("Lone voice", "Solo", [("vibrato", 55.0), ("wait", 220.0), ("bow", 58.0), ("overlap", 2.0), ("slide", 110.0), ("force", 50.0), ("even", 100.0)])
+            ready("Plain section", "Ensemble", [("vibrato", 12.0), ("attack", 42.0), ("width", 65.0), ("body", 58.0), ("force", 50.0), ("even", 100.0)])
+            ready("Short strokes", "Ensemble", [("overlap", 0.0), ("attack", 88.0), ("letgo", 60.0), ("vibrato", 0.0), ("pressure", 56.0), ("force", 60.0), ("even", 100.0)])
+            ready("Dark bed", "Ensemble", [("attack", 12.0), ("bow", 28.0), ("mute", 30.0), ("letgo", 320.0), ("width", 70.0), ("force", 25.0), ("even", 100.0)])
+            ready("Ground drone", "Special", [("vibrato", 0.0), ("hair", 50.0), ("pressure", 58.0), ("letgo", 400.0), ("body", 66.0), ("force", 40.0), ("even", 100.0)])
+            ready("Rust", "Special", [("bow", 92.0), ("pressure", 74.0), ("hair", 75.0), ("vibrato", 0.0), ("bright", 80.0), ("force", 60.0), ("even", 100.0)])
+            ready("Under cloth", "Special", [("mute", 85.0), ("bright", 30.0), ("attack", 25.0), ("force", 20.0), ("even", 100.0)])
         ]
         "mandolin" => [
             ready("Bright reel", "Picked", [("force", 45.0)])
@@ -84,16 +84,16 @@ pub fn presets(id: str) -> Vec<tone.Preset> {
             ready("Tin kettle", "Special", [("size", -32.0), ("bright", 90.0), ("body", 72.0), ("sustain", 40.0), ("force", 45.0)])
         ]
         "violin" => [
-            ready("First chair", "Solo", [("force", 35.0)])
-            ready("Warm and close", "Solo", [("bow", 40.0), ("vibrato", 48.0), ("attack", 40.0), ("bright", 30.0), ("body", 56.0), ("force", 35.0)])
-            ready("Burning bright", "Solo", [("bow", 74.0), ("pressure", 58.0), ("vibrato", 62.0), ("vibrate", 6.3), ("attack", 62.0), ("wait", 160.0), ("bright", 68.0), ("force", 50.0)])
-            ready("Long slides", "Solo", [("overlap", 2.0), ("slide", 130.0), ("vibrato", 50.0), ("attack", 42.0), ("force", 35.0)])
-            ready("Barn dance", "Folk", [("vibrato", 0.0), ("attack", 82.0), ("bow", 60.0), ("hair", 45.0), ("letgo", 50.0), ("loose", 55.0), ("bright", 60.0), ("force", 50.0)])
-            ready("Plain tune", "Folk", [("vibrato", 8.0), ("wait", 600.0), ("hair", 40.0), ("attack", 60.0), ("bright", 42.0), ("force", 35.0)])
-            ready("Over the fingerboard", "Quiet", [("bow", 14.0), ("vibrato", 30.0), ("attack", 30.0), ("pressure", 48.0), ("level", 1.0), ("force", 20.0)])
-            ready("With the mute", "Quiet", [("mute", 72.0), ("vibrato", 35.0), ("attack", 35.0), ("bright", 42.0), ("level", 2.0), ("force", 25.0)])
-            ready("Cold air", "Quiet", [("bow", 96.0), ("vibrato", 0.0), ("hair", 70.0), ("attack", 20.0), ("pressure", 42.0), ("width", 65.0), ("force", 10.0)])
-            ready("Darker sister", "Special", [("size", 30.0), ("bright", 35.0), ("vibrate", 5.2), ("body", 60.0), ("force", 30.0)])
+            ready("First chair", "Solo", [("force", 35.0), ("even", 100.0)])
+            ready("Warm and close", "Solo", [("bow", 40.0), ("vibrato", 48.0), ("attack", 40.0), ("bright", 30.0), ("body", 56.0), ("force", 35.0), ("even", 100.0)])
+            ready("Burning bright", "Solo", [("bow", 74.0), ("pressure", 58.0), ("vibrato", 62.0), ("vibrate", 6.3), ("attack", 62.0), ("wait", 160.0), ("bright", 68.0), ("force", 50.0), ("even", 100.0)])
+            ready("Long slides", "Solo", [("overlap", 2.0), ("slide", 130.0), ("vibrato", 50.0), ("attack", 42.0), ("force", 35.0), ("even", 100.0)])
+            ready("Barn dance", "Folk", [("vibrato", 0.0), ("attack", 82.0), ("bow", 60.0), ("hair", 45.0), ("letgo", 50.0), ("loose", 55.0), ("bright", 60.0), ("force", 50.0), ("even", 100.0)])
+            ready("Plain tune", "Folk", [("vibrato", 8.0), ("wait", 600.0), ("hair", 40.0), ("attack", 60.0), ("bright", 42.0), ("force", 35.0), ("even", 100.0)])
+            ready("Over the fingerboard", "Quiet", [("bow", 14.0), ("vibrato", 30.0), ("attack", 30.0), ("pressure", 48.0), ("level", 1.0), ("force", 20.0), ("even", 100.0)])
+            ready("With the mute", "Quiet", [("mute", 72.0), ("vibrato", 35.0), ("attack", 35.0), ("bright", 42.0), ("level", 2.0), ("force", 25.0), ("even", 100.0)])
+            ready("Cold air", "Quiet", [("bow", 96.0), ("vibrato", 0.0), ("hair", 70.0), ("attack", 20.0), ("pressure", 42.0), ("width", 65.0), ("force", 10.0), ("even", 100.0)])
+            ready("Darker sister", "Special", [("size", 30.0), ("bright", 35.0), ("vibrate", 5.2), ("body", 60.0), ("force", 30.0), ("even", 100.0)])
         ]
         "viola" => [
             ready("Inner voice", "Solo", [("force", 40.0)])
@@ -134,13 +134,13 @@ pub fn presets(id: str) -> Vec<tone.Preset> {
             ready("Sliding down", "Special", [("overlap", 2.0), ("slide", 150.0), ("vibrato", 30.0), ("sustain", 76.0), ("touch", 26.0), ("level", -2.0), ("force", 30.0)])
         ]
         "pizzicato" => [
-            ready("Light steps", "Plucked", [("force", 40.0)])
-            ready("Round and warm", "Plucked", [("touch", 12.0), ("place", 72.0), ("bright", 38.0), ("body", 62.0), ("width", 60.0), ("level", 1.0), ("force", 25.0)])
-            ready("Dry and quick", "Plucked", [("mute", 25.0), ("letgo", 40.0), ("touch", 42.0), ("force", 40.0)])
-            ready("Snap", "Plucked", [("touch", 90.0), ("place", 35.0), ("bright", 82.0), ("noise", 70.0), ("force", 75.0)])
-            ready("Rolled chords", "Special", [("strum", 32.0), ("keep", 1.0), ("sustain", 64.0), ("stroke", 2.0), ("level", -1.0), ("force", 30.0)])
-            ready("Long ring", "Special", [("sustain", 88.0), ("keep", 1.0), ("vibrato", 24.0), ("touch", 25.0), ("level", -3.0), ("force", 25.0)])
-            ready("Little box", "Special", [("size", -35.0), ("bright", 65.0), ("touch", 55.0), ("body", 66.0), ("force", 40.0)])
+            ready("Light steps", "Plucked", [("force", 40.0), ("even", 100.0)])
+            ready("Round and warm", "Plucked", [("touch", 12.0), ("place", 72.0), ("bright", 38.0), ("body", 62.0), ("width", 60.0), ("level", 1.0), ("force", 25.0), ("even", 100.0)])
+            ready("Dry and quick", "Plucked", [("mute", 25.0), ("letgo", 40.0), ("touch", 42.0), ("force", 40.0), ("even", 100.0)])
+            ready("Snap", "Plucked", [("touch", 90.0), ("place", 35.0), ("bright", 82.0), ("noise", 70.0), ("force", 75.0), ("even", 100.0)])
+            ready("Rolled chords", "Special", [("strum", 32.0), ("keep", 1.0), ("sustain", 64.0), ("stroke", 2.0), ("level", -1.0), ("force", 30.0), ("even", 100.0)])
+            ready("Long ring", "Special", [("sustain", 88.0), ("keep", 1.0), ("vibrato", 24.0), ("touch", 25.0), ("level", -3.0), ("force", 25.0), ("even", 100.0)])
+            ready("Little box", "Special", [("size", -35.0), ("bright", 65.0), ("touch", 55.0), ("body", 66.0), ("force", 40.0), ("even", 100.0)])
         ]
         _ => []
     }

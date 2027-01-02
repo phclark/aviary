@@ -35,7 +35,7 @@ fn phrase(id: str, preset: str) -> u64 {
     sum_of(out)
 }
 /// Controls that came after 0.2.0.
-const NEWER: [str; 1] = ["force"]
+const NEWER: [str; 2] = ["force", "even"]
 
 /// What 0.2.0 gave. These numbers never change: a sound that differs is a mistake in the new code.
 const SUMS: [(str, str, u64); 80] = [
