@@ -22,6 +22,7 @@
       ["{exe}", "--example", "5", "--export", "{proof}/paper-satellites.wav"],
       ["{exe}", "--example", "6", "--export", "{proof}/last-train-home.wav"],
       ["{exe}", "--sim", "--home", "{proof}/home", "--do", "Example 5;Output Main s1;Track 2;Open Instrument;Seek 64;Play;Wait 800;Shot {proof}/synth.png;Open Chain;Wait 200;Shot {proof}/effects.png;Panel Add effect;Shot {proof}/add-effect.png;Close;Track 1;Open Clip;Shot {proof}/drummer.png;Stop;Panel Sounds", "--shot", "{proof}/sounds.png"],
+      ["{exe}", "--sim", "--home", "{proof}/home", "--size", "780x500", "--do", "Example 4;Track 4;Open Notes;Touch Stroke;Select All Notes;Mark Slur;Mark fp;Shot {proof}/stroke.png;Touch Bend;Shape Scoop;Point 1;Shot {proof}/bend.png;Touch Swell;Shot {proof}/swell.png;Touch Clip", "--shot", "{proof}/clip.png"],
       ["{exe}", "--sim", "--home", "{proof}/home", "--size", "780x500", "--do", "Example 5;Track 2;Open Instrument;Number Cutoff;Shot {proof}/small-number.png;Type 1.2k;Enter;Mix;Number Pan Bass;Shot {proof}/small-pan.png;Escape;Example 2;No;Shot {proof}/small.png;Track 2;Open Instrument;Shot {proof}/small-sound.png;Export Song", "--shot", "{proof}/small-export.png"],
       ["{exe}", "{proof}/night-relay.mid", "--sim", "--home", "{proof}/home", "--size", "1024x700", "--do", "Track Details", "--shot", "{proof}/import.png"]
     ]

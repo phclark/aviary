@@ -161,10 +161,14 @@ priv fn note_view(mut v: ui.View<Msg>, s: App, c: Clip, a: shell.Area) {
     if steps { for i in 0..4u64 { text(mut v, "beat ${i}", g.x + i.to_f32() * g.w / 4.0 + 10.0, y, "${i + 1}", 11.0, DIM, .Mid) } }
     else {
         let (below, above) = (shown.any({ n => n.pitch < s.pitch }), shown.any({ n => n.pitch >= s.pitch + rows }))
-        button(mut v, s, "Octave down", r - 228.0, y, 110.0, if below { "Notes below" } else { "Octave −" }, "", Look { on: below, h: 25.0, off: s.pitch <= 0 }, .Octave { by: -1 })
-        button(mut v, s, "Octave up", r - 114.0, y, 110.0, if above { "Notes above" } else { "Octave +" }, "", Look { on: above, h: 25.0, off: s.pitch >= 128 - rows }, .Octave { by: 1 })
+        // Beside the panel for touch they are short.
+        let (edge, wide) = (g.x + g.w, if g.w < 460.0 { 52.0f32 } else { 110.0 })
+        let brief = wide < 60.0
+        button(mut v, s, "Octave down", edge - wide * 2.0 - 8.0, y, wide, if brief { "Oct −" } else if below { "Notes below" } else { "Octave −" }, "", Look { on: below, h: 25.0, off: s.pitch <= 0 }, .Octave { by: -1 })
+        button(mut v, s, "Octave up", edge - wide - 4.0, y, wide, if brief { "Oct +" } else if above { "Notes above" } else { "Octave +" }, "", Look { on: above, h: 25.0, off: s.pitch >= 128 - rows }, .Octave { by: 1 })
         button(mut v, s, "Browse notes", g.x + 7.0, y, 101.0, "Notes list", "", Look { h: 25.0, off: shown.len() == 0, tip: "Choose a note with the arrow keys" }, .List { clips: false })
         if shown.len() == 0 { text(mut v, "notes hint", g.x + 117.0, y, "Click to add a note", 12.0, DIM, .Left, g.w - 351.0) }
+        else if s.more.len() > 0 { text(mut v, "notes chosen", g.x + 117.0, y, "${s.picked().len()} notes", 12.0, TEXT, .Left, g.w - 125.0 - wide * 2.0) }
         for i in 0..4u64 { text(mut v, "beat ${i}", g.x + i.to_f32() * g.w / 4.0 + 6.0, g.y - 8.0, "${i + 1}", 10.0, DIM, .Left) }
     }
     let h = g.h / rows.to_f32()
@@ -178,6 +182,7 @@ priv fn note_view(mut v: ui.View<Msg>, s: App, c: Clip, a: shell.Area) {
             }
         }
         if !steps { for j in 0..17u64 { cell(mut v, std.num.min(g.w - 1.0, (j.to_f32() * g.w / 16.0).round()), 0.0, 1.0, g.h, if j % 4 == 0 { 0x4a4b53 } else { 0x2a2c33 }) } }
+        let chosen = s.picked()
         for k in 0..c.notes.len() {
             let n = c.notes[k]
             if n.start < 0.0 || n.start >= c.length { continue }
@@ -186,8 +191,11 @@ priv fn note_view(mut v: ui.View<Msg>, s: App, c: Clip, a: shell.Area) {
             if when >= 4.0 || when + n.length <= 0.0 { continue }
             let from = std.num.max(0.0, when)
             let w = std.num.max(4.0, ((std.num.min(4.0, when + n.length) - from) / 4.0).to_f32() * g.w - 2.0)
-            cell(mut v, g.w * (from / 4.0).to_f32() + 1.0, row.to_f32() * h + 1.0, w, std.num.max(3.0, h - 3.0), VIOLET, 3.0, if s.note == .Some(k) { .Some(TEXT) } else { .None })
+            let a = area(g.w * (from / 4.0).to_f32() + 1.0, row.to_f32() * h + 1.0, w, std.num.max(3.0, h - 3.0))
+            cell(mut v, a.x, a.y, a.w, a.h, dark(VIOLET, n.how.mute.to_f64() * 0.007), 3.0, if chosen.contains(k) { .Some(TEXT) } else { .None })
+            if !steps { signs(mut v, n, a, g.w / 4.0, h, from - when, g) }
         }
+        if s.grab is .Lasso { u1, v1, u2, v2, .. } { let _ = v.paint_rect(ui.PaintRect { at: ui.Rect { x: g.w * std.num.min(u1, u2).to_f32(), y: g.h * std.num.min(v1, v2).to_f32(), w: g.w * (u2 - u1).abs().to_f32(), h: g.h * (v2 - v1).abs().to_f32() }, fill: ui.Color.from_rgb(VIOLET, 0.14), radius: 2.0, border_w: 1.0, border_color: shell.ink(VIOLET) }) }
         let at = s.deck.beat - c.start - s.step.to_f64() * 4.0
         if at >= 0.0 && at <= 4.0 { cell(mut v, std.num.min(g.w - 1.0, g.w * (at / 4.0).to_f32()), 0.0, 1.0, g.h, TEXT) }
     } }
@@ -199,9 +207,14 @@ priv fn note_view(mut v: ui.View<Msg>, s: App, c: Clip, a: shell.Area) {
         if h >= 20.0 { button(mut v, s, "Play ${label}", a.x, cy, side - 7.0, label, "", Look { h, line: .Some(false), tip: "Play ${label}" }, .TapPad { pitch }) }
         else if h >= 9.0 { text(mut v, "row ${i}", g.x - 51.0, cy, label, std.num.min(11.0, h * 0.9), DIM, .Mid) }
     }
+    let wide = r - g.x
     if s.chosen_note() is .Some(_) {
-        value_bar(mut v, s, "velocity", "Velocity", g.x, b - 17.0, g.w * 0.32, .Velocity)
-        value_bar(mut v, s, "length", "Length · 16ths", g.x + g.w * 0.4, b - 17.0, g.w * 0.3, .Length)
+        value_bar(mut v, s, "velocity", "Velocity", g.x, b - 17.0, wide * 0.28, .Velocity)
+        value_bar(mut v, s, "length", "Length · 16ths", g.x + wide * 0.33, b - 17.0, wide * 0.26, .Length)
+    }
+    if !steps {
+        button(mut v, s, "Touch", r - 211.0, b - 20.0, 86.0, "Touch", "", Look { on: s.side() is .Some(_), tip: "Touch: how the chosen notes are played" }, .Hand { step: .Shut })
+        if s.at() is .Some(i) { touch_panel(mut v, s, s.doc.song.tracks[i]) }
     }
     button(mut v, s, "Quantize", r - 117.0, b - 20.0, 112.0, "Quantize", "", Look {}, .Ask { aim: .Strength })
 }

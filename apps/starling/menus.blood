@@ -52,6 +52,8 @@ fn App.menus(s: App) -> Vec<shell.Menu<Msg>> {
         shell.entry("Chords…", .None, clip && c.audio == "", Msg.Panel { panel: .Chords })
         shell.entry("Delete", .Named { key: .Delete }, any, Msg.Delete)
         shell.gap<Msg>()
+        // A field of text has the same keys for its own words.
+        shell.entry("Select All Notes", .Main { ch: key("a") }, clip && (s.edit == .Notes || s.edit == .Steps) && s.number.on is .None && s.ask is .None && s.panel is .None, Msg.AllNotes)
         shell.entry("Choose Clip or Note…", .Main { ch: key("g") }, any, Msg.List { clips: false })
     ]
     let track: Vec<shell.Item<Msg>> = [

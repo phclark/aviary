@@ -39,11 +39,24 @@ Songs from Starling 0.1.0 keep the effects and instruments they were made with a
 
 Choose **Add Track → Drummer**. Pick a style and a player, then drag the dot: to the right the beat gets busier, up it gets louder. Switch pieces of the kit on and off, and set fills and swing. **More** has the rest. **Plays along with** there has the kick follow another track, such as the bass. Each clip keeps its own settings, so verse and chorus can differ. **Another take** plays the same settings a little differently. **Turn into notes** gives you ordinary notes to edit. A style never changes the song's tempo by itself: press **Song to … BPM** if you want that of the style.
 
+## Shape single notes
+
+Open the notes of a clip and press **Touch** beside **Quantize**. What you set there belongs to the chosen notes and to no others.
+
+- **Choose notes.** Click one, or drag across the grid with Shift held to take several. Shift-click puts a note to the others or takes it out, and Ctrl+A (⌘A on a Mac) takes all. Moving, deleting, **Velocity**, **Length** and everything under **Touch** then work on all of them, as one step of undo.
+- **Stroke** has the quick marks **Staccato**, **Accent**, **fz**, **Slur** and **fp**. Press a mark again to take it away. Below are sliders for the attack, the vibrato and the mute: about 50 is a palm mute, and 100 a dead note. **Joins the note before** chooses between a new stroke, the same one and a slide.
+- **Bend** and **Swell** draw the pitch and the loudness within a note. Start with a ready-made shape, such as **Scoop** or **Fade away**. Click the curve to add a point, drag a point to move it, and right-click it to remove it. Alt moves it freely. A curve takes up to 8 points, and every chosen note gets it over its own length.
+- **Clip** draws the pitch and modulation wheels for the whole clip, a bar at a time.
+
+The panel shows only what the track's instrument follows. Strings follow all of it, plucked ones no swell. Notes show what they have: a light edge for an accent, a line to the note before for a slur, a curve for a bend and a darker part where the note is softer. A plug-in or an external instrument gets bends, swells and slurs as MIDI. MIDI bends and swells a whole channel, so only notes that sound alone get them, and attack, vibrato and mute can't be sent.
+
+A song with shaped notes opens in Starling 0.3.0 and later. Others keep the format they had.
+
 ## Work with an agent
 
 Open a song or start with an empty window. Ask your agent to inspect the open Starling song and edit it. For example, select a clip and ask “Repeat this clip twice and raise the last copy one octave.” The timeline, piano roll and mixer reflect the changes. Use Undo to revert a whole agent edit and Save to keep it in your project.
 
-An agent can also shape a phrase: pitch bends, the modulation wheel, brightness and the controls of an instrument as curves, and volume or effects as automation. A song with written bends or wheel curves opens in Starling 0.3.0 and later.
+An agent can also shape a phrase: pitch bends, the modulation wheel, brightness and the controls of an instrument as curves, and volume or effects as automation. It can also say how each note is played, or change that for many notes at once: accents, slurs, mutes, vibrato, bends and swells. A song with any of that, or with written bends or wheel curves opens in Starling 0.3.0 and later.
 
 It can export a copy as WAV, stems and MIDI as well. Each copy gets a folder of its own that stays, unless the agent names it: the next copy of that name then replaces it. A copy that you opened or changed is yours and stays. The next one is then called “Draft 2”, for example.
 

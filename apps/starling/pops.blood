@@ -63,7 +63,13 @@ fn App.pop_rows(s: App, pop: Pop) -> Vec<shell.Item<Msg>> {
             out.push(row("Delete clip", Msg.DeleteClip))
         }
         .Note => {
-            if s.note is .Some(_) { out.push(row("Delete note", Msg.Delete)) }
+            let many = s.picked().len()
+            if many > 0 {
+                if s.edit == .Notes && s.side() is .None { out.push(row("Shape…", Msg.Hand { step: .Page { side: .Stroke } })) }
+                if s.picked().any({ k => if s.spot() is .Some(p) { !s.doc.song.tracks[p.0].clips[p.1].notes[k].how.plain() } else { false } }) { out.push(row("Play plainly", Msg.Hand { step: .Plain })) }
+                out.push(row(if many == 1 { "Delete note" } else { "Delete $many notes" }, Msg.Delete))
+            }
+            out.push(row("Select all notes", Msg.AllNotes))
             out.push(row("Quantize clip…", Msg.Ask { aim: .Strength }))
         }
         .Editor => {

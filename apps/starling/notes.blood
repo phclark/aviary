@@ -41,7 +41,7 @@ fn App.step_by(mut s: App, by: i64) {
         s.doc.song.tracks[p.0].clips[p.1].length = (to + 1).to_f64() * 4.0
         s.end()
     }
-    s.note = .None
+    s.pick_note(.None)
     s.step = to
     s.phrase = .None
 }
@@ -85,7 +85,7 @@ fn App.focus_on(mut s: App, which: u64, note: bool) {
     if note {
         let p = match s.spot() { .Some(p) => p, .None => { return } }
         let n = s.doc.song.tracks[p.0].clips[p.1].notes[which]
-        s.note = .Some(which)
+        s.pick_note(.Some(which))
         s.step = (n.start / 4.0).to_u64()
         if s.edit == .Steps && s.pitch_row(n.pitch) is .None { s.edit = .Notes }
         if s.pitch_row(n.pitch) is .None { s.pitch = std.num.clamp(n.pitch - 5, 0, 128 - s.pitch_rows()) }

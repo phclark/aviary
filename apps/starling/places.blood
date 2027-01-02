@@ -103,7 +103,9 @@ fn App.pad(s: App) -> Option<shell.Area> {
         .Notes | .Steps => if s.spot() is .Some(_) {
             let left = a.x + (if s.edit == .Steps { 98.0 } else { 85.0 })
             let y = a.y + (if s.edit == .Notes { 41.0 } else { 31.0 })
-            .Some(area(left, y, a.x + a.w - left, b - y - 43.0))
+            // The panel for how notes are played takes its part on the right.
+            let side = if s.edit == .Notes && s.hand is .Some(_) { touch_width(a) + TOUCH_GAP } else { 0.0 }
+            .Some(area(left, y, a.x + a.w - left - side, b - y - 43.0))
         } else { .None }
         .Audio => .Some(area(a.x, a.y + 44.0, a.w, a.h - 94.0))
         .Takes => .Some(area(a.x, a.y + 50.0, a.w, a.h - 54.0))

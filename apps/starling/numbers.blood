@@ -9,11 +9,12 @@ priv fn App.measure(s: App, d: Dial) -> tone.Control {
     let (low, high, usual) = s.reach(d)
     let unit = match d {
         .Gain { .. } | .Main | .Room | .Cue { .. } | .ClipGain | .Makeup | .Level { .. } | .Tick => "dB"
-        .Pan { .. } => "lr", .FadeIn | .FadeOut => "ms", .Tail => "s", .Length => "1/16", .Tempo => "BPM", .Velocity => ""
+        .Pan { .. } => "lr", .FadeIn | .FadeOut => "ms", .Tail => "s", .Length => "1/16", .Tempo => "BPM", .Velocity | .Attack | .Mute => "", .Vibrato => "own", .DotAt => "beat"
+        .DotBy => if s.side() == .Some(.Swell) { "dB" } else if s.side() == .Some(.Clip) && s.wheel_side { "%" } else { "st" }
         .Knob { name } => if name == "Root" { "" } else { "%" }
         _ => "%"
     }
-    let whole = d is .Velocity | .Length || unit == ""
+    let whole = d is .Velocity | .Length | .Vibrato || unit == ""
     tone.Control { id: "", name: "", group: "", low, high, usual, unit, step: if whole { 1.0 } else { 0.0 } }
 }
 
@@ -21,13 +22,15 @@ priv fn App.measure(s: App, d: Dial) -> tone.Control {
 fn side_words(v: f64) -> str { let n = short_number(v.abs(), 1); if n == "0" { "Center" } else if v < 0.0 { "L$n" } else { "R$n" } }
 
 /// The value as its field opens: a plain number in the unit that is used when none is typed.
-fn plain_value(c: tone.Control, v: f64) -> str { if c.unit == "lr" { side_words(v) } else { short_number(v, if c.unit == "Hz" || c.unit == "ms" { 2 } else { 3 }) } }
+fn plain_value(c: tone.Control, v: f64) -> str { if c.unit == "own" && v < 0.0 { "Track" } else if c.unit == "lr" { side_words(v) } else { short_number(v, if c.unit == "Hz" || c.unit == "ms" { 2 } else { 3 }) } }
 
 /// What a typed text means for a control, within its limits. The unit may follow or not, in the forms people
 /// use, and a comma may stand for the point. Nothing when it is no value of this control.
 fn read_value(c: tone.Control, typed: str) -> Option<f64> {
     let t = std.text.lower(typed.trim()).replace("−", "-").replace(" ", "")
     if t == "" { return .None }
+    // A part of a note that is left to the track.
+    if c.unit == "own" { if t == "track" || t == "asthetrack" { return .Some(-1.0) }; if t.starts_with("-") { return .None } }
     if c.unit == "lr" {
         for w in ["center", "centre", "middle", "mid", "c"] { if t == w { return .Some(0.0) } }
         for (w, way) in [("left", -1.0f64), ("right", 1.0), ("l", -1.0), ("r", 1.0)] {
@@ -59,7 +62,7 @@ priv fn unit_factor(unit: str, tail: str) -> f64 {
         "cents" => [("cent", 1.0), ("ct", 1.0), ("c", 1.0), ("st", 100.0), ("semitone", 100.0), ("semitones", 100.0)]
         "oct" => [("octave", 1.0), ("octaves", 1.0), ("st", 1.0 / 12.0), ("semitones", 1.0 / 12.0)]
         "1/16" => [("16th", 1.0), ("16ths", 1.0)]
-        "lr" | "" => [("%", 1.0)]
+        "lr" | "" | "own" => [("%", 1.0)]
         _ => [("${std.text.lower(unit)}s", 1.0), (if unit.len() > 1 { std.text.lower(unit[0..unit.len() - 1]) } else { "" }, 1.0)]
     }
     for k in known { if k.0 == tail { return k.1 } }
@@ -115,7 +118,7 @@ fn App.number_name(s: App, d: Dial) -> str {
         .Gain { id } => "Level ${s.track_name(id)}", .Pan { id } => "Pan ${s.track_name(id)}", .Send { id } => "Room ${s.track_name(id)}", .Cue { id } => "Headphones ${s.track_name(id)}"
         .Main => "Level Main", .Room => "Level Room", .Level { slot } => "Output $slot", .Tick => "Click level", .Tempo => "Tempo"
         .Knob { name } => name.clone(), .Amount | .Dose { .. } => "Amount", .Wet | .Mix { .. } => "Mix"
-        .ClipGain | .Makeup => "Gain", .FadeIn => "Fade in", .FadeOut => "Fade out", .Velocity => "Velocity", .Length => "Length", .Tail => "Tail", .Finish => "Saturation"
+        .ClipGain | .Makeup => "Gain", .FadeIn => "Fade in", .FadeOut => "Fade out", .Velocity => "Velocity", .Length => "Length", .Attack => "Attack", .Vibrato => "Vibrato", .Mute => "Mute", .DotAt => "Beat of the point", .DotBy => "Value of the point", .Tail => "Tail", .Finish => "Saturation"
         .Ctl { .. } | .Gear { .. } | .Beat { .. } => {
             let c = match s.control_of(d) { .Some(c) => c, .None => { return "" } }
             // A row of the modulation page, by its number.
@@ -213,7 +216,7 @@ priv fn App.drawer_numbers(s: App, t: Track) -> Vec<Dial> {
             }
         }
         .Audio => if s.spot() is .Some(_) { return [.ClipGain, .FadeIn, .FadeOut] }
-        .Notes | .Steps => if s.chosen_note() is .Some(_) { return [.Velocity, .Length] }
+        .Notes | .Steps => { if s.chosen_note() is .Some(_) { out.push(.Velocity); out.push(.Length) }; for d in s.touch_numbers() { out.push(d.clone()) } }
         _ => ()
     }
     out

@@ -1,0 +1,205 @@
+/// Choosing several notes and shaping how they are played, with the pointer and the keyboard.
+namespace starling
+
+/// A violin with four quarters a step apart, and its open note editor.
+priv fn fiddler(w: f32, high: f32) -> App {
+    let s = App { info: ui.WindowInfo { w, h: high } }
+    let notes = [Note { start: k.to_f64(), pitch: 69 + k.to_i64(), length: if k == 3 { 0.5 } else { 0.9 }, velocity: 60 + 10 * k.to_i64() } for k in 0..4u64]
+    s.take(Song { bpm: 120.0, tracks: [Track { name: "Solo", kind: "Instrument", instrument: "strings/violin", id: "v", clips: [Clip { length: 8.0, notes: move notes, id: "c" }] }] }, Bank {}, "")
+    s.deck.pretend()
+    s.know_sounds()
+    s.select("v", .Some(0))
+    s.open(.Notes)
+    s.pitch = 66
+    move s
+}
+priv fn now_notes(s: App) -> Vec<Note> { s.doc.song.tracks[0].clips[0].notes.clone() }
+/// The middle of a note in the grid.
+priv fn note_spot(s: App, k: u64) -> (f32, f32) {
+    let (a, n) = (s.pad() ?? area(0.0, 0.0, 0.0, 0.0), s.doc.song.tracks[0].clips[0].notes[k])
+    (a.x + a.w * ((n.start + 0.2) / 4.0).to_f32(), a.y + a.h * ((s.pitch_row(n.pitch) ?? 0).to_f32() + 0.5) / s.pitch_rows().to_f32())
+}
+/// Every named thing on the screen and its place.
+priv fn things(h: Hand) -> Vec<(str, shell.Area)> {
+    let out: Vec<(str, shell.Area)> = []
+    let d = h.scene.slab.v.decl
+    let shown = h.scene.slab.shown
+    let a = ui.engine.Access.new(8192)
+    a.begin()
+    a.sync(d, shown, h.scene.eph, true)
+    for i in 0..d.id.len() { let said = a.speak(d.id[i]); if said != "" && i < shown.presented.len() { let r = shown.presented[i]; out.push((said, area(r.x, r.y, r.w, r.h))) } }
+    move out
+}
+priv fn Hand.tap_on(mut h: Hand, mut s: App, name: str) -> bool {
+    for n in things(h) { if n.0.starts_with(name) && n.0.contains(", button") { h.click(mut s, n.1.x + n.1.w / 2.0, n.1.y + n.1.h / 2.0); return true } }
+    false
+}
+priv fn Hand.with_shift(mut h: Hand, on: bool) { h.mods = ui.Mods { shift: on } }
+
+test "several notes are chosen with Shift, moved together, and taken away in one step" {
+    let s = fiddler(1376.0, 862.0)
+    let h = Hand.new(s)
+    let (x1, y1) = note_spot(s, 0)
+    let (x3, y3) = note_spot(s, 2)
+    h.click(mut s, x1, y1)
+    assert s.picked() == [0]
+    h.with_shift(true)
+    h.click(mut s, x3, y3)
+    assert s.picked() == [2, 0]
+    h.click(mut s, x1, y1)
+    assert s.picked() == [2] && s.doc.past.len() == 0
+    // Shift and a drag over the grid puts what lies under it to the rest. It draws no note.
+    let (x2, y2) = note_spot(s, 1)
+    h.drag(mut s, x1 - 20.0, y1 + 12.0, x2 + 6.0, y2)
+    assert s.picked() == [0, 1, 2] && s.doc.past.len() == 0 && now_notes(s).len() == 4
+    h.with_shift(false)
+    // A drag of one of them moves all, as far as the first and the highest can go.
+    let (gx, gy) = { let a = s.pad() ?? area(0.0, 0.0, 0.0, 0.0); (a.w / 16.0, a.h / 12.0) }
+    h.drag(mut s, x2, y2, x2 + gx * 2.0, y2 - gy)
+    let n = now_notes(s)
+    assert [k.start for k in n] == [0.5f64, 1.5, 2.5, 3.0] && [k.pitch for k in n] == [70, 71, 72, 72] && s.doc.past.len() == 1 && s.picked().len() == 3
+    h.drag(mut s, x2 + gx * 2.0, y2 - gy, x2 - gx * 8.0, y2 - gy)
+    assert [k.start for k in now_notes(s)] == [0.0f64, 1.0, 2.0, 3.0]
+    // A press on one without moving it leaves that one.
+    let (x, y) = note_spot(s, 1)
+    h.click(mut s, x, y)
+    assert s.picked() == [1] && s.doc.past.len() == 2
+    h.send(mut s, .Key { key: .Char { ch: 97u32 }, mods: ui.Mods { cmd: true } })
+    assert s.picked().len() == 4
+    h.named(mut s, .Delete)
+    assert now_notes(s).len() == 0 && s.doc.past.len() == 3 && s.note is .None
+    h.do(mut s, .Undo)
+    assert now_notes(s).len() == 4
+}
+
+test "the quick marks and sliders change every chosen note as one step" {
+    for (w, high) in [(1376.0f32, 862.0f32), (780.0, 500.0)] {
+        let s = fiddler(w, high)
+        let h = Hand.new(s)
+        assert h.tap_on(mut s, "Touch: ") && s.side() == .Some(.Stroke)
+        h.do(mut s, .AllNotes)
+        assert h.tap_on(mut s, "Accent: ") && [n.how.attack for n in now_notes(s)] == [50i32, 50, 50, 50] && s.doc.past.len() == 1
+        assert h.tap_on(mut s, "fz: ") && [n.how.attack for n in now_notes(s)] == [100i32, 100, 100, 100]
+        assert h.tap_on(mut s, "fz: ") && [n.how.attack for n in now_notes(s)] == [0i32, 0, 0, 0] && s.doc.past.len() == 3
+        // A slur leaves the first note its own stroke and closes small gaps.
+        assert h.tap_on(mut s, "Slur: ")
+        let n = now_notes(s)
+        assert n[0].how.join is .None && n[1].how.join == .Some(tone.Join.Same) && n[3].how.join == .Some(tone.Join.Same) && [k.length for k in n] == [1.0f64, 1.0, 1.0, 0.5] && s.doc.past.len() == 4
+        assert h.tap_on(mut s, "fp: ") && now_notes(s)[3].how.swell == shaped("fp", 0.5) && now_notes(s)[0].how.swell == shaped("fp", 1.0)
+        assert h.tap_on(mut s, "Staccato: ") && [k.length for k in now_notes(s)] == [0.5f64, 0.5, 0.5, 0.25]
+        assert h.tap_on(mut s, "Slide: ") && !(now_notes(s).any { k => k.how.join != .Some(tone.Join.Slide) })
+        // Typed numbers, and a vibrato that goes back to the track's.
+        h.number(mut s, "Vibrato")
+        h.write(mut s, "35%")
+        h.named(mut s, .Enter)
+        assert !(now_notes(s).any { k => k.how.vibrato != .Some(35) })
+        h.number(mut s, "Vibrato")
+        h.write(mut s, "track")
+        h.named(mut s, .Enter)
+        assert !(now_notes(s).any { k => k.how.vibrato is .Some(_) })
+        h.number(mut s, "Mute")
+        h.write(mut s, "60")
+        h.named(mut s, .Enter)
+        assert !(now_notes(s).any { k => k.how.mute != 60 })
+        // The slider keeps the differences between velocities, and a typed one is for all.
+        h.do(mut s, .Turn { dial: .Velocity, slide: .Begin { n: 80 } })
+        h.do(mut s, .Turn { dial: .Velocity, slide: .Move { n: 125 } })
+        h.do(mut s, .Turn { dial: .Velocity, slide: .Move { n: 70 } })
+        h.do(mut s, .Turn { dial: .Velocity, slide: .End })
+        assert [k.velocity for k in now_notes(s)] == [70, 80, 90, 100]
+        h.do(mut s, .Hand { step: .Plain })
+        assert !(now_notes(s).any { k => !k.how.plain() })
+        h.named(mut s, .Escape)
+        assert s.side() is .None && s.edit == .Notes
+    }
+}
+
+test "a bend is drawn by hand, scaled to every chosen note, and a ninth point is refused" {
+    for (w, high) in [(1376.0f32, 862.0f32), (780.0, 500.0)] {
+        let s = fiddler(w, high)
+        let h = Hand.new(s)
+        h.do(mut s, .Hand { step: .Page { side: .Bend } })
+        s.pick_notes([0, 3])
+        h.frame(s)
+        let f = s.frame_of() ?? { fail std.NotFound {} }
+        // The first point away from the start gets one at the written pitch before it.
+        h.drag(mut s, f.x(0.45), f.y(0.0), f.x(0.45), f.y(2.0))
+        let (a, b) = (now_notes(s)[0].how.bend.points(), now_notes(s)[3].how.bend.points())
+        assert a.len() == 2 && a[0] == Point { at: 0.0, v: 0.0 } && a[1].v == 2.0 && (a[1].at - 0.45).abs() < 0.02 && s.doc.past.len() == 1
+        assert (b[1].at - a[1].at * 0.5 / 0.9).abs() < 1.0e-4 && b[1].v == 2.0 && now_notes(s)[1].how.plain()
+        // A press takes the point without moving it, and its numbers can be typed.
+        h.click(mut s, f.x(a[1].at) + 2.0, f.y(2.0) + 2.0)
+        assert s.dot == .Some(1) && s.doc.past.len() == 1
+        h.number(mut s, "Value of the point")
+        h.write(mut s, "-1.5 st")
+        h.named(mut s, .Enter)
+        h.number(mut s, "Beat of the point")
+        h.write(mut s, "0.3")
+        h.named(mut s, .Enter)
+        assert now_notes(s)[0].how.bend.points() == [Point { at: 0.0, v: 0.0 }, Point { at: 0.3, v: -1.5 }]
+        // It can't pass its neighbour.
+        let g = s.frame_of() ?? { fail std.NotFound {} }
+        h.drag(mut s, g.x(0.0), g.y(0.0), g.x(0.8), g.y(1.0))
+        assert now_notes(s)[0].how.bend.points()[0] == Point { at: 0.3, v: 1.0 }
+        h.do(mut s, .Undo)
+        s.pick_note(.Some(0))
+        h.frame(s)
+        for k in 0..6u64 { h.click(mut s, g.x(0.36 + 0.09 * k.to_f64()), g.y(0.0)) }
+        assert now_notes(s)[0].how.bend.len() == 8
+        let past = s.doc.past.len()
+        h.click(mut s, g.x(0.15), g.y(2.0))
+        assert now_notes(s)[0].how.bend.len() == 8 && s.doc.past.len() == past && s.say.contains("up to 8 points")
+        // The right button takes one away.
+        h.time += 1_000_000_000
+        h.press(mut s, g.x(0.0), g.y(0.0), .Right)
+        assert now_notes(s)[0].how.bend.len() == 7
+        assert h.tap_on(mut s, "Shape Fall") && now_notes(s)[0].how.bend == shaped("Fall", 0.9)
+        assert h.tap_on(mut s, "Clear curve") && now_notes(s)[0].how.bend.len() == 0
+    }
+}
+
+test "the clip's own bend and wheel are drawn in the bar on show" {
+    let s = fiddler(780.0, 500.0)
+    let h = Hand.new(s)
+    h.do(mut s, .Hand { step: .Page { side: .Clip } })
+    h.do(mut s, .Step { by: 1 })
+    let f = s.frame_of() ?? { fail std.NotFound {} }
+    assert f.from == 4.0 && f.to == 8.0
+    h.click(mut s, f.x(6.0), f.y(1.0))
+    assert s.doc.song.tracks[0].clips[0].line(BEND) == [Point { at: 0.0, v: 0.0 }, Point { at: 6.0, v: 1.0 }]
+    assert h.tap_on(mut s, "Clip wheel")
+    let g = s.frame_of() ?? { fail std.NotFound {} }
+    h.click(mut s, g.x(5.0), g.y(40.0))
+    assert s.doc.song.tracks[0].clips[0].line(WHEEL).len() == 2 && s.doc.song.tracks[0].clips[0].line(BEND).len() == 2 && s.doc.past.len() == 2
+    assert h.tap_on(mut s, "Clear curve") && s.doc.song.tracks[0].clips[0].line(WHEEL).len() == 0 && s.doc.song.tracks[0].clips[0].line(BEND).len() == 2
+}
+
+test "the panel offers only what the instrument follows, and nothing leaves the window" {
+    for (w, high) in [(1376.0f32, 862.0f32), (780.0, 500.0)] { for (id, sides) in [("strings/violin", 4u64), ("strings/pluckedviola", 3), (SYNTH, 2)] {
+        let s = fiddler(w, high)
+        s.doc.song.tracks[0].instrument = id.clone()
+        s.know_sounds()
+        let h = Hand.new(s)
+        h.do(mut s, .AllNotes)
+        for side in [Side.Stroke, .Bend, .Swell, .Clip] {
+            h.do(mut s, .Hand { step: .Page { side } })
+            if s.side() != .Some(side) { continue }
+            h.do(mut s, .Hand { step: .Shape { name: "Scoop" } })
+            h.do(mut s, .Hand { step: .Walk { by: 1 } })
+            let (a, d) = (s.touch_box() ?? { fail std.NotFound {} }, s.drawer() ?? { fail std.NotFound {} })
+            assert d.contains(a.x, a.y) && d.contains(a.x + a.w, a.y + a.h)
+            for n in things(h) { if n.0.starts_with("Shape ") || (MARKS.any { m => n.0.starts_with("${m.0}: ") }) || n.0.starts_with("Slide: ") || n.0.starts_with("Remove point") { assert n.1.x >= a.x - 0.5 && n.1.x + n.1.w <= a.x + a.w + 1.5 && n.1.y + n.1.h <= a.y + a.h + 1.0 } }
+        }
+        assert s.sides().len() == sides
+    } }
+}
+
+test "every number of the touch panel opens by a click, and Tab goes round" {
+    for (w, high) in [(1376.0f32, 862.0f32), (780.0, 500.0)] {
+        let s = fiddler(w, high)
+        s.all_notes()
+        assert walk_screens(mut s, [("stroke", [.Hand { step: .Page { side: .Stroke } }])]) == ""
+        s.doc.song.tracks[0].clips[0].notes[0].how.bend = shaped("Scoop", 1.0)
+        assert walk_screens(mut s, [("bend", [.Hand { step: .Page { side: .Bend } }, .Hand { step: .Walk { by: 1 } }, .Hand { step: .Walk { by: 1 } }])]) == ""
+    }
+}

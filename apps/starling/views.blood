@@ -20,7 +20,7 @@ fn App.select(mut s: App, id: str, clip: Option<u64>) {
     s.step = 0
     s.whole = false
     s.rack_at = 0.0
-    s.note = .None
+    s.pick_note(.None)
     s.settle(true)
 }
 
@@ -105,7 +105,7 @@ fn App.open(mut s: App, edit: Edit) {
     s.whole = false
     s.rack_at = 0.0
     s.expanded = false
-    s.note = .None
+    s.pick_note(.None)
     s.phrase = .None
     s.pitch = 60
     s.settle(true)
@@ -173,6 +173,7 @@ fn App.escape(mut s: App) {
     else if s.full { s.full = false }
     else if s.keys { s.toggle_keys() }
     else if s.quiet { s.quiet = false }
+    else if s.side() is .Some(_) { s.hand = .None }
     else if s.edit != .None && s.expanded { s.expanded = false; s.fit_details() }
     else if s.edit != .None { s.open(.None) }
     else if s.lane != "" { s.set_lane("") }
@@ -229,7 +230,7 @@ fn App.reselect(mut s: App, clip: str) {
     }
     s.clip = .None
     if s.at() is .Some(i) { for k in 0..s.doc.song.tracks[i].clips.len() { if clip != "" && s.doc.song.tracks[i].clips[k].id == clip { s.clip = .Some(k) } } }
-    s.note = .None
+    s.pick_note(.None)
     s.phrase = .None
     s.settle(false)
     if s.panel == .Some(.Chords) { if s.spot() is .Some(_) { s.find_chord_bar() } else { s.panel = .None } }
@@ -275,7 +276,7 @@ fn App.take(mut s: App, move song: Song, move bank: Bank, path: str) {
     s.selected = if s.ready() { s.doc.song.tracks[0].id.clone() } else { "" }
     s.clip = .None
     s.implicit = false
-    s.note = .None
+    s.pick_note(.None)
     s.phrase = .None
     s.step = 0
     s.tool = .Song

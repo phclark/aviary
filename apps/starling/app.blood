@@ -51,7 +51,7 @@ enum Msg {
     Pick { id: str }, Choose { id: str }, Lane { name: str }, Automate, Write, ClearLane, DropPoint { i: u64 }, Manual { id: str, name: str }, EditLane { id: str, name: str }
     Zoom { by: f64 }, Fit, Quiet, Full, Mute { id: str }, Solo { id: str }, Live { id: str }, Arm { id: str }, Disarm, LiveOff
     Undo, Redo, Say { text: str }, Play, Stop, Record, Rewind, Loop, Click, CountIn { bars: u64 }, ClearPunch, SetLoop { from: f64, to: f64 }, Seek { beat: f64 }, Silence
-    Split, SplitHere { beat: f64 }, NewClip, NewClipAt { beat: f64 }, Duplicate, DeleteClip, Delete, MuteClip, Octave { by: i64 }, Step { by: i64 }, ToStep { i: u64 }, TapPad { pitch: i64 }, Nearby { by: i64 }, List { clips: bool }, Sampler
+    Split, SplitHere { beat: f64 }, NewClip, NewClipAt { beat: f64 }, Duplicate, DeleteClip, Delete, MuteClip, Octave { by: i64 }, Step { by: i64 }, ToStep { i: u64 }, TapPad { pitch: i64 }, Nearby { by: i64 }, AllNotes, Hand { step: Hand_ }, List { clips: bool }, Sampler
     Trim, Listen, UseTake, Degree { i: u64, keep: bool }, Harmony, Key { i: i64 }, Minor
     Add { kind: str }, Voice { kind: str }, RemoveTrack, Bus { id: str }, Detector { id: str }, MidiSource { name: str }, MidiOut { name: str }, Channel { n: i64, midi: bool }, Clock, Return
     AddEffect { name: str }, AddPack { name: str }, Branch { name: str }, Bypass, MoveEffect { by: i64 }, RemoveEffect
@@ -107,6 +107,9 @@ struct App {
     waves: Vec<Vec<f32>> = []
     saved: Song = Song {}, path: str = "", recovered: str = "", never_saved: bool = false
     selected: str = "", clip: Option<u64> = .None, implicit: bool = false, note: Option<u64> = .None, step: u64 = 0
+    /// Further chosen notes, the open page of the panel for how they are played, the chosen point of its curve, and
+    /// whether the clip's page shows the wheel instead of the bend.
+    more: Vec<u64> = [], hand: Option<Side> = .None, dot: Option<u64> = .None, wheel_side: bool = false
     /// The phrase chosen in a recording, as parts of its length.
     phrase: Option<(f64, f64)> = .None
     tool: Tool = .Song, back: Option<Tool> = .None, edit: Edit = .None, expanded: bool = false
@@ -250,9 +253,11 @@ fn App.act(mut s: App, move m: Msg) {
         .MuteClip => if s.spot() is .Some(p) { s.begin(); let on = s.doc.song.tracks[p.0].clips[p.1].muted; s.doc.song.tracks[p.0].clips[p.1].muted = !on; s.end() }
         .Octave { by } => s.octave_by(by)
         .Step { by } => s.step_by(by)
-        .ToStep { i } => { s.hush_take(); s.note = .None; s.step = i; s.phrase = .None }
+        .ToStep { i } => { s.hush_take(); s.pick_note(.None); s.step = i; s.phrase = .None }
         .TapPad { pitch } => s.tap(pitch)
         .Nearby { by } => s.nearby(by)
+        .AllNotes => s.all_notes()
+        .Hand { step } => s.touch_step(step)
         .List { clips } => s.list(clips)
         .Sampler => s.to_sampler()
         .Trim => s.trim()

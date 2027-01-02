@@ -16,15 +16,15 @@ priv fn drawn_numbers(h: Hand) -> Vec<(str, shell.Area)> {
     }
     out
 }
-priv fn number_at(h: Hand, name: str) -> shell.Area {
+fn number_at(h: Hand, name: str) -> shell.Area {
     for n in drawn_numbers(h) { if n.0.starts_with("$name ") || n.0.starts_with("$name,") { return n.1 } }
     area(0.0, 0.0, 0.0, 0.0)
 }
 /// Clicks the number with this name.
-priv fn Hand.number(mut h: Hand, mut s: App, name: str) { let a = number_at(h, name); h.click(mut s, a.x + a.w / 2.0, a.y + a.h / 2.0) }
-priv fn Hand.named(mut h: Hand, mut s: App, key: ui.KeyIn) { h.send(mut s, .Key { key }) }
-priv fn Hand.write(mut h: Hand, mut s: App, text: str) { for i in 0..text.len() { h.key(mut s, text.byte(i)) } }
-priv fn lead_sheet(w: f32, high: f32) -> App {
+fn Hand.number(mut h: Hand, mut s: App, name: str) { let a = number_at(h, name); h.click(mut s, a.x + a.w / 2.0, a.y + a.h / 2.0) }
+fn Hand.named(mut h: Hand, mut s: App, key: ui.KeyIn) { h.send(mut s, .Key { key }) }
+fn Hand.write(mut h: Hand, mut s: App, text: str) { for i in 0..text.len() { h.key(mut s, text.byte(i)) } }
+fn lead_sheet(w: f32, high: f32) -> App {
     let s = App { info: ui.WindowInfo { w, h: high } }
     let (song, bank) = example(4, Ids.fixed(3))
     s.take(move song, move bank, "")
@@ -59,10 +59,10 @@ priv fn through_old_screens(w: f32, high: f32) -> str {
     s.act(.Dismiss)
     s.select(keys, .Some(0))
     s.open(.Notes)
-    s.note = .Some(0)
+    s.pick_note(.Some(0))
     walk_screens(mut s, [("note", [])])
 }
-priv fn walk_screens(mut s: App, screens: Vec<(str, Vec<Msg>)>) -> str {
+fn walk_screens(mut s: App, screens: Vec<(str, Vec<Msg>)>) -> str {
     let (w, high) = (s.info.w, s.info.h)
     let h = Hand.new(s)
     for (name, steps) in screens {

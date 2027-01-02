@@ -378,6 +378,8 @@ fn History.step(mut h: History, undo: bool) -> bool {
 
 /// Gives up the gesture and puts the song back.
 fn History.cancel(mut h: History) { if std.mem.replace(mut h.pending, Option<Song>.None) is .Some(before) { h.song = before.clone() } }
+/// The song as it was before the gesture that is going on.
+fn History.before(h: History) -> Option<view Song> from { h } { if h.pending is .Some(s) { .Some(s) } else { .None } }
 fn History.open(h: History) -> bool { h.pending is .Some(_) }
 
 test "a gesture that is given up leaves no step behind" {

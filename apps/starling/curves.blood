@@ -69,6 +69,12 @@ priv fn checked_points(what: str, list: [Point], length: f64, lo: f64, hi: f64) 
 
 priv fn Clip.draw(mut c: Clip, name: str, points: Vec<Point>) { c.controls.retain { l => l.name != name }; if points.len() > 0 { c.controls.push(Lane { name: name.clone(), points: points.clone() }) } }
 
+/// One of the wheels anew, in place of what was played or written.
+fn Clip.redraw(mut c: Clip, name: str, points: [Point]) {
+    c.midi.retain { m => said_by(name, m.bytes) is .None }
+    c.draw(name, [p for p in points])
+}
+
 /// Gives a clip new curves. Those that aren't named stay.
 fn Clip.shape(mut c: Clip, t: Track, w: Curves, mut warnings: Set<str>) fails { Trouble } {
     if !w.any() { return }

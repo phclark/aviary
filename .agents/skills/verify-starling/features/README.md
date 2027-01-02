@@ -6,6 +6,7 @@ What people can do in Starling, and how to prove that it works.
 | --- | --- |
 | [Open an example song](example-songs.md) | The start screen and the menu |
 | [Edit and undo](edit-and-undo.md) | Tracks, clips, notes, undo and redo |
+| [Shape single notes](touch.md) | Choosing several notes, quick marks, bends, swells and the clip's wheels |
 | [Save and reopen](save-and-reopen.md) | Songs, recovery copies, songs of version 0.1.0 |
 | [Choose and shape a sound](sounds.md) | The sound library, the instruments' panels, modulation |
 | [Use effects](effects.md) | The row of cards, adding effects and chains, following another track |

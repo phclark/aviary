@@ -10,7 +10,12 @@ enum Grab {
     Move { x: f32, start: f64, clip: u64, scale: f64 }
     Edge { x: f32, old: Clip, clip: u64, right: bool, scale: f64 }
     Phrase { from: f64 }
-    Note { u: f64, v: f64, start: f64, pitch: i64 }
+    /// The chosen notes as they were, and whether the one under the pointer stays alone if it isn't moved.
+    Note { u: f64, v: f64, old: Vec<(u64, f64, i64)>, alone: Option<u64> }
+    /// A rectangle over the grid, and what was chosen before it.
+    Lasso { u1: f64, v1: f64, u2: f64, v2: f64, base: Vec<u64> }
+    /// A point of the curve beside the grid.
+    Dot { i: u64, frame: Pane, x: f32, y: f32 }
     Stretch { start: f64 }
     Key { id: str, pitch: i64 }
     /// Something of the synth that will move the control it is dropped on.
@@ -35,14 +40,14 @@ fn App.touch(mut s: App, t: Touch, x: f32, y: f32, alt: bool, shift: bool) {
         .Down { twice } => {
             if s.menu.open is .Some(_) { s.close_menu(); return }
             s.let_loose()
-            s.press(x, y, twice)
+            s.press(x, y, twice, shift, alt)
         }
     }
 }
 
 fn App.close_menu(mut s: App) { s.menu = shell.MenuAt {}; s.pop = .None }
 
-fn App.press(mut s: App, x: f32, y: f32, double: bool) {
+fn App.press(mut s: App, x: f32, y: f32, double: bool, shift: bool = false, alt: bool = false) {
     let p = s.plan()
     if s.panel is .Some(_) {
         // A press outside a panel closes it. The header stays as it is, for playing along.
@@ -56,8 +61,8 @@ fn App.press(mut s: App, x: f32, y: f32, double: bool) {
     }
     if s.tool != .Song { return }
     if s.overview() is .Some(a) { if a.contains(x, y) { s.seek(s.bars() * 4.0 * ((x - a.x) / a.w).to_f64()); return } }
-    if s.press_face(x, y) || s.press_rack(x, y, double) || s.press_beat(x, y, double) { return }
-    if s.edit != .None { if s.pad() is .Some(a) { if a.contains(x, y) { s.press_pad(x, y, a, double); return } } }
+    if s.press_face(x, y) || s.press_rack(x, y, double) || s.press_beat(x, y, double) || s.press_dot(x, y, alt) { return }
+    if s.edit != .None { if s.pad() is .Some(a) { if a.contains(x, y) { s.press_pad(x, y, a, double, shift); return } } }
     let g = match s.grid() { .Some(g) => g, .None => { return } }
     if y >= g.top && y < g.y && x >= g.start && x < g.end { s.seek(g.beat(x)); s.grab = .Loop { x }; return }
     let n = s.doc.song.tracks.len()
@@ -186,14 +191,27 @@ fn App.drag(mut s: App, x: f32, y: f32, alt: bool) {
             }
         }
         .Phrase { from } => if s.pad() is .Some(a) { s.phrase = .Some((from, std.num.clamp((x - a.x) / a.w, 0.0, 1.0).to_f64())) }
-        .Note { u, v, start, pitch } => if s.pad() is .Some(a) { if s.spot() is .Some(p) { if s.note is .Some(n) {
+        .Note { u, v, old, .. } => if s.pad() is .Some(a) { if s.spot() is .Some(p) { if old.len() > 0 {
             let to = std.num.clamp((x - a.x) / a.w, 0.0, 1.0).to_f64()
             let down = ((y - a.y) / a.h).to_f64() - v
             s.doc.begin()
             let length = s.doc.song.tracks[p.0].clips[p.1].length
-            s.doc.song.tracks[p.0].clips[p.1].notes[n].start = std.num.clamp(start + ((to - u) * 16.0).round_ties_even() / 4.0, 0.0, length - 0.01)
-            s.doc.song.tracks[p.0].clips[p.1].notes[n].pitch = std.num.clamp(pitch - (down * s.pitch_rows().to_f64()).round_ties_even().to_i64(), 0, 127)
+            // Several notes stop together where the first of them reaches an edge.
+            let (first, last, low, high) = (old[0].1, old[0].1, old[0].2, old[0].2)
+            for o in old { first = std.num.min(first, o.1); last = std.num.max(last, o.1); low = std.num.min(low, o.2); high = std.num.max(high, o.2) }
+            let by = std.num.clamp(((to - u) * 16.0).round_ties_even() / 4.0, -first, std.num.max(-first, length - 0.01 - last))
+            let up = std.num.clamp(-(down * s.pitch_rows().to_f64()).round_ties_even().to_i64(), -low, 127 - high)
+            for o in old { s.doc.song.tracks[p.0].clips[p.1].notes[o.0].start = o.1 + by; s.doc.song.tracks[p.0].clips[p.1].notes[o.0].pitch = o.2 + up }
         } } }
+        .Lasso { u1, v1, base, .. } => if s.pad() is .Some(a) {
+            let (u2, v2) = (std.num.clamp((x - a.x) / a.w, 0.0, 1.0).to_f64(), std.num.clamp((y - a.y) / a.h, 0.0, 0.9999).to_f64())
+            let list = s.notes_under(u1, v1, u2, v2)
+            for k in base { if !list.contains(k) { list.push(k) } }
+            s.pick_notes(list)
+            s.grab = .Lasso { u1, v1, u2, v2, base: base.clone() }
+            return
+        }
+        .Dot { i, frame, x: from, y: at_y } => if s.doc.open() || (x - from).abs() + (y - at_y).abs() >= 3.0 { s.drag_dot(i, frame, x, y, alt) }
         .Stretch { start } => if s.pad() is .Some(a) { if s.spot() is .Some(p) { if s.note is .Some(n) {
             let to = std.num.clamp((x - a.x) / a.w, 0.0, 1.0).to_f64()
             s.doc.begin()
@@ -222,6 +240,7 @@ fn App.let_loose(mut s: App) {
         .Key { id, pitch } => s.sound_note(id, pitch, false)
         .Source { from, x, y } => { s.drop_source(from, x, y); return }
         .Card { from, x0, x, .. } => { if (x - x0).abs() >= 12.0 { let to = s.card_slot(x); s.carry_effect(from, to) }; return }
+        .Note { old, alone, .. } => if alone is .Some(k) { if s.spot() is .Some(p) { if !(old.any { o => let n = s.doc.song.tracks[p.0].clips[p.1].notes[o.0]; n.start != o.1 || n.pitch != o.2 }) { s.pick_note(.Some(k)) } } }
         .Phrase { .. } => { let (a, b) = s.chosen(); if b - a < 0.001 { s.phrase = .None } }
         .Move { clip, start, .. } => if s.at() is .Some(i) { if s.doc.song.tracks[i].clips[clip].start != start { s.warn_overlap(i, clip) } }
         .Edge { clip, old, .. } => if s.at() is .Some(i) { let c = s.doc.song.tracks[i].clips[clip]; if c.start != old.start || c.end() != old.end() { s.warn_overlap(i, clip) } }
@@ -235,7 +254,7 @@ fn App.drop_grab(mut s: App) {
     if s.grab is .Key { .. } | .Phrase { .. } { s.let_loose(); return }
     s.grab = .None
     s.doc.cancel()
-    s.note = .None
+    s.pick_note(.None)
 }
 
 priv fn App.warn_overlap(mut s: App, i: u64, clip: u64) {
@@ -258,7 +277,7 @@ fn App.note_at(s: App, u: f64, v: f64) -> (i64, f64, Option<u64>) {
     (pitch, at, .None)
 }
 
-priv fn App.press_pad(mut s: App, x: f32, y: f32, a: shell.Area, double: bool) {
+priv fn App.press_pad(mut s: App, x: f32, y: f32, a: shell.Area, double: bool, shift: bool) {
     let (u, v) = (((x - a.x) / a.w).to_f64(), ((y - a.y) / a.h).to_f64())
     if s.edit == .Instrument {
         if s.key_under(x, y) is .Some(pitch) {
@@ -271,23 +290,29 @@ priv fn App.press_pad(mut s: App, x: f32, y: f32, a: shell.Area, double: bool) {
     if s.edit == .Takes || s.edit == .Audio { s.hush_take(); s.grab = .Phrase { from: u }; s.phrase = .Some((u, u)); return }
     let p = match s.spot() { .Some(p) => p, .None => { return } }
     let (pitch, at, hit) = s.note_at(u, v)
+    if shift && s.edit == .Notes {
+        if hit is .Some(n) { s.also_note(n) } else { s.grab = .Lasso { u1: u, v1: v, u2: u, v2: v, base: s.picked() } }
+        return
+    }
     if hit is .Some(n) {
         if double || s.edit == .Steps {
             s.begin()
             let _ = s.doc.song.tracks[p.0].clips[p.1].notes.try_remove(n)
             s.end()
-            s.note = .None
+            s.pick_note(.None)
             return
         }
-        s.note = .Some(n)
-        s.grab = .Note { u, v, start: s.doc.song.tracks[p.0].clips[p.1].notes[n].start, pitch }
+        let among = s.more.len() > 0 && s.picked().contains(n)
+        if !among { s.pick_note(.Some(n)) }
+        let notes = s.doc.song.tracks[p.0].clips[p.1].notes.clone()
+        s.grab = .Note { u, v, old: [(k, notes[k].start, notes[k].pitch) for k in s.picked()], alone: if among { .Some(n) } else { .None } }
     } else {
         let start = (at * 4.0).floor() / 4.0
         if start >= s.doc.song.tracks[p.0].clips[p.1].length { return }
         s.hush_take()
         s.doc.begin()
         s.doc.song.tracks[p.0].clips[p.1].notes.push(Note { start, pitch })
-        s.note = .Some(s.doc.song.tracks[p.0].clips[p.1].notes.len() - 1)
+        s.pick_note(.Some(s.doc.song.tracks[p.0].clips[p.1].notes.len() - 1))
         s.grab = .Stretch { start }
     }
     if s.deck.outputs.len() > 0 { s.tap(pitch) }
@@ -307,10 +332,11 @@ fn App.context(mut s: App, x: f32, y: f32) {
     if s.drawer() is .Some(d) { if d.contains(x, y) {
         if s.edit == .Notes || s.edit == .Steps { if s.pad() is .Some(a) { if a.contains(x, y) {
             let (_, _, hit) = s.note_at(((x - a.x) / a.w).to_f64(), ((y - a.y) / a.h).to_f64())
-            s.note = hit
+            if !(hit is .Some(k) && s.picked().contains(k)) { s.pick_note(hit) }
             s.open_pop(.Note, x, y)
             return
         } } }
+        if s.touch_box() is .Some(a) { if a.contains(x, y) { if s.dot_at(x, y) is .Some(i) { s.drop_dot(i) }; return } }
         for c in s.rack() { if c.area.contains(x, y) && s.dial_at(x, y) is .None { s.step = c.at; s.open_pop(.Card, x, y); return } }
         if s.dial_at(x, y) is .Some(d) { s.open_pop(.Dial { dial: d.clone() }, x, y); return }
         s.open_pop(.Editor, x, y)

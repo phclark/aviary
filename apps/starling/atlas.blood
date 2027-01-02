@@ -9,7 +9,7 @@ struct Leaf { name: str, controls: Vec<u64>, pic: Pic = .None }
 /// One tab of a panel. The synth's first page and its modulation have a layout of their own.
 struct Page { name: str, parts: Vec<Leaf> }
 
-struct Table { id: str, controls: Vec<tone.Control>, presets: Vec<tone.Preset> = [], said: Vec<str> = [], pages: Vec<Page> = [], aims: Vec<synth.Aim> = [] }
+struct Table { id: str, controls: Vec<tone.Control>, presets: Vec<tone.Preset> = [], said: Vec<str> = [], pages: Vec<Page> = [], aims: Vec<synth.Aim> = [], hears: tone.Hears = tone.Hears {} }
 struct Atlas { all: Vec<Table> = [] }
 
 /// What a sound of the synth is like, in words that people search for, from where its controls stand.
@@ -38,7 +38,7 @@ fn Atlas.learn(mut a: Atlas, id: str) {
         let pages = pages_of(id, controls)
         let presets = instrument_presets(id)
         let said = [if id == SYNTH { character(controls, p) } else { "" } for p in presets]
-        a.all.push(Table { id: id.clone(), controls: move controls, presets: move presets, said: move said, pages: move pages, aims: if id == SYNTH { synth.aims() } else { [] } })
+        a.all.push(Table { id: id.clone(), controls: move controls, presets: move presets, said: move said, pages: move pages, aims: if id == SYNTH { synth.aims() } else { [] }, hears: Track { name: "", kind: "Instrument", instrument: id.clone() }.hears() })
     } else if is_gear(id) {
         let controls = gear_controls(id)
         let pages = pages_of(id, controls)

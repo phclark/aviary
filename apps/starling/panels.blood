@@ -53,12 +53,12 @@ fn panel_view(mut v: ui.View<Msg>, s: App, p: Plan) {
 
 priv fn shortcuts(mut v: ui.View<Msg>, f: shell.Area) {
     let cmd = if std.os.target() is .MacOs { "⌘" } else { "Ctrl+" }
-    let rows: [(str, str); 20] = [
+    let rows: [(str, str); 22] = [
         ("Play or stop", "Space"), ("Record", "R"), ("Loop", "L"), ("Add track", "${cmd}T"), ("Edit clip", "Enter"), ("Split", "X"), ("Duplicate clip", "${cmd}D"), ("Computer keys", "K"), ("Library", "B"), ("Automation", "A")
-        ("Track details", "I"), ("Hide controls", "H"), ("Close current view", "Esc"), ("Undo", "${cmd}Z"), ("Redo", if std.os.target() is .MacOs { "⇧⌘Z" } else { "Ctrl+Shift+Z" }), ("Save", "${cmd}S"), ("Save as", if std.os.target() is .MacOs { "⇧⌘S" } else { "Ctrl+Shift+S" }), ("Export", "${cmd}E"), ("Clip or note list", "${cmd}G"), ("Select previous / next", "← / →")
+        ("Track details", "I"), ("Hide controls", "H"), ("Close current view", "Esc"), ("Undo", "${cmd}Z"), ("Redo", if std.os.target() is .MacOs { "⇧⌘Z" } else { "Ctrl+Shift+Z" }), ("Save", "${cmd}S"), ("Save as", if std.os.target() is .MacOs { "⇧⌘S" } else { "Ctrl+Shift+S" }), ("Export", "${cmd}E"), ("Clip or note list", "${cmd}G"), ("Select previous / next", "← / →"), ("Select several notes", "Shift-drag"), ("Select all notes", "${cmd}A")
     ]
     for i in 0..rows.len {
-        let (x, y) = (f.x + (i / 10).to_f32() * f.w / 2.0, f.y + ((i % 10).to_f32() + 0.5) * f.h / 10.0)
+        let (x, y) = (f.x + (i / 11).to_f32() * f.w / 2.0, f.y + ((i % 11).to_f32() + 0.5) * f.h / 11.0)
         text(mut v, "shortcut ${i}", x + 6.0, y, rows[i].0, 13.0, TEXT, .Left)
         text(mut v, "shortcut keys ${i}", x + f.w / 2.0 - 63.0, y, rows[i].1, 13.0, VIOLET, .Mid)
     }

@@ -115,16 +115,20 @@ fn App.delete_clip(mut s: App) {
     s.open(.None)
 }
 
-/// Delete takes the chosen note in an open note editor, and the chosen clip when no editor is open.
+/// Delete takes the chosen notes in an open note editor, and the chosen clip when no editor is open.
 fn App.delete(mut s: App) {
     if s.tool != .Song || s.lane != "" { return }
     if s.edit == .Notes || s.edit == .Steps {
-        if s.spot() is .Some(p) { if s.note is .Some(n) { if n < s.doc.song.tracks[p.0].clips[p.1].notes.len() {
-            s.begin()
-            let _ = s.doc.song.tracks[p.0].clips[p.1].notes.try_remove(n)
-            s.end()
-        } } }
-        s.note = .None
+        if s.spot() is .Some(p) {
+            let list = s.picked()
+            if list.len() > 0 {
+                list.sort()
+                s.begin()
+                for k in 0..list.len() { let _ = s.doc.song.tracks[p.0].clips[p.1].notes.try_remove(list[list.len() - 1 - k]) }
+                s.end()
+            }
+        }
+        s.pick_note(.None)
         return
     }
     if s.edit == .None { s.delete_clip() }

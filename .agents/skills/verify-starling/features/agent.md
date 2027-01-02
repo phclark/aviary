@@ -36,6 +36,8 @@ For the new sounds, call `catalog` first without arguments, then with `{"item":"
 
 For expression, send a `phrase` with `"bend":[[0,-1],[0.5,0]]` and `"wheel":[[0,0],[4,90]]` for that violin. `read_track` with the clip's ID gives both back unchanged, and the saved project says `"version":3`.
 
+For single notes, send `{"op":"touch","track":…,"clip":…,"notes":[0,[2,4]],"attack":50,"swell":"fp"}`. `read_track` shows `attack` and the points of `swell` on notes 0, 2, 3 and 4, and the plan warns when the track's instrument doesn't follow one of them.
+
 `./nest test starling starlingmcp starlingtools agent` proves the rules, the schemas, the limits and who may connect.
 
 For stems, call `save_copy` with `"wav":true,"stems":true,"name":"Draft"`. All files under `stems` are equally long, and their sum is the mix before Main. Call it again with the name alone: `Song.starling` and `Copy.json` are all that is left. A file that another program has open stays until a later copy. Open `Song.starling` of that copy in a window and call `save_copy` with the name again: the answer names `Draft 2`, and the opened copy is unchanged.

@@ -1,0 +1,470 @@
+/// How the chosen notes are played, by hand: choosing several at once, the panel beside the note grid with its
+/// quick marks, sliders and curves, and the signs on the notes. `manner.blood` says what a note keeps of it.
+namespace starling
+
+/// The pages of the panel.
+@derive(Copy, Eq) enum Side { Stroke, Bend, Swell, Clip }
+enum Hand_ { Page { side: Side }, Shut, Quick { name: str }, Join { to: str }, Shape { name: str }, Clear, Wheel { on: bool }, Walk { by: i64 }, Drop { i: u64 }, Plain }
+
+fn Side.word(a: Side) -> str { match a { .Stroke => "Stroke", .Bend => "Bend", .Swell => "Swell", .Clip => "Clip" } }
+
+/// A curve on show: where it is, the beats from left to right, and its lowest and highest value.
+@derive(Copy) struct Pane { area: shell.Area, from: f64, to: f64, low: f64, high: f64 }
+fn Pane.x(f: Pane, at: f64) -> f32 { f.area.x + f.area.w * ((at - f.from) / std.num.max(1.0e-6, f.to - f.from)).to_f32() }
+fn Pane.y(f: Pane, v: f64) -> f32 { f.area.y + 5.0 + (f.area.h - 10.0) * ((f.high - v) / (f.high - f.low)).to_f32() }
+
+/// Where a curve runs at a place from left to right.
+priv fn Pane.height(f: Pane, line: [Point], x: f32) -> f32 { f.y(std.num.clamp(curve(line, f.from + (x / f.area.w).to_f64() * (f.to - f.from)), f.low, f.high)) }
+
+/// The chosen notes of an open note editor, by their place in the clip. The one last touched comes first.
+fn App.picked(s: App) -> Vec<u64> {
+    let p = match s.spot() { .Some(p) => p, .None => { return [] } }
+    let n = s.doc.song.tracks[p.0].clips[p.1].notes.len()
+    let out: Vec<u64> = []
+    if s.note is .Some(k) { if k < n { out.push(k); for m in s.more { if m < n && !out.contains(m) { out.push(m) } } } }
+    move out
+}
+/// Chooses one note, or none.
+fn App.pick_note(mut s: App, n: Option<u64>) { s.note = n; s.more.clear(); s.dot = .None }
+/// Chooses these. The first is the one whose values are shown.
+fn App.pick_notes(mut s: App, list: [u64]) {
+    s.pick_note(if list.len > 0 { .Some(list[0]) } else { .None })
+    for i in 1..list.len { s.more.push(list[i]) }
+}
+/// Puts a note to the chosen ones, or takes it out.
+fn App.also_note(mut s: App, n: u64) {
+    let now = s.picked()
+    if now.contains(n) { now.retain { k => k != n }; s.pick_notes(now); return }
+    let all: Vec<u64> = [n]
+    for k in now { all.push(k) }
+    s.pick_notes(all)
+}
+fn App.all_notes(mut s: App) {
+    if s.edit != .Notes && s.edit != .Steps { return }
+    let (list, _) = s.events(false)
+    s.pick_notes(list)
+    s.tell(if list.len() == 1 { "1 note selected" } else { "${list.len()} notes selected" })
+}
+/// The notes under a rectangle in the grid, from left to right.
+fn App.notes_under(s: App, u1: f64, v1: f64, u2: f64, v2: f64) -> Vec<u64> {
+    let (list, note) = s.events(false)
+    let p = match s.spot() { .Some(p) => p, .None => { return [] } }
+    if !note { return [] }
+    let c = s.doc.song.tracks[p.0].clips[p.1]
+    let (rows, bar) = (s.pitch_rows().to_f64(), s.step.to_f64() * 4.0)
+    let (from, to) = (bar + std.num.min(u1, u2) * 4.0, bar + std.num.max(u1, u2) * 4.0)
+    let (top, low) = ((std.num.min(v1, v2) * rows).floor(), (std.num.max(v1, v2) * rows).floor())
+    [k for k in list if c.notes[k].start < to && c.notes[k].end() > from && (if s.pitch_row(c.notes[k].pitch) is .Some(r) { r.to_f64() >= top && r.to_f64() <= low } else { false })]
+}
+
+/// What the chosen track's instrument follows of a note.
+fn App.ears(s: App) -> tone.Hears {
+    let t = match s.at() { .Some(i) => s.doc.song.tracks[i], .None => { return tone.Hears {} } }
+    if t.kind == "Instrument" { if s.atlas.find(t.instrument) is .Some(b) { return b.hears } }
+    t.hears()
+}
+/// The pages that mean something to the chosen track.
+fn App.sides(s: App) -> Vec<Side> {
+    let h = s.ears()
+    let out: Vec<Side> = [.Stroke]
+    if h.bend { out.push(.Bend) }
+    if h.swell { out.push(.Swell) }
+    if s.kind() == "Instrument" { out.push(.Clip) }
+    move out
+}
+/// The open page, or none while the panel is shut.
+fn App.side(s: App) -> Option<Side> {
+    if s.edit != .Notes || s.spot() is .None { return .None }
+    if s.hand is .Some(a) { return .Some(if s.sides().contains(a) { a } else { .Stroke }) }
+    .None
+}
+
+/// How wide the panel is, without its distance from the grid.
+fn touch_width(a: shell.Area) -> f32 { if a.w > 900.0 { 300.0 } else { 256.0 } }
+const TOUCH_GAP: f32 = 14.0
+/// The panel: on the right of the grid and as high as it.
+fn App.touch_box(s: App) -> Option<shell.Area> {
+    if s.side() is .None { return .None }
+    let d = match s.drawer() { .Some(d) => d, .None => { return .None } }
+    let (a, g) = (inner(d), s.pad() ?? { return .None })
+    let w = touch_width(a)
+    .Some(area(a.x + a.w - w, a.y, w, g.y + g.h - a.y))
+}
+
+/// The curve on the open page.
+fn App.frame_of(s: App) -> Option<Pane> {
+    let (a, side) = (s.touch_box() ?? { return .None }, s.side() ?? { return .None })
+    let p = s.spot() ?? { return .None }
+    let top: f32 = if side == .Clip { 66.0 } else { 94.0 }
+    let b = area(a.x, a.y + top, a.w, a.h - top - 32.0)
+    if b.h < 24.0 { return .None }
+    let line = s.strand()
+    if side == .Clip {
+        let from = s.step.to_f64() * 4.0
+        let wide = s.reach_wide(line, WIDEST)
+        return .Some(Pane { area: b, from, to: from + 4.0, low: if s.wheel_side { 0.0 } else { -wide }, high: if s.wheel_side { 100.0 } else { wide } })
+    }
+    let n = s.chosen_note() ?? { return .None }
+    let to = std.num.max(n.length, if line.len() > 0 { line[line.len() - 1].at } else { 0.0 })
+    let _ = p
+    if side == .Swell { return .Some(Pane { area: b, from: 0.0, to, low: QUIETEST, high: LOUDEST }) }
+    if side == .Bend { let wide = s.reach_wide(line, BENDS); return .Some(Pane { area: b, from: 0.0, to, low: -wide, high: wide }) }
+    .None
+}
+/// A little more room than the curve takes. While a point is dragged it stays as it is.
+priv fn App.reach_wide(s: App, line: [Point], most: f64) -> f64 {
+    if s.grab is .Dot { frame, .. } { return frame.high }
+    let far = 0.0
+    for p in line { far = std.num.max(far, p.v.abs()) }
+    for k in [3.0f64, 6.0, 12.0] { if far < k && k <= most { return k } }
+    most
+}
+
+/// The points of the curve on the open page: of the chosen note, or of the clip.
+fn App.strand(s: App) -> Vec<Point> {
+    let (side, p) = (s.side() ?? { return [] }, s.spot() ?? { return [] })
+    if side == .Clip { return s.doc.song.tracks[p.0].clips[p.1].line(if s.wheel_side { WHEEL } else { BEND }) }
+    let n = s.chosen_note() ?? { return [] }
+    if side == .Bend { n.how.bend.points() } else if side == .Swell { n.how.swell.points() } else { [] }
+}
+/// Writes it back, for every chosen note over its own length.
+fn App.restrand(mut s: App, points: [Point]) {
+    let (side, p) = (s.side() ?? { return }, s.spot() ?? { return })
+    if side == .Clip { let name = if s.wheel_side { WHEEL } else { BEND }; s.doc.song.tracks[p.0].clips[p.1].redraw(name, points); return }
+    let n = s.chosen_note() ?? { return }
+    let line = Line8.of(points)
+    for k in s.picked() {
+        let own = s.doc.song.tracks[p.0].clips[p.1].notes[k].length
+        let l = if own == n.length { line } else { line.over(own / n.length) }
+        if side == .Bend { s.doc.song.tracks[p.0].clips[p.1].notes[k].how.bend = l } else if side == .Swell { s.doc.song.tracks[p.0].clips[p.1].notes[k].how.swell = l }
+    }
+}
+
+/// The point of the curve under the pointer.
+fn App.dot_at(s: App, x: f32, y: f32) -> Option<u64> {
+    let f = s.frame_of() ?? { return .None }
+    let (line, near) = (s.strand(), 9.0f32)
+    let best: Option<u64> = .None
+    for i in 0..line.len() {
+        if line[i].at < f.from || line[i].at > f.to { continue }
+        let (dx, dy) = (f.x(line[i].at) - x, f.y(line[i].v) - y)
+        let d = (dx * dx + dy * dy).sqrt()
+        if d <= near { near = d; best = .Some(i) }
+    }
+    best
+}
+/// What a place in the curve means. Without Alt it holds on to whole semitones, decibels and eighths of a beat.
+priv fn App.place_of(s: App, f: Pane, x: f32, y: f32, alt: bool) -> Point {
+    let side = s.side() ?? .Bend
+    let u = std.num.clamp((x - f.area.x) / f.area.w, 0.0, 1.0).to_f64()
+    let at = f.from + u * (f.to - f.from)
+    let edge = 4.0 / f.area.w.to_f64()
+    at = if side == .Clip { if alt { (at * 100.0).round() / 100.0 } else { (at * 8.0).round() / 8.0 } } else if u < edge { f.from } else if u > 1.0 - edge { f.to } else { (at * 100.0).round() / 100.0 }
+    let v = std.num.clamp(f.high - ((y - f.area.y - 5.0) / (f.area.h - 10.0)).to_f64() * (f.high - f.low), f.low, f.high)
+    let steps = if s.wheel_side && side == .Clip || side == .Swell { 1.0 } else { 10.0 }
+    let fine = (v * steps).round() / steps
+    if !alt && steps == 10.0 && (v - v.round()).abs() < (f.high - f.low) / 40.0 { fine = v.round() }
+    Point { at, v: fine }
+}
+/// How close two points of a curve may come. At one time a note's line jumps.
+priv fn App.spacing(s: App) -> f64 { if s.side() == .Some(.Clip) { 0.01 } else { 0.0 } }
+
+/// A press on the curve takes a point, or makes one. True when it was there.
+fn App.press_dot(mut s: App, x: f32, y: f32, alt: bool) -> bool {
+    let a = match s.touch_box() { .Some(a) => a, .None => { return false } }
+    if !a.contains(x, y) { return false }
+    let f = match s.frame_of() { .Some(f) => f, .None => { return true } }
+    if !f.area.contains(x, y) { return true }
+    s.hush_take()
+    if s.dot_at(x, y) is .Some(i) { s.dot = .Some(i); s.grab = .Dot { i, frame: f, x, y }; return true }
+    let (line, p) = (s.strand(), s.place_of(f, x, y, alt))
+    // A line holds its first value before it, so the first bend needs a start at the written pitch.
+    let more: u64 = if line.len() == 0 && p.at > f.from { 2 } else { 1 }
+    let most = if s.side() == .Some(.Clip) { MOST_POINTS } else { tone.POINTS }
+    if line.len() + more > most { s.tell(if most == tone.POINTS { "A note's curve takes up to ${most} points. Longer ones belong to the clip" } else { "This clip's curve is full" }); return true }
+    let at: u64 = 0
+    while at < line.len() && line[at].at <= p.at { at += 1 }
+    if at > 0 && p.at - line[at - 1].at < s.spacing() || at < line.len() && line[at].at - p.at < s.spacing() { return true }
+    s.begin()
+    if more == 2 { line.push(Point { at: if s.side() == .Some(.Clip) { 0.0 } else { f.from }, v: 0.0 }); at = 1 }
+    let all: Vec<Point> = []
+    for i in 0..line.len() + 1 { if i == at { all.push(p) }; if i < line.len() { all.push(line[i]) } }
+    s.restrand(all)
+    s.dot = .Some(at)
+    s.grab = .Dot { i: at, frame: f, x, y }
+    true
+}
+fn App.drag_dot(mut s: App, i: u64, f: Pane, x: f32, y: f32, alt: bool) {
+    let line = s.strand()
+    if i >= line.len() { return }
+    let p = s.place_of(f, x, y, alt)
+    s.doc.begin()
+    s.put_dot(i, p.at, p.v)
+}
+/// Moves a point as far as its neighbours let it.
+fn App.put_dot(mut s: App, i: u64, at: f64, v: f64) {
+    let line = s.strand()
+    if i >= line.len() { return }
+    let (lo, hi) = s.dot_room(i)
+    line[i] = Point { at: std.num.clamp(at, lo, hi), v }
+    s.restrand(line)
+}
+/// The beats between which a point can move.
+fn App.dot_room(s: App, i: u64) -> (f64, f64) {
+    let (line, gap) = (s.strand(), s.spacing())
+    let lo = if i > 0 && i <= line.len() { line[i - 1].at + gap } else { 0.0 }
+    let end = if s.side() == .Some(.Clip) { if s.spot() is .Some(p) { s.doc.song.tracks[p.0].clips[p.1].length } else { 0.0 } } else if s.chosen_note() is .Some(n) { std.num.max(n.length, if i < line.len() { line[i].at } else { 0.0 }) } else { 0.0 }
+    let hi = if i + 1 < line.len() { line[i + 1].at - gap } else { end }
+    (lo, std.num.max(lo, hi))
+}
+fn App.drop_dot(mut s: App, i: u64) {
+    let line = s.strand()
+    if i >= line.len() { return }
+    let _ = line.try_remove(i)
+    s.begin()
+    s.restrand(line)
+    s.finish()
+    s.dot = .None
+}
+
+/// Changes every chosen note as one step.
+fn App.on_notes(mut s: App, change: |mut Note| -> ()) {
+    let p = match s.spot() { .Some(p) => p, .None => { return } }
+    let list = s.picked()
+    if list.len() == 0 { return }
+    s.begin()
+    for k in list { change(mut s.doc.song.tracks[p.0].clips[p.1].notes[k]) }
+    s.finish()
+}
+/// Moves the velocity or length of several notes by the same amount, so that they keep their differences.
+fn App.shift_notes(mut s: App, d: Dial, v: f64) {
+    let (p, n) = (s.spot() ?? { return }, s.note ?? { return })
+    let was: Vec<Note> = []
+    if s.doc.before() is .Some(b) { if p.0 < b.tracks.len() { if p.1 < b.tracks[p.0].clips.len() { was = b.tracks[p.0].clips[p.1].notes.clone() } } }
+    if n >= was.len() { s.set_dial(d, v); return }
+    for k in s.picked() {
+        if k >= was.len() { continue }
+        if d == .Velocity { s.doc.song.tracks[p.0].clips[p.1].notes[k].velocity = std.num.clamp(was[k].velocity + v.to_i64() - was[n].velocity, 1, 127) }
+        else { s.doc.song.tracks[p.0].clips[p.1].notes[k].length = std.num.max(0.0625, was[k].length + v * 0.25 - was[n].length) }
+    }
+}
+
+/// The quick marks, each with its room on the panel and what its note says. Pressed again, they are gone.
+const MARKS: [(str, f32, str); 5] = [("Staccato", 70.0, "Staccato: half as long"), ("Accent", 58.0, "Accent: attack 50"), ("fz", 32.0, "fz: attack 100"), ("Slur", 44.0, "Slur: the notes after the first go on in its stroke"), ("fp", 32.0, "fp: loud, then soft at once")]
+fn App.marks(s: App) -> Vec<u64> {
+    let h = s.ears()
+    [i for i in 0..MARKS.len if match i { 1 | 2 => h.attack, 3 => h.join || s.kind() != "Instrument", 4 => h.swell, _ => true }]
+}
+/// The chosen notes that a slur joins to the one before: all but the first.
+priv fn App.slurred(s: App) -> Vec<u64> {
+    let (list, p) = (s.picked(), s.spot() ?? { return [] })
+    let c = s.doc.song.tracks[p.0].clips[p.1]
+    let first = 1.0e9
+    for k in list { first = std.num.min(first, c.notes[k].start) }
+    if list.len() == 1 { move list } else { [k for k in list if c.notes[k].start > first + 1.0e-6] }
+}
+fn App.marked(s: App, name: str) -> bool {
+    let (list, p) = (if name == "Slur" { s.slurred() } else { s.picked() }, s.spot() ?? { return false })
+    let c = s.doc.song.tracks[p.0].clips[p.1]
+    list.len() > 0 && !(list.any { k => let n = c.notes[k]; match name { "Accent" => n.how.attack != 50, "fz" => n.how.attack != 100, "Slur" => n.how.join != .Some(tone.Join.Same), "fp" => n.how.swell != shaped("fp", n.length), _ => true } })
+}
+priv fn App.mark(mut s: App, name: str) {
+    let on = !s.marked(name)
+    match name {
+        "Staccato" => s.on_notes { mut n => n.length = std.num.max(0.0625, n.length / 2.0) }
+        "Accent" => s.on_notes { mut n => n.how.attack = if on { 50 } else { 0 } }
+        "fz" => s.on_notes { mut n => n.how.attack = if on { 100 } else { 0 } }
+        "fp" => s.on_notes { mut n => n.how.swell = if on { shaped("fp", n.length) } else { Line8 {} } }
+        "Slur" => {
+            let (p, list, later) = (s.spot() ?? { return }, s.picked(), s.slurred())
+            s.begin()
+            for k in later { s.doc.song.tracks[p.0].clips[p.1].notes[k].how.join = if on { .Some(.Same) } else { .None } }
+            // One stroke has no gap: a note that stops a little early reaches the next one.
+            if on && list.len() > 1 {
+                let notes = s.doc.song.tracks[p.0].clips[p.1].notes.clone()
+                for k in list {
+                    let next = 1.0e9
+                    for m in later { if notes[m].start > notes[k].start + 1.0e-6 { next = std.num.min(next, notes[m].start) } }
+                    if next - notes[k].end() > 0.0 && next - notes[k].end() <= 0.5 { s.doc.song.tracks[p.0].clips[p.1].notes[k].length = next - notes[k].start }
+                }
+            }
+            s.finish()
+        }
+        _ => ()
+    }
+}
+
+fn App.touch_step(mut s: App, step: Hand_) {
+    match step {
+        .Page { side } => { s.hand = .Some(side); s.dot = .None }
+        .Shut => { s.hand = if s.hand is .Some(_) { .None } else { .Some(.Stroke) }; s.dot = .None }
+        .Quick { name } => s.mark(name)
+        .Join { to } => s.on_notes { mut n => n.how.join = join_of(to) }
+        .Shape { name } => { if s.side() == .Some(.Bend) { s.on_notes { mut n => n.how.bend = shaped(name, n.length) } } else { s.on_notes { mut n => n.how.swell = shaped(name, n.length) } }; s.dot = .None }
+        .Clear => { s.begin(); s.restrand([]); s.finish(); s.dot = .None }
+        .Wheel { on } => { s.wheel_side = on; s.dot = .None }
+        .Walk { by } => { let n = s.strand().len().to_i64(); if n > 0 { s.dot = .Some(std.num.clamp(if s.dot is .Some(i) { i.to_i64() + by } else if by > 0 { 0 } else { n - 1 }, 0, n - 1).to_u64()) } }
+        .Drop { i } => s.drop_dot(i)
+        .Plain => s.on_notes { mut n => n.how = Manner {} }
+    }
+}
+
+/// The numbers of the open page, for Tab.
+fn App.touch_numbers(s: App) -> Vec<Dial> {
+    let out: Vec<Dial> = []
+    let side = match s.side() { .Some(a) => a, .None => { return out } }
+    let h = s.ears()
+    if side == .Stroke {
+        if s.chosen_note() is .None { return out }
+        if h.attack { out.push(.Attack) }
+        if h.vibrato { out.push(.Vibrato) }
+        if h.mute { out.push(.Mute) }
+    } else if s.dot is .Some(i) { if i < s.strand().len() && s.frame_of() is .Some(_) { out.push(.DotAt); out.push(.DotBy) } }
+    move out
+}
+
+fn dark(rgb: u32, share: f64) -> u32 {
+    let out = 0u32
+    for k in 0..3u32 { let (a, b) = ((rgb >> (k * 8u32) & 255u32).to_f64(), (0x2a2733u32 >> (k * 8u32) & 255u32).to_f64()); out = out | (a + (b - a) * share).round().to_u32() << (k * 8u32) }
+    out
+}
+priv fn dab_at(mut v: ui.View<Msg>, x: f32, y: f32, w: f32, h: f32, rgb: u32, alpha: f32 = 1.0, r: f32 = 0.0) { if w > 0.0 && h > 0.0 { let _ = v.paint_rect(ui.PaintRect { at: ui.Rect { x, y, w, h }, fill: ui.Color.from_rgb(rgb, alpha), radius: r }) } }
+/// A curve as upright strokes, so that it has no gaps where it is steep.
+priv fn trail(mut v: ui.View<Msg>, x1: f32, x2: f32, step: f32, rgb: u32, y: |f32| -> f32) {
+    let (x, was) = (x1, y(x1))
+    while x < x2 {
+        let now = y(x + step)
+        dab_at(mut v, x, std.num.min(was, now) - 1.0, std.num.min(step, x2 - x), (now - was).abs() + 2.0, rgb)
+        was = now
+        x += step
+    }
+}
+
+/// The signs on a note in the grid. `a` is the part of the note that shows, `w` the width of a beat, `row` the
+/// height of a semitone and `begun` how many beats of it lie before the shown bar.
+fn signs(mut v: ui.View<Msg>, n: Note, a: shell.Area, w: f32, row: f32, begun: f64, grid: shell.Area) {
+    let m = n.how
+    if m.plain() { return }
+    if m.swell.len() > 0 {
+        // The dark part over the curve is what the note is softer by.
+        let x = 0.0f32
+        while x < a.w { let deep = std.num.clamp(-m.swell.value(begun + (x / w).to_f64()) / 30.0, 0.0, 1.0).to_f32(); dab_at(mut v, a.x + x, a.y, std.num.min(2.0, a.w - x), a.h * deep * 0.85, INK, 0.5); x += 2.0 }
+    }
+    let begins = begun <= 0.0
+    if m.attack != 0 && begins { let h = a.h * (0.4 + 0.6 * (m.attack.abs().to_f32() / 100.0)); dab_at(mut v, a.x, a.y + (a.h - h) / 2.0, 4.0, h, if m.attack > 0 { TEXT } else { INK }, 1.0, 1.5) }
+    if m.vibrato is .Some(k) { if a.w >= 22.0 { for i in 0..3u64 { let up: f32 = if k == 0 { 0.0 } else if i == 1 { -1.5 } else { 1.5 }; dab_at(mut v, a.x + a.w - 14.0 + i.to_f32() * 4.0, a.y + a.h / 2.0 - 1.0 + up, 3.0, 2.0, INK, 0.9, 1.0) } } }
+    if m.join is .Some(j) { if begins {
+        // A stroke that goes on reaches back to the note before, a slide climbs there.
+        if j == .Same { dab_at(mut v, std.num.max(0.0, a.x - 7.0), a.y + a.h - 2.0, 12.0, 2.0, TEXT) }
+        if j == .Slide { for i in 0..4u64 { dab_at(mut v, std.num.max(0.0, a.x - 8.0 + i.to_f32() * 3.0), a.y + a.h - 3.0 - i.to_f32() * 3.0, 3.0, 2.0, TEXT) } }
+        if j == .New { dab_at(mut v, a.x, a.y - 1.0, 7.0, 2.0, TEXT) }
+    } }
+    if m.bend.len() > 0 {
+        let mid = a.y + a.h / 2.0
+        trail(mut v, a.x, a.x + a.w, 2.0, SOLO, |x| std.num.clamp(mid - m.bend.value(begun + ((x - a.x) / w).to_f64()).to_f32() * row, 1.0, grid.h - 1.0))
+    }
+}
+
+/// The panel. Nothing it offers is without effect on the track's instrument.
+fn touch_panel(mut v: ui.View<Msg>, s: App, t: Track) {
+    let (a, side) = (s.touch_box() ?? { return }, s.side() ?? { return })
+    vline(mut v, "touch edge", a.x - TOUCH_GAP / 2.0, a.y, a.y + a.h, LINE)
+    let tabs = s.sides()
+    let w = (a.w - 32.0) / 4.0
+    for i in 0..tabs.len() { let word = tabs[i].word(); button(mut v, s, "Touch $word", a.x + i.to_f32() * (w + 4.0), a.y + 12.0, w, word, "", Look { h: 25.0, on: tabs[i] == side, tip: if tabs[i] == .Clip { "Clip: bend and wheel for all its notes" } else { "" } }, .Hand { step: .Page { side: tabs[i] } }) }
+    button(mut v, s, "Close touch", a.x + a.w - 20.0, a.y + 12.0, 22.0, "", "x", Look { h: 25.0, tip: "Close" }, .Hand { step: .Shut })
+    let (h, many) = (s.ears(), s.picked().len())
+    let count = if many == 1 { "1 note" } else { "$many notes" }
+    if side != .Clip && many == 0 {
+        text(mut v, "touch hint", a.x + a.w / 2.0, a.y + a.h / 2.0 - 11.0, "Select a note to shape it", 13.0, TEXT, .Mid)
+        text(mut v, "touch hint 2", a.x + a.w / 2.0, a.y + a.h / 2.0 + 11.0, "Shift-drag across the grid takes several", 12.0, DIM, .Mid, a.w)
+        return
+    }
+    if side == .Stroke { stroke_page(mut v, s, t, a, h); return }
+    let f = s.frame_of()
+    if side == .Clip {
+        button(mut v, s, "Clip bend", a.x, a.y + 44.0, 56.0, "Bend", "", Look { h: 25.0, on: !s.wheel_side }, .Hand { step: .Wheel { on: false } })
+        button(mut v, s, "Clip wheel", a.x + 60.0, a.y + 44.0, 62.0, "Wheel", "", Look { h: 25.0, on: s.wheel_side }, .Hand { step: .Wheel { on: true } })
+        button(mut v, s, "Clear curve", a.x + a.w - 54.0, a.y + 44.0, 54.0, "Clear", "", Look { h: 25.0, off: s.strand().len() == 0 }, .Hand { step: .Clear })
+    } else {
+        let wide: [f32; 9] = [58.0, 44.0, 44.0, 126.0, 70.0, 36.0, 56.0, 84.0, 52.0]
+        let bend = side == .Bend
+        let (x, n) = (a.x, if bend { BEND_SHAPES.len } else { SWELL_SHAPES.len })
+        // The longest name has a row of its own.
+        for i in 0..n { if !(bend && i == 3) { let name = if bend { BEND_SHAPES[i] } else { SWELL_SHAPES[i] }; let w = wide[if bend { i } else { 5 + i }]; button(mut v, s, "Shape $name", x, a.y + 44.0, w, name, "", Look { h: 25.0 }, .Hand { step: .Shape { name: name.clone() } }); x += w + 4.0 } }
+        if bend { button(mut v, s, "Shape ${BEND_SHAPES[3]}", a.x, a.y + 73.0, wide[3], BEND_SHAPES[3], "", Look { h: 25.0 }, .Hand { step: .Shape { name: BEND_SHAPES[3].clone() } }) }
+        text(mut v, "touch count", a.x + (if bend { 136.0 } else { 0.0 }), a.y + 73.0, count, 12.0, DIM, .Left, 60.0)
+        button(mut v, s, "Clear curve", a.x + a.w - 54.0, a.y + 73.0, 54.0, "Clear", "", Look { h: 25.0, off: s.strand().len() == 0 }, .Hand { step: .Clear })
+    }
+    if f is .Some(f) { curve_view(mut v, s, t, f, side); dot_row(mut v, s, t, a, side) }
+}
+
+priv fn stroke_page(mut v: ui.View<Msg>, s: App, t: Track, a: shell.Area, h: tone.Hears) {
+    let x = a.x
+    for i in s.marks() { let (name, w, tip) = MARKS[i]; button(mut v, s, "Mark $name", x, a.y + 44.0, w, name, "", Look { h: 25.0, on: s.marked(name), tip: tip.clone() }, .Hand { step: .Quick { name: name.clone() } }); x += w + 4.0 }
+    let y = a.y + 82.0
+    if h.attack { value_bar(mut v, s, "touch attack", "Attack", a.x + 2.0, y, a.w - 6.0, .Attack); y += 37.0 }
+    if h.vibrato { value_bar(mut v, s, "touch vibrato", "Vibrato", a.x + 2.0, y, a.w - 6.0, .Vibrato, if s.dial_value(.Vibrato) < 0.0 { "As the track" } else { "" }); y += 37.0 }
+    if h.mute { value_bar(mut v, s, "touch mute", "Mute", a.x + 2.0, y, a.w - 6.0, .Mute); y += 37.0 }
+    if h.join || t.kind != "Instrument" {
+        text(mut v, "touch join", a.x + 2.0, y - 8.0, "Joins the note before", 13.0, TEXT, .Left, a.w)
+        let now = if s.chosen_note() is .Some(n) { if n.how.join is .Some(j) { join_word(j) } else { "track" } } else { "" }
+        let w = (a.w - 12.0) / 4.0
+        for (i, name, label, tip) in [(0u64, "track", "Track", "Track: as the track has it for all notes"), (1u64, "new", "New", "New: a new stroke"), (2u64, "same", "Same", "Same: the same stroke goes on"), (3u64, "slide", "Slide", "Slide: slides here from the note before")] {
+            button(mut v, s, "Join $label", a.x + i.to_f32() * (w + 4.0), y + 16.0, w, label, "", Look { h: 25.0, on: now == name, tip: tip.clone() }, .Hand { step: .Join { to: name.clone() } })
+        }
+        y += 44.0
+    }
+    if deaf(h) {
+        text(mut v, "touch deaf", a.x + 2.0, a.y + 84.0, "${t.name} plays every note in the same way.", 13.0, TEXT, .Left, a.w)
+        text(mut v, "touch deaf 2", a.x + 2.0, a.y + 106.0, "Strings follow attack, bends and more.", 12.0, DIM, .Left, a.w)
+    } else if t.kind != "Instrument" { text(mut v, "touch midi", a.x + 2.0, y, "Sent as MIDI, for notes that sound alone", 12.0, DIM, .Left, a.w) }
+}
+
+priv fn curve_view(mut v: ui.View<Msg>, s: App, t: Track, f: Pane, side: Side) {
+    let (b, line) = (f.area, s.strand())
+    box(mut v, "curve back", b, 0x000000, 7.0, .None, 0.28)
+    let c = if s.spot() is .Some(p) { t.clips[p.1].clone() } else { Clip {} }
+    v.stack("curve", shell.at(b)) { mut v => v.stack("curve lines", ui.Box { w: shell.pt(b.w), h: shell.pt(b.h) }) { mut v =>
+        let g = Pane { area: area(0.0, 0.0, b.w, b.h), ..f }
+        let wide = f.high - f.low
+        let by = if side == .Swell { 12.0 } else if f.low == 0.0 { 25.0 } else if wide <= 12.0 { 1.0 } else { 3.0 }
+        let k = f.low
+        while k <= f.high { dab_at(mut v, 0.0, g.y(k).round(), b.w, 1.0, 0xffffff, if k == 0.0 { 0.3 } else { 0.07 }); k += by }
+        let beat = if f.to - f.from <= 1.0 { 0.25 } else { 1.0 }
+        let x = f.from + beat
+        while x < f.to - 1.0e-6 && beat > 0.0 { dab_at(mut v, g.x(x).round(), 0.0, 1.0, b.h, 0xffffff, 0.07); if f.to - f.from > 64.0 { x += 4.0 } else { x += beat } }
+        if line.len() > 0 {
+            let zero = g.y(0.0)
+            let x = 0.0f32
+            while x < b.w { let y = g.height(line, x); dab_at(mut v, x, std.num.min(y, zero), std.num.min(2.0, b.w - x), (y - zero).abs(), VIOLET, 0.16); x += 2.0 }
+            trail(mut v, 0.0, b.w, 1.0, VIOLET, |x| g.height(line, x))
+            for i in 0..line.len() {
+                if line[i].at < f.from || line[i].at > f.to { continue }
+                let r: f32 = if s.dot == .Some(i) { 5.5 } else { 4.0 }
+                dab_at(mut v, g.x(line[i].at) - r, g.y(line[i].v) - r, r * 2.0, r * 2.0, if s.dot == .Some(i) { TEXT } else { VIOLET }, 1.0, r)
+            }
+        }
+        if side == .Clip { let at = s.deck.beat - c.start; if at >= f.from && at <= f.to { dab_at(mut v, std.num.min(b.w - 1.0, g.x(at)), 0.0, 1.0, b.h, TEXT) } }
+    } }
+    let unit = if side == .Swell { " dB" } else if f.low == 0.0 { "%" } else { " st" }
+    text(mut v, "curve high", b.x + 6.0, b.y + 9.0, "${if f.low < 0.0 { "+" } else { "" }}${short_number(f.high)}$unit", 10.0, DIM, .Left)
+    text(mut v, "curve low", b.x + 6.0, b.y + b.h - 9.0, "${short_number(f.low).replace("-", "−")}$unit", 10.0, DIM, .Left)
+}
+
+/// Under the curve: the chosen point in numbers, or what to do.
+priv fn dot_row(mut v: ui.View<Msg>, s: App, t: Track, a: shell.Area, side: Side) {
+    let (n, y) = (s.strand().len(), a.y + a.h - 14.0)
+    button(mut v, s, "Point before", a.x, y, 22.0, "", "chevron-left", Look { h: 24.0, off: n == 0 || s.dot == .Some(0) }, .Hand { step: .Walk { by: -1 } })
+    button(mut v, s, "Point after", a.x + 58.0, y, 22.0, "", "chevron-right", Look { h: 24.0, off: n == 0 || s.dot == .Some(n - 1) }, .Hand { step: .Walk { by: 1 } })
+    text(mut v, "point number", a.x + 40.0, y, if s.dot is .Some(i) { if i < n { "${i + 1}/$n" } else { "$n" } } else { "$n" }, 11.0, DIM, .Mid, 34.0)
+    if s.dot is .Some(i) { if i < n {
+        let (at, by) = (s.dial_value(.DotAt), s.dial_value(.DotBy))
+        text(mut v, "point beat", a.x + 88.0, y, "Beat", 12.0, DIM, .Left, s.name_room(.DotAt, 72.0, 40.0))
+        value_text(mut v, s, "point at", .DotAt, a.x + 160.0, y, 42.0, short_number(at, 2), 12.0)
+        value_text(mut v, s, "point by", .DotBy, a.x + 230.0, y, 62.0, "${short_number(by, 2).replace("-", "−")}${if side == .Swell { " dB" } else if s.wheel_side && side == .Clip { "%" } else { " st" }}", 12.0)
+        button(mut v, s, "Remove point", a.x + a.w - 21.0, y, 22.0, "", "trash-2", Look { h: 24.0, tip: "Remove this point" }, .Hand { step: .Drop { i } })
+        return
+    } }
+    text(mut v, "curve hint", a.x + 90.0, y, if t.kind != "Instrument" { "Only for notes that are alone" } else { "Click to add a point" }, 12.0, DIM, .Left, a.w - 90.0)
+}

@@ -9,6 +9,8 @@ enum Dial {
     /// A setting of the chosen clip's drummer.
     Beat { id: str }
     Knob { name: str }, Amount, Wet, ClipGain, FadeIn, FadeOut, Velocity, Length
+    /// How the chosen notes are played, and the chosen point of a curve.
+    Attack, Vibrato, Mute, DotAt, DotBy
     Tail, Makeup, Finish, Level { slot: str }, Tick, Tempo
 }
 
@@ -20,7 +22,8 @@ fn App.reach(s: App, d: Dial) -> (f64, f64, f64) {
         .Pan { .. } => (-100.0, 100.0, 0.0), .Send { .. } => (0.0, 100.0, 0.0), .Cue { .. } => (-60.0, 12.0, 0.0)
         .Knob { name } => (0.0, if name == "Root" { 127.0 } else { 100.0 }, s.usual_knob(name))
         .Amount | .Dose { .. } => (0.0, 100.0, 40.0), .Mix { fx } => (0.0, 100.0, s.usual_mix(fx)), .Ctl { .. } | .Gear { .. } | .Beat { .. } => (0.0, 0.0, 0.0), .Wet => (0.0, 100.0, 100.0), .ClipGain => (-48.0, 12.0, 0.0), .FadeIn => (0.0, 2000.0, 0.0), .FadeOut => (0.0, 2000.0, 0.0)
-        .Velocity => (1.0, 127.0, 96.0), .Length => (1.0, 64.0, 1.0), .Tail => (0.0, 15.0, 3.0), .Makeup => (-12.0, 12.0, 0.0), .Finish => (0.0, 100.0, 0.0)
+        .Velocity => (1.0, 127.0, 96.0), .Length => (1.0, 64.0, 1.0), .Attack => (-100.0, 100.0, 0.0), .Vibrato => (-1.0, 100.0, -1.0), .Mute => (0.0, 100.0, 0.0), .DotAt => { let (a, b) = s.dot_room(s.dot ?? 0); (a, b, a) }, .DotBy => if s.side() == .Some(.Swell) { (QUIETEST, LOUDEST, 0.0) } else if s.side() == .Some(.Bend) { (-BENDS, BENDS, 0.0) } else if s.wheel_side { (0.0, 100.0, 0.0) } else { (-WIDEST, WIDEST, 0.0) }
+        .Tail => (0.0, 15.0, 3.0), .Makeup => (-12.0, 12.0, 0.0), .Finish => (0.0, 100.0, 0.0)
         .Level { .. } => (-60.0, 0.0, -6.0), .Tick => (-60.0, 0.0, -15.0), .Tempo => (30.0, 300.0, 120.0)
     }
 }
@@ -61,6 +64,10 @@ fn App.dial_value(s: App, d: Dial) -> f64 {
         .FadeOut => if s.spot() is .Some(p) { song.tracks[p.0].clips[p.1].fade_out * 1000.0 } else { 0.0 }
         .Velocity => if s.chosen_note() is .Some(n) { n.velocity.to_f64() } else { 96.0 }
         .Length => if s.chosen_note() is .Some(n) { (n.length * 4.0).round_ties_even() } else { 1.0 }
+        .Attack => if s.chosen_note() is .Some(n) { n.how.attack.to_f64() } else { 0.0 }
+        .Vibrato => if s.chosen_note() is .Some(n) { (n.how.vibrato ?? -1).to_f64() } else { -1.0 }
+        .Mute => if s.chosen_note() is .Some(n) { n.how.mute.to_f64() } else { 0.0 }
+        .DotAt | .DotBy => { let (line, i) = (s.strand(), s.dot ?? 0); if i < line.len() { if d == .DotAt { line[i].at } else { line[i].v } } else { 0.0 } }
         .Tail => s.tail, .Makeup => s.makeup, .Finish => s.finish, .Tick => s.deck.click_gain, .Tempo => song.bpm
         .Level { slot } => if slot == "Main" { s.deck.main_level } else { s.deck.head_level }
     }
@@ -97,8 +104,17 @@ fn App.set_dial(mut s: App, d: Dial, v: f64) {
         .ClipGain => if s.spot() is .Some(p) { s.doc.song.tracks[p.0].clips[p.1].gain = v }
         .FadeIn => if s.spot() is .Some(p) { s.doc.song.tracks[p.0].clips[p.1].fade_in = v / 1000.0 }
         .FadeOut => if s.spot() is .Some(p) { s.doc.song.tracks[p.0].clips[p.1].fade_out = v / 1000.0 }
-        .Velocity => if s.chosen_note() is .Some(_) { s.doc.song.tracks[i].clips[s.clip ?? 0].notes[s.note ?? 0].velocity = v.to_i64() }
-        .Length => if s.chosen_note() is .Some(_) { s.doc.song.tracks[i].clips[s.clip ?? 0].notes[s.note ?? 0].length = v * 0.25 }
+        .Velocity | .Length | .Attack | .Vibrato | .Mute => for k in s.picked() {
+            let c = s.clip ?? 0
+            match d {
+                .Velocity => s.doc.song.tracks[i].clips[c].notes[k].velocity = v.to_i64()
+                .Length => s.doc.song.tracks[i].clips[c].notes[k].length = v * 0.25
+                .Attack => s.doc.song.tracks[i].clips[c].notes[k].how.attack = v.round().to_i32()
+                .Vibrato => s.doc.song.tracks[i].clips[c].notes[k].how.vibrato = if v < 0.0 { .None } else { .Some(v.round().to_i32()) }
+                _ => s.doc.song.tracks[i].clips[c].notes[k].how.mute = v.round().to_i32()
+            }
+        }
+        .DotAt | .DotBy => { let (line, k) = (s.strand(), s.dot ?? 0); if k < line.len() { if d == .DotAt { s.put_dot(k, v, line[k].v) } else { s.put_dot(k, line[k].at, v) } } }
         .Tail => { s.tail = v; s.export_peak = .None }
         .Makeup => { s.makeup = v; s.hear_master() }
         .Finish => { s.finish = v; s.hear_master() }
@@ -114,13 +130,16 @@ fn App.turn(mut s: App, d: Dial, slide: shell.Slide) {
     if s.control_of(d) is .Some(c) { s.turn_control(d, c, slide); return }
     let (low, high, usual) = s.reach(d)
     match slide {
-        .Begin { n } => { s.begin(); s.set_dial(d, n.to_f64()) }
-        .Move { n } => s.set_dial(d, n.to_f64())
+        .Begin { n } => { s.begin(); s.slide_to(d, n.to_f64()) }
+        .Move { n } => s.slide_to(d, n.to_f64())
         .End => s.finish()
-        .Step { by } => { s.begin(); s.set_dial(d, std.num.clamp(s.dial_value(d) + by.to_f64(), low, high)); s.finish() }
+        .Step { by } => { s.begin(); s.slide_to(d, std.num.clamp(s.dial_value(d) + by.to_f64(), low, high)); s.finish() }
         .Reset => { s.begin(); s.set_dial(d, usual); s.finish() }
     }
 }
+
+/// A slider of several notes moves them together. A typed number is the same for all of them.
+priv fn App.slide_to(mut s: App, d: Dial, v: f64) { if s.more.len() > 0 && (d == .Velocity || d == .Length) { s.shift_notes(d, v) } else { s.set_dial(d, v) } }
 
 /// The same for a control with a scale of its own. Its slider counts stops.
 priv fn App.turn_control(mut s: App, d: Dial, c: tone.Control, slide: shell.Slide) {

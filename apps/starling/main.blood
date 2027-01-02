@@ -677,6 +677,10 @@ fn App.named_step(s: App, name: str) -> Vec<Msg> {
         "Bar" => return [Msg.Menu { step: .Toggle { i } }]
         "Mix" => if part.len() == 2 { return [Msg.Go { tool: .Mix }, Msg.Touch { t: .Wheel { dx: 0.0, dy: 0.0 - n.to_f32() }, x: s.info.w / 2.0, y: s.info.h / 2.0, alt: false, shift: false }] }
         "Open" => for (label, e) in [("Notes", Edit.Notes), ("Steps", .Steps), ("Audio", .Audio), ("Takes", .Takes), ("Instrument", .Instrument), ("Chain", .Chain), ("Clip", .Clip), ("None", .None)] { if part.len() == 2 && part[1] == label { return [Msg.Open { edit: e }] } }
+        "Touch" => for a in [Side.Stroke, .Bend, .Swell, .Clip] { if name == "Touch ${a.word()}" { return [Msg.Hand { step: .Page { side: a } }] } }
+        "Mark" => return [Msg.Hand { step: .Quick { name: name[5..name.len()].clone() } }]
+        "Shape" => if part.len() > 1 { return [Msg.Hand { step: .Shape { name: name[6..name.len()].clone() } }] }
+        "Point" => return [Msg.Hand { step: .Walk { by: if n < 0.0 { -1 } else { 1 } } }]
         "Chord" => return [Msg.Degree { i, keep: true }]
         "Key" => if part.len() == 2 { return [Msg.KeyDown { ch: part[1].byte(0).to_u32(), again: false }] }
         _ => ()
