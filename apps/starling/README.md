@@ -1,6 +1,6 @@
 # Starling
 
-Starling is a multitrack editor for recorded audio, MIDI performances and drawn notes, for Windows 10 and later and Apple Silicon Macs. It is written in Blood and uses only Blood, its first-party packages and what the system provides. The download is about 3.3 MB. Drop a song, audio file or MIDI file on the window to open it.
+Starling is a multitrack editor for recorded audio, MIDI performances and drawn notes, for Windows 10 and later and Apple Silicon Macs. It is written in Blood and uses only Blood, its first-party packages and what the system provides. The download is about 4.3 MB. Drop a song, audio file or MIDI file on the window to open it.
 
 - On Apple Silicon, open the `.dmg` file and drag Starling to Applications, or unpack the zip. Then open `Starling.app` or double-click a `.starling` project in Finder. The app is ad hoc signed and has no Apple notarization.
 - On Windows, open the `-setup.exe` file to install Starling for your account, or unpack the zip and run `Starling.exe`. Keep `StarlingMCP.exe` and the `_internal` folder next to it, and save your songs somewhere else.

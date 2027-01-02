@@ -71,10 +71,10 @@ fn Table.face(b: Table, a: shell.Area, tab: str, part: u64) -> Face {
     let side: f32 = 0.0
     if p.parts.len() > 1 || q.pic != .None {
         let two = p.parts.len() > 6
-        side = if two { 190.0 } else { 150.0 }
+        side = if two { 214.0 } else { 150.0 }
         let rows = if two { (p.parts.len() + 1) / 2 } else { p.parts.len() }
         let h = std.num.min(27.0, c.h / std.num.max(1, rows).to_f32())
-        let w = if two { 95.0 } else { 150.0f32 }
+        let w = if two { 107.0 } else { 150.0f32 }
         if p.parts.len() > 1 { for i in 0..p.parts.len() { f.parts.push((p.parts[i].name.clone(), area(c.x + (i / rows).to_f32() * w, c.y + (i % rows).to_f32() * h, w - 4.0, h - 3.0))) } }
         let top = c.y + (if p.parts.len() > 1 { rows.to_f32() * h + 5.0 } else { 0.0 })
         if q.pic is .Steps { f.pics.push((.Steps, area(c.x, c.y, c.w, std.num.max(60.0, c.h - 46.0)))); f.cells = spread(q.controls, area(c.x, c.y + c.h - 40.0, c.w, 40.0)); return f }
