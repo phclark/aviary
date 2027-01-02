@@ -2,7 +2,8 @@
 /// `listen effects <folder>` writes sounds as they are and with effects.
 /// `listen controls` prints every effect with its controls, for its README.
 /// `listen kit` measures the drum kit, `listen pieces` each of its keys, `listen drummer <folder>` writes styles
-/// and kits, and `listen notes <style> <player> <complexity>` prints four bars as a grid.
+/// and kits, and `listen notes <style> <player> <complexity>` prints four bars as a grid, also in other meters with `<top> <bottom>`.
+/// `listen feel <folder>` writes tracks that follow the drummer, and the drummer in other meters.
 namespace listen
 
 fn say(s: str) needs { std.sys.Stdio } { std.sys.Stdio.write_out("${s}\n") ?? () }
@@ -76,11 +77,12 @@ pub fn main() fails { std.sys.IoError } { provide { std.sys.Host } {
     let a = std.os.args()
     let what = if a.len() > 0 { a[0].clone() } else { "" }
     if what == "pace" { pace() }
-    else if what == "notes" && a.len() > 3 { show_notes(a[1], std.num.parse_u64(a[2]) ?? 0, std.num.parse_f64(a[3]) ?? 50.0) }
+    else if what == "notes" && a.len() > 3 { show_notes(a[1], std.num.parse_u64(a[2]) ?? 0, std.num.parse_f64(a[3]) ?? 50.0, if a.len() > 5 { std.num.parse_u64(a[4]) ?? 4 } else { 4 }, if a.len() > 5 { std.num.parse_u64(a[5]) ?? 4 } else { 4 }) }
     else if what == "kit" { pace_kit(); pace_drummer() }
     else if what == "drummer" && a.len() > 1 { show_drummer(a[1])? }
+    else if what == "feel" && a.len() > 1 { show_feel(a[1])?; show_meters(a[1])?; pace_feel() }
     else if what == "pieces" { show_pieces() }
     else if what == "effects" && a.len() > 1 { show_effects(a[1])? }
     else if what == "controls" { describe() }
-    else { say("listen pace | controls | effects <folder> | kit | pieces | drummer <folder> | notes <style> <player> <complexity>") }
+    else { say("listen pace | controls | effects <folder> | kit | pieces | drummer <folder> | notes <style> <player> <complexity> [<top> <bottom>] | feel <folder>") }
 } }

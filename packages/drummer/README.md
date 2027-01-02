@@ -73,7 +73,32 @@ pub fn beat(set: Settings, bars: u64, seed: u64) -> Vec<Stroke>
 | Techno | `techno` | 132 | Warehouse | Straight, Rolling, Hypnotic, Broken, Peak |
 | Drum and bass | `dnb` | 172 | Break | Two step, Old break, Roller, Half step, Ride out |
 
-Fills take a beat, two beats or a bar. They come first at the end of every second phrase, then of each phrase, then in the middle, then in every bar. Meters other than four keep the first beat and a backbeat before the next bar. 6/8, 9/8 and 12/8 count in groups of three.
+Fills take a beat, two beats or a bar. They come first at the end of every second phrase, then of each phrase, then in the middle, then in every bar.
+
+### Meters
+
+```blood
+pub enum Fit { Written, Adapted, Poor }
+pub fn fit(style: str, top: u64, bottom: u64) -> Fit
+```
+
+`fit` says whether a style makes sense in a meter: it has patterns written for it, one in four is made to fit, or it is better left alone. `beat` plays in any case.
+
+| Meter | Written | Adapted | Poor |
+| --- | --- | --- | --- |
+| 4/4, 2/2 | all | | |
+| 2/4 | Rock, Country, Latin | the others | Reggae, Hip-hop |
+| 3/4 | Rock, Pop, Soul, Country, Jazz, Brushes, Blues | Funk, Metal, Latin, Afrobeat, Hip-hop | Reggae and the dance styles |
+| 5/4, 7/4 | as in 3/4 | as in 3/4 | as in 3/4 |
+| 6/8, 12/8 | Rock, Pop, Soul, Blues, Afrobeat, Latin | the other bands, Jazz, Brushes, Hip-hop, and Reggae in 12/8 | the dance styles, and Reggae in 6/8 |
+| 7/8 | | the bands, Latin, Afrobeat, Hip-hop | the dance styles, Reggae, and styles in threes |
+| anything else | | | all |
+
+- A waltz has the first beat in the feet and the other two in the hands. 6/8 is two beats of three eighths with the backbeat on the second, and 12/8 is two of those. The player called Stomp plays a march in 2/4, Honky-tonk a polka.
+- 5/4 is a bar of three and half a bar of four. 7/4 is a bar of four and a bar of three. 7/8 is 4/4 without its last eighth.
+- In 2/4, whoever has no rows of their own plays a bar of four in two halves.
+- Fills, the count-in and the short stop follow the meter. 6/8 is counted in with all six eighths. Swing does nothing in 6/8 and 12/8.
+- The dance styles are Disco, House, Techno and Drum and bass.
 
 ## The feel for other tracks
 
@@ -127,10 +152,13 @@ A hit is up to 128 partials that ring and fade, and up to four bursts of filtere
 | `acoustic.blood`, `machines.blood` | The recipe of each piece |
 | `balance.blood`, `kits.blood` | Levels of the pieces, and ready-made kits |
 | `beat.blood` | The drummer: settings, meter, form, hands and timing |
+| `feel.blood` | What the drummer's timing does to other tracks |
+| `meters.blood` | Patterns for meters other than four, and which styles they suit |
 | `grooves.blood`, `grooves_more.blood`, `fills.blood` | What is played, as rows of digits and letters |
-| `kit_tests.blood`, `beat_tests.blood` | Tests |
+| `kit_tests.blood`, `beat_tests.blood`, `feel_tests.blood`, `meters_tests.blood` | Tests |
+| `old_song_tests.blood` | What 0.2.0 played in 4/4, which songs rely on |
 
-To read a pattern as a grid, run `listen notes <style> <player> <complexity>` from `tools/listen`. `listen pieces` measures each key, and `listen drummer <folder>` writes examples.
+To read a pattern as a grid, run `listen notes <style> <player> <complexity> [<top> <bottom>]` from `tools/listen`. `listen pieces` measures each key, and `listen drummer <folder>` writes examples. `listen feel <folder>` writes a bass and a guitar with and without the feel, and each style in its other meters.
 
 ## Measured
 
@@ -149,6 +177,7 @@ The tests check, among others:
 | Velocity 1 against 0.3 | 9 to 22 dB louder, and brighter |
 | Tuning of kick and conga from -5 to 7 half steps | within 2% |
 | Every style with its own kit and a fill | peaks below 0.95 |
+| A track that follows, where the kick plays, in every style | within 9 ms of the kick, and two such tracks within 4 ms of each other |
 | Backbeats, kicks on every beat, fills, crashes, hands, meters, swing | as written above, for every style |
 
 Nobody has listened to this yet. Numbers show that pieces ring, stop, and sit at sensible levels, and that the patterns follow their rules. They don't show whether a cymbal sounds like metal or a groove feels good.

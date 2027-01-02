@@ -1,20 +1,38 @@
 /// Prints what the drummer plays as a grid, to read it like a score.
 namespace listen
 
-fn show_notes(style: str, player: u64, complexity: f64) needs { std.sys.Stdio } {
-    let s = drummer.Settings.new(style, player)
-    for p in [("complexity", complexity), ("looseness", 0.0), ("swing", 0.0), ("fills", 30.0), ("fill_size", 60.0)] { s.set(p.0, p.1) }
-    let list = drummer.beat(s, 4, 1)
-    say("${style}, ${drummer.players(style)[player].0}, complexity ${short(complexity, 0)}")
+/// Each line is a drum, each digit how hard it is hit from 0 to 9. A place is a sixteenth, or a third of a beat
+/// in styles that go in threes. Spaces part the beats. A plus sign has more notes than fit in the place.
+fn grid_of(set: drummer.Settings, bars: u64, seed: u64) -> str {
+    let list = drummer.beat(set, bars, seed)
+    let long = set.top.to_f64() * 4.0 / set.bottom.to_f64()
+    let six = set.bottom >= 8 && set.top % 3 == 0 && set.top >= 6
+    let per: u64 = if (set.style == "jazz" || set.style == "brushes" || set.style == "blues") && !six { 3 } else { 4 }
+    let (in_bar, group) = ((long * per.to_f64() + 0.5).to_u64(), if six { 6 } else { per })
+    let out = ""
     for k in drummer.keys() {
         let row = ""
         let any = false
-        for i in 0..96u64 {
-            if i % 24 == 0 { row.push("|") } else if i % 6 == 0 { row.push(" ") }
-            let found = "."
-            for n in list { if n.key == k.0 && (n.beat * 6.0 + 0.01).floor().to_u64() == i { found = "${(n.velocity * 9.99).floor().to_u64()}"; any = true } }
-            row.push(found)
+        for i in 0..in_bar * bars {
+            if i % in_bar == 0 { row.push("|") } else if i % in_bar % group == 0 { row.push(" ") }
+            let (n, found) = (0u64, ".")
+            for s in list { if s.key == k.0 && (s.beat * per.to_f64() + 0.02).floor().to_u64() == i { n += 1; found = "${(s.velocity * 9.99).floor().to_u64()}"; any = true } }
+            row.push(if n > 1 { "+" } else { found })
         }
-        if any { say("${wide(k.1, 18)} ${row}") }
+        if any { out.push("${wide(k.1, 18)} ${row}|\n") }
     }
+    move out
+}
+
+fn plain(style: str, player: u64, complexity: f64, top: u64, bottom: u64) -> drummer.Settings {
+    let s = drummer.Settings.new(style, player)
+    s.top = top
+    s.bottom = bottom
+    for p in [("complexity", complexity), ("looseness", 0.0), ("swing", if style == "jazz" || style == "brushes" || style == "blues" { 100.0 } else { 0.0 }), ("fills", 30.0), ("fill_size", 60.0)] { s.set(p.0, p.1) }
+    move s
+}
+
+fn show_notes(style: str, player: u64, complexity: f64, top: u64, bottom: u64) needs { std.sys.Stdio } {
+    say("${style}, ${drummer.players(style)[player].0}, complexity ${short(complexity, 0)}, ${top}/${bottom}")
+    say(grid_of(plain(style, player, complexity, top, bottom), 4, 1))
 }

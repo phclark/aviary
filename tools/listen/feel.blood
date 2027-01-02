@@ -1,0 +1,108 @@
+/// Other tracks that follow the drummer, and the drummer in meters other than four.
+namespace listen
+
+/// A note of the bass or the guitar: where it is written, its key, how hard, and how long it rings.
+@derive(Copy) struct Tone { beat: f64, key: i64, loud: f64, rings: f64 }
+
+fn bass_line(style: str, bars: u64) -> Vec<Tone> {
+    let steps: Vec<(f64, i64)> = match style {
+        "jazz" => [(0.0f64, 0i64), (1.0, 4), (2.0, 7), (2.666667, 9), (3.0, 10), (3.333333, 9), (3.666667, 7)]
+        "hiphop" => [(0.0f64, 0i64), (0.75, 0), (1.5, 7), (2.25, 10), (2.5, 12), (3.25, 7), (3.75, 5)]
+        _ => [(0.0f64, 0i64), (0.5, 0), (1.5, 7), (2.0, 5), (2.5, 7), (3.5, 10)]
+    }
+    let out: Vec<Tone> = []
+    for b in 0..bars { for (at, up) in steps { out.push(Tone { beat: b.to_f64() * 4.0 + at, key: ROOTS[b % 4] - 12 + up, loud: if at == 0.0 { 0.42 } else { 0.34 }, rings: 0.9 }) } }
+    move out
+}
+fn guitar_part(style: str, bars: u64) -> Vec<Tone> {
+    let steps: Vec<f64> = match style { "jazz" => [1.0f64, 2.5], "hiphop" => [0.5f64, 1.75, 2.5, 3.75], _ => [1.0f64, 2.5, 3.0] }
+    let out: Vec<Tone> = []
+    for b in 0..bars { for at in steps { for up in [12i64, if b % 4 == 0 { 15 } else { 16 }, 19, 22] { out.push(Tone { beat: b.to_f64() * 4.0 + at, key: ROOTS[b % 4] + up, loud: 0.13, rings: 0.5 }) } } }
+    move out
+}
+
+fn mixed(mut out: Vec<f32>, notes: [Tone], f: drummer.Feel, player: u64, amount: f64, bpm: f64, pan: f64) {
+    for n in notes {
+        let m = f.at(n.beat, player, amount)
+        pluck(mut out, std.num.max(0.0, n.beat + m.by) * 60.0 / bpm, hz_of(n.key), n.loud * m.force, n.rings, 0.3, pan)
+    }
+}
+
+/// A bass and a guitar with the drummer, as written and with the feel, and where each bass note ends up.
+fn show_feel(folder: str) needs { std.sys.Fs, std.sys.Stdio } fails { std.sys.IoError } {
+    std.sys.Fs.make_dir_all(folder)?
+    for (style, player, swing, push) in [("soul", 2u64, 55.0f64, 14.0f64), ("hiphop", 2, 70.0, 12.0), ("jazz", 0, 100.0, 0.0)] {
+        let set = drummer.Settings.new(style, player)
+        set.set("swing", swing)
+        set.set("push", push)
+        let (bars, bpm) = (8u64, set.bpm)
+        let (notes, f) = (drummer.beat(set, bars, 3), drummer.feel(set, bars, 3))
+        let (low, high) = (bass_line(style, bars), guitar_part(style, bars))
+        let drums = perform(drummer.kit_for(style), notes, 32.0, bpm).0
+        for (name, amount) in [("without the feel", 0.0f64), ("with the feel", 100.0)] {
+            let all = drums.clone()
+            mixed(mut all, low, f, 1, amount, bpm, 0.0)
+            mixed(mut all, high, f, 2, amount, bpm, 0.3)
+            save("${folder}/feel ${style}, bass and guitar ${name}.wav", all)?
+        }
+        let ms = 60000.0 / bpm
+        let text = "${style}, ${drummer.players(style)[player].0}, ${short(bpm, 0)} bpm, swing ${short(swing, 0)}, drag ${short(push, 0)} ms\n\nThe first two bars of the bass. Times in ms from where the note is written. The nearest drum is the kick or\nsnare within an eighth of a beat of the moved note, if there is one.\n\n  beat   bass follows   guitar there   nearest drum   force\n"
+        for n in low {
+            if n.beat >= 8.0 { break }
+            let (a, b) = (f.at(n.beat, 1, 100.0), f.at(n.beat, 2, 100.0))
+            let near = ""
+            let best = 0.125f64
+            for s in notes { if (s.key == 36 || s.key == 38 || s.key == 40) && (s.beat - n.beat - a.by).abs() < best { best = (s.beat - n.beat - a.by).abs(); near = "${short((s.beat - n.beat) * ms, 1)} ${if s.key == 36 { "kick" } else { "snare" }}" } }
+            text.push("${wide(short(n.beat, 2), 9)}${wide(short(a.by * ms, 1), 15)}${wide(short(b.by * ms, 1), 15)}${wide(near, 15)}${short(a.force, 2)}\n")
+        }
+        std.sys.Fs.write("${folder}/feel ${style}.txt", std.bytes.of_str(text))?
+    }
+}
+
+/// Every meter that a style has rows for: a sound of one player, and all five to read.
+fn show_meters(folder: str) needs { std.sys.Fs, std.sys.Stdio } fails { std.sys.IoError } {
+    std.sys.Fs.make_dir_all(folder)?
+    let meters: [(u64, u64, u64); 6] = [(3, 4, 8), (6, 8, 8), (12, 8, 4), (2, 4, 8), (5, 4, 4), (7, 4, 4)]
+    for (top, bottom, bars) in meters {
+        for s in drummer.styles() {
+            if drummer.fit(s.id, top, bottom) != .Written { continue }
+            // Five and seven are put together from the others, so two styles say enough.
+            if (top == 5 || top == 7) && s.id != "rock" && s.id != "jazz" { continue }
+            let name = "${top}-${bottom} ${s.name}"
+            let player: u64 = if top == 2 && s.id == "rock" { 4 } else { 0 }
+            let set = drummer.Settings.new(s.id, player)
+            set.top = top
+            set.bottom = bottom
+            for v in [("complexity", 55.0f64), ("fills", 50.0), ("fill_size", 80.0), ("ending", 1.0)] { set.set(v.0, v.1) }
+            let beats = (bars + 1).to_f64() * top.to_f64() * 4.0 / bottom.to_f64()
+            save("${folder}/${name}.wav", perform(drummer.kit_for(s.id), drummer.beat(set, bars + 1, 2), beats, set.bpm).0)?
+            let text = "${s.name} in ${top}/${bottom}. Four bars of each player, with a fill at the end.\n"
+            for p in 0..5u64 { for c in [0.0f64, 50.0, 100.0] { text.push("\n${drummer.players(s.id)[p].0}, complexity ${short(c, 0)}\n${grid_of(plain(s.id, p, c, top, bottom), 4, 1)}") } }
+            std.sys.Fs.write("${folder}/${name}.txt", std.bytes.of_str(text))?
+        }
+    }
+    let table = "${wide("", 16)}"
+    let all: [(u64, u64); 9] = [(4, 4), (2, 4), (3, 4), (5, 4), (7, 4), (6, 8), (12, 8), (7, 8), (9, 8)]
+    for (top, bottom) in all { table.push(wide("${top}/${bottom}", 9)) }
+    for s in drummer.styles() {
+        table.push("\n${wide(s.name, 16)}")
+        for (top, bottom) in all { table.push(wide(match drummer.fit(s.id, top, bottom) { .Written => "written", .Adapted => "adapted", .Poor => "-" }, 9)) }
+    }
+    std.sys.Fs.write("${folder}/which style suits which meter.txt", std.bytes.of_str("${table}\n"))?
+    say(table)
+}
+
+/// How long it takes to make a feel, and to ask it for one note.
+fn pace_feel() needs { std.sys.Stdio } {
+    let set = drummer.Settings.new("funk", 0)
+    set.set("complexity", 100.0)
+    let a = std.perf.now_ns()
+    let _ = drummer.beat(set, 64, 1)
+    let b = std.perf.now_ns()
+    let f = drummer.feel(set, 64, 1)
+    let c = std.perf.now_ns()
+    let sum = 0.0f64
+    for i in 0..100000u64 { sum += f.at((i % 25600).to_f64() / 100.0, 1, 100.0).by }
+    let d = std.perf.now_ns()
+    say("64 bars: the beat ${short((b - a).to_f64() / 1.0e6, 2)} ms, its feel ${short((c - b).to_f64() / 1.0e6, 2)} ms, one note ${short((d - c).to_f64() / 100000.0, 0)} ns (${short(sum, 1)})")
+}

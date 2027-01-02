@@ -1,0 +1,233 @@
+/// What the players do when the music isn't in four. Each row here takes the place of the player's row in
+/// `grooves.blood`; the cymbal, the kind of backbeat and the second player's instruments stay theirs. A row
+/// that is left out is silent.
+///
+/// A bar of 3/4 has 12 places, or 9 in styles that go in threes. 6/8 and 12/8 share their rows: a group of
+/// three eighths has 6 places, so 12 make a bar of 6/8 and 24 a bar of 12/8 or two of 6/8. 2/4 has 8.
+namespace drummer
+
+/// How well a style goes with a meter: written for it, a pattern in four made to fit, or better left alone.
+@derive(Copy, Eq) pub enum Fit { Written, Adapted, Poor }
+
+/// Whether a style makes sense in a meter. `beat` plays in any case.
+pub fn fit(style: str, top: u64, bottom: u64) -> Fit {
+    let s = style_of(style)
+    let machine = match s.id { "disco" | "house" | "techno" | "dnb" => true, _ => false }
+    match family_of(top, bottom) {
+        .Four => .Written
+        .Two => match s.id { "country" | "latin" | "rock" => .Written, "reggae" | "hiphop" => .Poor, _ => .Adapted }
+        .Three => if turns(s.id, .Three).len() > 0 { .Written } else if machine || s.id == "reggae" { .Poor } else { .Adapted }
+        .Six => if turns(s.id, .Six).len() > 0 { .Written } else if machine || (s.id == "reggae" && top == 6) { .Poor } else { .Adapted }
+        // Five and seven are a bar of three and a part of one in four, so they need both.
+        .Five | .Seven => if turns(s.id, .Three).len() > 0 { .Written } else if machine || s.id == "reggae" { .Poor } else { .Adapted }
+        .Other => if bottom == 8 && top == 7 && s.per == 4 && !machine && s.id != "reggae" { .Adapted } else { .Poor }
+    }
+}
+
+@derive(Copy, Eq) enum Family { Four, Two, Three, Six, Five, Seven, Other }
+fn family_of(top: u64, bottom: u64) -> Family {
+    if bottom == 8 && (top == 6 || top == 12) { return .Six }
+    if bottom == 2 { return if top == 2 { .Four } else { .Other } }
+    if bottom != 4 { return .Other }
+    match top { 4 => .Four, 2 => .Two, 3 => .Three, 5 => .Five, 7 => .Seven, _ => .Other }
+}
+
+struct Turn { player: u64, kick: str = "", snare: str = "", ghost: str = "", time: str = "", open: str = "", foot: str = "", hand: str = "", other: str = "", toms: str = "" }
+
+/// The player's groove with the rows for a meter. Nothing when none were written.
+fn turned(g: Groove, style: str, player: u64, family: Family) -> Option<Groove> {
+    for t in turns(style, family) {
+        if t.player != player { continue }
+        return .Some(Groove {
+            name: g.name.clone(), hint: g.hint.clone(), back: g.back, cymbal: g.cymbal, first: g.first, second: g.second, late: g.late
+            kick: t.kick.clone(), snare: t.snare.clone(), ghost: t.ghost.clone(), time: t.time.clone(), open: t.open.clone(), foot: t.foot.clone(), hand: t.hand.clone(), other: t.other.clone(), toms: t.toms.clone()
+        })
+    }
+    .None
+}
+
+fn turns(style: str, family: Family) -> Vec<Turn> {
+    match family { .Three => in_three(style), .Six => in_six(style), .Two => in_two(style), _ => [] }
+}
+
+/// Waltzes: the first beat in the feet, the other two in the hands, and the third a little heavier.
+fn in_three(style: str) -> Vec<Turn> {
+    match style {
+        "rock" => [
+            Turn { player: 0, kick: "9... .... ..../9... ..7. ..../9... ..7. ...6", snare: ".... .... 9...", ghost: "//...2 .2.. ....", time: "8... 6... 7.../8.5. 6.5. 7.5./8.5. 6.5. 7.54", open: "//.... .... ..7." }
+            Turn { player: 1, kick: "9... 7... 7.../9... 7.7. 7.../9.6. 7.7. 7.6.", snare: ".... .... 9...", ghost: "//.... ...3 ....", time: "8.6. 8.6. 8.6.", open: "//.... .... ..8." }
+            Turn { player: 2, kick: "9... .... ..../9... .... ..6./9..7 .... ..6.", snare: ".... 8... 9...", time: "7... 7... 7.../7... 7... 7.../8.5. 8.5. 8.5.", hand: "//.... 6... 7..." }
+            Turn { player: 3, kick: "9... .... .... 9... .... ..../9... .... ..6. 9... ..7. ..../9..6 .... ..6. 9... ..7. ...6", snare: ".... .... 9...", ghost: "//...2 .... .... ...2 .2.. ....", time: "8... 7... 7.../8.5. 7.5. 7.5.", foot: "/.... 5... 5..." }
+            Turn { player: 4, kick: "9... .... ..../9... ..7. ..../9..6 ..7. ....", snare: ".... .... 9...", toms: "L... L... L.../L.l. L.l. L.l./L.l. L.ll L.l.", hand: "/.... 5... 6..." }
+        ]
+        "pop" => [
+            Turn { player: 0, kick: "9... .... ..../9... .... ..6./9..6 .... ..6.", snare: ".... .... 9...", time: "7... 5... 5.../7.5. 6.5. 6.5./7.5. 6.5. 6453", hand: "//5353 5353 5353" }
+            Turn { player: 1, kick: "9... 9... 9...", snare: ".... .... 8...", time: "..7. ..7. ..7./4.7. 4.7. 4.7./4373 4373 4373", hand: "/.... 5... 7..." }
+            Turn { player: 2, kick: "9... .... ..../9..6 .... ..../9..6 ...5 ....", snare: ".... .... 9...", ghost: "//.... .2.. ...2", time: "7.5. 6.5. 7.5./7353 6353 6353", open: "//.... .... ..6." }
+            Turn { player: 3, kick: "8... .... ..../8... ..5. ..../8... ..5. ...4", snare: ".... .... 8...", time: "6... 4... 5.../6.4. 5.4. 5.4./6.4. 5.4. 5.43", hand: "/4.3. 4.3. 4.3." }
+            Turn { player: 4, kick: "9... .... ..../9..7 .... ..../9..7 ..6. ....", snare: ".... 7... 8...", time: "6.4. 6.4. 6.4.", hand: ".... 7... 8...", other: "/..5. ..5. ..5./5353 5353 5353" }
+        ]
+        "soul" => [
+            Turn { player: 0, kick: "9... .... ..../9.6. .... ..6./9.6. ..6. ..6.", snare: ".... 7... 8.../7... 7... 8.../7... 7... 8.7.", time: "6.4. 6.4. 6.4.", hand: ".... 5... 7.../..5. 5.5. 7.5." }
+            Turn { player: 1, kick: "8... .... ..../8... .... ..6./8..5 .... ..6.", snare: ".... 6... 8...", ghost: "//.... ...2 ...2", time: "6... 5... 5.../6.4. 5.4. 5.4.", foot: "/.... 5... 5...", hand: "//5353 6353 6353" }
+            Turn { player: 2, kick: "9... .... ..../9..5 .... ..7./9..5 ..6. ..7.", snare: ".... .... 9...", ghost: "/.... ...2 ..../..2. .2.2 ...2", time: "6.4. 6.4. 6.4./6.4. 6.4. 6.4./6343 6343 6343" }
+            Turn { player: 3, kick: "8... .... ..../8... ..5. ..../8... ..5. ...4", snare: ".... .... 7.../.... .... 7.../.... ...4 7...", time: "5.3. 4.3. 4.3.", hand: "4343 5343 5343" }
+            Turn { player: 4, kick: "9... 7... 7.../9.6. 7... 7.../9.6. 7.6. 7...", snare: ".... 7... 9.../.... 7..5 9.../.... 7..5 9..6", time: "7.5. 7.5. 7.5.", open: "//.... .... ..7.", hand: ".... 6... 7..." }
+        ]
+        "country" => [
+            Turn { player: 0, kick: "8... .... ..../8... 5... 5.../8... 5... 5.5.", snare: "3.3. 6.3. 7.3./3343 7343 7343/3343 7343 7348", foot: "/..5. ..5. ..5." }
+            Turn { player: 1, kick: "8... .... ..../8... .... ..4./8..4 .... ..5.", snare: ".... 6... 7...", time: "5... 5... 5.../5.4. 5.4. 5.4./6343 6343 6343" }
+            Turn { player: 2, kick: "9... .... ..../9... .... ..6./9... ..5. ..6.", snare: ".... .... 9...", time: "6... 5... 5.../7.4. 6.4. 6.4.", foot: "/.... 5... 5...", hand: "//.... 5... 6..." }
+            Turn { player: 3, kick: "7... .... ..../7... .... ..4./7... ..4. ..4.", snare: ".... 5... 6.../.... 5... 6.../..2. 5..2 6..2", time: "4.3. 4.3. 4.3.", hand: "//4353 4353 4353" }
+            Turn { player: 4, kick: "9... .... ..../9... .... ..6./9..5 .... ..6.", snare: ".... 7... 9...", ghost: "/.... ..2. ..2./..2. ..2. ..2.", time: "..7. ..7. ..7./5.7. 5.7. 5.7.", open: "//.... .... ..6." }
+        ]
+        "jazz" => [
+            Turn { player: 0, kick: "... ... .../3.. ... .../3.. ..3 ...", snare: "... ... .../... ... ..3/... ..3 ..4", time: "8.. 7.. 7../8.. 7.5 7../8.. 7.5 7.5", foot: "... 6.. ..." }
+            Turn { player: 1, kick: "4.. 3.. 3..", snare: "... ... .../... ... ..3/... ..2 ..4 ... .3. ...", time: "7.. 7.. 7../8.. 7.5 7../8.. 7.5 7.5", foot: "... 5.. 5.." }
+            Turn { player: 2, kick: "... ... .../3.. ... ..5 ... ..4 .../3.. ..5 .5. ... ..6 5..", snare: "... ... ..3/... ..4 ... ..3 ... 4../..3 5.. ..4 .3. ..5 .4.", time: "8.. 7.5 7../8.. 7.5 7.. 7.5 7.. 7.5", foot: "... 6.. ..." }
+            Turn { player: 3, kick: "5.. ... .../5.. ... 3../5.. ..3 3..", snare: "... ... .../... 3.. 4../... 3.. 4.3", time: "... 7.. 7.5", open: "8.. ... ..." }
+            Turn { player: 4, kick: "6.. ... .../6.. ... ..4/6.. ..3 ..5", snare: "... ... .../... 3.. 4../... 4.3 4..", time: "8.. 6.. 7../8.. 7.5 7../8.. 6.5 7.5", foot: "... 5.. 5.." }
+        ]
+        "brushes" => [
+            Turn { player: 0, kick: "4.. ... .../4.. ... .../4.. ... ..2", snare: "... ... .../... 4.. 4../... 4.. 4.3", time: "6.. ... ...", foot: "... 5.. 5.." }
+            Turn { player: 1, kick: "3.. 3.. 3..", snare: "5.. 6.. 6../5.. 7.4 6../5.. 7.4 6.4", time: "5.. ... ...", foot: "... 6.. ..." }
+            Turn { player: 2, kick: "4.. ... ...", snare: "... 4.. 5../... 5.. 5.3/..3 5.. 5.3", time: "5.. 5.. 5..", foot: "... 5.. 5.." }
+            Turn { player: 3, kick: "3.. 3.. 3../3.. 3.. 3.4", snare: "... ... .../... ... ..3/..3 ... 4.3", time: "6.. 7.. 6../6.. 7.4 6../6.. 7.4 6.4", foot: "... 6.. ..." }
+            Turn { player: 4, kick: "6.. ... .../6.. ... .../6.. ... ..3", snare: "... 5.. 5../... 5.. 5../..2 5.. 5..", time: "6.. ... ...", foot: "... 5.. 5.." }
+        ]
+        "blues" => [
+            Turn { player: 0, kick: "9.. ... .../9.. ... ..6/9.. ..5 ..7", snare: "... ... 9..", ghost: "/... ... .../... ..2 ...", time: "7.. 6.. 6../7.5 6.5 6.5" }
+            Turn { player: 1, kick: "9.. 6.. 6..", snare: "... ... 9../3.3 6.3 9.3/4.4 6.4 9.5", time: "7.5 6.5 6.5" }
+            Turn { player: 2, kick: "9.. ... .../9.. ... ..6/9.. ..5 ..6", snare: "... ... 9..", ghost: "//..2 ..2 ...", time: "755 655 655" }
+            Turn { player: 3, kick: "9.. ... .../9.. ..6 .../9.5 ..6 ..6", snare: "... 7.. 9..", time: "8.. 7.. 7../8.5 7.5 7.5", hand: "//... 5.. 6.." }
+            Turn { player: 4, kick: "9.. ... ... 6.. ... .../9.. ... ... 7.. ... .../9.. ..5 ... 7.. ..5 ...", snare: "... ... ... ... ... 9..", ghost: "/.2. .2. .2./.2. .3. .2.", time: "7.6 6.6 6.6" }
+        ]
+        _ => []
+    }
+}
+
+/// Six and twelve: two slow beats with three eighths in each, and the second one is the backbeat.
+fn in_six(style: str) -> Vec<Turn> {
+    match style {
+        "rock" => [
+            Turn { player: 0, kick: "9..... ....../9..... ....7./9...7. ....7.", snare: "...... 9.....", ghost: "//...2.. ...2..", time: "8..... 7...../8.5.5. 7.5.5./8.5.5. 7.5.54", open: "//...... ....7." }
+            Turn { player: 1, kick: "9..... 7...../9...7. 7...../9...7. 7...7.", snare: "...... 9.....", time: "8.6.6. 8.6.6.", open: "//...... ....8." }
+            Turn { player: 2, kick: "9..... ....../9..... ....8./9....6 ....8.", snare: "...... 9.....", time: "7..... 7...../7..... 7...../8.5.5. 8.5.5.", hand: "//...... 7....." }
+            Turn { player: 3, kick: "9..... ...... 9..... ....../9..... ....7. 9...7. ....../9..... ....7. 9...7. ....6.", snare: "...... 9.....", ghost: "//....2. ...2.. ....2. ......", time: "8..... 7...../8.5.5. 7.5.5.", foot: "/...... 5....." }
+            Turn { player: 4, kick: "9..... ....../9..... ....7./9...6. ....7.", snare: "...... 9.....", toms: "L..... L...../L.l.l. L.l.l./L.l.l. L.llll", hand: "/...... 6....." }
+        ]
+        "pop" => [
+            Turn { player: 0, kick: "9..... ....../9..... ....6./9....6 ....6.", snare: "...... 9.....", time: "7..... 5...../7.5.5. 6.5.5./7.5.5. 6.5.53", hand: "//5.3.3. 5.3.3." }
+            Turn { player: 1, kick: "9..... 9.....", snare: "...... 8.....", time: "..6.6. ..6.6./4.6.6. 4.6.6.", hand: "/...... 7....." }
+            Turn { player: 2, kick: "9..... ....../9...6. ....../9...6. ...6..", snare: "...... 9.....", ghost: "//...... ...2.2", time: "7.5.5. 7.5.5./735353 635353", open: "//...... ....6." }
+            Turn { player: 3, kick: "8..... ....../8..... ....5./8...4. ....5.", snare: "...... 8.....", time: "5..... 4...../6.4.4. 5.4.4.", hand: "/4.3.3. 4.3.3." }
+            Turn { player: 4, kick: "9..... ....../9...7. ....../9...7. ....6.", snare: "...... 8.....", time: "6.4.4. 6.4.4.", hand: "...... 8.....", other: "/..5.5. ..5.5./5.3.5. 5.3.5." }
+        ]
+        "soul" => [
+            Turn { player: 0, kick: "9..... ....../9...6. ....6.", snare: "...... 8...../7..... 8...../7..... 8...7.", time: "6.4.4. 6.4.4.", hand: "...... 7...../..5.5. 7.5.5." }
+            Turn { player: 1, kick: "8..... ...... 8..... ....../8..... ....6. 7..... ....../8...5. ....6. 7...5. ....6.", snare: "...... 8.....", ghost: "//...... ...2.2 ...... ...2..", time: "6.4.4. 5.4.4.", foot: "/...... 5.....", hand: "//5.3.3. 6.3.3." }
+            Turn { player: 2, kick: "9..... ...... ....7. ....../9..... ....6. ....7. ....../9....5 ....6. ....7. .....5", snare: "...... 9.....", ghost: "/...... ....2./.....2 ...2.2", time: "6.4.4. 6.4.4./6.4.4. 6.4.4./643434 643434" }
+            Turn { player: 3, kick: "8..... ....../8..... ....5.", snare: "...... 8...../...... 8...../....4. 8.....", time: "5.3.3. 4.3.3.", hand: "4.3.3. 5.3.3./434343 534343" }
+            Turn { player: 4, kick: "9..... 7...../9...7. 7...../9...7. 7...6.", snare: "...... 9...../...... 9...../...... 9...6.", time: "7.5.5. 7.5.5.", open: "//...... ....7.", hand: "...... 7....." }
+        ]
+        "blues" => [
+            Turn { player: 0, kick: "9..... ....../9..... ....6./9...5. ....7.", snare: "...... 9.....", ghost: "//....2. ....3.", time: "7..... 6...../7...5. 6...5." }
+            Turn { player: 1, kick: "9..... 7.....", snare: "...... 9...../3...3. 9...3./4...4. 9...5.", time: "7...5. 6...5." }
+            Turn { player: 2, kick: "9..... ...... 9..... ....../9..... ...... 9...6. ....../9..... ....6. 9...6. ....6.", snare: "...... 9.....", ghost: "//....2. ....2. ....2. ..3...", time: "7.5.5. 6.5.5." }
+            Turn { player: 3, kick: "9..... ....../9..... 6...6./9...5. 6...6.", snare: "...... 9.....", time: "8..... 7...../8...5. 7...5.", hand: "//...... 6....." }
+            Turn { player: 4, kick: "9..... ....../9..... ....7./9...7. ....7.", snare: "...... 9.....", ghost: "/..2... ..2.../..2... ..2.3.", time: "7...6. 6...6." }
+        ]
+        "afro" => [
+            Turn { player: 0, kick: "9..... ...... 8..... ....../9..... ....7. ..8... ....../9...6. ....7. ..8... ....6.", snare: "...... 7..... ...... 8...../...... 7..... ...... 8...../...2.. 7..... ...2.. 8...2.", time: "7.5.5. 7.5.5.", hand: "6.3.4. 6.3.4.", open: "//...... ...... ...... ....6." }
+            Turn { player: 1, kick: "9..... ...... 8..... ....../9..... ...... 8...6. ....../9...6. ...... 8...6. ....6.", snare: "...... 6..... ...... 7...../....5. ..6... ...... 7.....", time: "5.3.3. 5.3.3.", hand: "8...6. ..6.6. ..7... 7...6.", other: "//..5... ....55 ..5... ....5." }
+            Turn { player: 2, kick: "8..... 8.....", snare: "....7. ..7... ...... 7...../....7. ..7... ..3... 7.....", time: "..6.6. ..6.6./3.6.6. 3.6.6.", open: "/....6. ....6.", hand: "5.3.4. 5.3.4." }
+            Turn { player: 3, kick: "9..... ...... 8..... ....../9...6. ...... 8..... ....6.", snare: "...... 8.....", ghost: "//..2... ...2.2", time: "6.4.4. 6.4.4.", toms: "/...... ..m... ...... ....L./....m. ..m... ....l. ..L.L.", hand: "//5...5. 5...5." }
+            Turn { player: 4, kick: "9..... 9...../9...6. 9....6", snare: "...... 8...../...... 8...../...... 8...3.", time: "7...7. ..7... 7...7. ..7...", foot: "...... 5.....", hand: "//6...6. ..6..." }
+        ]
+        "latin" => [
+            Turn { player: 0, kick: "7..... ....5. 7..... ....5./7...5. 7...5.", snare: "7...7. ..7... ..7... 7...../7...7. ..7... ..7... 7...../7...7. ..7..3 ..7... 7...3.", time: "5.4.4. 5.4.4.", foot: "...... 5....." }
+            Turn { player: 1, kick: "6..... 9...../6....5 9....5", snare: "5...4. ..5.4. 4...5. ..5.../636346 363463", hand: "6.3.4. 6.3.4.", other: "//7...7. ..7...", toms: "//...... L....." }
+            Turn { player: 2, kick: "9..... 9.....", snare: "....8. ..8...", ghost: "//..2... .....2", time: "..5.5. ..5.5./4.5.5. 4.5.5.", hand: "//....6. ..6..." }
+            Turn { player: 3, kick: "9..... ...... 7..... ....../6..... ....6. ...... 6...../6...5. ....6. ....5. 6.....", snare: "...... ..5... ...... 5.....", time: "8...6. ..6.6. ..7... 7...6.", hand: "...... ....7./....5. ..7.7./4...5. ..7.7.", foot: "...... 5....." }
+            Turn { player: 4, kick: "....8. ...... ....8. ....../....8. ..7... ....8. ..7...", snare: "...... 7...../...... 7...../...3.. 7..3.3", time: "7..... 7...../7...5. 7...5.", toms: "//...... ..m... ...... ....L.", hand: "//4.4.5. 4.6.6." }
+        ]
+        _ => []
+    }
+}
+
+/// Two: a march for the player who leaves the cymbals alone, a fast train and a polka. Everyone else plays
+/// half a bar of four at a time.
+fn in_two(style: str) -> Vec<Turn> {
+    match style {
+        "rock" => [Turn { player: 4, kick: "9... 7.../9... 7.../9... 7... 9... 7.7.", snare: "5.5. 7.../7.33 7.33 7.33 7.7./7333 7333 7.77 7.77", hand: "//.... 5..." }]
+        "country" => [
+            Turn { player: 0, kick: "8... 7...", snare: "3.6. 3.6./3363 3373/3363 3378", foot: "/..5. ..5." }
+            Turn { player: 4, kick: "9... 8...", snare: "..8. ..8.", time: "5... 5.../5.5. 5.5.", open: "//.... ..6." }
+        ]
+        _ => []
+    }
+}
+
+/// The player's groove in a meter, and whether it was written for it.
+fn groove_in(style: Style, player: u64, family: Family) -> (Groove, bool) {
+    let g = style.grooves[player % style.grooves.len()].clone()
+    let (per, n) = (style.per, player % style.grooves.len())
+    match family {
+        .Two | .Three | .Six => if turned(g, style.id, n, family) is .Some(t) { return (t.clone(), true) }
+        .Five | .Seven => if turned(g, style.id, n, .Three) is .Some(t) {
+            // Five is three and two, seven is four and three.
+            let out = t.clone()
+            let pairs: [(str, str); 9] = [(t.kick.clone(), g.kick.clone()), (t.snare.clone(), g.snare.clone()), (t.ghost.clone(), g.ghost.clone()), (t.time.clone(), g.time.clone()), (t.open.clone(), g.open.clone()), (t.foot.clone(), g.foot.clone()), (t.hand.clone(), g.hand.clone()), (t.other.clone(), g.other.clone()), (t.toms.clone(), g.toms.clone())]
+            let rows: Vec<str> = []
+            for (three, four) in pairs { rows.push(if family == .Five { joined(three, per * 3, 0, per * 3, four, per * 4, per * 2, per * 2) } else { joined(four, per * 4, 0, per * 4, three, per * 3, 0, per * 3) }) }
+            out.kick = rows[0].clone(); out.snare = rows[1].clone(); out.ghost = rows[2].clone(); out.time = rows[3].clone(); out.open = rows[4].clone(); out.foot = rows[5].clone(); out.hand = rows[6].clone(); out.other = rows[7].clone(); out.toms = rows[8].clone()
+            return (move out, true)
+        }
+        _ => {}
+    }
+    (move g, false)
+}
+
+/// A row without its spaces, as a list of ways.
+fn ways_of(text: str) -> Vec<str> {
+    let out: Vec<str> = []
+    for p in text.split("/") { let o = ""; for w in p.split(" ") { o.push(w) }; out.push(move o) }
+    move out
+}
+
+/// Bars made of a part of one row and then a part of another. Each row has bars of `long` places, of which
+/// `some` are taken from `from` on.
+fn joined(a: str, a_long: u64, a_from: u64, a_some: u64, b: str, b_long: u64, b_from: u64, b_some: u64) -> str {
+    if a == "" && b == "" { return "" }
+    let (x, y) = (ways_of(a), ways_of(b))
+    let out = ""
+    for w in 0..std.num.max(x.len(), y.len()) {
+        let (p, q) = (x[std.num.min(w, x.len() - 1)].clone(), y[std.num.min(w, y.len() - 1)].clone())
+        if w > 0 { out.push("/") }
+        for bar in 0..std.num.max(1, std.num.max(p.len() / a_long, q.len() / b_long)) { out.push(piece(p, bar * a_long + a_from, a_some)); out.push(piece(q, bar * b_long + b_from, b_some)) }
+    }
+    move out
+}
+/// Some places of a way that goes round, or rests when it is empty.
+fn piece(way: str, from: u64, some: u64) -> str {
+    let out = ""
+    for i in from..from + some { if way.len() == 0 { out.push(".") } else { let k = i % way.len(); out.push(way[k..k + 1].clone()) } }
+    move out
+}
+
+/// A row in four for an instrument that was asked for, made to fit rows that were written for a meter.
+fn fitted(text: str, per: u64, family: Family, written: bool) -> str {
+    if text == "" || !written || family == .Two { return text.clone() }
+    // The backbeats of a waltz are its second and third beat.
+    let beats: Vec<u64> = match family { .Three => [0, 1, 3], .Five => [0, 1, 3, 2, 3], .Seven => [0, 1, 2, 3, 0, 1, 3], _ => [0, 1, 2, 3] }
+    let out = ""
+    for way in ways_of(text) {
+        if out != "" { out.push("/") }
+        for bar in 0..std.num.max(1, way.len() / (per * 4)) { for b in beats {
+            let some = piece(way, (bar * 4 + b) * per, per)
+            // Six has room for sixteenths between the three eighths of a group.
+            if family == .Six { for i in 0..per { out.push(some[i..i + 1].clone()); out.push(".") } } else { out.push(some) }
+        } }
+    }
+    move out
+}

@@ -1,0 +1,113 @@
+/// Meters other than four: the rows are written right, and each meter sounds like itself.
+namespace drummer
+
+fn in_meter(set: Settings, top: u64, bottom: u64) -> Settings { let s = Settings { style: set.style.clone(), player: set.player, values: set.values.clone(), bpm: set.bpm, top, bottom }; move s }
+fn hard(list: [Stroke], keys: [i64], at: f64) -> bool { for s in list { if (s.beat - at).abs() < 0.03 && s.velocity > 0.55 { for k in keys { if s.key == k { return true } } } }; false }
+
+test "every row for a meter has the places of its bar" {
+    for s in style_list() {
+        for (family, bar) in [(Family.Three, s.per * 3), (.Six, 12), (.Two, s.per * 2)] {
+            let list = turns(s.id, family)
+            // All five or none, so that kick and snare can come from any player. Two reads the others' rows by halves.
+            if family != .Two && list.len() > 0 { assert list.len() == 5 }
+            for i in 0..list.len() {
+                let t = list[i].clone()
+                if family != .Two { assert t.player == i }
+                for text in [t.kick.clone(), t.snare.clone(), t.ghost.clone(), t.time.clone(), t.open.clone(), t.foot.clone(), t.hand.clone(), t.other.clone(), t.toms.clone()] {
+                    for way in ways_of(text) { if way.len() != 0 && way.len() != bar && way.len() != bar * 2 { let _ = dbg("${s.id} ${t.player}: ${way.len()} places in ${way}"); assert false } }
+                }
+            }
+        }
+        let long: Vec<Fill> = fills_of_three(s.fills)
+        for f in fills_in_six() { long.push(f.clone()) }
+        for f in long {
+            for text in [f.hands.clone(), f.feet.clone()] {
+                if text != "" && text.split(" ").len().to_f64() != f.beats { let _ = dbg("fill ${text}"); assert false }
+                for w in text.split(" ") { for c in w.chars() { if c != '.' && letter(c).0 == 0 { let _ = dbg("fill ${text}"); assert false } } }
+            }
+        }
+    }
+}
+
+test "a waltz leans on the first beat, and six on its second half" {
+    for s in styles() {
+        for p in 0..5u64 {
+            for c in [0.0f64, 50.0, 100.0] {
+                let plain = with(s.id, p, [("complexity", c), ("loudness", 90.0)])
+                if fit(s.id, 3, 4) == .Written {
+                    let list = beat(in_meter(plain, 3, 4), 4, 1)
+                    for bar in 0..4u64 {
+                        let at = bar.to_f64() * 3.0
+                        // Soft jazz may leave the kick out, but then the cymbal is there. "Four snares" keeps its name in three.
+                        if !plays(list, [36, 51, 46], at) || (hard(list, [38, 37, 39], at) && !(s.id == "soul" && p == 0)) { let _ = dbg("${s.id} ${p} at ${c}: bar ${bar} of 3/4"); assert false }
+                        if !plays(list, [36, 38, 37, 44, 51, 42, 46, 41], at + 1.0) || !plays(list, [36, 38, 37, 44, 51, 42, 46, 41], at + 2.0) { let _ = dbg("${s.id} ${p} at ${c}: a beat is missing in bar ${bar} of 3/4"); assert false }
+                    }
+                    if s.id == "rock" || s.id == "pop" || s.id == "soul" || s.id == "country" { for bar in 0..4u64 { assert plays(list, SNARES, bar.to_f64() * 3.0 + 2.0) && plays(list, [36], bar.to_f64() * 3.0) } }
+                }
+                if s.id == "rock" || s.id == "pop" || s.id == "soul" || s.id == "blues" {
+                    for (top, bars) in [(6u64, 4u64), (12, 2)] {
+                        let list = beat(in_meter(plain, top, 8), bars, 1)
+                        for half in 0..4u64 {
+                            let at = half.to_f64() * 3.0
+                            // The groove "Laid back" leaves the third group of a bar of twelve to the other notes.
+                            if (!plays(list, [36], at) && !(s.id == "soul" && p == 2)) || !plays(list, SNARES, at + 1.5) { let _ = dbg("${s.id} ${p} at ${c}: ${top}/8 at ${at}"); assert false }
+                        }
+                    }
+                }
+            }
+        }
+    }
+}
+
+test "five is three and two, seven is four and three" {
+    for s in ["rock", "jazz", "soul"] {
+        for p in 0..5u64 {
+            let set = with(s, p, [])
+            let (three, four) = (beat(in_meter(set, 3, 4), 1, 1), beat(in_meter(set, 4, 4), 1, 1))
+            for (top, first, low, high) in [(5u64, 3.0f64, 2.0f64, 4.0f64), (7, 4.0, 0.0, 3.0)] {
+                let list = beat(in_meter(set, top, 4), 1, 1)
+                let begin = if top == 5 { three.clone() } else { four.clone() }
+                let rest = if top == 5 { four.clone() } else { three.clone() }
+                let (a, b): (u64, u64) = (0, 0)
+                for n in list { if n.beat < first - 0.02 { a += 1; assert plays(begin, [n.key], n.beat) } else { b += 1; assert plays(rest, [n.key], n.beat - first + low) } }
+                let (x, y): (u64, u64) = (0, 0)
+                for n in begin { if n.beat < first - 0.02 { x += 1 } }
+                for n in rest { if n.beat >= low - 0.02 && n.beat < high - 0.02 { y += 1 } }
+                assert a == x && b == y && a > 0 && b > 0
+            }
+        }
+    }
+}
+
+test "styles say which meters they can play" {
+    for s in styles() { assert fit(s.id, 4, 4) == .Written && fit(s.id, 2, 2) == .Written && fit(s.id, 9, 8) == .Poor && fit(s.id, 15, 16) == .Poor && fit(s.id, 0, 0) == .Poor }
+    for s in ["jazz", "brushes", "country", "pop", "rock", "soul", "blues"] { assert fit(s, 3, 4) == .Written && fit(s, 5, 4) == .Written }
+    for s in ["soul", "blues", "rock", "pop", "afro", "latin"] { assert fit(s, 6, 8) == .Written && fit(s, 12, 8) == .Written }
+    for s in ["country", "latin", "rock"] { assert fit(s, 2, 4) == .Written }
+    for s in ["house", "techno", "disco", "dnb"] { assert fit(s, 3, 4) == .Poor && fit(s, 6, 8) == .Poor && fit(s, 2, 4) == .Adapted }
+    assert fit("metal", 3, 4) == .Adapted && fit("reggae", 3, 4) == .Poor && fit("rock", 7, 8) == .Adapted && fit("jazz", 7, 8) == .Poor
+}
+
+test "what is asked for, counting in and endings go with the meter" {
+    // A waltz has two backbeats for a tambourine or a clap. Six has one.
+    for (kind, key) in [(3.0f64, 54i64), (4.0, 39)] {
+        let waltz = beat(in_meter(with("rock", 0, [("percussion", kind)]), 3, 4), 2, 1)
+        assert !plays(waltz, [key], 0.0) && plays(waltz, [key], 1.0) && plays(waltz, [key], 2.0) && plays(waltz, [key], 4.0)
+        let six = beat(in_meter(with("rock", 0, [("percussion", kind)]), 6, 8), 2, 1)
+        assert !plays(six, [key], 0.0) && plays(six, [key], 1.5) && plays(six, [key], 4.5)
+    }
+    for s in styles() { for (top, bottom) in [(3u64, 4u64), (6, 8), (12, 8), (2, 4), (5, 4), (7, 4)] {
+        let list = beat(in_meter(with(s.id, 1, [("percussion", 2.0), ("cymbals", 3.0)]), top, bottom), 2, 1)
+        for bar in 0..2u64 { let at = (bar * top).to_f64() * 4.0 / bottom.to_f64(); assert plays(list, [70, 82], at) && (s.id != "rock" || plays(list, [51], at)) }
+    } }
+    let clicks = beat(in_meter(with("soul", 1, [("intro", 1.0)]), 6, 8), 4, 1)
+    for i in 0..6u64 { assert plays(clicks, [31], i.to_f64() * 0.5) && clicks[i].key == 31 && (clicks[i].velocity > 0.5) == (i % 3 == 0) }
+    let stop = beat(in_meter(with("soul", 1, [("ending", 2.0)]), 6, 8), 4, 1)
+    for at in [9.0f64, 10.0, 10.5] { assert plays(stop, [36], at) && plays(stop, [38], at) }
+    assert plays(stop, [49], 10.5) && stop[stop.len() - 1].beat < 10.55
+    // A fill as long as the bar takes the whole waltz, and it is written in threes for six.
+    let full = with("rock", 0, [("fills", 100.0), ("fill_size", 100.0), ("complexity", 30.0)])
+    let waltz = beat(in_meter(full, 3, 4), 4, 1)
+    for n in waltz { if n.beat > 9.0 { assert n.key != 42 && n.key != 46 } }
+    for n in beat(in_meter(full, 6, 8), 8, 3) { assert (n.beat * 4.0 - (n.beat * 4.0).round()).abs() < 0.25 }
+}

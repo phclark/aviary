@@ -93,3 +93,49 @@ fn fills_of(kind: Kind) -> Vec<Fill> {
         ]
     }
 }
+
+/// Whole bars of a waltz. They come on top of the shorter ones.
+fn fills_of_three(kind: Kind) -> Vec<Fill> {
+    match kind {
+        .Rock | .Breaks => [
+            Fill { beats: 3.0, hands: "S.S. S.S. SSLL", feet: "K... K... K..." }
+            Fill { beats: 3.0, hands: "SSSS HHMM LLLL", feet: "K... K... K...", from: 20.0 }
+            Fill { beats: 3.0, hands: "F.ss S.HH M.LL", feet: "K... ..K. ..K.", from: 40.0 }
+        ]
+        .Funk => [
+            Fill { beats: 3.0, hands: "ssSs sSsS S.LL", feet: "K... ..K. K..." }
+            Fill { beats: 3.0, hands: "S.sS .sS. HHLL", feet: ".K.. K..K K...", from: 30.0 }
+        ]
+        .Jazz => [
+            Fill { beats: 3.0, hands: "S.s s.S .sS", feet: "k.. k.. k.K" }
+            Fill { beats: 3.0, hands: "Sss Hhh Lll", feet: "k.. k.. k..", from: 20.0 }
+            Fill { beats: 3.0, hands: "S.S .H. L.L", feet: ".k. k.k .K.", from: 45.0 }
+        ]
+        .Latin => [
+            Fill { beats: 3.0, hands: "S..S ..S. .HL.", feet: "k..k ..k. k..." }
+            Fill { beats: 3.0, hands: ".SSH .HHM .MLL", feet: "k... k... k...", from: 30.0 }
+        ]
+        .Dance | .Reggae => [
+            Fill { beats: 3.0, hands: "S.S. S.S. SSSS", feet: "K... K... K..." }
+            Fill { beats: 3.0, hands: "R..R ..S. H.LL", feet: "K... .... K...", from: 20.0 }
+        ]
+    }
+}
+
+/// For 6/8, 9/8 and 12/8: each word is a group of three eighths.
+fn fills_in_six() -> Vec<Fill> {
+    [
+        Fill { beats: 1.0, hands: "S.S.S.", feet: "K....." }
+        Fill { beats: 1.0, hands: "S.sSS.", feet: "K...K." }
+        Fill { beats: 1.0, hands: "S.H.L.", feet: "K.....", from: 20.0 }
+        Fill { beats: 1.0, hands: "SSHHLL", feet: "K.....", from: 50.0 }
+        Fill { beats: 2.0, hands: "S...S. S.S.S.", feet: "K..... K....." }
+        Fill { beats: 2.0, hands: "S.S.S. H.L.L.", feet: "K..... K....." }
+        Fill { beats: 2.0, hands: "F...S. H.M.L.", feet: "K...K. K.....", from: 20.0 }
+        Fill { beats: 2.0, hands: "SsSsSs HHMMLL", feet: "K..... K.....", from: 45.0 }
+        Fill { beats: 2.0, hands: "S.kS.k H.kL.k", feet: "", from: 60.0 }
+        Fill { beats: 4.0, hands: "S..... S...S. S.S.S. H.L.L.", feet: "K..... K..... K..... K....." }
+        Fill { beats: 4.0, hands: "S.S.S. H.H.H. M.M.M. L.L.L.", feet: "K..... K..... K..... K.....", from: 20.0 }
+        Fill { beats: 4.0, hands: "SsSsSs HhHhHh MmMmMm LLLLLL", feet: "K..... K..... K..... K.....", from: 55.0 }
+    ]
+}

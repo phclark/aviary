@@ -16,6 +16,8 @@ test "the feel keeps the order of notes, and chords, and the region" {
     for s in styles() {
         for n in 0..14u64 {
             let set = anyhow(s.id, n)
+            // The hardest case: as fast, as loose and as busy as it goes.
+            if n >= 11 { set.bpm = 400.0; for v in [("looseness", 100.0f64), ("complexity", 100.0), ("fills", 100.0), ("fill_size", 100.0), ("swing", 90.0)] { set.set(v.0, v.1) } }
             let bars = 2 + n % 4
             let f = feel(set, bars, n)
             let (last, half) = (-1.0f64, -1.0f64)
