@@ -136,7 +136,7 @@ fn App.pop_rows(s: App, pop: Pop) -> Vec<shell.Item<Msg>> {
                 out.push(row("All controls", Msg.Card { at, step: .All { on: true } }))
                 out.push(next("Presets…", .FxPresets))
                 if gear_hears(e.gear) { out.push(next("Follow another track…", .FxKey)) }
-                out.push(row("Set the mix…", Msg.Ask { aim: .Value { dial: .Mix { fx: e.id.clone() } } }))
+                out.push(row("Set the mix…", Msg.Number { dial: .Mix { fx: e.id.clone() }, step: .Open }))
                 out.push(row("Automate the mix", Msg.EditLane { id: t.id.clone(), name: gear_lane(e.id, "mix") }))
             } else if e.plugin != "" {
                 let there = s.hosted(e.id) is .Some(h) && h.alive()
@@ -217,7 +217,7 @@ fn App.pop_rows(s: App, pop: Pop) -> Vec<shell.Item<Msg>> {
         .Dial { dial } => if s.control_of(dial) is .Some(c) {
             let name = match dial { .Ctl { id } => id.clone(), .Gear { fx, id } => gear_lane(fx, id), .Mix { fx } => gear_lane(fx, "mix"), _ => "" }
             let bent = if lane(t.automation, name) is .Some(l) { l.points.len() > 0 } else { false }
-            if c.choices.len() == 0 { out.push(row("Set ${if dial is .Ctl { .. } { control_title(t, c) } else { c.name.clone() }}…", Msg.Ask { aim: .Value { dial: dial.clone() } }, !bent)) }
+            if c.choices.len() == 0 { out.push(row("Set ${if dial is .Ctl { .. } { control_title(t, c) } else { c.name.clone() }}…", Msg.Number { dial: dial.clone(), step: .Open }, !bent)) }
             out.push(row("Back to ${spoken(c, c.usual)}", Msg.Turn { dial: dial.clone(), slide: .Reset }, !bent))
             if name == "" { return out }
             out.push(shell.gap<Msg>())

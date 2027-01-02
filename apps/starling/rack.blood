@@ -137,6 +137,9 @@ fn App.gear_preset(s: App, e: Effect) -> str {
     ""
 }
 
+/// Whether an effect shows how much of it is heard. One with a mix of its own needs no second one.
+fn mixes_apart(e: Effect, b: Table) -> bool { e.wet != 100.0 || !b.controls.any({ c => c.id == "mix" }) }
+
 /// Everything one effect has.
 priv fn whole_view(mut v: ui.View<Msg>, s: App, t: Track, e: Effect, a: shell.Area) {
     let (y, r) = (a.y + 11.0, a.x + a.w)
@@ -144,8 +147,7 @@ priv fn whole_view(mut v: ui.View<Msg>, s: App, t: Track, e: Effect, a: shell.Ar
     button(mut v, s, "This effect on", a.x + 112.0, y, 28.0, "", "power", Look { h: 28.0, on: !e.bypass, tip: if e.bypass { "Turn ${e.name} on" } else { "Turn ${e.name} off" } }, .Card { at: s.step, step: .Power })
     let b = match s.atlas.find(e.gear) { .Some(b) => b, .None => { return } }
     let hears = gear_hears(e.gear)
-    // One with a mix of its own needs no second one.
-    let mixes = e.wet != 100.0 || !b.controls.any({ c => c.id == "mix" })
+    let mixes = mixes_apart(e, b)
     let x = if mixes { r - 118.0 } else { r + 8.0 }
     let room = x - 168.0 - (if hears { 142.0 } else { 0.0 }) - a.x - 148.0
     text(mut v, "this effect", a.x + 148.0, y, e.name, 14.0, if e.bypass { DIM } else { TEXT }, .Left, std.num.min(room, 110.0))

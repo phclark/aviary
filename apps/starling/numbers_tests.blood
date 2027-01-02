@@ -1,0 +1,234 @@
+/// The numbers beside the sliders, clicked and typed through the drawn window.
+namespace starling
+
+/// The numbers as they are drawn: what assistive tools read, and where.
+priv fn drawn_numbers(h: Hand) -> Vec<(str, shell.Area)> {
+    let out: Vec<(str, shell.Area)> = []
+    let d = h.scene.slab.v.decl
+    let shown = h.scene.slab.shown
+    let a = ui.engine.Access.new(8192)
+    a.begin()
+    a.sync(d, shown, h.scene.eph, true)
+    for i in 0..d.id.len() {
+        let said = a.speak(d.id[i])
+        // The tempo is a button of the header until it is typed.
+        if said.contains(", type a number") || said == "Change tempo, button" && i < shown.presented.len() { let r = shown.presented[i]; out.push((if said.starts_with("Change tempo") { "Tempo " } else { said }, area(r.x, r.y, r.w, r.h))) }
+    }
+    out
+}
+priv fn number_at(h: Hand, name: str) -> shell.Area {
+    for n in drawn_numbers(h) { if n.0.starts_with("$name ") || n.0.starts_with("$name,") { return n.1 } }
+    area(0.0, 0.0, 0.0, 0.0)
+}
+/// Clicks the number with this name.
+priv fn Hand.number(mut h: Hand, mut s: App, name: str) { let a = number_at(h, name); h.click(mut s, a.x + a.w / 2.0, a.y + a.h / 2.0) }
+priv fn Hand.named(mut h: Hand, mut s: App, key: ui.KeyIn) { h.send(mut s, .Key { key }) }
+priv fn Hand.write(mut h: Hand, mut s: App, text: str) { for i in 0..text.len() { h.key(mut s, text.byte(i)) } }
+priv fn lead_sheet(w: f32, high: f32) -> App {
+    let s = App { info: ui.WindowInfo { w, h: high } }
+    let (song, bank) = example(4, Ids.fixed(3))
+    s.take(move song, move bank, "")
+    s.deck.pretend()
+    move s
+}
+
+/// Goes through every screen with sliders at one window size.
+priv fn through_screens(w: f32, high: f32) -> str {
+    let s = lead_sheet(w, high)
+    let (bass, guitar) = (s.doc.song.tracks[1].id.clone(), s.doc.song.tracks[4].id.clone())
+    let screens: Vec<(str, Vec<Msg>)> = [
+        ("synth", [.Pick { id: bass.clone() }, .Open { edit: .Instrument }]), ("oscillators", [.Tab { name: "Oscillators", part: 0 }]), ("modulation", [.Tab { name: MOVES_PAGE, part: 0 }])
+        ("guitar", [.Pick { id: guitar.clone() }, .Open { edit: .Instrument }]), ("cards", [.Open { edit: .Chain }]), ("all controls", [.Pick { id: bass.clone() }, .Open { edit: .Chain }, .Card { at: 1, step: .All { on: true } }])
+        ("drummer", [.Pick { id: s.doc.song.tracks[0].id.clone() }, .Open { edit: .Clip }]), ("drummer more", [.Beat { step: .More { on: true } }]), ("details", [.Open { edit: .None }, .Details])
+        ("mixer", [.Details, .Go { tool: .Mix }]), ("export", [.Go { tool: .Song }, .Panel { panel: .Export }]), ("mastering", [.Dismiss, .Panel { panel: .Mastering }]), ("outputs", [.Dismiss, .Panel { panel: .Outputs }])
+    ]
+    walk_screens(mut s, screens)
+}
+/// The same for what only older songs have, and for clips, notes and the headphones.
+priv fn through_old_screens(w: f32, high: f32) -> str {
+    let s = night(w, high)
+    let (keys, sound) = ("", "")
+    for t in s.doc.song.tracks { if t.kind == "Synth" && keys == "" { keys = t.id.clone() }; if t.clips.any({ c => c.audio != "" }) && sound == "" { sound = t.id.clone() } }
+    if keys == "" || sound == "" { return "no track to look at" }
+    let screens: Vec<(str, Vec<Msg>)> = [
+        ("old synth", [.Pick { id: keys.clone() }, .Open { edit: .Instrument }]), ("old effects", [.AddEffect { name: "Reverb" }, .Open { edit: .Chain }])
+        ("recording", [.Pick { id: sound.clone() }, .Open { edit: .Audio }]), ("headphones", [.Open { edit: .None }, .Custom { on: true }, .Panel { panel: .Outputs }])
+    ]
+    let why = walk_screens(mut s, screens)
+    if why != "" { return why }
+    s.act(.Dismiss)
+    s.select(keys, .Some(0))
+    s.open(.Notes)
+    s.note = .Some(0)
+    walk_screens(mut s, [("note", [])])
+}
+priv fn walk_screens(mut s: App, screens: Vec<(str, Vec<Msg>)>) -> str {
+    let (w, high) = (s.info.w, s.info.h)
+    let h = Hand.new(s)
+    for (name, steps) in screens {
+        for m in steps { h.do(mut s, m.clone()) }
+        let lists = s.numbers()
+        let want: Vec<str> = []
+        for l in lists { for d in l { want.push(s.number_name(d)) } }
+        let seen = drawn_numbers(h)
+        if seen.len() != want.len() { return "$name: ${std.text.join([n.0.clone() for n in seen], "; ")} / ${std.text.join(want, "; ")}" }
+        for n in want { if !seen.any({ k => k.0.starts_with(n) }) { return "$name: $n" } }
+        for n in seen { if !(n.1.x >= 0.0 && n.1.y >= 0.0 && n.1.x + n.1.w <= w + 0.5 && n.1.y + n.1.h <= high + 0.5) { return "$name: ${n.0} leaves the window" } }
+        // Tab goes round in each panel, and a number that nobody changed makes no step of undo.
+        let past = s.doc.past.len()
+        for l in lists {
+            if l.len() == 0 { continue }
+            h.number(mut s, s.number_name(l[0]))
+            // Two sliders of a name, such as the mix of two effects: the first is meant.
+            if s.number.on != .Some(l[0].clone()) { return "$name: ${s.number_name(l[0])} by a click" }
+            for i in 1..l.len() + 1 { h.named(mut s, .Tab); if s.number.on != .Some(l[i % l.len()].clone()) { return "$name: ${s.number_name(l[i % l.len()])} after Tab" } }
+            h.named(mut s, .Escape)
+            if s.number.on is .Some(_) { return "$name: Escape" }
+        }
+        if s.doc.past.len() != past { return "$name: a step of undo" }
+    }
+    ""
+}
+test "every number of a large window opens by a click, and Tab goes round" { assert through_screens(1376.0, 862.0) == "" }
+test "the numbers of old songs, clips, notes and headphones open by a click, and Tab goes round" { for (w, high) in [(1376.0f32, 862.0f32), (780.0, 500.0)] { assert through_old_screens(w, high) == "" } }
+test "every number of the smallest window opens by a click, and Tab goes round" { assert through_screens(780.0, 500.0) == "" }
+
+test "a typed number counts with its unit as one step, and no key does anything else meanwhile" {
+    let s = lead_sheet(1376.0, 862.0)
+    let h = Hand.new(s)
+    h.do(mut s, .Pick { id: s.doc.song.tracks[1].id.clone() })
+    h.do(mut s, .Open { edit: .Instrument })
+    let cutoff = Dial.Ctl { id: "filter1_cutoff" }
+    for d in s.numbers()[1] { if s.number_name(d) == "Cutoff" { cutoff = d.clone() } }
+    let (past, before) = (s.doc.past.len(), s.dial_value(cutoff))
+    h.number(mut s, "Cutoff")
+    assert s.number.on == .Some(cutoff.clone())
+    assert s.number.field.value == short_number(before, 2)
+    // B, K, M and Space are shortcuts, and A is a note of the computer keys.
+    h.named(mut s, .Space)
+    h.write(mut s, "bkma")
+    assert s.number.field.value.trim() == "bkma"
+    assert s.panel is .None && !s.keys && !s.deck.playing && !s.doc.song.tracks[1].mute && s.held.len() == 0
+    // That is no number, so nothing changes.
+    h.named(mut s, .Enter)
+    assert s.number.on is .None && s.edit == .Instrument && s.dial_value(cutoff) == before && s.doc.past.len() == past
+    h.number(mut s, "Cutoff")
+    h.write(mut s, "1.2k")
+    assert s.dial_value(cutoff) == before
+    h.named(mut s, .Enter)
+    assert (s.dial_value(cutoff) - 1200.0).abs() < 1.0e-6 && s.doc.past.len() == past + 1 && s.edit == .Instrument
+    h.do(mut s, .Undo)
+    assert s.dial_value(cutoff) == before
+    // Escape leaves it, and the panel stays open.
+    h.number(mut s, "Cutoff")
+    h.write(mut s, "500")
+    h.named(mut s, .Escape)
+    assert s.number.on is .None && s.dial_value(cutoff) == before && s.edit == .Instrument
+    // Another number, Tab and a press on the song all keep it, each as a step.
+    past = s.doc.past.len()
+    h.number(mut s, "Cutoff")
+    h.write(mut s, "500 Hz")
+    h.number(mut s, "Resonance")
+    assert s.dial_value(cutoff) == 500.0 && s.doc.past.len() == past + 1 && s.number.on is .Some(_)
+    h.write(mut s, "300%")
+    h.named(mut s, .Tab)
+    assert s.doc.past.len() == past + 2 && s.number.on is .Some(_)
+    h.named(mut s, .Escape)
+    h.number(mut s, "Cutoff")
+    h.write(mut s, "2 khz")
+    let g = seen(s)
+    h.click(mut s, g.x(40.0), g.bottom - 4.0)
+    assert s.number.on is .None && s.dial_value(cutoff) == 2000.0 || s.at() != .Some(1)
+    assert s.doc.past.len() == past + 3
+}
+
+test "no computer key sounds while a number is typed, and they play again after it" {
+    let s = lead_sheet(1376.0, 862.0)
+    let h = Hand.new(s)
+    h.do(mut s, .Pick { id: s.doc.song.tracks[1].id.clone() })
+    h.do(mut s, .Open { edit: .Instrument })
+    h.do(mut s, .Assign { slot: "Main", id: "s1" })
+    h.key(mut s, 107u8)
+    assert s.keys
+    h.key(mut s, 97u8)
+    assert s.held.len() == 1
+    h.lift(mut s, 97u8)
+    h.number(mut s, "Cutoff")
+    h.key(mut s, 97u8)
+    h.named(mut s, .Space)
+    assert s.held.len() == 0 && s.number.field.value.starts_with("a") && !s.deck.playing && s.keys
+    s.act(.KeyDown { ch: 97u32, again: false })
+    assert s.held.len() == 0 && s.number.on is .Some(_)
+    h.named(mut s, .Escape)
+    assert s.keys
+    h.key(mut s, 97u8)
+    assert s.held.len() == 1
+}
+
+test "volume, pan and tempo are typed the way people say them" {
+    for (w, high) in [(1376.0f32, 862.0f32), (780.0, 500.0)] {
+        let s = lead_sheet(w, high)
+        let h = Hand.new(s)
+        h.do(mut s, .Go { tool: .Mix })
+        let past = s.doc.past.len()
+        let name = s.doc.song.tracks[1].name.clone()
+        for (what, text) in [("Pan", "L30"), ("Level", "-7.5 dB"), ("Room", "12%")] { h.number(mut s, "$what $name"); h.write(mut s, text); h.named(mut s, .Enter) }
+        let t = s.doc.song.tracks[1]
+        assert t.pan == -30.0 && t.gain == -7.5 && t.send == 12.0 && s.doc.past.len() == past + 3
+        h.number(mut s, "Pan $name")
+        assert s.number.field.value == "L30"
+        h.write(mut s, "center")
+        h.named(mut s, .Enter)
+        h.number(mut s, "Level Main")
+        h.write(mut s, "-500")
+        h.named(mut s, .Enter)
+        assert s.doc.song.tracks[1].pan == 0.0 && s.doc.song.master == -60.0
+        if w < 1000.0 { continue }
+        let end = s.doc.song.end()
+        h.number(mut s, "Tempo")
+        h.write(mut s, "96.5 bpm")
+        h.named(mut s, .Enter)
+        assert s.doc.song.bpm == 96.5 && s.doc.song.end() == end && s.doc.past.len() == past + 6
+        s.deck.recording = true
+        h.number(mut s, "Tempo")
+        assert s.number.on is .None
+    }
+}
+
+test "a number opens from the menu of its control, also the mix that a card doesn't show" {
+    let s = lead_sheet(780.0, 500.0)
+    let h = Hand.new(s)
+    h.do(mut s, .Pick { id: s.doc.song.tracks[1].id.clone() })
+    h.do(mut s, .Open { edit: .Instrument })
+    let a = number_at(h, "Cutoff")
+    // A right click on the number itself is one on its control.
+    h.time += 1_000_000_000
+    h.press(mut s, a.x + a.w / 2.0, a.y + a.h / 2.0, .Right)
+    assert s.pop is .Some(.Dial { .. })
+    for m in s.menus() { for it in m.items { if it.label.starts_with("Set Cutoff") { if it.msg is .Some(g) { s.act(g.clone()) } } } }
+    h.frame(s)
+    h.settle(mut s)
+    assert s.number.on is .Some(_) && s.pop is .None
+    h.write(mut s, "900")
+    h.named(mut s, .Enter)
+    h.do(mut s, .Open { edit: .Chain })
+    for (at, want) in [(0u64, 45.0f64), (1, 80.0)] {
+        let e = s.doc.song.tracks[1].effects[at].clone()
+        h.do(mut s, .Number { dial: .Mix { fx: e.id.clone() }, step: .Open })
+        assert s.whole && s.step == at && s.number.on is .Some(_)
+        h.write(mut s, "$want")
+        h.named(mut s, .Enter)
+        let e = s.doc.song.tracks[1].effects[at].clone()
+        assert e.wet == want || knob(e.params, "mix") == .Some(want)
+    }
+    // Another song closes what was being typed, and nothing of it reaches that song.
+    h.do(mut s, .Go { tool: .Mix })
+    h.number(mut s, "Level Main")
+    h.write(mut s, "-20")
+    let (song, bank) = example(3, Ids.fixed(5))
+    let fresh = song.clone()
+    s.take(move song, move bank, "")
+    h.frame(s)
+    h.settle(mut s)
+    assert s.number.on is .None && s.doc.song == fresh
+}

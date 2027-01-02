@@ -39,8 +39,9 @@ fn knob_cell(mut v: ui.View<Msg>, s: App, t: Track, b: Table, values: [f64], a: 
         text(mut v, "$key value", r.x + r.w - (if more { 20.0 } else { 8.0 }), y, said, 12.0, VIOLET, .Right, r.w - std.num.min(label, r.w * 0.5) - (if more { 26.0 } else { 14.0 }))
         return
     }
-    text(mut v, "$key name", a.x, ny, name, 12.0, TEXT, .Left, a.w - words_w - 4.0)
-    text(mut v, "$key value", a.x + a.w, ny, said, 12.0, if bent { MOVING } else { VIOLET }, .Right, words_w)
+    let room = s.name_room(d, a.w, words_w) - 4.0
+    if room >= 20.0 { text(mut v, "$key name", a.x, ny, name, 12.0, TEXT, .Left, room) }
+    if bent { text(mut v, "$key value", a.x + a.w, ny, said, 12.0, MOVING, .Right, words_w) }
     let (r, _) = s.dial(d)
     let w = a.w
     if b.id == SYNTH && scope == "in" {
@@ -68,6 +69,7 @@ fn knob_cell(mut v: ui.View<Msg>, s: App, t: Track, b: Table, values: [f64], a: 
     let line = if c.low < 0.0 && c.high > 0.0 && c.curve == .Even { shell.Range { low: -notch_of(c, 0.0), high: r.high - notch_of(c, 0.0), value: r.value - notch_of(c, 0.0) } } else { r }
     track_line(mut v, key, a.x, ly, w, line)
     slide(mut v, key, "$name, $said", area(a.x - 4.0, a.y + 1.0, a.w + 8.0, a.h - 2.0), 4.0, r, d, s.doubles, c.hint)
+    value_text(mut v, s, key, d, a.x + a.w, ny, words_w, said, 12.0)
 }
 
 /// The picture's own dark ground with the picture on it, which `App.sync` painted.
@@ -134,32 +136,38 @@ fn face_view(mut v: ui.View<Msg>, s: App, t: Track, b: Table, f: Face, values: [
     for c in f.cells { knob_cell(mut v, s, t, b, values, c.area, c.control, s.dial_of(b.controls[c.control].id)) }
 }
 
+/// Which rows of the modulation page have room, from the one it is rolled to.
+const MOVE_H: f32 = 31.0
+fn moves_seen(n: u64, h: f32, at: f64) -> (u64, u64) {
+    let fit = std.num.max(1, ((h - 30.0) / MOVE_H).to_i64()).to_u64()
+    let from = std.num.min(at.to_u64(), if n > fit { n - fit } else { 0 })
+    (from, std.num.min(n, from + fit))
+}
+
 /// The modulation page: a sentence for each row, whose words can be changed.
 priv fn moves_view(mut v: ui.View<Msg>, s: App, t: Track, b: Table, a: shell.Area) {
     let all = moves_of(t)
-    let h: f32 = 31.0
-    let fit = std.num.max(1, ((a.h - 30.0) / h).to_i64()).to_u64()
-    let from = std.num.min(s.moves_at.to_u64(), if all.len() > fit { all.len() - fit } else { 0 })
+    let (from, upto) = moves_seen(all.len(), a.h, s.moves_at)
     if all.len() == 0 { text(mut v, "no moves", a.x, a.y + 22.0, "Nothing moves by itself yet.", 14.0, TEXT, .Left); text(mut v, "no moves hint", a.x, a.y + 46.0, "Drag a source from the row below onto a control on any page, or add one here.", 12.0, DIM, .Left, a.w) }
     let (w1, w2, w3) = (std.num.min(150.0, a.w * 0.19), std.num.min(190.0, a.w * 0.24), std.num.min(170.0, a.w * 0.2))
-    for i in from..std.num.min(all.len(), from + fit) {
+    for i in from..upto {
         let m = all[i]
-        let y = a.y + h * ((i - from).to_f32() + 0.5)
+        let y = a.y + MOVE_H * ((i - from).to_f32() + 0.5)
         let words = m.words(b.aims)
         button(mut v, s, "Move from ${m.slot}", a.x, y, w1, if m.from == 0 { "Choose…" } else { synth.SOURCES[m.from].clone() }, "", Look { menu: true, h: 26.0, size: 12.0, tip: words.clone() }, .Pop { pop: .MoveFrom { slot: m.slot }, x: a.x, y: y + 14.0 })
         text(mut v, "moves ${m.slot}", a.x + w1 + 24.0, y, "moves", 12.0, DIM, .Mid)
         button(mut v, s, "Move to ${m.slot}", a.x + w1 + 48.0, y, w2, if m.to == 0 || m.to >= b.aims.len() { "Choose…" } else { b.aims[m.to].name.clone() }, "", Look { menu: true, h: 26.0, size: 12.0, tip: words }, .Pop { pop: .MoveTo { slot: m.slot, group: "" }, x: a.x + w1 + 48.0, y: y + 14.0 })
         let x = a.x + w1 + w2 + 64.0
         let end = a.x + a.w
-        if place_of_control(b.controls, "m${m.slot + 1}_amount") is .Some(k) { knob_cell(mut v, s, t, Table { id: "", controls: b.controls.clone() }, values_of(b.controls, t.params), area(x, y - h / 2.0, end - w3 - 50.0 - x, h), k, .Ctl { id: b.controls[k].id.clone() }) }
+        if place_of_control(b.controls, "m${m.slot + 1}_amount") is .Some(k) { knob_cell(mut v, s, t, Table { id: "", controls: b.controls.clone() }, values_of(b.controls, t.params), area(x, y - MOVE_H / 2.0, end - w3 - 50.0 - x, MOVE_H), k, .Ctl { id: b.controls[k].id.clone() }) }
         button(mut v, s, "Move via ${m.slot}", end - w3 - 34.0, y, w3, if m.via == 0 { "always" } else { "with ${synth.SOURCES[m.via]}" }, "", Look { menu: true, h: 26.0, size: 12.0, tip: "What decides how much of it is heard" }, .Pop { pop: .MoveVia { slot: m.slot }, x: end - w3 - 34.0, y: y + 14.0 })
         button(mut v, s, "Remove move ${m.slot}", end - 26.0, y, 26.0, "", "x", Look { h: 26.0, tip: "Remove" }, .MoveDrop { slot: m.slot })
     }
     button(mut v, s, "Add move", a.x, a.y + a.h - 14.0, 132.0, "Add a row", "plus", Look { h: 26.0, size: 12.0, tip: "Add a row" }, .MoveAdd { from: 4, to: 0 })
-    if all.len() > fit {
+    if upto - from < all.len() {
         button(mut v, s, "Rows before", a.x + 142.0, a.y + a.h - 14.0, 26.0, "", "chevron-left", Look { h: 26.0, line: .Some(true), off: from == 0 }, .MoveRoll { by: -1.0 })
-        button(mut v, s, "Rows after", a.x + 172.0, a.y + a.h - 14.0, 26.0, "", "chevron-right", Look { h: 26.0, line: .Some(true), off: from + fit >= all.len() }, .MoveRoll { by: 1.0 })
-        text(mut v, "rows", a.x + 208.0, a.y + a.h - 14.0, "${from + 1}–${std.num.min(all.len(), from + fit)} of ${all.len()}", 12.0, DIM, .Left)
+        button(mut v, s, "Rows after", a.x + 172.0, a.y + a.h - 14.0, 26.0, "", "chevron-right", Look { h: 26.0, line: .Some(true), off: upto >= all.len() }, .MoveRoll { by: 1.0 })
+        text(mut v, "rows", a.x + 208.0, a.y + a.h - 14.0, "${from + 1}–$upto of ${all.len()}", 12.0, DIM, .Left)
     }
 }
 

@@ -565,10 +565,13 @@ fn run(k: Desks, o: Launch, home: str, folder: str, rooms: str, mut u: update.Up
         // The note beside the button under the pointer.
         if r.find_slot(id) is .Some(at) {
             let leased = r.take_slot(at)
-            if move leased is .Some(w) { s.doubles.watch(w.session.scene); let (t, drawn) = s.tips.watch(w.session.scene, s.now, || s.menus()); s.tips = move t; if drawn { changed = true }; r.restore_slot(at, move w) }
+            if move leased is .Some(w) { s.doubles.watch(w.session.scene); let (t, drawn) = s.tips.watch(w.session.scene, s.now, || s.menus()); s.tips = move t; if drawn { changed = true }
+                match s.number.watch(mut w.session.scene) { .Same => (), .Drawn => changed = true, .Done => { s.keep_number(); changed = true } }
+                r.restore_slot(at, move w)
+            }
         }
         if changed || waking { r.invalidate(id) }
-        r.set_idle_wait_ms(if d.timing.left > 0 { 0 } else if s.deck.playing || s.deck.settling || waking || s.tune.len() > 0 { 4 } else if s.deck.live.len() > 0 || s.held.len() > 0 || s.taps.len() > 0 { 12 } else if s.busy is .Some(_) || !settled { 8 } else { 40 })
+        r.set_idle_wait_ms(if d.timing.left > 0 { 0 } else if s.deck.playing || s.deck.settling || waking || s.tune.len() > 0 { 4 } else if s.deck.live.len() > 0 || s.held.len() > 0 || s.taps.len() > 0 { 12 } else if s.busy is .Some(_) || !settled || s.number.on is .Some(_) { 8 } else { 40 })
         if d.leaving && s.busy is .None { r.request_quit() }
         // Checks wait until everything asked for has finished and been drawn.
         if hold > 0 { if s.now < hold { continue }; hold = 0 }
@@ -585,6 +588,8 @@ fn run(k: Desks, o: Launch, home: str, folder: str, rooms: str, mut u: update.Up
             if name.starts_with("Shot ") { if s.say != "" { s.say = ""; step -= 1; continue }; let _ = r.with_window(id) { mut sh => let _ = sh.screenshot(name[5..name.len()].clone()) }; continue }
             // Live and armed without asking for devices, as the pictures of version 0.1.0 were made.
             if name.starts_with("Force ") { for t in s.doc.song.tracks { if name.ends_with(" ${t.name}") { if name.contains("Live") { s.deck.live.push(t.id.clone()) } else { s.deck.armed.push(t.id.clone()) } } }; continue }
+            // What is typed into the open number.
+            if name.starts_with("Type ") && s.number.on is .Some(_) { s.number.field.set(name[5..name.len()]); continue }
             if name == "Quiet" { s.say = ""; continue }
             if name == "Time" { d.timing = Timing { left: 400 }; continue }
             if name.starts_with("Drag ") {
@@ -650,6 +655,9 @@ fn App.named_step(s: App, name: str) -> Vec<Msg> {
         "Yes" => return [Msg.Answer { reply: .Yes }]
         "No" => return [Msg.Answer { reply: .No }]
         "Escape" => return [Msg.Escape]
+        "Enter" => return [Msg.Enter]
+        "Number" => for list in s.numbers() { for d in list { if std.text.lower(s.number_name(d)) == std.text.lower(name[7..name.len()]) { return [Msg.Number { dial: d.clone(), step: .Open }] } } }
+        "Next" => if name == "Next number" { if s.number.on is .Some(d) { return [Msg.Number { dial: d.clone(), step: .Next { back: false } }] } }
         "Check" => if name == "Check Now" { return [Msg.About { step: .Look }] }
         "Close" => return [Msg.Dismiss]
         "Click" => if part.len() == 3 { let (x, y) = ((std.num.parse_f64(part[1]) ?? 0.0).to_f32(), n.to_f32()); return [Msg.Touch { t: .Down { twice: false }, x, y, alt: false, shift: false }, Msg.Touch { t: .Up, x, y, alt: false, shift: false }] }
