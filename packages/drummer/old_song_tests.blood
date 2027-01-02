@@ -1,0 +1,59 @@
+/// Songs keep only the drummer's settings, so what they gave in Starling 0.2.0 must never change. Each
+/// number below sums up every note of one style, to a billionth: all its players, each with forty ways to set
+/// everything. They were taken before anything in this package was changed for other meters.
+namespace drummer
+
+const KEPT: [(str, u64, u64); 17] = [
+    ("rock", 5580787872655189117, 26869),
+    ("pop", 5356478599571912825, 30827),
+    ("funk", 12924390038208363045, 32841),
+    ("soul", 12513323958797161313, 33078),
+    ("country", 17935978261121902933, 32141),
+    ("metal", 7744735116587032813, 27122),
+    ("reggae", 2404904540192898522, 23142),
+    ("latin", 15640553676266865915, 39301),
+    ("afro", 7214380257506654353, 34648),
+    ("jazz", 14330590286069992527, 23274),
+    ("brushes", 2909998949641937814, 25392),
+    ("blues", 12877942839506191959, 28717),
+    ("hiphop", 1691387367939995487, 28967),
+    ("disco", 3002464095985521842, 31711),
+    ("house", 9168525865666481052, 29666),
+    ("techno", 12498481555472554542, 28578),
+    ("dnb", 16593359846818185181, 29932),
+]
+
+@overflow(wrap) fn stirred(sum: u64, x: u64) -> u64 { let z = (sum ^ x) * 0x9e3779b97f4a7c15u64; z ^ (z >> 29) }
+
+fn finely(x: f64) -> u64 { (x * 1000000000.0).round().to_u64() }
+
+/// The notes of one style in four, as a number, and how many there are.
+fn summed(style: str) -> (u64, u64) {
+    let (sum, count): (u64, u64) = (7, 0)
+    let list = dials()
+    for player in 0..5u64 {
+        for k in 0..40u64 {
+            let set = Settings.new(style, player)
+            let n = 500000 + player * 1000 + k * 20000
+            // The first as they come, then one setting at a time, then everything at once.
+            for i in 0..list.len() {
+                let share = effects.chance(n + i) * 0.5 + 0.5
+                if k > 0 && (k > 18 || i == k - 1) { set.values[i] = list[i].at(share) }
+            }
+            if k % 4 == 3 { set.bpm = 60.0 + k.to_f64() * 3.0 }
+            if k > 18 { for h in 0..20u64 { set.heard.push(Accent { beat: h.to_f64() * 0.75, strength: effects.chance(n + 100 + h) * 0.5 + 0.5 }) } }
+            for s in beat(set, 1 + (k * 5) % 17, k % 3) {
+                count += 1
+                for x in [finely(s.beat), s.key.to_u64(), finely(s.velocity), finely(s.length)] { sum = stirred(sum, x) }
+            }
+        }
+    }
+    (sum, count)
+}
+
+test "old songs in four keep every note" {
+    assert styles().len() == KEPT.len()
+    let changed = ""
+    for (id, sum, count) in KEPT { let (a, b) = summed(id); if a != sum || b != count { changed = "${changed} ${id}" } }
+    assert changed == ""
+}
