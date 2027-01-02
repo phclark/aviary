@@ -43,7 +43,7 @@ The steps of `suggests` name effects and controls of the effects package. This p
 
 | Part | Bowed | Plucked |
 | --- | --- | --- |
-| `attack` | More weight and a quick pull, a push of up to 5 dB and some grain, over after a tenth of a second. Below 0 the bow comes to speed slowly | A harder pick that digs in and lets go sooner, or the flesh of the finger |
+| `attack` | A quick pull, a push of up to 5 dB and some grain, over after a tenth of a second. Below 0 the bow comes to speed slowly | A harder pick that digs in and lets go sooner, or the flesh of the finger |
 | `vibrato` | How far the finger sways. It still waits as long as **Vibrato delay** says | The same |
 | `mute` | A finger lies on the string and takes a part of every turn. At 100 it is the scratch of the hair | The palm: at 50 a low string rings for about 0.3 s, at 100 it only knocks |
 | `join` | A new stroke, the same stroke, or a slide. A note that begins within 30 ms of the end of the last one can still be joined to it | A new pluck, a hammer-on, or a slide |

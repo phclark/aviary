@@ -89,13 +89,14 @@ fn Player.stroke_bow(mut p: Player, s: u64, e: Event, joined: bool) {
     a.touch = e.touch
     a.dull = e.touch.mute / 100.0
     a.more = a.pushes(0)
-    // An accent puts the bow to the string with weight and pulls at once. A soft start sets it down as it moves.
+    // An accent pulls at once. Its weight comes with its force, because more on top would choke the string (Guettler). A soft
+    // start sets the bow down as it moves.
     let hard = e.touch.attack / 100.0
     let bite = p.now[ATTACK] / 100.0 + 0.5 * hard
     let ms = if joined { 14.0 } else { (150.0 * std.f64.pow(0.12, bite)) * (1.35 - 0.6 * a.velocity) * p.make.slow }
     if hard != 0.0 { ms *= std.f64.exp2(-1.3 * hard) }
     a.rise = ms * 48.0 * (1.0 + 0.2 * loose * p.chance.near())
-    a.bite = 0.9 + 1.2 * bite + 0.8 * std.num.max(hard, 0.0)
+    a.bite = 0.9 + 1.2 * bite - 0.5 * std.num.max(hard, 0.0)
     a.peak = 1.0
     p.arcs[s] = a
     p.bow_losses(s, pitch, false)
@@ -225,7 +226,7 @@ fn Player.bow_tick(mut p: Player) -> bool {
         b.edge = 0.0
         b.split = 1.0 - (-TAU * p.make.splits / rate).exp()
         if strong > 0.0 && over_half > 0.0 { b.edge = p.make.bites * strong * over_half; b.rough += 0.4 * strong * over_half }
-        if a.touch.attack > 0.0 { let t = 0.01 * a.touch.attack * (-since.to_f64() / 5300.0).exp(); b.edge += 0.35 * p.make.bites * t; b.rough += 0.2 * t }
+        if a.touch.attack > 0.0 { let t = 0.01 * a.touch.attack * (-since.to_f64() / 5300.0).exp(); b.edge += 0.35 * p.make.bites * t; b.rough += 0.1 * t }
         b.breath = p.now[HAIR] / 100.0 * p.now[HAIR] / 100.0 * p.make.breath
         // What is left of a dead note is mostly the scratch of the hair.
         if a.dull > 0.0 { let d = a.dull * a.dull * a.dull * a.dull; b.breath += 5.0 * d * p.make.breath; rest *= 1.0 - 0.6 * d }
