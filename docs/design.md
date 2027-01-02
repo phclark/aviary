@@ -42,6 +42,7 @@ Compact starts below 930 wide or 520 high. Rows are shorter when the panel has l
 ## Behavior
 
 - One drag is one undo step. A slider also takes a double-click to reset and arrow keys, and shows its value as it moves.
+- The value beside a slider can be typed as well (`shell.number`). It looks like plain text until it is pointed at. A click opens it as a field with the number selected. Enter, Tab and a click anywhere else keep what was typed as one undo step, and Escape leaves the value alone. Units are optional, and a number past a limit becomes the limit.
 - A double click counts within the time set in the system and 6 points. Ask `shell.Taps`, not the toolkit's own count, which is too quick for most hands.
 - Closing a panel keeps the changes. A change to one setting leaves the others alone.
 - I shows or hides details, Escape closes, H shows the work alone and Tab moves between controls. A click on the work brings hidden controls back. It never hides them.
