@@ -1,0 +1,116 @@
+/// Stems: that they add up, which there are, and what an assistant's copy leaves behind.
+namespace starling
+
+/// Two tracks in a bus with a compressor, one with a slow effect and the room, one muted and one empty.
+priv fn band_song() -> Song {
+    let note = Clip { start: 0.0, length: 2.0, notes: [Note { start: 0.0, pitch: 60, length: 1.0 }, Note { start: 1.0, pitch: 64, length: 1.0 }] }
+    let squeeze = geared(tone.Step { effect: "compressor", values: [("threshold", -40.0)], wet: 100.0 }, "e1")
+    let limit = geared(tone.Step { effect: "limiter", values: [], wet: 100.0 }, "e2")
+    let s = Song { bpm: 120.0, master: -3.0, finish: 40.0, finish_gain: 4.0 }
+    s.tracks = [
+        Track { name: "Low: one", id: "a", clips: [note.clone()], bus: "g", send: 20.0 }, Track { name: "High", id: "b", clips: [note.clone()], bus: "g", gain: -3.0, pan: 40.0 }
+        Track { name: "Group", kind: "Bus", id: "g", effects: [move squeeze], gain: -2.0 }, Track { name: "Lead", id: "l", clips: [note.clone()], effects: [move limit], send: 50.0, pan: -60.0, automation: [Lane { name: "Level", points: [Point { at: 0.0, v: -20.0 }, Point { at: 2.0, v: -3.0 }] }] }
+        Track { name: "Off", id: "m", clips: [note.clone()], mute: true }, Track { name: "Empty", id: "x" }
+    ]
+    move s
+}
+
+test "the stems add up to the mix before Main, sample for sample" {
+    provide { guests.Mem, guests.WinRoom, guests.MacRoom } {
+        let song = band_song()
+        for range in [Range.Whole, .Loop] {
+            song.loop_in = 0.5
+            song.loop_out = 1.5
+            let r = Render.new(song, Bank {}, range, Cue {}, mut Ids.fixed(1), 0.5, true)?
+            while r.step(Bank {})? {}
+            assert std.text.join([x.name.clone() for x in r.list], "|") == "01 Low- one|02 High|03 Group|04 Lead|Room return" && r.list[0].apart && r.list[1].apart && !r.list[2].apart
+            let plain = song.clone()
+            plain.master = 0.0
+            plain.finish = 0.0
+            plain.finish_gain = 0.0
+            let m = Render.new(plain, Bank {}, range, Cue {}, mut Ids.fixed(1), 0.5)?
+            while m.step(Bank {})? {}
+            let sum = Vec.filled<f32>(m.pcm.len(), 0.0)
+            let order = [x.part for x in r.list if !x.apart]
+            order.sort()
+            for k in order { assert r.graph.stems[k].len() == m.pcm.len() && loudest(r.graph.stems[k]) > 0.0; for i in 0..sum.len() { sum[i] = sum[i] + r.graph.stems[k][i] } }
+            // Even the rounding is the same.
+            assert sum == m.pcm
+            // And the mix itself is what it is without stems.
+            let w = Render.new(song, Bank {}, range, Cue {}, mut Ids.fixed(1), 0.5)?
+            while w.step(Bank {})? {}
+            assert w.pcm == r.pcm
+        }
+    }
+}
+
+test "stems go into a new folder, and a stopped export leaves nothing" {
+    provide { std.sys.Host } { provide { guests.Mem, guests.WinRoom, guests.MacRoom } {
+        let dir = std.r#test.TempDir.with_prefix("aviary-stems")?
+        defer { let _ = try std.r#test.TempDir.close(move dir) }
+        let home = dir.path().replace("\\", "/")
+        std.sys.Fs.make_dir_all("$home/Song stems")?
+        let done = write_stems(band_song(), Bank {}, Cue {}, "$home/Song stems", false, 7.0, Progress.new())?
+        assert match done { .Exported { path } => path == "$home/Song stems 2/5 files · Song stems 2", _ => false }
+        let names = [e.name.clone() for e in std.sys.Fs.list("$home/Song stems 2")?]
+        names.sort()
+        assert std.text.join(names, "|") == "03 Group.wav|04 Lead.wav|Inside buses|Room return.wav" && std.sys.Fs.list("$home/Song stems")?.len() == 0
+        let (a, b) = (read_wave(read_file("$home/Song stems 2/03 Group.wav")?)?, read_wave(read_file("$home/Song stems 2/Inside buses/02 High.wav")?)?)
+        assert a.pcm.len() == b.pcm.len() && a.pcm.len() >= 2 * 48000 * 8 && loudest(a.pcm) > 0.01
+        let p = Progress.new()
+        p.stop.store(true, .Relaxed)
+        assert write_stems(band_song(), Bank {}, Cue {}, "$home/Other", false, 3.0, p)? is .Stopped { .. } && !std.sys.Fs.exists("$home/Other")?
+        let silent = band_song()
+        for t in mut silent.tracks { t.mute = true }
+        assert (try write_stems(silent, Bank {}, Cue {}, "$home/Other", false, 3.0, Progress.new())) is .Err(_)
+    } }
+}
+
+/// Has the clerk write copies one after the other, and gives its answers.
+priv fn copies(home: str, list: Vec<(Song, Wanted)>) -> Vec<Result<str, str>> needs { guests.Mem, guests.WinRoom, guests.MacRoom, std.tasks.Tasks, std.sys.Fs, std.sys.Clock, std.sys.Random, std.Unsafe, reel.Win, reel.Mac } {
+    let inbox = std.sync.Channel.unbounded<Chore>()
+    let out = std.sync.Channel.unbounded<Done>()
+    let (house, troupes) = (std.sync.Channel.unbounded<Care>(), std.sync.Channel.unbounded<Troupe>())
+    let got: Vec<Result<str, str>> = []
+    let progress = Progress.new()
+    scope {
+        let a = fork { clerk(inbox, out, progress, home, "${home}Recovery/now", house, troupes) }
+        for (song, want) in list {
+            let _ = inbox.try_send(.Copy { id: 1, song: song.clone(), version: "v", want: want.clone(), roles: [] })
+            loop { if (try { out.recv()? } catch { _ => break }) is .Copied { answer, .. } { got.push(answer.clone()); break } }
+        }
+        inbox.close()
+        a.join_ok()
+    }
+    inbox.release(); out.release(); house.release(); troupes.release()
+    move got
+}
+
+test "a copy with a name replaces only the one it made before" {
+    provide { std.sys.Host, std.tasks.PoolTasks } { provide { std.Unsafe } { provide { guests.Mem, guests.WinRoom, guests.MacRoom, reel.Win, reel.Mac } {
+        let dir = std.r#test.TempDir.with_prefix("aviary-named")?
+        defer { let _ = try std.r#test.TempDir.close(move dir) }
+        let home = "${dir.path().replace("\\", "/")}/"
+        let song = band_song()
+        let fewer = band_song()
+        fewer.tracks[3].mute = true
+        let got = copies(home, [(song.clone(), Wanted { wave: true, midi: true, stems: true, name: "Draft" })])
+        let text = match got[0] { .Ok(t) => t.clone(), .Err(t) => t.clone() }
+        for word in ["\"stems\":{\"03 Group\":", "\"Room return\":", "\"inside_buses\":{\"01 Low- one\":", "\"wav\"", "\"midi\"", "\"folder\""] { assert text.contains(word) }
+        let at = "${home}Agent exports/Draft"
+        write_file("$at/mine.txt", [65u8])?
+        assert std.sys.Fs.exists("$at/Stems/04 Lead.wav")?
+        let again = copies(home, [(fewer.clone(), Wanted { stems: true, name: "Draft" }), (song.clone(), Wanted { name: "Draft" })])
+        assert again[0] is .Ok(_) && again[1] is .Ok(_)
+        // Only the project is left of the copies, and what a person put there.
+        assert !std.sys.Fs.exists("$at/Stems/04 Lead.wav")? && !std.sys.Fs.exists("$at/Stems/Room return.wav")? && !std.sys.Fs.exists("$at/Mix.wav")? && !std.sys.Fs.exists("$at/Notes.mid")?
+        assert std.sys.Fs.exists("$at/mine.txt")? && std.sys.Fs.exists("$at/Song.starling")?
+        assert !std.sys.Fs.exists("$at/Stems")?
+        // A folder that an assistant didn't make stays as it is.
+        std.sys.Fs.make_dir_all("${home}Agent exports/Keep")?
+        write_file("${home}Agent exports/Keep/Song.starling", [65u8])?
+        assert match copies(home, [(song.clone(), Wanted { name: "Keep" })])[0] { .Err(t) => t.contains("isn't a copy"), .Ok(_) => false }
+        assert read_file("${home}Agent exports/Keep/Song.starling")? == [65u8]
+    } } }
+    assert plain_name("") && plain_name("Draft 2_b-c") && !plain_name("../x") && !plain_name("Con") && !plain_name("a.b") && !plain_name("lpt1")
+}

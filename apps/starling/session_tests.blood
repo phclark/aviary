@@ -141,7 +141,7 @@ test "a copy is finished with its own recordings after another song was opened" 
         scope {
             let a = fork { clerk(inbox, out, progress, home, "${home}Recovery/now", house, troupes) }
             for k in 0..bank.sounds.len() { let _ = inbox.try_send(.Sound { name: bank.names[k].clone(), sound: Sound { pcm: bank.sounds[k].pcm.clone() } }) }
-            let _ = inbox.try_send(.Copy { id: 7, song: song.clone(), version: "v", wave: true, midi: true, roles: [] })
+            let _ = inbox.try_send(.Copy { id: 7, song: song.clone(), version: "v", want: Wanted { wave: true, midi: true }, roles: [] })
             let _ = inbox.try_send(.Fresh)
             loop { if (try { out.recv()? } catch { _ => break }) is .Copied { id, answer: x } { assert id == 7; answer = said(x); break } }
             inbox.close()

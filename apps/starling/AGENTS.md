@@ -24,6 +24,7 @@ To prove a change in the window, use the [verify-starling](../../.agents/skills/
 | `singer.blood`, `band.blood` | Plays a track on such an instrument, and the four threads that do it ahead of time |
 | `gears.blood` | The effects that remember: their curves, what they listen to, and what waits for slower tracks |
 | `render.blood` | Export and the mastering measurements |
+| `stems.blood` | An export with one file for each part: which files there are, and writing them next to each other. Added together they are the mix before Main, bit for bit |
 | `examples.blood`, `showcase.blood` | The example songs: three of version 0.1.0, and three with the newer sounds |
 | `app.blood` | Everything the window knows, and every action (`Msg`) |
 | `plan.blood`, `places.blood` | Where everything is. Drawing and pointer handling both ask here |

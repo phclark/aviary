@@ -60,7 +60,7 @@ enum Msg {
     Look { step: Look_ }, Card { at: u64, step: Card_ }, RollRack { by: f64 }, Beat { step: Beat_ }, Preset { path: str }, LoadPack { path: str }, StorePreset { name: str }, StorePack { name: str }, ResetTrack
     Keys, KeyDown { ch: u32, again: bool }, KeyUp { ch: u32 }, KeysOff
     Assign { slot: str, id: str }, UseUsual, Unassign { slot: str }, Refresh { slot: str }, Midi { name: str }, Phones { id: str, on: bool }, PhonesOnly, MuteSlot { slot: str }, ClickSlot { slot: str }, Custom { on: bool }, Resume, PlayThrough { id: str }, Learn { name: str }, ClearLearned, Map { to: Mapping }
-    ExportLoop { on: bool }, CheckPeak, WriteFile { midi: bool }, WriteLoud, ShowFolder, Analyze, Compare { on: bool }, CompareKept, KeepMaster
+    ExportLoop { on: bool }, ExportAs { stems: bool }, CheckPeak, WriteFile { midi: bool }, WriteLoud, ShowFolder, Analyze, Compare { on: bool }, CompareKept, KeepMaster
     GetUpdate, RestartUpdate, Visit { url: str }, About { step: shell.AboutStep }, Grip { step: shell.GripStep }
     New, Example { i: u64 }, Browse, Save { choose: bool }, Export, Restore { path: str }, Discard { path: str }, DiscardNow { path: str }, StopWork, Quit
     Ask { aim: Aim }, Answer { reply: Reply }, Typed { text: str }, Row { i: u64, clicks: u32 = 0u32 }, Walk { by: i64 }
@@ -68,7 +68,7 @@ enum Msg {
 
 /// Work for the main loop: everything that asks the system or takes long.
 enum Job {
-    Save { choose: bool, next: Option<Next> }, Browse, Open { path: str }, Recover { path: str }, Sample, Export { midi: bool }, CheckPeak, WriteLoud, Analyze, ShowFolder, Quit
+    Save { choose: bool, next: Option<Next> }, Browse, Open { path: str }, Recover { path: str }, Sample, Export { midi: bool }, ExportStems, CheckPeak, WriteLoud, Analyze, ShowFolder, Quit
     SavePreset { name: str }, SavePack { name: str }, UsePreset { path: str }, LoadPack { path: str }, Discard { path: str }, Look, Journal { tags: Vec<str> }
     Play, Halt, Seek, Record { on: bool }, Ports, Silence, GetUpdate, RestartUpdate, Visit { url: str }
     FindPlugIns { goal: Goal }, BrowsePlugIns { goal: Goal }
@@ -128,7 +128,7 @@ struct App {
     deck: Deck = Deck {}
     /// The track as it was before a sound was tried on it.
     trying: Option<Track> = .None, comparing: bool = false, study: Option<Study> = .None, finish: f64 = 0.0, makeup: f64 = 0.0
-    export_loop: bool = false, tail: f64 = 3.0, export_peak: Option<f64> = .None, exported: str = ""
+    export_loop: bool = false, export_stems: bool = false, tail: f64 = 3.0, export_peak: Option<f64> = .None, exported: str = ""
     learning: str = "", left: Vec<Left> = [], presets: Vec<str> = [], packs: Vec<str> = []
     /// Where playing was before a take was listened to.
     listening: Option<f64> = .None, chord_from: f64 = 0.0, chord_at: f64 = 0.0
@@ -317,9 +317,10 @@ fn App.act(mut s: App, move m: Msg) {
         .Learn { name } => { s.show(.Learn); s.learning = name }
         .ClearLearned => { s.begin(); s.doc.song.mappings.clear(); s.end() }
         .Map { to } => s.map(to)
+        .ExportAs { stems } => s.export_stems = stems
         .ExportLoop { on } => { s.export_loop = on; s.export_peak = .None }
         .CheckPeak => s.jobs.push(.CheckPeak)
-        .WriteFile { midi } => s.jobs.push(.Export { midi })
+        .WriteFile { midi } => s.jobs.push(if s.export_stems && !midi { Job.ExportStems } else { .Export { midi } })
         .WriteLoud => s.jobs.push(.WriteLoud)
         .ShowFolder => s.jobs.push(.ShowFolder)
         .Analyze => if s.deck.recording { s.tell("Stop recording before analyzing the mix") } else { s.jobs.push(.Analyze) }

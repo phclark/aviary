@@ -296,6 +296,11 @@ fn App.work(mut s: App, mut d: Desk, k: Desks, move job: Job) needs { std.sys.Fs
         .Open { path } => s.wait_for(mut d, k, "Opening ${tail_of(path)}", .Open { path: path.clone() })
         .Recover { path } => s.wait_for(mut d, k, "Opening the recovery copy", .Recover { path })
         .Sample => { let got = desk.open_files("Choose sample", files("Audio", SOUNDS), false); if got.len() > 0 { s.wait_for(mut d, k, "Importing ${tail_of(got[0])}", .Import { paths: got.clone(), sampler: true }) } }
+        .ExportStems => {
+            if s.unplugged() is .Some(why) { s.fault(why); return }
+            let to = match desk.open_folder("Choose where the folder with the stems goes") { .Some(p) => p.replace("\\", "/"), .None => { return } }
+            s.wait_for(mut d, k, "Writing stems", .Stems { song: s.doc.song.clone(), folder: "${if to.ends_with("/") { to[0..to.len() - 1].clone() } else { to.clone() }}/${as_file("${s.doc.song.title} stems")}", looped: s.export_loop, tail: s.tail, roles: roles(s.doc.song) })
+        }
         .Export { midi } => {
             let end = if midi { "mid" } else { "wav" }
             let path = match desk.save_file("Export song", if midi { files("MIDI", ["mid"]) } else { files("Stereo WAV", ["wav"]) }, "${s.doc.song.title}.${end}") { .Some(p) => p.clone(), .None => { return } }
@@ -365,7 +370,7 @@ fn App.open_to(mut s: App, mut d: Desk, k: Desks, move x: Knock) needs { std.sys
     if std.sys.Clock.now() > x.until { let _ = k.said.try_send(Said { id: x.id, json: answer_json(.Err(AGENT_BUSY)) }); return }
     match s.serve(x) {
         .Now { answer } => { let _ = k.said.try_send(Said { id: x.id, json: answer_json(answer) }) }
-        .Later => if x.request is .Copy { version, wave, midi } { s.supply(mut d, k); let _ = k.chores.try_send(.Copy { id: x.id, song: s.doc.song.clone(), version: version.clone(), wave, midi, roles: if s.unplugged() is .None { roles(s.doc.song) } else { [] } }) }
+        .Later => if x.request is .Copy { version, want } { s.supply(mut d, k); let _ = k.chores.try_send(.Copy { id: x.id, song: s.doc.song.clone(), version: version.clone(), want: want.clone(), roles: if s.unplugged() is .None { roles(s.doc.song) } else { [] } }) }
     }
 }
 
@@ -644,6 +649,7 @@ fn App.named_step(s: App, name: str) -> Vec<Msg> {
         "Use" => return [Msg.Look { step: .Pick { key: name[4..name.len()].clone() } }, Msg.Look { step: .Use }]
         "Try" => return [Msg.Look { step: .Pick { key: name[4..name.len()].clone() } }]
         "Look" => return [Msg.Look { step: .Find { text: name[5..name.len()].clone() } }]
+        "Stems" => return [Msg.ExportAs { stems: !s.export_stems }]
         "Shelf" => return [Msg.Look { step: .Shelf { name: name[6..name.len()].clone() } }]
         "Tab" => return [Msg.Tab { name: name[4..name.len()].clone(), part: 0 }]
         "All" => return [Msg.Card { at: if i >= 1 { i - 1 } else { 0 }, step: .All { on: true } }]

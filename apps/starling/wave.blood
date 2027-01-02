@@ -140,6 +140,10 @@ fn float_wave(pcm: [f32]) -> Vec<u8> {
 fn fine_wave(pcm: [f32]) -> Vec<u8> {
     let out = std.bytes.Bytes.with_capacity(pcm.len * 3 + 64)
     header(mut out, false, pcm.len / 2)
+    put_fine(mut out, pcm)
+    out.into_vec()
+}
+fn put_fine(mut out: std.bytes.Bytes, pcm: [f32]) {
     for v in pcm {
         let n = std.num.clamp(v.to_f64() * 2147483648.0, -2147483648.0, 2147483647.0).round_ties_even().to_i64()
         let u = (n + 4294967296).to_u64()
@@ -147,7 +151,6 @@ fn fine_wave(pcm: [f32]) -> Vec<u8> {
         out.push_byte((u >> 16 & 255).to_u8())
         out.push_byte((u >> 24 & 255).to_u8())
     }
-    out.into_vec()
 }
 
 /// AIFF files, with the big end first, and the compressed-looking kinds that only swap or float the samples.

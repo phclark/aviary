@@ -1,0 +1,136 @@
+/// The song as separate files that add up to its mix before Main. A track, a bus and the Room return each
+/// get a file, all of them as long as the mix, and all from one pass through the song. They go to the disk
+/// while the song is worked out, so a long one needs no more memory than a short one.
+namespace starling
+
+/// One file to write: its name without an ending, and the part of the score it takes its sound from. The
+/// Room return comes after the last part. What plays into a bus is in the bus's file already, so it is kept `apart`.
+pub struct Stem { name: str, part: u64, apart: bool = false }
+
+const ROOM_STEM: str = "Room return"
+const APART: str = "Inside buses"
+
+/// A name that both systems take for a file.
+fn as_file(s: str) -> str {
+    let n = std.num.min(s.len(), 60)
+    while n > 0 && n < s.len() && (s.byte(n) & 192u8) == 128u8 { n -= 1 }
+    let out: Vec<u8> = []
+    for i in 0..n { let b = s.byte(i); out.push(if b < 32u8 || (std.bytes.of_str("<>:\"/\\|?*").any { x => x == b }) { 45u8 } else { b }) }
+    let plain = (std.text.from_utf8(out) ?? "").trim().clone()
+    while plain.ends_with(".") || plain.ends_with(" ") { plain = plain[0..plain.len() - 1].clone() }
+    if plain == "" { "Track" } else { plain }
+}
+
+/// The files of a song, in the order of its tracks. What is muted or plays nothing has none.
+fn Score.stems(s: Score, song: Song) -> Vec<Stem> {
+    let out: Vec<Stem> = []
+    let room = false
+    for i in 0..song.tracks.len() {
+        let t = song.tracks[i]
+        let part = NOWHERE
+        for k in 0..s.parts.len() { if s.parts[k].id == t.id { part = k } }
+        if part == NOWHERE || s.parts[part].silent { continue }
+        if !(if t.kind == "Bus" { song.tracks.any { o => o.bus == t.id } } else { t.clips.any { c => !c.muted } }) { continue }
+        room = room || s.parts[part].room.len() > 0 || s.parts[part].flat.2 != 0.0
+        out.push(Stem { name: "${if i < 9 { "0" } else { "" }}${i + 1} ${as_file(t.name)}", part, apart: t.bus != "" })
+    }
+    if room { out.push(Stem { name: ROOM_STEM, part: s.parts.len() }) }
+    move out
+}
+
+/// A WAV file that grows. Until it is finished it has another name, so nothing ever looks whole that isn't.
+struct Disc { path: str, float: bool, pairs: u64 = 0 }
+priv fn Disc.put(d: Disc, at: u64, b: Vec<u8>, how: std.sys.OpenHow) needs { std.sys.Fs } fails { std.sys.IoError } {
+    let fd = std.sys.Fs.open("${d.path}.part", how)?
+    try { put_bytes(fd, at, b)? } catch { std.sys.IoError { .. } => { std.sys.Fs.close_quiet(move fd); fail std.sys.io_of(std.os.ENOSPC, d.path) } }
+    std.sys.Fs.close(move fd)?
+}
+fn Disc.open(path: str, float: bool) -> Disc needs { std.sys.Fs } fails { std.sys.IoError } { let d = Disc { path: path.clone(), float }; d.put(0, [0u8], .ReadWriteCreateTrunc)?; move d }
+fn Disc.add(mut d: Disc, pcm: [f32]) needs { std.sys.Fs } fails { std.sys.IoError } {
+    let b = std.bytes.Bytes.with_capacity(pcm.len * 4)
+    if d.float { for v in pcm { b.push_u32_le(v.to_bits()) } } else { put_fine(mut b, pcm) }
+    d.put(if d.float { 56 + d.pairs * 8 } else { 44 + d.pairs * 6 }, b.into_vec(), .ReadWriteCreateNoFollow)?
+    d.pairs += pcm.len / 2
+}
+fn Disc.close(d: Disc) needs { std.sys.Fs } fails { std.sys.IoError } {
+    let h = std.bytes.Bytes.with_capacity(64)
+    header(mut h, d.float, d.pairs)
+    d.put(0, h.into_vec(), .ReadWriteCreateNoFollow)?
+    std.sys.Fs.rename("${d.path}.part", d.path)?
+}
+
+/// Everything one render writes: the mix, the stems, or both.
+struct Mill { mix: Vec<Disc> = [], stems: Vec<Disc> = [], list: Vec<Stem> = [] }
+
+priv fn cannot_write(path: str, why: str) -> Trouble { Trouble { why: "${path} can't be written: ${why}" } }
+
+/// Opens the files in `folder`. Without `mix` only the stems are written. `place` is the folder in it that the stems go to.
+fn Mill.open(r: Render, folder: str, mix: bool, stems: bool, place: str) -> Mill needs { std.sys.Fs } fails { Trouble } {
+    let p = Mill {}
+    try {
+        if mix { p.mix.push(Disc.open("$folder/Mix.wav", false)?) }
+        if stems {
+            p.list = [Stem { name: x.name.clone(), part: x.part, apart: x.apart } for x in r.list]
+            std.sys.Fs.make_dir_all("$folder$place")?
+            if (p.list.any { x => x.apart }) { std.sys.Fs.make_dir_all("$folder$place/$APART")? }
+            for x in p.list { p.stems.push(Disc.open("$folder$place/${if x.apart { "$APART/" } else { "" }}${x.name}.wav", true)?) }
+        }
+    } catch { std.sys.IoError { kind, .. } => { p.drop(); fail cannot_write(folder, kind.message()) } }
+    move p
+}
+/// Writes what has been worked out since the last time, four seconds or more at once. The mix keeps its last
+/// second, by which the render sees how it fades.
+fn Mill.take(mut p: Mill, mut r: Render, all: bool) needs { std.sys.Fs } fails { Trouble } {
+    let keep = if all { 0 } else { RATE * 2 }
+    try {
+        if r.pcm.len() >= keep && (all || r.pcm.len() > keep + RATE * 8) {
+            let n = r.pcm.len() - keep
+            for d in mut p.mix { d.add(r.pcm.view_of()[0..n])? }
+            let rest = Vec.with_capacity<f32>(RATE * 12)
+            for v in r.pcm.view_of()[n..r.pcm.len()] { rest.push(v) }
+            r.pcm = move rest
+        }
+        if p.stems.len() > 0 && (all || r.graph.stems[0].len() > RATE * 8) {
+            for i in 0..p.stems.len() { let k = p.list[i].part; p.stems[i].add(r.graph.stems[k])? }
+            for s in mut r.graph.stems { s.clear() }
+        }
+    } catch { std.sys.IoError { kind, .. } => fail cannot_write("The export", kind.message()) }
+}
+fn Mill.close(mut p: Mill) needs { std.sys.Fs } fails { Trouble } {
+    for list in [p.mix.view_of(), p.stems.view_of()] { for d in list { try { d.close()? } catch { std.sys.IoError { kind, .. } => fail cannot_write(d.path, kind.message()) } } }
+    p.mix = []
+    p.stems = []
+}
+/// Gives up and leaves no half file.
+fn Mill.drop(mut p: Mill) needs { std.sys.Fs } {
+    for list in [p.mix.view_of(), p.stems.view_of()] { for d in list { std.sys.Fs.remove("${d.path}.part") ?? () } }
+    p.mix = []
+    p.stems = []
+}
+
+/// Writes a song's stems into a new folder. Nothing stays behind when that is stopped or fails.
+fn write_stems(song: Song, bank: Bank, cue: Cue, folder: str, looped: bool, tail: f64, progress: Progress) -> Done needs { guests.Mem, guests.WinRoom, guests.MacRoom, std.sys.Fs } fails { Trouble } {
+    let r = Render.new(song, bank, if looped { .Loop } else { .Whole }, cue, mut Ids.fixed(1), tail, true)?
+    if r.list.len() == 0 { fail Trouble { why: "Every track is muted or empty." } }
+    // Never into a folder that is there, so what goes again after a failure is only what came from here.
+    let to = folder.clone()
+    let n: u64 = 2
+    while std.sys.Fs.exists(to) ?? true { to = "$folder $n"; n += 1; if n > 999 { fail Trouble { why: "$folder is there already." } } }
+    let m = Mill.open(r, to, false, true, "") catch { Trouble { why } => { std.sys.Fs.remove_tree(to) ?? (); fail Trouble { why } } }
+    let why = ""
+    let more = true
+    while more && why == "" {
+        try { more = r.step(bank)?; m.take(mut r, !more)? } catch { Trouble { why: w } => why = w }
+        progress.part.store((r.part() * 999.0).to_u64(), .Relaxed)
+        if progress.stop.load(.Relaxed) { why = "stop" }
+    }
+    if why != "" {
+        m.drop()
+        std.sys.Fs.remove_tree(to) ?? ()
+        if progress.stop.load(.Relaxed) { return .Stopped { what: "Export canceled · No file written" } }
+        fail Trouble { why }
+    }
+    let count = m.list.len()
+    m.close()?
+    .Exported { path: "$to/$count files · ${tail_of(to)}" }
+}

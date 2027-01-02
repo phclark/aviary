@@ -192,7 +192,8 @@ pub struct Line {
 
 pub struct Graph {
     /// Until when plug-ins may take, by `std.perf.now_ns`, and whether the song goes round its loop.
-    until: u64 = 0, looping: bool = false, priv notes: Vec<guests.Note>
+    /// `stems` collects what each part adds to the mix, and the Room return last, when an export wants them.
+    until: u64 = 0, looping: bool = false, stems: Vec<Vec<f32>> = [], priv notes: Vec<guests.Note>
     lines: Vec<Line> = [], room_peak: f32 = 0.0, main_peak: f32 = 0.0
     priv units: Vec<Unit> = [], priv sides: Vec<Lag> = [], priv side: Vec<f32>, names: Vec<UnitName> = []
     priv main: Vec<f32>, priv cue: Vec<f32>, priv room: Vec<f32>, priv a: Vec<f32>, priv b: Vec<f32>, priv wet: Vec<f32>, priv fader: Vec<f32>, priv curve: Vec<f64>
@@ -562,6 +563,7 @@ priv fn Graph.chunk(mut g: Graph, s: Score, bank: Bank, start: i64, n: u64, runn
             g.lines[i].env = if env < 1.0e-30 { 0.0 } else { env }
             g.lines[i].down = low.to_f32()
         }
+        if g.stems.len() > 0 && !p.silent { for k in 0..m { g.stems[i].push(dry[k]) } }
         if p.silent { continue }
         if p.pace.room > 0 && (p.room.len() > 0 || p.flat.2 != 0.0) {
             for k in 0..m { g.side[k] = dry[k] * p.flat.2.to_f32() }
@@ -593,6 +595,7 @@ priv fn Graph.chunk(mut g: Graph, s: Score, bank: Bank, start: i64, n: u64, runn
     }
     g.units[0].run(mut g.room[0..m])
     for k in 0..m { g.room[k] = g.room[k] * s.room }
+    if g.stems.len() > 0 { let last = s.parts.len(); for k in 0..m { g.stems[last].push(g.room[k]) } }
     add_to(g.room, mut g.main, m)
     add_scaled(g.room, s.room_trim, mut g.cue, m)
     g.room_peak = std.num.max(g.room_peak, loudest(g.room[0..m]))

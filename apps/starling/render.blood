@@ -23,9 +23,10 @@ priv fn Graph.pass_over(mut g: Graph, s: Score, bank: Bank, to: i64) needs { gue
 @derive(Copy, Eq) pub enum Range { Whole, Loop }
 
 /// A render that works its way through a song a piece at a time, so the caller can show progress or stop.
-pub struct Render { priv score: Score, priv graph: Graph, priv at: i64, priv from: i64, priv to: i64, peak: f32 = 0.0, pcm: Vec<f32> = [], priv phones: bool, priv begun: bool = false, priv most: i64 = 0, priv cast: Vec<(str, guests.Seat)> = [] }
+/// `list` names the stems, which the graph collects.
+pub struct Render { priv score: Score, graph: Graph, list: Vec<Stem> = [], priv at: i64, priv from: i64, priv to: i64, peak: f32 = 0.0, pcm: Vec<f32> = [], priv phones: bool, priv begun: bool = false, priv most: i64 = 0, priv cast: Vec<(str, guests.Seat)> = [] }
 
-fn Render.new(s: Song, bank: Bank, range: Range, cue: Cue, mut ids: Ids, tail: f64 = 3.0) -> Render fails { Trouble } {
+fn Render.new(s: Song, bank: Bank, range: Range, cue: Cue, mut ids: Ids, tail: f64 = 3.0, stems: bool = false) -> Render fails { Trouble } {
     exportable(s, cue)?
     let song = s.clone()
     let (from, to) = (0i64, samples(s.end(), s.spb()) + (tail * HZ).round_ties_even().to_i64())
@@ -39,13 +40,15 @@ fn Render.new(s: Song, bank: Bank, range: Range, cue: Cue, mut ids: Ids, tail: f
     from += score.late.to_i64()
     to += score.late.to_i64()
     let graph = Graph.new(score)
-    Render { score: move score, graph: move graph, at: from, from, to, most: if range is .Whole && s.edition() >= 2 && tail > 0.0 { to + RATE.to_i64() * 12 } else { to }, phones: cue.custom, cast: cast_of(s, cue) }
+    let list: Vec<Stem> = if stems { score.stems(song) } else { [] }
+    if stems { for _ in 0..score.parts.len() + 1 { graph.stems.push([]) } }
+    Render { score: move score, graph: move graph, list: move list, at: from, from, to, most: if range is .Whole && s.edition() >= 2 && tail > 0.0 { to + RATE.to_i64() * 12 } else { to }, phones: cue.custom, cast: cast_of(s, cue) }
 }
 
 /// Adds the next stretch to `pcm`. False once the end is reached.
 fn Render.step(mut r: Render, bank: Bank) -> bool needs { guests.Mem, guests.WinRoom, guests.MacRoom } fails { Trouble } {
     if r.at >= r.to { return false }
-    if !r.begun { r.begun = true; r.graph.pass_over(r.score, bank, r.at) }
+    if !r.begun { r.begun = true; r.graph.pass_over(r.score, bank, r.at); for s in mut r.graph.stems { s.clear() } }
     let n = std.num.min(r.to - r.at, 8192).to_u64()
     let at = r.pcm.len()
     for _ in 0..n * 2 { r.pcm.push(0.0) }

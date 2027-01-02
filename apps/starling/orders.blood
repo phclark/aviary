@@ -31,7 +31,7 @@ pub enum Request {
     Plan { version: str, acts: Vec<Act> }
     Apply { proposal: str }
     History { version: str, undo: bool }
-    Copy { version: str, wave: bool, midi: bool }
+    Copy { version: str, want: Wanted }
 }
 
 /// How many changes one edit may have.
@@ -47,7 +47,7 @@ const COMMANDS: str = r##"{"discriminator":{"propertyName":"tool","mapping":{"in
 "PlanEdit":{"type":"object","additionalProperties":false,"properties":{"tool":{"type":"string","const":"plan_edit"},"version":{"type":"string","minLength":1,"maxLength":80},"actions":ACTIONS},"required":["tool","version","actions"]},
 "ApplyEdit":{"type":"object","additionalProperties":false,"properties":{"tool":{"type":"string","const":"apply_edit"},"proposal":{"type":"string","minLength":1,"maxLength":80}},"required":["tool","proposal"]},
 "HistoryEdit":{"type":"object","additionalProperties":false,"properties":{"tool":{"type":"string","const":"history"},"version":{"type":"string","minLength":1,"maxLength":80},"undo":{"type":"boolean"}},"required":["tool","version","undo"]},
-"SaveCopy":{"type":"object","additionalProperties":false,"properties":{"tool":{"type":"string","const":"save_copy"},"version":{"type":"string","minLength":1,"maxLength":80},"wav":{"type":"boolean"},"midi":{"type":"boolean"}},"required":["tool","version"]},
+"SaveCopy":{"type":"object","additionalProperties":false,"properties":{"tool":{"type":"string","const":"save_copy"},"version":{"type":"string","minLength":1,"maxLength":80},"wav":{"type":"boolean"},"midi":{"type":"boolean"},"stems":{"type":"boolean"},"name":{"type":"string","maxLength":40}},"required":["tool","version"]},
 "##
 
 /// The rules for a whole request, with the actions as the assistant knows them.
@@ -163,6 +163,13 @@ priv fn act_of(n: std.json.DocNode) -> Act {
     }
 }
 
+/// A name that is a folder on both systems and nothing else. None at all is fine.
+fn plain_name(s: str) -> bool {
+    for i in 0..s.len() { let b = s.byte(i); if !(b >= '0' && b <= '9' || b >= 'A' && b <= 'Z' || b >= 'a' && b <= 'z' || b == ' ' || b == '-' || b == '_') { return false } }
+    let low = s.lower()
+    !(["con", "prn", "aux", "nul"].any { w => w == low }) && !(low.len() == 4 && (low.starts_with("com") || low.starts_with("lpt")))
+}
+
 /// A request as it came, with the song it is for. What is wrong with it comes back in words.
 fn read_request(rules: std.json.DocNode, text: [u8]) -> Result<(str, Request), str> {
     let doc = match try std.json.Doc.parse_bytes(text) { .Ok(d) => move d, .Err(_) => { return .Err(UNREADABLE) } }
@@ -188,7 +195,11 @@ fn read_request(rules: std.json.DocNode, text: [u8]) -> Result<(str, Request), s
         }
         "apply_edit" => .Apply { proposal: text_in(c, "proposal") }
         "history" => .History { version: text_in(c, "version"), undo: choice(c, "undo") ?? true }
-        _ => .Copy { version: text_in(c, "version"), wave: choice(c, "wav") ?? false, midi: choice(c, "midi") ?? false }
+        _ => {
+            let name = text_in(c, "name").trim().clone()
+            if !plain_name(name) { return .Err("Name a copy with letters, digits, spaces, - and _.") }
+            .Copy { version: text_in(c, "version"), want: Wanted { wave: choice(c, "wav") ?? false, midi: choice(c, "midi") ?? false, stems: choice(c, "stems") ?? false, name } }
+        }
     }
     .Ok((move song, move order))
 }

@@ -378,6 +378,7 @@ fn App.export(mut s: App) {
     if s.deck.recording { s.tell("Stop recording before exporting"); return }
     s.export_peak = .None
     s.export_loop = false
+    s.export_stems = false
     s.tail = 3.0
     s.show(.Export)
 }

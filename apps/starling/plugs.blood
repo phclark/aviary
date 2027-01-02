@@ -127,7 +127,7 @@ fn App.hear_out(mut s: App) -> bool {
     !s.unheard()
 }
 /// What has to wait until the song knows how its plug-ins are set.
-fn Job.wants_states(j: Job) -> bool { j is .Save { .. } | .Export { .. } | .CheckPeak | .Analyze | .Leave { .. } }
+fn Job.wants_states(j: Job) -> bool { j is .Save { .. } | .Export { .. } | .ExportStems | .CheckPeak | .Analyze | .Leave { .. } }
 
 /// Why an export would not sound as it should, or nothing.
 fn App.unplugged(s: App) -> Option<str> {

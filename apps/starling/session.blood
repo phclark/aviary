@@ -97,9 +97,9 @@ fn App.serve(mut s: App, k: Knock) -> Served {
         .Plan { version, acts } => s.plan_edit(version, acts)
         .Apply { proposal } => s.apply_edit(proposal)
         .History { version, undo } => s.turn_back(version, undo)
-        .Copy { version, wave, .. } => {
+        .Copy { version, want } => {
             if s.may(version) is .Some(why) { .Err(why.clone()) }
-            else if wave && s.doc.song.end() * 60.0 / s.doc.song.bpm > 900.0 { .Err("The agent renderer supports up to 15 minutes.") }
+            else if (want.wave || want.stems) && s.doc.song.end() * 60.0 / s.doc.song.bpm > 3600.0 { .Err("The agent renderer supports up to 60 minutes.") }
             else { s.session.copying = true; return .Later }
         }
     }
@@ -171,7 +171,7 @@ fn porter(folder: str, knocks: std.sync.Channel<Knock>, said: std.sync.Channel<S
                     let (song, request) = move r
                     let until = std.sys.Clock.now() + 10_000_000_000
                     // A copy may take long once the window has agreed to it.
-                    waiting.push((a.id, if request is .Copy { .. } { until + 900_000_000_000 } else { until }))
+                    waiting.push((a.id, if request is .Copy { .. } { until + 3_600_000_000_000 } else { until }))
                     let _ = knocks.try_send(Knock { id: a.id, until, song: move song, request: move request })
                 }
             }

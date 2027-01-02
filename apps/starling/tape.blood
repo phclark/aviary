@@ -76,7 +76,7 @@ priv fn Roll.journal(mut r: Roll, mut j: Reels, back: std.sync.Channel<Back>) ne
     } }
 }
 
-priv fn put_bytes(fd: std.os.Fd, at: u64, b: Vec<u8>) needs { std.sys.Fs } fails { std.sys.IoError } {
+fn put_bytes(fd: std.os.Fd, at: u64, b: Vec<u8>) needs { std.sys.Fs } fails { std.sys.IoError } {
     let done: u64 = 0
     while done < b.len() { done += std.sys.Fs.write_at(fd, at + done, std.buf.slice(b.items, done, b.len()))? }
 }

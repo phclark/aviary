@@ -10,7 +10,7 @@ A coding agent can read and change the song in an open window through a local co
 - `agent-expression` writes bends, the wheel and other curves of a phrase, and reads them back.
 - `agent-stale` refuses a plan after the person changed the song.
 - `agent-busy` refuses changes while the person plays, records or holds something.
-- `agent-export` saves a copy without touching the open file.
+- `agent-export` saves a copy without touching the open file, with a WAV, stems and MIDI if asked. A name lets the next copy replace it.
 
 ## How to get to it (user POV)
 
@@ -37,6 +37,8 @@ For the new sounds, call `catalog` first without arguments, then with `{"item":"
 For expression, send a `phrase` with `"bend":[[0,-1],[0.5,0]]` and `"wheel":[[0,0],[4,90]]` for that violin. `read_track` with the clip's ID gives both back unchanged, and the saved project says `"version":3`.
 
 `./nest test starling starlingmcp starlingtools agent` proves the rules, the schemas, the limits and who may connect.
+
+For stems, call `save_copy` with `"wav":true,"stems":true,"name":"Draft"`. All files under `stems` are equally long, and their sum is the mix before Main. Call it again with the name alone: `Song.starling` and `Copy.json` are all that is left. A file that another program has open stays until a later copy.
 
 ## Gotchas
 

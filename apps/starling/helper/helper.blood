@@ -57,7 +57,7 @@ priv fn send(at: Option<Chosen>, tool: str, args: str) -> Result<str, str> needs
     let to = match at { .Some(c) => c.clone(), .None => { return .Err("Call inspect_song to select the open song first.") } }
     let rest = if args == "{}" { "}" } else { ",${args[1..args.len()]}" }
     let text = "{\"song_id\":${agent.quoted(to.song)},\"command\":{\"tool\":${agent.quoted(tool)}${rest}}"
-    match agent.ask(to.file, "starling", std.bytes.of_str(text), if tool == "save_copy" { 900_000 } else { 20_000 }) {
+    match agent.ask(to.file, "starling", std.bytes.of_str(text), if tool == "save_copy" { 3_620_000 } else { 20_000 }) {
         .Ok(a) => opened(a.view_of())
         .Err(.Lost { text }) => .Err(if text == agent.TOO_LARGE { text.clone() } else { LOST })
         .Err(_) => .Err(LOST)

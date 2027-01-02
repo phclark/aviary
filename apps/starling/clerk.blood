@@ -10,6 +10,8 @@ enum Chore {
     Save { song: Song, path: str, next: Option<Next> }
     /// Without a path it only measures the peak.
     Export { song: Song, path: str, looped: bool, tail: f64, roles: Vec<Role> }
+    /// The song as separate files, in a new folder.
+    Stems { song: Song, folder: str, looped: bool, tail: f64, roles: Vec<Role> }
     /// Writes the mix that was held back because it clips.
     WriteLoud
     Analyze { song: Song, roles: Vec<Role> }, Preset { path: str, pack: bool }, Store { song: Song, path: str, name: str }
@@ -19,8 +21,9 @@ enum Chore {
     /// Writes a small file of settings.
     Write { path: str, text: str, why: str }
     Forget { path: str, quietly: bool }
-    /// A copy for an assistant, into a new folder. It is written between other work.
-    Copy { id: u64, song: Song, version: str, wave: bool, midi: bool, roles: Vec<Role> }
+    /// A copy for an assistant, into a new folder or in place of its copy with that name. It is written
+    /// between other work.
+    Copy { id: u64, song: Song, version: str, want: Wanted, roles: Vec<Role> }
     /// Looks for installed plug-ins, to choose one for `goal`.
     FindPlugIns { goal: Goal, folders: Vec<str> }
 }
@@ -188,46 +191,103 @@ fn session_folder(home: str) -> str needs { std.sys.Clock, std.sys.Random } {
 }
 
 /// A copy that is being written. `render` is its mix, or empty without one. `own` are the recordings once the window has gone on to another song.
-struct Copying { id: u64, round: u64, folder: str, said: Fields, render: Vec<Render> = [], own: Option<Bank> = .None }
+/// `old` are the files of the copy it replaces, and `files` those it has.
+struct Copying { id: u64, round: u64, folder: str, said: Fields, want: Wanted, old: Vec<str> = [], files: Vec<str> = [], render: Vec<Render> = [], mill: Vec<Mill> = [], own: Option<Bank> = .None }
 
 /// A path the way the system writes it.
 priv fn local(path: str) -> str { if std.os.target() is .Windows { path.replace("/", "\\") } else { path.clone() } }
 
+/// What an assistant wants in its copy.
+pub struct Wanted { wave: bool = false, midi: bool = false, stems: bool = false, name: str = "" }
+
 /// Writes what is quick and prepares the mix.
-priv fn start_copy(id: u64, song: Song, version: str, wave: bool, midi: bool, seats: Result<Vec<(str, guests.Seat)>, str>, round: u64, bank: Bank, home: str, mut ids: Ids) -> Copying needs { std.sys.Fs } fails { Trouble } {
-    let folder = "${home}Agent exports/Starling-${ids.next()[0..8]}"
+priv fn start_copy(id: u64, song: Song, version: str, want: Wanted, seats: Result<Vec<(str, guests.Seat)>, str>, round: u64, bank: Bank, home: str, mut ids: Ids) -> Copying needs { std.sys.Fs } fails { Trouble } {
+    let (wave, midi) = (want.wave || want.stems, want.midi)
+    let folder = "${home}Agent exports/${if want.name != "" { want.name.clone() } else { "Starling-${ids.next()[0..8]}" }}"
+    let old = copied(folder)?
     try { std.sys.Fs.make_dir_all(folder)? } catch { std.sys.IoError { kind, .. } => fail Trouble { why: "${folder} can't be made: ${kind.message()}" } }
-    let c = Copying { id, round, folder: folder.clone(), said: Fields {} }
+    let c = Copying { id, round, folder: folder.clone(), said: Fields {}, want: want.clone(), old: move old, files: ["Song.starling"] }
+    c.keep_list()?
     save_project("${folder}/Song.starling", song, bank)?
     c.said.put("version", agent.quoted(version))
+    c.said.put("folder", agent.quoted(local(folder)))
     c.said.put("project", agent.quoted(local("${folder}/Song.starling")))
-    if midi { write_file("${folder}/Notes.mid", write_midi(song))?; c.said.put("midi", agent.quoted(local("${folder}/Notes.mid"))) }
-    if wave { try { let list = match seats { .Ok(l) => l.clone(), .Err(why) => fail Trouble { why: why.clone() } }; c.render = [Render.new(song, bank, .Whole, Cue { seats: move list }, mut ids)?] } catch { Trouble { why } => c.said.put("render_error", agent.quoted(why)) } }
+    if midi { write_file("${folder}/Notes.mid", write_midi(song))?; c.said.put("midi", agent.quoted(local("${folder}/Notes.mid"))); c.files.push("Notes.mid") }
+    if wave { try { let list = match seats { .Ok(l) => l.clone(), .Err(why) => fail Trouble { why: why.clone() } }; let r = Render.new(song, bank, .Whole, Cue { seats: move list }, mut ids, 3.0, want.stems)?; c.mill = [Mill.open(r, folder, want.wave, want.stems, "/Stems")?]; c.render = [move r] } catch { Trouble { why } => c.said.put("render_error", agent.quoted(why)) } }
     move c
 }
 
 /// Goes on with the mix for a moment. True when everything has been written.
 priv fn Copying.step(mut c: Copying, bank: Bank) -> bool needs { guests.Mem, guests.WinRoom, guests.MacRoom, std.sys.Fs } fails { Trouble } {
-    let path = "${c.folder}/Mix.wav"
-    for r in mut c.render {
+    if c.render.try_pop() is .Some(taken) {
+        let r = move taken
         let more = true
-        try { more = if c.own is .Some(b) { r.step(b)? } else { r.step(bank)? } } catch { Trouble { why } => { c.said.put("render_error", agent.quoted(why)); return true } }
-        if more { return false }
-        write_file(path, fine_wave(r.pcm))?
-        c.said.put("sample_peak", plain(r.peak.to_f64()))
-        c.said.put("wav", agent.quoted(local(path)))
+        try { more = if c.own is .Some(b) { r.step(b)? } else { r.step(bank)? }; for m in mut c.mill { m.take(mut r, !more)? } } catch { Trouble { why } => { c.said.put("render_error", agent.quoted(why)); c.give_up(); return true } }
+        if more { c.render.push(move r); return false }
+        if c.want.wave {
+            c.said.put("sample_peak", plain(r.peak.to_f64()))
+            c.said.put("wav", agent.quoted(local("${c.folder}/Mix.wav")))
+            c.files.push("Mix.wav")
+        }
+        if c.want.stems {
+            let (sum, apart) = (Fields {}, Fields {})
+            for x in r.list {
+                let file = "Stems/${if x.apart { "$APART/" } else { "" }}${x.name}.wav"
+                if x.apart { apart.put(x.name, agent.quoted(local("${c.folder}/$file"))) } else { sum.put(x.name, agent.quoted(local("${c.folder}/$file"))) }
+                c.files.push(file)
+            }
+            c.said.put("stems", sum.json())
+            if apart.list.len() > 0 { c.said.put("inside_buses", apart.json()) }
+        }
     }
+    for m in mut c.mill { m.close()? }
+    c.give_up()
     true
+}
+
+/// The name of the list that each copy keeps of its files.
+priv const COPY_LIST: str = "Copy.json"
+
+/// The files of the copy in a folder. Nothing when there is no such folder, and a refusal when it holds something else.
+priv fn copied(folder: str) -> Vec<str> needs { std.sys.Fs } fails { Trouble } {
+    if !(std.sys.Fs.exists(folder) ?? true) { return [] }
+    let out: Vec<str> = []
+    let why = "There is a folder called ${tail_of(folder)} that isn't a copy by an assistant. Choose another name."
+    let text = match try std.sys.Fs.read("$folder/$COPY_LIST") { .Ok(b) => move b, .Err(_) => fail Trouble { why } }
+    let doc = match try std.json.Doc.parse_bytes(text) { .Ok(d) => move d, .Err(_) => fail Trouble { why } }
+    let root = doc.root()
+    let list = match root.get("files") { .Some(l) => l, .None => fail Trouble { why } }
+    let it = list.elems()
+    while it.next(list) is .Some(f) {
+        let name = f.as_str() ?? ""
+        // Only what a copy can have written.
+        if name == "Song.starling" || name == "Notes.mid" || name == "Mix.wav" || name.starts_with("Stems/") && name.ends_with(".wav") && !name.contains("..") && !name.contains(":") && !name.contains("\\") { out.push(move name) }
+    }
+    move out
+}
+priv fn Copying.keep_list(c: Copying) needs { std.sys.Fs } fails { Trouble } {
+    let all = c.files.clone()
+    for f in c.old { if !all.contains(f) { all.push(f.clone()) } }
+    write_file("${c.folder}/$COPY_LIST", std.bytes.of_str("{\"files\":${array([agent.quoted(f) for f in all])}}"))?
+}
+/// Ends a copy: files that are half written go, and so do those of the copy before that this one doesn't have.
+priv fn Copying.give_up(mut c: Copying) needs { std.sys.Fs } {
+    for m in mut c.mill { m.drop() }
+    for f in c.old { if !c.files.contains(f) { std.sys.Fs.remove("${c.folder}/$f") ?? () } }
+    // One that another program has open stays on the list, for the next time.
+    c.old.retain { f => std.sys.Fs.exists("${c.folder}/$f") ?? false }
+    for d in ["Stems/$APART", "Stems"] { if (std.sys.Fs.exists("${c.folder}/$d") ?? false) && (std.sys.Fs.list("${c.folder}/$d") ?? [std.sys.DirEntry { name: "", kind: .File }]).len() == 0 { std.sys.Fs.remove_tree("${c.folder}/$d") ?? () } }
+    c.keep_list() ?? ()
 }
 
 priv fn waiting_chore(inbox: std.sync.Channel<Chore>) -> Option<Chore> { match inbox.try_recv() { .Ok(c) => .Some(move c), .Err(_) => .None } }
 
 /// Starts a copy when that is what the chore asks for.
 priv fn Chore.begins_copy(c: Chore, mut copying: Vec<Copying>, out: std.sync.Channel<Done>, bank: Bank, home: str, mut ids: Ids, work: std.sync.Channel<Chore>, house: std.sync.Channel<Care>, troupes: std.sync.Channel<Troupe>, mut round: u64) -> bool needs { std.sys.Fs } {
-    if c is .Copy { id, song, version, wave, midi, roles } {
+    if c is .Copy { id, song, version, want, roles } {
         round += 1
-        let seats: Result<Vec<(str, guests.Seat)>, str> = try { .Ok(if wave { gather(roles, round, house, troupes, work, std.sync.Atomic.new(false))? } else { [] }) } catch { Trouble { why } => .Err(why) }
-        try { copying.push(start_copy(id, song, version, wave, midi, seats, round, bank, home, mut ids)?) } catch { Trouble { why } => { let _ = house.try_send(.Bow { round }); let _ = out.try_send(.Copied { id, answer: .Err(why) }) } }
+        let seats: Result<Vec<(str, guests.Seat)>, str> = try { .Ok(if want.wave || want.stems { gather(roles, round, house, troupes, work, std.sync.Atomic.new(false))? } else { [] }) } catch { Trouble { why } => .Err(why) }
+        try { copying.push(start_copy(id, song, version, want, seats, round, bank, home, mut ids)?) } catch { Trouble { why } => { let _ = house.try_send(.Bow { round }); let _ = out.try_send(.Copied { id, answer: .Err(why) }) } }
         return true
     }
     false
@@ -257,6 +317,7 @@ fn clerk(inbox: std.sync.Channel<Chore>, out: std.sync.Channel<Done>, progress: 
         let done = try { chore_done(move chore, mut bank, mut held, mut ids, progress, home, folder, inbox, house, troupes, mut round)? } catch { Trouble { why } => if aside { Done.Missed { why } } else { Done.Failed { why } } }
         if !(done is .Stopped { what } && what == "") { let _ = out.try_send(move done) }
     }
+    for c in mut copying { c.give_up() }
     let _ = free(move mine)
     std.sys.Fs.remove("${folder}/active") ?? ()
     if (std.sys.Fs.list(folder) ?? []).len() == 0 { std.sys.Fs.remove_tree(folder) ?? () }
@@ -301,6 +362,14 @@ priv fn chore_done(move chore: Chore, mut bank: Bank, mut held: Option<(str, Vec
             let seats = gather(who, round, house, troupes, work, progress.stop)?
             if progress.stop.load(.Relaxed) { return .Stopped { what: if path == "" { "Peak check canceled" } else { "Export canceled · No file changed" } } }
             mix_down(song, bank, Cue { seats: move seats }, path, looped, tail, progress, mut held)?
+        }
+        .Stems { song, folder: to, looped, tail, roles: who } => {
+            round += 1
+            progress.round.store(round, .Relaxed)
+            defer { let _ = house.try_send(.Bow { round }) }
+            let seats = gather(who, round, house, troupes, work, progress.stop)?
+            if progress.stop.load(.Relaxed) { return .Stopped { what: "Export canceled · No file written" } }
+            write_stems(song, bank, Cue { seats: move seats }, to, looped, tail, progress)?
         }
         .FindPlugIns { goal, folders } => .PlugIns { goal: move goal, paths: plugs_here(folders) }
         .WriteLoud => match std.mem.replace(mut held, Option<(str, Vec<f32>)>.None) { .Some(h) => { write_file(h.0, fine_wave(h.1))?; .Exported { path: h.0.clone() } }, .None => move quiet }

@@ -190,18 +190,20 @@ priv fn export_panel(mut v: ui.View<Msg>, s: App, f: shell.Area) {
     let (end, b) = (f.x + f.w, f.y + f.h)
     button(mut v, s, "Whole song", f.x, f.y + 27.0, 154.0, "Whole song", "", Look { on: !s.export_loop }, .ExportLoop { on: false })
     button(mut v, s, "Loop export", f.x + 162.0, f.y + 27.0, 151.0, "Loop", "", Look { on: s.export_loop, tip: "Loop only" }, .ExportLoop { on: true })
+    button(mut v, s, "As mix", end - 260.0, f.y + 27.0, 122.0, "Stereo mix", "", Look { on: !s.export_stems }, .ExportAs { stems: false })
+    button(mut v, s, "As stems", end - 130.0, f.y + 27.0, 130.0, "Stems", "", Look { on: s.export_stems, tip: "A file for each track, without mastering. Together they are the mix" }, .ExportAs { stems: true })
     let seconds = if s.export_loop { (song.loop_out - song.loop_in) * 60.0 / song.bpm } else { song.end() * 60.0 / song.bpm + s.tail }
-    text(mut v, "export facts", f.x, f.y + 93.0, "${clock(seconds)}   ·   WAV   ·   Stereo   ·   24 bit   ·   48 kHz", 16.0, TEXT, .Left, f.w)
+    text(mut v, "export facts", f.x, f.y + 93.0, "${clock(seconds)}   ·   ${if s.export_stems { "A WAV for each track" } else { "WAV" }}   ·   Stereo   ·   ${if s.export_stems { "32-bit float" } else { "24 bit" }}   ·   48 kHz", 16.0, TEXT, .Left, f.w)
     value_bar(mut v, s, "tail", "Tail · seconds", f.x, f.y + 147.0, f.w, .Tail)
     let y = f.y + std.num.min(205.0, f.h - 95.0)
-    text(mut v, "export master", f.x, y, "Mastering   ·   ${if song.finish != 0.0 || song.finish_gain != 0.0 { "On" } else { "Off" }}", 13.0, VIOLET, .Left)
+    text(mut v, "export master", f.x, y, "Mastering   ·   ${if s.export_stems { "Not in stems" } else if song.finish != 0.0 || song.finish_gain != 0.0 { "On" } else { "Off" }}", 13.0, VIOLET, .Left)
     let states = ""
     for t in song.tracks { if t.solo || t.mute { let one = "${t.name} ${if t.solo { "solo" } else { "muted" }}"; states = if states == "" { one } else { "${states}   ·   ${one}" } } }
-    text(mut v, "export states", f.x, y + 34.0, if states != "" { states } else { "Main mix · No click or live inputs" }, 12.0, DIM, .Left, f.w)
-    button(mut v, s, "Check peak", end - 119.0, y, 119.0, "Check peak", "", Look {}, .CheckPeak)
-    if s.export_peak is .Some(peak) { text(mut v, "export peak", end - 220.0, y, "${if peak > 1.0 { "Clips · " } else { "Peak · " }}${if peak > 0.0 { "${signed(20.0 * peak.log10(), 1)} dBFS" } else { "Silent" }}", 13.0, if peak > 1.0 { ALERT } else { TEXT }, .Mid) }
+    text(mut v, "export states", f.x, y + 34.0, if states != "" { states } else if s.export_stems { "Room has its own file · Tracks in a bus are in its file, and once more on their own" } else { "Main mix · No click or live inputs" }, 12.0, DIM, .Left, f.w)
+    if !s.export_stems { button(mut v, s, "Check peak", end - 119.0, y, 119.0, "Check peak", "", Look {}, .CheckPeak) }
+    if s.export_peak is .Some(peak) && !s.export_stems { text(mut v, "export peak", end - 220.0, y, "${if peak > 1.0 { "Clips · " } else { "Peak · " }}${if peak > 0.0 { "${signed(20.0 * peak.log10(), 1)} dBFS" } else { "Silent" }}", 13.0, if peak > 1.0 { ALERT } else { TEXT }, .Mid) }
     button(mut v, s, "Export MIDI", f.x, b - 21.0, 145.0, "Export MIDI…", "", Look { h: 34.0, size: 14.0 }, .WriteFile { midi: true })
-    button(mut v, s, "Write file", end - 160.0, b - 21.0, 160.0, "Export song…", "", Look { go: true, h: 34.0, size: 14.0, tip: "Export song" }, .WriteFile { midi: false })
+    button(mut v, s, "Write file", end - 160.0, b - 21.0, 160.0, if s.export_stems { "Export stems…" } else { "Export song…" }, "", Look { go: true, h: 34.0, size: 14.0, tip: if s.export_stems { "Choose where the new folder goes" } else { "Export song" } }, .WriteFile { midi: false })
 }
 
 priv fn mastering(mut v: ui.View<Msg>, s: App, f: shell.Area) {
