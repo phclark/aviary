@@ -1,0 +1,98 @@
+/// Even notes: nothing in a melody sticks out because the body happens to like it.
+namespace strings
+
+/// How loud each semitone from `low` to `high` is at a force, in dB: the plain level, and what the ear makes of it. The A curve
+/// is made of its one-pole filters here, so that the test doesn't lean on the sum that it tests.
+fn ladder(id: str, set: [(str, f64)], low: i64, high: i64, force: f64) -> (Vec<f64>, Vec<f64>) {
+    let (plain, heard): (Vec<f64>, Vec<f64>) = ([], [])
+    let bowed = make(id, 0).bowed
+    let p = ready_player(id, set)
+    // Bowed notes after the start, plucked ones from the start on.
+    let (from, to): (u64, u64) = if bowed { (17000, 29000) } else { (0, 19200) }
+    for key in low..high + 1 {
+        p.hush()
+        let x = played(mut p, [Note { pitch: key, velocity: force }], to.to_f64() / HZ)
+        let (a, b): (f64, f64) = (0.0, 0.0)
+        let (k1, k2, k3, k4) = (keeps(20.6), keeps(107.7), keeps(737.9), keeps(12194.0))
+        let (h1, h2, h3, h4, l1, l2): (f64, f64, f64, f64, f64, f64) = (0.0, 0.0, 0.0, 0.0, 0.0, 0.0)
+        for i in 0..to {
+            let y = x[i]
+            h1 += (y - h1) * k1
+            y -= h1
+            h2 += (y - h2) * k1
+            y -= h2
+            h3 += (y - h3) * k2
+            y -= h3
+            h4 += (y - h4) * k3
+            y -= h4
+            l1 += (y - l1) * k4
+            l2 += (l1 - l2) * k4
+            if i >= from { a += x[i] * x[i]; b += l2 * l2 }
+        }
+        plain.push(10.0 * (a + 1.0e-20).log10())
+        heard.push(10.0 * (b + 1.0e-20).log10())
+    }
+    (move plain, move heard)
+}
+fn keeps(hz: f64) -> f64 { 1.0 - (-TAU * hz / HZ).exp() }
+
+/// The most that a note differs from the average of the two on each side of it, and which note that is.
+fn sticks_out(loud: [f64]) -> (f64, u64) {
+    let (most, which): (f64, u64) = (0.0, 0)
+    for i in 0..loud.len {
+        let (sum, n): (f64, f64) = (0.0, 0.0)
+        for j in std.num.max(i, 2) - 2..std.num.min(loud.len, i + 3) { if j != i { sum += loud[j]; n += 1.0 } }
+        let off = (loud[i] - sum / n).abs()
+        if off > most { most = off; which = i }
+    }
+    (most, which)
+}
+
+/// Over the whole usual range, with the open strings.
+fn even_all_over(id: str, force: f64, limit: f64) {
+    for one in all() { if one.id == id {
+        let (plain, heard) = ladder(id, [("even", 100.0), ("loose", 0.0), ("vibrato", 0.0)], one.low, one.high, force)
+        let ((a, i), (b, j)) = (sticks_out(plain), sticks_out(heard))
+        between("${id} at ${force}, key ${one.low + i.to_i64()} against its neighbours", a, 0.0, limit)
+        between("${id} at ${force}, key ${one.low + j.to_i64()} to the ear", b, 0.0, limit)
+    } }
+}
+const LIMIT: f64 = 3.6
+
+test "every note of a viola is as loud as its neighbours" { for v in [0.25f64, 0.55, 0.95] { even_all_over("viola", v, LIMIT) } }
+test "every note of a cello is as loud as its neighbours" { for v in [0.25f64, 0.55, 0.95] { even_all_over("cello", v, LIMIT) } }
+test "every note of a violin can be as loud as its neighbours" { for v in [0.25f64, 0.55, 0.95] { even_all_over("violin", v, LIMIT) } }
+test "every note of a bowed bass can be as loud as its neighbours" { for v in [0.25f64, 0.95] { even_all_over("arcobass", v, LIMIT) } }
+test "every plucked note is as loud as its neighbours" {
+    for id in ["pizzicato", "pluckedviola", "pluckedcello"] { for v in [0.25f64, 0.55, 0.95] { even_all_over(id, v, LIMIT) } }
+}
+test "the hand evens notes out wherever it plucks and however large the body is" {
+    for (name, v) in [("place", 25.0f64), ("size", 25.0), ("sustain", 85.0)] {
+        let (plain, _) = ladder("pluckedviola", [(name.clone(), v), ("loose", 0.0), ("vibrato", 0.0)], 52, 76, 0.55)
+        let (most, i) = sticks_out(plain)
+        between("${name} ${v}: key ${52 + i}", most, 0.0, LIMIT)
+    }
+}
+
+test "a soft high note speaks with its own pitch and not an octave up" {
+    // Without the ear for it, some of these slip twice in every turn.
+    for (id, key, v) in [("viola", 83i64, 0.2f64), ("viola", 93, 0.25), ("cello", 73, 0.15), ("violin", 79, 0.2)] {
+        let x = sound(id, [("even", 100.0), ("loose", 0.0), ("vibrato", 0.0)], [Note { pitch: key, velocity: v }], 0.8)
+        let f = hertz(key.to_f64())
+        between("${id} ${key}: the octave over the note, in dB", level(x, 0.5, 9600, 2.0 * f) - level(x, 0.5, 9600, f), -60.0, 1.0)
+    }
+}
+
+test "only the loudness changes, and instruments without the control learn nothing" {
+    // The balance of two partials is the same with and without it.
+    for (id, key) in [("viola", 69i64), ("cello", 53), ("pluckedcello", 53)] {
+        let gaps: [f64; 2] = [0.0, 0.0]
+        for on in 0..2u64 {
+            let x = sound(id, [("even", 100.0 * on.to_f64()), ("loose", 0.0), ("vibrato", 0.0)], [Note { pitch: key }], 0.7)
+            let f = hertz(key.to_f64())
+            gaps[on] = level(x, 0.3, 9600, 3.0 * f) - level(x, 0.3, 9600, f)
+        }
+        between("${id}: the change of colour", gaps[1] - gaps[0], -0.5, 0.5)
+    }
+    assert Player.new("acoustic", 1).known.around.len() == 0
+}

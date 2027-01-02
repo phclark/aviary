@@ -19,6 +19,8 @@ namespace strings
     loud: f64 = 0.0, peak: f64 = 0.0, ends: f64 = 1.0
     /// How this note is played, how much a finger on the string takes, and how much harder than its own force it is right now, in dB.
     touch: tone.Touch = tone.Touch {}, dull: f64 = 0.0, more: f64 = 0.0
+    /// How far the player leans into the bow until the note speaks, and where the ear last counted the slips.
+    lean: f64 = 0.0, turns: f64 = 0.0, slips: u64 = 0
 }
 
 /// How a bowed string loses its waves. The player's finger is part of it while a note lasts.
@@ -214,6 +216,7 @@ fn Player.bow_tick(mut p: Player) -> bool {
         let over_half = force - 0.55
         if strong > 0.0 && over_half > 0.0 { press *= std.f64.exp2(0.8 * strong * over_half) }
         let start = 1.0 + a.bite * (-a.age.to_f64() / 4800.0).exp()
+        if p.now[EVEN] > 0.0 { a.listens(b); press *= 1.0 + a.lean * p.now[EVEN] / 100.0 * std.num.clamp(p.now[PRESS] / 20.0 - 0.5, 0.0, 1.0) }
         let load = press * start * (speed.abs() + 0.1 * fast * a.ends) / (place * (HOLDS - SLIDES))
         if a.ends <= 0.0 { load = 0.0 }
         b.weight_step = (load - b.weight) / over.to_f64()
@@ -232,6 +235,7 @@ fn Player.bow_tick(mut p: Player) -> bool {
         if a.dull > 0.0 { let d = a.dull * a.dull * a.dull * a.dull; b.breath += 5.0 * d * p.make.breath; rest *= 1.0 - 0.6 * d }
         // A string gives as much force as the bow has speed, over its place. Dynamics go a little further.
         let loud = a.level * (0.35 + 0.65 * force) * place * 2.2 * rest
+        if p.now[EVEN] > 0.0 { loud *= p.bow_evens(want - sway, if p.now[MUTE] > 0.0 { bright / (1.0 + std.f64.pow(bright / p.muffled(), 2.0)).sqrt() } else { bright }) }
         b.loud_step = (loud - b.loud) / over.to_f64()
         if b.clock == 0 { b.loud = loud; b.loud_step = 0.0 }
         a.loud = loud
@@ -242,6 +246,9 @@ fn Player.bow_tick(mut p: Player) -> bool {
     }
     busy
 }
+
+/// Above what frequency a mute on the bridge takes the sound away.
+fn Player.muffled(p: Player) -> f64 { 9000.0 * std.f64.pow(0.07, p.now[MUTE] / 100.0) }
 
 fn Player.bow_part(mut p: Player, n: u64) {
     let fine = p.bows[0].fine
@@ -258,7 +265,7 @@ fn Player.bow_part(mut p: Player, n: u64) {
     // A mute on the bridge makes it heavier, so it passes less of the highs.
     let m = p.now[MUTE] / 100.0
     if m > 0.0 || p.shade != 0.0 {
-        let k = 1.0 - (-TAU * 9000.0 * std.f64.pow(0.07, m) / HZ).exp()
+        let k = 1.0 - (-TAU * p.muffled() / HZ).exp()
         let low = p.shade
         for i in 0..n { low += (p.bus[i] - low) * k; p.bus[i] = p.bus[i] * (1.0 - std.num.min(1.0, m * 4.0)) + low * std.num.min(1.0, m * 4.0) }
         p.shade = low

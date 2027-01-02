@@ -83,6 +83,9 @@ fn Player.fading(p: Player, s: u64, k: u64, pitch: f64, hz: f64, palm: f64) -> f
 }
 fn Player.palm(p: Player) -> f64 { let m = p.now[MUTE] / 100.0; m * m }
 
+/// High on the neck the hand is past the middle of what is left of the string.
+fn folded(place: f64) -> f64 { std.num.clamp(if place > 0.5 { std.num.max(0.12, 1.0 - place) } else { place }, 0.02, 0.5) }
+
 /// Plays the cues whose time has come.
 fn Player.cues(mut p: Player) {
     if p.make.bowed { return }
@@ -167,8 +170,7 @@ fn Player.pluck(mut p: Player, s: u64, c: Cue) {
     let (length, full) = p.length(s, pitch)
     let x = p.now[PLACE] / 100.0
     let place = (0.03 + 0.47 * std.f64.pow(x, 1.4)) * p.make.scale / length * (1.0 + 0.12 * loose * p.chance.near()) * (if c.up { 0.94 } else { 1.0 })
-    if touched > 0 { place = 0.3 } else if place > 0.5 { place = std.num.max(0.12, 1.0 - place) }
-    place = std.num.clamp(place, 0.02, 0.5)
+    place = if touched > 0 { 0.3 } else { folded(place) }
     let touch = if how == 1 { std.num.max(p.now[TOUCH], 75.0) } else { p.now[TOUCH] } / 100.0
     if hard != 0.0 { touch = std.num.clamp(touch + 0.3 * hard, 0.0, 1.2) }
     let edge = p.make.soft * std.f64.pow(p.make.hard / p.make.soft, touch) * std.f64.exp2(1.5 - 2.4 * v - hard - 3.2 * strong * (v - 0.6)) * (1.0 + 0.2 * loose * p.chance.near()) * 48.0
@@ -188,8 +190,9 @@ fn Player.pluck(mut p: Player, s: u64, c: Cue) {
     // The angle of the pluck: how much goes straight to the top, and how much along it.
     let angle = 0.75 + 0.28 * loose * p.chance.even()
     w.gives = angle
-    w.loud[set] = c.level
-    w.want[set] = c.level
+    let even = p.finger_evens(s, pitch + bent, edge / 48.0)
+    w.loud[set] = c.level * even
+    w.want[set] = c.level * even
     w.gone[set] = 0.0
     w.peak[set] = 1.0
     w.swing[set] = 0.0
@@ -233,7 +236,7 @@ fn Player.hammer(mut p: Player, s: u64, key: i64, velocity: f64, level: f64, tou
     w.steps = slide && !p.make.smooth
     w.held = true
     w.began = p.clock
-    w.want[w.live] = level
+    w.want[w.live] = level * p.finger_evens(s, pitch, 0.5)
     w.level = level
     w.grip = 1.0
     w.aimed = pitch

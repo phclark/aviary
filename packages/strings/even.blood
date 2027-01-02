@@ -1,0 +1,228 @@
+/// Even notes. A body answers some notes much more than their neighbours: C. Hutchins, "The physics of violins",
+/// Scientific American 207(5), 1962, describes the loudness curves of some. A player knows those notes and gives
+/// them less of the bow or the finger. Here the instrument works out from its own resonances how loud each note would be,
+/// and the hand makes up for the difference to the notes around it. Only how loud a note is changes. The colour that the
+/// body gives it stays, and so does the slow rise and fall over the whole range.
+namespace strings
+
+/// The keys it knows, the steps in each semitone, because a resonance can be narrower than one, and how many partials of a
+/// note it listens to.
+const KNOWN: u64 = 128
+const FINER: u64 = 4
+const PARTIALS: u64 = 32
+/// So short a push as a pluck is also a knock, which the resonances beside a partial answer too. How long it counts, in s.
+const KNOCK: f64 = 0.001
+/// The ways of playing for which it knows how loud the notes around a note are. A bow: how bright it is, in octaves over the
+/// usual corner. A finger: where it plucks and how long the string rings, as the controls have them, and how long it takes to
+/// let go, in octaves over 1 ms.
+const BOWINGS: [f64; 6] = [-4.0, -2.0, 0.0, 2.0, 4.0, 6.0]
+const PLACES: [f64; 5] = [10.0, 30.0, 50.0, 70.0, 90.0]
+const RINGING: [f64; 3] = [20.0, 50.0, 80.0]
+const EDGES: [f64; 3] = [-3.0, -1.0, 1.0]
+
+/// What a player knows of an instrument.
+struct Known {
+    /// For every step: the power of each partial with an even force, through the body, and how the ear weighs it.
+    wood: Vec<f64>, ear: Vec<f64>
+    /// The same for what the body answers a semitone to each side.
+    beside: Vec<f64>
+    /// For every key: how fast each partial of a plucked note fades, straight to the top and along it, in nepers a second.
+    up: Vec<f64>, along: Vec<f64>
+    /// For a bow, for every step, what a note needs in dB. For a finger, for every key, how loud the notes around it are.
+    around: Vec<f64>
+}
+
+/// How much of a steady force at `hz` is heard through the body, as power. The mean of both sides.
+fn Body.answers(b: Body, hz: f64) -> f64 {
+    let w = TAU * hz / HZ
+    let (c, s) = (w.cos(), w.sin())
+    let (c2, s2) = (c * c - s * s, 2.0 * c * s)
+    // The string beside the body, above its own low-pass.
+    let keep = 1.0 - b.hk
+    let (dr, di) = (1.0 - keep * c, keep * s)
+    let d = dr * dr + di * di
+    let (re, im) = (b.direct * (1.0 - b.hk * dr / d), b.direct * b.hk * di / d)
+    for i in 0..b.n {
+        let (ur, ui) = (1.0 - b.a1[i] * c - b.a2[i] * c2, b.a1[i] * s + b.a2[i] * s2)
+        let g = b.b[i] * 0.5 * (b.left_to[i] + b.right_to[i]) / (ur * ur + ui * ui)
+        re += g * ((1.0 - c2) * ur + s2 * ui)
+        im += g * (s2 * ur - (1.0 - c2) * ui)
+    }
+    re * re + im * im
+}
+
+/// How the ear weighs a frequency, as power: the A curve of IEC 61672.
+fn weighs(hz: f64) -> f64 {
+    let f = hz * hz
+    let a = 1.2589 * 12194.0 * 12194.0 * f * f / ((f + 424.36) * ((f + 11599.29) * (f + 544496.41)).sqrt() * (f + 148693636.0))
+    a * a
+}
+
+/// How much of a sound that fades at `a` nepers a second there is in the time that the ear takes for its loudness.
+fn lasts(a: f64) -> f64 { let fast = std.num.max(a, 0.1); (1.0 - (-0.8 * fast).exp()) / (2.0 * fast) }
+/// One loudness in dB from the plain power and what the ear makes of it, so that neither sticks out.
+fn loudness(plain: f64, heard: f64) -> f64 { 4.0 * (plain + 1.0e-12).log10() + 6.0 * (heard + 1.0e-12).log10() }
+
+/// How loud a bow makes the note at a step. It gives an even sawtooth with a round corner at `corner` Hz.
+fn Known.bowed(w: Known, step: u64, corner: f64) -> f64 {
+    let (plain, heard) = (0.0f64, 0.0f64)
+    let f = hertz(step.to_f64() / FINER.to_f64()) / corner
+    for i in step * PARTIALS..(step + 1) * PARTIALS {
+        let n = (i % PARTIALS + 1).to_f64()
+        let much = w.wood[i] / (1.0 + n * n * f * f)
+        plain += much
+        heard += much * w.ear[i]
+    }
+    loudness(plain, heard)
+}
+
+/// How loud a finger makes it, when the string itself plays the key `own`. It lets go at a `place` of the string, over `edge` ms, and the string fades `fades` times as fast.
+fn Known.plucked(w: Known, step: u64, own: u64, place: f64, edge: f64, fades: f64, aside: f64) -> f64 {
+    let (plain, heard) = (0.0f64, 0.0f64)
+    let f = hertz(step.to_f64() / FINER.to_f64())
+    let t = 3.141592653589793 * std.num.min(0.001 * edge * f, 0.45)
+    let key = own * PARTIALS
+    // The sines of all partials, each from the two before it.
+    let turn = (3.141592653589793 * place).cos() * 2.0
+    let (now, last) = ((3.141592653589793 * place).sin(), 0.0f64)
+    for i in 0..PARTIALS {
+        let wood = w.wood[step * PARTIALS + i]
+        if wood <= 0.0 { break }
+        let n = (i + 1).to_f64()
+        // Each partial dies in its own time, and in the two directions of the string at its own pace.
+        let rings = 0.535 * lasts(w.up[key + i] * fades) + 0.465 * aside * aside * lasts(w.along[key + i] * fades)
+        let much = (wood * rings + w.beside[step * PARTIALS + i]) * now * now / (1.0 + n * n * t * t)
+        plain += much
+        heard += much * w.ear[step * PARTIALS + i]
+        let next = turn * now - last
+        last = now
+        now = next
+    }
+    loudness(plain, heard)
+}
+
+/// Where a finger plucks, as a part of what sounds of the string.
+fn Player.plucks_at(p: Player, s: u64, pitch: f64, place: f64) -> f64 {
+    let (length, _) = p.length(s, pitch)
+    folded((0.03 + 0.47 * std.f64.pow(place / 100.0, 1.4)) * p.make.scale / length)
+}
+fn fades(sustain: f64) -> f64 { std.f64.exp2((50.0 - sustain) / 16.0) }
+
+/// The average of the notes around the one at `i`, near ones more, when a semitone has `steps`.
+fn around(loud: [f64], i: u64, steps: u64) -> f64 {
+    let (sum, all) = (0.0f64, 0.0f64)
+    for j in 0..31u64 {
+        let at = i + j * steps
+        if at < 15 * steps || at - 15 * steps >= loud.len { continue }
+        let far = (j.to_f64() - 15.0) / 5.0
+        let near = (-0.5 * far * far).exp()
+        sum += near * loud[at - 15 * steps]
+        all += near
+    }
+    sum / all
+}
+
+/// Learns the instrument. This is work for when it is made, not for while it plays.
+fn Player.learn(mut p: Player) {
+    let bowed = p.make.bowed
+    let steps = KNOWN * FINER
+    let w = Known { wood: zeros(steps * PARTIALS), beside: zeros(if bowed { 0 } else { steps * PARTIALS }), ear: zeros(steps * PARTIALS), up: zeros(if bowed { 0 } else { KNOWN * PARTIALS }), along: zeros(if bowed { 0 } else { KNOWN * PARTIALS })
+        around: zeros(if bowed { steps * BOWINGS.len } else { KNOWN * PLACES.len * RINGING.len * EDGES.len }) }
+    // The body at 16 places in each semitone, from 8 Hz to 13 kHz.
+    let body = zeros(128 * 16)
+    for i in 0..128u64 * 16 { body[i] = p.bodies[0].answers(hertz(i.to_f64() / 16.0)) }
+    for k in 0..steps { for i in 0..PARTIALS {
+        let n = (i + 1).to_f64()
+        let x = 16.0 * (k.to_f64() / FINER.to_f64() + 12.0 * n.log2())
+        let at = x.round().to_u64()
+        if at + 17 >= 128 * 16 { break }
+        w.wood[k * PARTIALS + i] = body[at] / (n * n)
+        if !bowed && at >= 16 { w.beside[k * PARTIALS + i] = KNOCK * (body[at - 16] + body[at + 16]) / (n * n) }
+        w.ear[k * PARTIALS + i] = weighs(hertz(x / 16.0))
+    } }
+    if bowed {
+        let loud = zeros(steps)
+        for way in 0..BOWINGS.len {
+            for k in 0..steps { loud[k] = w.bowed(k, p.make.corner * std.f64.exp2(BOWINGS[way])) }
+            for k in 0..steps { w.around[way * steps + k] = around(loud, k, FINER) - loud[k] }
+        }
+    } else {
+        let on: Vec<u64> = Vec.filled<u64>(KNOWN, 0)
+        for k in 0..KNOWN {
+            for s in 1..p.make.n { if p.open[s] <= k.to_i64() { on[k] = s } }
+            for i in 0..PARTIALS { if w.wood[k * FINER * PARTIALS + i] > 0.0 {
+                let hz = (i + 1).to_f64() * hertz(k.to_f64())
+                w.up[k * PARTIALS + i] = p.fading(on[k], 0, k.to_f64(), hz, 0.0)
+                w.along[k * PARTIALS + i] = p.fading(on[k], 1, k.to_f64(), hz, 0.0)
+            } }
+        }
+        let loud = zeros(KNOWN)
+        for a in 0..PLACES.len { for b in 0..RINGING.len { for c in 0..EDGES.len {
+            for k in 0..KNOWN { loud[k] = w.plucked(k * FINER, k, p.plucks_at(on[k], k.to_f64(), PLACES[a]), std.f64.exp2(EDGES[c]), fades(RINGING[b]), p.make.aside + 0.1) }
+            for k in 0..KNOWN { w.around[((a * RINGING.len + b) * EDGES.len + c) * KNOWN + k] = around(loud, k, 1) }
+        } } }
+    }
+    p.known = move w
+}
+
+/// Which point of a curve comes before `x`, and how far it is to the next.
+fn between_points(curve: [f64], x: f64) -> (u64, f64) {
+    let i: u64 = 0
+    while i + 2 < curve.len && x > curve[i + 1] { i += 1 }
+    (i, std.num.clamp((x - curve[i]) / (curve[i + 1] - curve[i]), 0.0, 1.0))
+}
+/// The step before a pitch and how far it is to the next. A larger body has its resonances lower.
+fn Player.step_of(p: Player, pitch: f64) -> (u64, f64) {
+    let x = std.num.clamp(pitch + 0.12 * p.now[SIZE], 0.0, 126.0) * FINER.to_f64()
+    (x.floor().to_u64(), x - x.floor())
+}
+/// What the hand does in all, as a factor. A bare string has nothing to make up for.
+fn Player.makes_up(p: Player, db: f64) -> f64 { gain(std.num.clamp(db, -12.0, 12.0) * p.now[EVEN] / 100.0 * std.num.min(1.0, p.now[BODY] / 25.0)) }
+
+/// What the bow does for a pitch when the corner of its wave is at `corner` Hz.
+fn Player.bow_evens(p: Player, pitch: f64, corner: f64) -> f64 {
+    let (k, x) = p.step_of(pitch)
+    let (i, y) = between_points(BOWINGS, (corner / p.make.corner).log2())
+    let at = i * KNOWN * FINER + k
+    let on = at + KNOWN * FINER
+    let (a, b) = (p.known.around[at] + (p.known.around[at + 1] - p.known.around[at]) * x, p.known.around[on] + (p.known.around[on + 1] - p.known.around[on]) * x)
+    p.makes_up(a + (b - a) * y)
+}
+/// What the finger does for a pitch on a string, when it lets go in `edge` ms.
+fn Player.finger_evens(p: Player, s: u64, pitch: f64, edge: f64) -> f64 {
+    if !(p.now[EVEN] > 0.0) || p.known.around.len() == 0 { return 1.0 }
+    let (k, x) = p.step_of(pitch)
+    let key = (k.to_f64() + x) / FINER.to_f64()
+    let (i, a) = between_points(PLACES, p.now[PLACE])
+    let (j, b) = between_points(RINGING, p.now[SUSTAIN])
+    let (l, c) = between_points(EDGES, edge.log2())
+    let d = key - key.floor()
+    // How loud the notes around it are, between the nearest ways of playing that it knows.
+    let want = 0.0
+    for h in 0..16u64 {
+        let at = (((i + (h & 1)) * RINGING.len + j + (h >> 1 & 1)) * EDGES.len + l + (h >> 2 & 1)) * KNOWN + key.to_u64() + (h >> 3)
+        want += p.known.around[at] * (if (h & 1) == 1 { a } else { 1.0 - a }) * (if (h >> 1 & 1) == 1 { b } else { 1.0 - b }) * (if (h >> 2 & 1) == 1 { c } else { 1.0 - c }) * (if (h >> 3) == 1 { d } else { 1.0 - d })
+    }
+    let place = p.plucks_at(s, pitch, p.now[PLACE])
+    let (quick, aside) = (fades(p.now[SUSTAIN]), p.make.aside + 0.1)
+    let own = std.num.clamp(pitch, 0.0, 127.0).to_u64()
+    let (low, high) = (p.known.plucked(k, own, place, edge, quick, aside), p.known.plucked(k + 1, own, place, edge, quick, aside))
+    p.makes_up(want - low - (high - low) * x)
+}
+
+/// A string can start on the wrong foot and slip twice in every turn, and then it stays so: thin, and much softer than its
+/// neighbours. A player hears it and leans into the bow until the string slips once. So does this ear: it counts.
+/// Who asks for a whisper wants that thin sound, and gets it.
+fn Arc.listens(mut a: Arc, b: Bow) {
+    if !a.bowing || a.dull > 0.5 || a.went < 1.0 || a.age.to_f64() < 0.7 * a.rise || b.count < a.slips {
+        a.lean *= 0.97
+        a.turns = a.due
+        a.slips = b.count
+        return
+    }
+    let should = a.due - a.turns
+    if should < 8.0 { return }
+    a.lean = if (b.count - a.slips).to_f64() > 1.4 * should { std.num.min(6.0, a.lean + 1.0) } else { a.lean * 0.7 }
+    a.turns = a.due
+    a.slips = b.count
+}

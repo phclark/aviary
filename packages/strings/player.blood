@@ -16,7 +16,7 @@ pub struct Player {
     priv id: str, priv seed: u64
     priv map: Vec<u64>, priv controls: Vec<tone.Control>
     /// Where the controls stand, and where they are going.
-    priv now: [f64; 39], priv to: [f64; 39]
+    priv now: [f64; 40], priv to: [f64; 40]
     priv make: Make, priv kind: u64 = 0, priv open: [i64; 6] = [0i64; 6]
     priv chance: Chance
     priv clock: u64 = 0
@@ -33,6 +33,7 @@ pub struct Player {
     priv halve1: Halver, priv halve2: Halver
     /// A body for each kind of strings.
     priv bodies: Vec<Body>
+    priv known: Known
     priv bus: Vec<f64>, priv part: Vec<f64>, priv push: Vec<f64>, priv left: Vec<f64>, priv right: Vec<f64>
     priv squeak: Squeak = Squeak {}
     priv coil: Coil = Coil {}
@@ -52,10 +53,10 @@ pub fn Player.new(id: str, seed: u64) -> Player {
     let list = panel(id)
     let m = make(id, 0)
     let p = Player {
-        id: id.clone(), seed, map: [x.0 for x in list], controls: controls(id), now: [0.0f64; 39], to: [0.0f64; 39], make: m
+        id: id.clone(), seed, map: [x.0 for x in list], controls: controls(id), now: [0.0f64; 40], to: [0.0f64; 40], make: m
         chance: Chance { s: seed }, events: Vec.filled<Event>(WAITING, Event {}), keys: Vec.filled<Key>(KEYS, Key {})
         mem: zeros(if m.bowed { LONG * 2 * 6 } else { LONG * 6 * 8 }), wires: Vec.filled<Wire>(6, Wire {}), lines: Vec.filled<Line>(if m.bowed { 1 } else { 48 }, Line {})
-        bows: Vec.filled<Bow>(6, Bow {}), arcs: Vec.filled<Arc>(6, Arc {}), halve1: Halver.new(), halve2: Halver.new(), bodies: []
+        bows: Vec.filled<Bow>(6, Bow {}), arcs: Vec.filled<Arc>(6, Arc {}), halve1: Halver.new(), halve2: Halver.new(), bodies: [], known: Known { wood: [], beside: [], ear: [], up: [], along: [], around: [] }
         bus: zeros(TICK * 4), part: zeros(TICK * 4), push: zeros(TICK), left: zeros(TICK), right: zeros(TICK)
     }
     for (k, usual, _) in list { p.now[k] = usual; p.to[k] = usual }
@@ -63,6 +64,7 @@ pub fn Player.new(id: str, seed: u64) -> Player {
     for i in 0..p.lines.len() { p.lines[i].base = i * LONG }
     for i in 0..6u64 { p.bows[i].base = i * LONG * 2; p.bows[i].fine = m.fine }
     p.fit()
+    if p.map.contains(EVEN) { p.learn() }
     move p
 }
 
