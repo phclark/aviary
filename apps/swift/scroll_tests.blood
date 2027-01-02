@@ -113,7 +113,7 @@ test "while the movie plays, the view stays where the person scrolled it until t
     let (f, r, y) = lanes(s)
     s.act(.Play)
     assert s.playing && !s.loose
-    h.roll(mut s, r.x(1.0), y, 0.0, 240.0, ui.Mods {}, false)
+    h.roll(mut s, r.x(1.0), y, 0.0, 10.0 * click(), ui.Mods {}, false)
     assert s.playing && s.loose && s.view.left > 2.0
     let left = s.view.left
     h.drag(mut s, f.pad + 500.0, f.top + 9.0, f.pad + 400.0, f.top + 9.0)
