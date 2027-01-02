@@ -177,7 +177,7 @@ fn App.panel_box(s: App) -> Option<shell.Area> {
     let kind = s.kind()
     match p {
         .Exported | .Update => { w = 460.0; h = 196.0 }
-        .Examples => { w = std.num.min(w, 496.0); h = std.num.min(h, 340.0) }
+        .Examples => { w = std.num.min(w, 496.0); h = std.num.min(h, 412.0) }
         .Library | .Effects => { w = std.num.min(s.info.w - 60.0, 860.0); h = std.num.min(s.info.h - top - 26.0, 600.0) }
         .Add => h = std.num.min(h, 346.0)
         .Devices => { w = if kind == "External" { 630.0 } else { 548.0 }; h = std.num.min(h, if kind == "" || kind == "Bus" { 303.0 } else if kind != "External" { 400.0 } else { h }) }
@@ -223,7 +223,7 @@ fn App.start_box(s: App) -> (shell.Area, f32, f32, f32) {
     let p = s.plan()
     let compact = p.w < 900.0 || p.h < 600.0
     let w = std.num.min(782.0, p.w - p.x - 24.0)
-    let h: f32 = if compact { 316.0 } else { 344.0 }
+    let h: f32 = if compact { 316.0 } else { 406.0 }
     let named: f32 = if compact { 56.0 } else { 76.0 }
     let a = area(((p.w + p.x - w - 12.0) / 2.0).round(), (p.top + (p.h - p.top - h - named) / 2.0 + named).round(), w, h)
     let (pad, width): (f32, f32) = if compact { (18.0, 220.0) } else { (24.0, 244.0) }

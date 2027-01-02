@@ -441,26 +441,30 @@ priv fn detail(mut v: ui.View<Msg>, s: App, t: Track, d: Detail, a: shell.Area) 
     }
 }
 
-/// A list of the example songs with a picture of each.
+/// A list of the example songs with a picture of each, the newest first. Low rows hold one line.
 fn examples(mut v: ui.View<Msg>, s: App, a: shell.Area) {
-    let gap: f32 = 9.0
+    let gap: f32 = 8.0
     let n = EXAMPLES.len
     let h = (a.h - gap * (n - 1).to_f32()) / n.to_f32()
     let thumb: f32 = if a.w < 420.0 { 112.0 } else { 136.0 }
-    for i in 0..n {
+    let low = h < 44.0
+    for row in 0..n {
+        let i = (row + n / 2) % n
         let e = EXAMPLES[i]
-        let b = area(a.x, a.y + i.to_f32() * (h + gap), a.w, h)
+        let b = area(a.x, a.y + row.to_f32() * (h + gap), a.w, h)
         let cy = b.y + h / 2.0
         let style = v.style(ui.Style { radius: 11.0, bg: .Some(shell.veil(0xffffff, 0.07)), hover_bg: .Some(shell.veil(0xffffff, 0.14)), pressed_bg: .Some(shell.veil(0xffffff, 0.2)) })
         v.stack("example ${i}", shell.at(b)) { mut v =>
             v.button_box("press", "", shell.pt(b.w), shell.pt(b.h), style, .Example { i })
             v.describe_label("Open ${e.title}")
         }
-        shell.picture(mut v, "example picture ${i}", area(b.x + 10.0, b.y + 10.0, thumb, h - 20.0), s.shown.songs[i])
+        shell.picture(mut v, "example picture ${i}", area(b.x + 8.0, b.y + 7.0, thumb, h - 14.0), s.shown.songs[i])
         let x = b.x + thumb + 24.0
         let w = b.x + b.w - x - 30.0
-        text(mut v, "example title ${i}", x, cy - 11.0, e.title, 16.0, TEXT, .Left, w)
-        text(mut v, "example detail ${i}", x, cy + 12.0, "${e.style}  ·  ${short_number(e.bpm)} BPM  ·  ${clock((e.bars.to_f64() * 240.0 / e.bpm).round())}", 13.0, DIM, .Left, w, true)
+        text(mut v, "example title ${i}", x, if low { cy } else { cy - 10.0 }, e.title, if low { 14.0 } else { 15.0 }, TEXT, .Left, w)
+        let long = clock((e.bars.to_f64() * 240.0 / e.bpm).round())
+        if low { text(mut v, "example detail ${i}", x + w, cy, "${e.style}  ·  ${long}", 13.0, DIM, .Right, w * 0.6, true) }
+        else { text(mut v, "example detail ${i}", x, cy + 11.0, "${e.style}  ·  ${short_number(e.bpm)} BPM  ·  ${long}", 13.0, DIM, .Left, w, true) }
         icon(mut v, s, "example go ${i}", "chevron-right", b.x + b.w - 18.0, cy, 16.0, DIM)
     }
 }

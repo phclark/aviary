@@ -424,10 +424,13 @@ fn Board.clear(mut b: Board) {
 }
 
 /// Loudness of each example in 48 steps of two bars, so that nothing has to be made to show them.
-const PREVIEWS: [(u32, u32, str); 3] = [
+const PREVIEWS: [(u32, u32, str); 6] = [
     (0xbf9aff, 0x49316d, "e99886e87675d87996d86884fa7997d87873d99886e75895")
     (0xffba86, 0x62373d, "faa877a32997d98879b78832ca9878a34987c98878a78766")
     (0x75d6dd, 0x1b4759, "deecceaa9972789f99985a75fbcba9989a87888da9985222")
+    (0xe6c76a, 0x5a4420, "55688cbdcdedddeecbdba8ccbbabc36737bcdcefdedfe610")
+    (0xff8fd0, 0x3b2370, "555599a9a9aaaacdcdbdcdca889adfdfdedeeeeefcfbea60")
+    (0x8fb4ff, 0x1f2c57, "44788bbabcb9cbcc9cdbdababa8add9bbfdcceeedec89710")
 ]
 
 /// The picture beside an example song's name.

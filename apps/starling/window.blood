@@ -43,7 +43,7 @@ priv fn App.stock(mut s: App, mut sh: ui.Window, folder: str) needs { ui.WindowH
     }
     put(mut sh, mut s.shown.comb, teeth(s.info.scale))
     let sizes: (f32, f32) = (136.0, 72.0)
-    for i in 0..3u64 { put(mut sh, mut s.shown.songs[i], example_picture(i, sizes.0, sizes.1, s.info.scale)) }
+    for i in 0..EXAMPLES.len { put(mut sh, mut s.shown.songs[i], example_picture(i, sizes.0, sizes.1, s.info.scale)) }
 }
 
 /// Brings everything up to date and says whether anything changed. `settled` is false while the window

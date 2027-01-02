@@ -92,7 +92,7 @@ struct Shown {
     song: Vec<Sheet> = [], over: Sheet = Sheet {}, inner: Sheet = Sheet {}
     /// The pictures of an instrument's panel, in the order of its page.
     pics: Vec<Sheet> = []
-    songs: [ui.ImageId; 3] = [ui.ImageId.none(), ui.ImageId.none(), ui.ImageId.none()]
+    songs: [ui.ImageId; 6] = [ui.ImageId.none(); 6]
 }
 /// One pane of glass. `round` is a number for what lies behind it.
 struct Tile { key: str, area: shell.Area, id: ui.ImageId, scale: f32, round: u64 }
