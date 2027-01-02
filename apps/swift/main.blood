@@ -92,7 +92,7 @@ priv fn App.press_at(s: App, lane: Lane, i: u64) -> Option<(f32, f32)> {
     match lane {
         .Clip => if i < s.p.clips.len() { .Some((r.x((s.starts[i] + s.starts[i + 1]) / 2.0), f.lane + 8.0)) } else { .None }
         .Track => if i < s.p.tracks.len() { .Some((r.x(s.p.tracks[i].offset + s.p.tracks[i].seconds() / 2.0), f.low + (i - std.num.min(i, s.first(f))).to_f32() * f.each + 5.0)) } else { .None }
-        .Text => if i < s.p.texts.len() { .Some((r.x(s.p.texts[i].start + s.p.texts[i].length / 2.0), (s.text_top(f, text_rows(s.p.texts), i) ?? f.texts) + 5.0)) } else { .None }
+        .Text => if i < s.p.texts.len() { .Some((r.x(s.p.texts[i].start + s.p.texts[i].length / 2.0), (s.text_top(f, i) ?? f.texts) + 5.0)) } else { .None }
     }
 }
 priv fn App.grip_at(s: App, hold: Hold) -> Option<(f32, f32)> {
@@ -302,7 +302,10 @@ fn App.roll_on(mut s: App, mut d: Desk, k: Desks) -> bool {
     if over { s.t = s.length; s.pause() } else if now > s.t { s.t = now }
     // The clip that plays is the selected one, unless a sound or a text is.
     if s.lane == .Clip && s.index != s.active() { s.choose(.Clip, s.active()) }
-    s.follow = true
+    // Once the playhead is in sight again, the view goes along with it again.
+    let r = s.reach()
+    if s.t >= r.left && s.t <= r.left + r.span { s.loose = false }
+    if !s.loose { s.follow = true }
     true
 }
 
@@ -392,8 +395,8 @@ fn App.save(mut s: App, choose: bool) -> bool needs { std.sys.Fs, desk.Win, desk
 
 fn App.work(mut s: App, mut d: Desk, k: Desks, move job: Job) needs { std.sys.Fs, std.Unsafe, desk.Win, desk.Mac, desk.WinLaunch, desk.MacLaunch } {
     match job {
-        .Open => s.bring(mut d, k, desk.open_files("Open media", media_files(), true))
-        .OpenFolder => if desk.open_folder("Open a folder of media") is .Some(path) { s.bring(mut d, k, [path.clone()]) }
+        .Open => s.bring(mut d, k, desk.open_files("Add media", media_files(), true))
+        .OpenFolder => if desk.open_folder("Add a folder of media") is .Some(path) { s.bring(mut d, k, [path.clone()]) }
         .AddAudio => s.bring(mut d, k, desk.open_files("Add audio", kind_files("Audio", SOUNDS), true))
         .OpenProject => { let got = desk.open_files("Open project", kind_files("Swift projects", PROJECTS), false); if got.len() > 0 { s.leave(.Open { path: got[0].clone() }) } }
         .Load { path } => s.load(mut d, k, path, false)
@@ -591,7 +594,10 @@ fn run(k: Desks, mut u: update.Updater, mut bad: bool) -> (bool, str) needs { st
         if s.note.len() > 0 && s.now > s.note_until { s.note = ""; changed = true }
         let _ = r.with_window(id) { mut sh =>
             if s.shown.art_scale != s.info.scale { s.stock(mut sh, d.folder); changed = true }
+            let from = if o.time { std.sys.Clock.now() } else { 0 }
+            let was = s.shown.film_key.clone()
             if s.sync(mut sh, settled) { changed = true }
+            if o.time && s.shown.film_key != was { say("timeline in ${plain(hundredth((std.sys.Clock.now() - from).to_f64() / 1.0e6))} ms") }
         }
         // The note beside the button under the pointer.
         if r.find_slot(id) is .Some(at) {

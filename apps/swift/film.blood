@@ -84,7 +84,7 @@ fn App.film_key(s: App, f: Foot, r: Reach) -> FilmKey {
     let p = if s.staged() is .Some(q) { q.clone() } else { s.p.clone() }
     // What only the picture shows doesn't repaint the timeline.
     for t in mut p.texts { t = Text { start: t.start, length: t.length } }
-    FilmKey { w: s.info.w, h: s.info.h, scale: s.info.scale, p: move p, view_left: r.left, span: r.span, first: s.first(f), up: s.view.up, lane: s.lane, index: s.index, media: s.media_round, quiet: s.quiet, hold: if s.pull.moved { s.pull.hold } else { .None } }
+    FilmKey { w: s.info.w, h: s.info.h, scale: s.info.scale, p: move p, view_left: r.left, span: r.span, first: s.first(f), up: s.lowest(f), lane: s.lane, index: s.landed(), media: s.media_round, quiet: s.quiet, hold: if s.pull.moved { s.pull.hold } else { .None } }
 }
 
 fn App.film(s: App, f: Foot, r: Reach) -> shell.Pixels {
@@ -117,12 +117,11 @@ fn App.film(s: App, f: Foot, r: Reach) -> shell.Pixels {
     }
     // The texts, in rows of their own above the film.
     for row in 0..f.rows { let y = (f.texts + row.to_f32() * f.line - a.y) * k; sheet.box(from, y, to, y + (f.line - 2.0) * k, 4.0 * k, 0x22222f, 1.0) }
-    let rows = text_rows(p.texts)
     for i in 0..p.texts.len() {
-        let y = if s.text_top(f, rows, i) is .Some(y) { (y - a.y) * k } else { continue }
+        let y = if s.text_top(f, i) is .Some(y) { (y - a.y) * k } else { continue }
         let (left, right) = (std.num.max(from, (r.x(p.texts[i].start) - a.x) * k), std.num.min(to, (r.x(p.texts[i].end()) - a.x - 2.0) * k))
         if right <= left { continue }
-        let on = s.lane == .Text && s.index == i
+        let on = s.lane == .Text && s.landed() == i
         let edge = (if on { 2.0f32 } else { 1.0 }) * k
         let low = y + (f.line - 2.0) * k
         sheet.box(left, y, right, low, 4.0 * k, if on { ACCENT } else { 0x8f86c9 }, 1.0)

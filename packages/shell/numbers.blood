@@ -111,15 +111,16 @@ pub fn follow<K: std.Eq + std.Clone>(all: [K], now: K, back: bool) -> Option<K> 
     .None
 }
 
-/// A value, right-aligned in `a`. Draw it after its slider. `shown` is how it reads while it is closed.
-pub fn number<K: std.Eq, Msg>(mut v: ui.View<Msg>, key: str, label: str, a: Area, n: Number<K>, on: K, shown: str, accent: u32, send: |move NumberStep| -> Msg) {
+/// A value, right-aligned in `a`. Draw it after its slider. `shown` is how it reads while it is closed. One
+/// without a slider is `boxed`, so that it looks like a field all the time.
+pub fn number<K: std.Eq, Msg>(mut v: ui.View<Msg>, key: str, label: str, a: Area, n: Number<K>, on: K, shown: str, accent: u32, send: |move NumberStep| -> Msg, boxed: bool = false) {
     let open = if n.on is .Some(k) { k == on } else { false }
     // The text stays in place when the field opens around it.
     let edge = 7.0f32
     let letters = edge * 2.0
     for i in 0..shown.len() { if (shown.byte(i) & 0xC0u8) != 0x80u8 { letters += 7.6 } }
     letters = letters.round()
-    let w = if open { std.num.max(64.0, letters) } else { letters }
+    let w = if open || boxed { std.num.max(64.0, letters) } else { letters }
     let box = Area { x: a.x + a.w + edge - w, y: a.y, w, h: a.h }
     if open {
         let style = v.style(ui.Style {
@@ -135,7 +136,7 @@ pub fn number<K: std.Eq, Msg>(mut v: ui.View<Msg>, key: str, label: str, a: Area
         }
         return
     }
-    let clear = v.style(ui.Style { radius: 6.0, bg: .Some(ui.Color.clear()), hover_bg: .Some(veil(0xffffff, 0.12)), pressed_bg: .Some(veil(0xffffff, 0.2)) })
+    let clear = v.style(ui.Style { radius: 6.0, border_w: if boxed { 1.0 } else { 0.0 }, border: .Some(veil(0xffffff, if boxed { 0.18 } else { 0.0 })), bg: .Some(if boxed { veil(0xffffff, 0.08) } else { ui.Color.clear() }), hover_bg: .Some(veil(0xffffff, 0.12)), pressed_bg: .Some(veil(0xffffff, 0.2)) })
     v.stack(key, at(box)) { mut v =>
         v.button_box("press", "", pt(box.w), pt(box.h), clear, send(.Open))
         v.describe_label("${label} ${shown}${TYPED}")

@@ -161,8 +161,8 @@ fn hollow(mut v: ui.View<Msg>, s: App, room: shell.Area) {
     let y = (s.plan().stage / 2.0).round() - 40.0
     shell.words(mut v, "empty", shell.Area { x: x - 250.0, y, w: 500.0, h: 30.0 }, if s.p.tracks.len() > 0 { "Add videos or photos" } else { "Add videos, photos or audio" }, 20.0, .Semi, shell.ink(shell.TEXT), .Center)
     shell.words(mut v, "empty more", shell.Area { x: x - 250.0, y: y + 30.0, w: 500.0, h: 24.0 }, "Drop them on this window, or choose them here.", 14.0, .Medium, shell.ink(shell.MUTED), .Center)
-    shell.press(mut v, "open", "Open media…", shell.Area { x: x - 142.0, y: y + 68.0, w: 136.0, h: 38.0 }, 14.0, shell.ink(ACCENT), DEEP, .Open)
-    shell.press(mut v, "folder", "Open folder…", shell.Area { x: x + 6.0, y: y + 68.0, w: 136.0, h: 38.0 }, 14.0, shell.veil(0xffffff, 0.1), shell.TEXT, .OpenFolder)
+    shell.press(mut v, "open", "Add media…", shell.Area { x: x - 142.0, y: y + 68.0, w: 136.0, h: 38.0 }, 14.0, shell.ink(ACCENT), DEEP, .Open)
+    shell.press(mut v, "folder", "Add folder…", shell.Area { x: x + 6.0, y: y + 68.0, w: 136.0, h: 38.0 }, 14.0, shell.veil(0xffffff, 0.1), shell.TEXT, .OpenFolder)
 }
 
 test "the newest project comes first, once, and the list stays short" {

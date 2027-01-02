@@ -45,6 +45,7 @@ fn App.apply_text(mut s: App, move act: TextAct) {
             if show && s.any() { s.t = std.num.min(s.start(), s.length) }
             s.follow = true
             s.match_tint()
+            s.reveal()
         }
     }
 }
@@ -115,7 +116,7 @@ fn App.text_setting(s: App, d: Dial) -> Option<Setting> {
     let half = std.num.max(1, (t.length * 50.0).to_i64())
     .Some(match d {
         .Start => Setting { low: 0, high: hundredth(std.num.max(std.num.max(s.length, t.start), 1.0)), value: hundredth(t.start), plain: 0, text: "${plain(hundredth(t.start))} s", per: 100, unit: "s" }
-        .Duration => { let n = (t.length * 10.0).round().to_i64(); Setting { low: 1, high: std.num.max((s.length * 10.0).round().to_i64(), n), value: n, plain: 40, text: "${plain(hundredth(t.length))} s" } }
+        .Duration => Setting { low: 10, high: std.num.max(MOST_TYPED, hundredth(t.length)), value: hundredth(t.length), plain: 400, text: "${plain(hundredth(t.length))} s", per: 100, unit: "s" }
         .FadeIn => Setting { low: 0, high: half, value: hundredth(t.fade_in), plain: 0, text: fade_text(t.fade_in), per: 100, unit: "s" }
         .FadeOut => Setting { low: 0, high: half, value: hundredth(t.fade_out), plain: 0, text: fade_text(t.fade_out), per: 100, unit: "s" }
         .Letters => Setting { low: SMALLEST, high: BIGGEST, value: t.size.to_i64(), plain: 7, text: "${t.size}%" }
@@ -132,7 +133,7 @@ fn App.text_dial(mut s: App, d: Dial, k: i64) {
     let v = k.to_f64() / 100.0
     match d {
         .Start => { t.start = v; t.dark = false }
-        .Duration => { t.length = k.to_f64() / 10.0; t.dark = false }
+        .Duration => { t.length = v; t.dark = false }
         .FadeIn => { t.fade_in = v; t.dark = false }
         .FadeOut => { t.fade_out = v; t.dark = false }
         .Letters => t.size = k.to_u64()
@@ -161,8 +162,8 @@ fn App.text_at(s: App, x: f32, y: f32) -> Option<u64> {
 /// How near to the middle a dragged text jumps there, in points.
 const PULL: f32 = 7.0
 
-/// A press on the movie: on a text it selects and drags it, elsewhere it lets go of the text or hides the
-/// controls.
+/// A press on the movie: on a text it selects and drags it, elsewhere it lets go of the text. It never
+/// hides anything, and while the controls are hidden it brings them back.
 fn App.stage_press(mut s: App, g: Grab, x: f32, y: f32) {
     match g {
         .Down { clicks } => {
@@ -175,7 +176,7 @@ fn App.stage_press(mut s: App, g: Grab, x: f32, y: f32) {
                     let t = s.p.texts[i].clone()
                     s.carry = .Some(Carry { from: (x, y), x: t.x, y: t.y, spot: s.spot(i) ?? Spot { i, x: 0.0, y: 0.0, w: 0.0, h: 0.0 } })
                 }
-                .None => if s.lane == .Text { s.fall_back() } else if s.p.clips.len() > 0 { s.quiet = true }
+                .None => if s.lane == .Text { s.fall_back() }
             }
         }
         .Menu => {
@@ -184,7 +185,7 @@ fn App.stage_press(mut s: App, g: Grab, x: f32, y: f32) {
         }
         .Move => s.carry_to(x, y)
         .Up => { let moved = if s.carry is .Some(c) { c.moved } else { false }; s.carry = .None; if moved { s.finish() } }
-        .Wheel { .. } => ()
+        .Wheel { .. } | .Middle => ()
     }
 }
 

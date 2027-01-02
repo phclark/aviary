@@ -3,7 +3,7 @@ namespace swift
 
 fn paint(s: App, mut v: ui.View<Msg>) { draw(ui.app.Main {}, s, mut v) }
 
-struct Hand { scene: ui.Scene<Msg>, screen: ui.Window, time: u64 = 1_000_000_000 }
+struct Hand { scene: ui.Scene<Msg>, screen: ui.Window, time: u64 = 1_000_000_000, mods: ui.Mods = ui.Mods {} }
 
 fn Hand.new(s: App) -> Hand {
     let scene = ui.Scene.open<Msg>(1024u64, s.info.w, s.info.h)
@@ -19,7 +19,7 @@ fn Hand.frame(mut h: Hand, s: App) { h.scene.invalidate(); let _ = h.scene.step_
 fn Hand.send(mut h: Hand, mut s: App, ev: ui.Input, button: ui.Button, shift: bool) {
     h.time += 20_000_000
     s.taps.watch(h.scene)
-    let (drv, first) = ui.engine.InputDriver.begin_input_with_meta(mut h.scene, ev, 0, ui.engine.InputMeta { button, mods: ui.Mods { shift }, time_ns: h.time })
+    let (drv, first) = ui.engine.InputDriver.begin_input_with_meta(mut h.scene, ev, 0, ui.engine.InputMeta { button, mods: ui.Mods { shift, cmd: h.mods.cmd, opt: h.mods.opt, ctrl: h.mods.ctrl }, time_ns: h.time })
     let pump = first
     loop {
         match move pump {
@@ -60,6 +60,8 @@ fn Hand.drag(mut h: Hand, mut s: App, x: f32, y: f32, to_x: f32, to_y: f32) {
 }
 
 fn Hand.wheel(mut h: Hand, mut s: App, x: f32, y: f32, dy: f32) { h.move_to(mut s, x, y); h.send(mut s, .Wheel { x, y, dy }, .Left, false) }
+/// The same with keys held, sideways as well, or from two fingers.
+fn Hand.roll(mut h: Hand, mut s: App, x: f32, y: f32, dx: f32, dy: f32, mods: ui.Mods, precise: bool) { h.move_to(mut s, x, y); h.mods = mods; h.send(mut s, .Wheel { x, y, dx, dy, precise }, .Left, mods.shift); h.mods = ui.Mods {} }
 fn Hand.key(mut h: Hand, mut s: App, key: ui.KeyIn) { h.send(mut s, .Key { key }, .Left, false) }
 fn letter(c: u8) -> ui.KeyIn { .Char { ch: c.to_u32() } }
 
@@ -90,27 +92,16 @@ test "a press on the film selects, its edges trim, its middle moves it and Escap
     assert s.p.clips[0].path == "a.mp4" && s.pull.hold == .None
 }
 
-test "a sound slides along its own track, and the ruler seeks even over the playhead" {
+test "a sound slides along its own track, a click on the ruler goes there and the handle scrubs" {
     let s = sample_app()
     let h = Hand.new(s)
     let (f, r, _y) = lanes(s)
     h.drag(mut s, r.x(2.0), f.low + 8.0, r.x(4.0), f.low + 8.0)
     assert s.lane == .Track && about(s.p.tracks[0].offset, 3.0)
-    h.drag(mut s, r.x(2.0), f.texts - 20.0, r.x(7.0), f.texts - 20.0)
+    h.click(mut s, r.x(7.0), f.texts - 20.0)
     assert about(s.t, 7.0)
     h.drag(mut s, r.x(s.t), f.texts - 12.0, r.x(5.0), f.texts - 12.0)
     assert about(s.t, 5.0) && s.undo.len() == 3
-}
-
-test "the wheel magnifies the timeline around the playhead and Shift scrolls it" {
-    let s = sample_app()
-    let h = Hand.new(s)
-    let (_f, r, y) = lanes(s)
-    h.wheel(mut s, r.x(5.0), y, -120.0)
-    assert s.view.zoom > 1.5
-    let left = s.view.left
-    h.send(mut s, .Wheel { x: r.x(5.0), y, dy: 120.0 }, .Left, true)
-    assert s.view.left > left
 }
 
 test "a right press on a clip opens its menu, which stays while the pointer moves" {
@@ -204,17 +195,18 @@ test "typing a text never sets off a shortcut" {
     assert s.p.clips.len() == 3 && s.p.texts[0].words.len() == 5
 }
 
-test "a press on the picture hides the controls, and one on a panel never does" {
+test "no press ever hides the controls, and one on the picture brings hidden ones back" {
     let s = sample_app()
     let h = Hand.new(s)
     let Option.Some(a) = s.panel() else { assert false; return }
     h.click(mut s, a.x + 6.0, a.y + a.h - 5.0)
     h.click(mut s, s.plan().icons.x + 1.0, s.plan().icons.y + 3.0)
     assert !s.quiet && s.side() == .Clip
+    for _ in 0..2u64 { h.click(mut s, 600.0, 300.0); assert !s.quiet && s.panel() is .Some(_) }
+    h.key(mut s, letter('h'))
+    assert s.quiet && s.panel() is .None
     h.click(mut s, 600.0, 300.0)
-    assert s.quiet
-    h.click(mut s, 600.0, 300.0)
-    assert !s.quiet
+    assert !s.quiet && s.lane == .Clip && s.panel() is .Some(_)
 }
 
 test "a tall panel scrolls under the pointer in a small window" {
@@ -271,7 +263,7 @@ test "every icon button has a note with the shortcut of its menu row" {
     let h = Hand.new(s)
     let all = shell.hints(h.scene)
     let menus = s.menus()
-    for want in [("Undo", shell.Keys.Main { ch: key("z") }), ("Split", shell.Keys.Plain { ch: key("s") }), ("Duplicate", shell.Keys.Main { ch: key("d") }), ("Fit timeline", shell.Keys.Plain { ch: key("0") }), ("Play", shell.Keys.Named { key: .Space }), ("Add media", shell.Keys.Main { ch: key("o") }), ("Add text", shell.Keys.Plain { ch: key("t") }), ("Hide sidebar", shell.Keys.Plain { ch: key("b") })] {
+    for want in [("Undo", shell.Keys.Main { ch: key("z") }), ("Split", shell.Keys.Plain { ch: key("s") }), ("Duplicate", shell.Keys.Main { ch: key("d") }), ("Fit timeline", shell.Keys.Plain { ch: key("0") }), ("Play", shell.Keys.Named { key: .Space }), ("Add media", shell.Keys.MainShift { ch: key("i") }), ("Add text", shell.Keys.Plain { ch: key("t") }), ("Hide sidebar", shell.Keys.Plain { ch: key("b") })] {
         let found = false
         for n in all { if n.0 == want.0 { found = true; assert (shell.keys_of(menus, n.1) ?? "") == want.1.label() } }
         assert found
@@ -597,7 +589,7 @@ test "a click on a text selects it, a double click starts typing, and a click be
     h.click(mut s, a.x + 30.0, a.y + a.h * 0.8)
     assert s.lane == .Clip && !s.quiet && !s.typing
     h.click(mut s, a.x + 30.0, a.y + a.h * 0.8)
-    assert s.quiet
+    assert s.lane == .Clip && !s.quiet
 }
 
 test "an edge in the timeline shows arrows, and dragging a photo's edge changes how long it stays" {
@@ -663,7 +655,7 @@ test "texts are moved, shortened and lengthened on the timeline, one edit for ea
     s.seek(2.0, true)
     s.act(.AddText)
     h.frame(s)
-    assert s.foot().rows == 2 && text_rows(s.p.texts) == [0u64, 1]
+    assert s.foot().rows == 2
     let (g, q, _z) = lanes(s)
     h.click(mut s, q.x(8.0), g.texts + g.line + 6.0)
     assert s.lane == .Text && s.index == 0

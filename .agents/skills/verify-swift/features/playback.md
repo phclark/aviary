@@ -9,7 +9,7 @@ Watch the movie as it will be.
 - `play-mute` silences the preview only.
 - `play-compare` shows the clip without adjustments until you choose it again.
 - `play-detail` leaves out denoise, clarity and sharpness when the computer is too slow for them, and says so in the window.
-- `play-hide` and `play-full` leave only the picture.
+- `play-hide` and `play-full` leave only the picture. Only H, its menu row and the full screen hide anything. A click on the picture brings hidden controls back.
 
 ## How to get to it (user POV)
 

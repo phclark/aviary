@@ -90,13 +90,14 @@ test "dragging on the timeline selects, trims, moves and seeks" {
     s.act(.Strip { grab: .Up, x: r.x(5.0), y: low })
     assert (s.p.tracks[0].offset - 3.0).abs() < 0.001
     s.act(.Strip { grab: .Down { clicks: 1u32 }, x: r.x(7.0), y: f.top + 8.0 })
+    s.act(.Strip { grab: .Up, x: r.x(7.0), y: f.top + 8.0 })
     // The time line only moves the playhead, so that the sound can be split there.
     assert s.lane == .Track && (s.t - 7.0).abs() < 0.001
-    s.act(.Strip { grab: .Up, x: r.x(7.0), y: f.top + 8.0 })
     s.act(.Split)
     assert s.p.tracks.len() == 2 && (s.p.tracks[1].offset - 7.0).abs() < 0.001
     // Empty room in a lane lets go of it.
     s.act(.Strip { grab: .Down { clicks: 1u32 }, x: r.x(7.0), y: f.texts + 5.0 })
+    s.act(.Strip { grab: .Up, x: r.x(7.0), y: f.texts + 5.0 })
     assert s.lane == .Clip && s.index == 1
 }
 

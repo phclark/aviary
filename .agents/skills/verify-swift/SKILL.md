@@ -40,7 +40,7 @@ $X --home $P/home --do "Try Sample;Seek 7;Split;Set Speed=150;Style Honey;Adjust
 | Any menu row, such as `Split`, `Rotate Right` or `Portrait Movie` | The row's action. A row with a check mark, such as `Clip Settings` or `Sidebar`, hides what already shows. `Play` is called `Pause` while the movie plays |
 | `Menu Clip` | Opens that menu, so the picture shows it |
 | `Seek 3.2` | Moves the playhead to that second and selects the clip there |
-| `Set Speed=150` | Moves a slider. In, Out, Start, Fade in and Fade out are in hundredths of a second, Duration in tenths. The others, in the numbers shown: Speed, Volume, Text size, Scale, Horizontal, Vertical, Hue, Strength, Brightness |
+| `Set Speed=150` | Moves a slider. In, Out, Start, Duration, Fade in and Fade out are in hundredths of a second. The others, in the numbers shown: Speed, Volume, Text size, Scale, Horizontal, Vertical, Hue, Strength, Brightness |
 | `Number Speed` | Opens the value beside that slider as a field, as a click on it does. The names are those of `Set`, and `Straighten` |
 | `Adjust Contrast=18` | Moves a slider in Adjust, by its name there. Exposure is in hundredths of a stop |
 | `Style Honey`, `Style Strength=50` | Chooses a style for the selected clip, and its strength |
@@ -66,7 +66,7 @@ An unknown step prints `No step called …` and ends the run. Other options: fil
 
 ### Dialogs and real keys, on Windows
 
-`Open Media…`, `Save Project As…` and the Export button open the system's own dialogs. [drive.ps1](drive.ps1) starts Swift, sends it mouse and key messages and answers those dialogs.
+`Add Media…`, `Save Project As…` and the Export button open the system's own dialogs. [drive.ps1](drive.ps1) starts Swift, sends it mouse and key messages and answers those dialogs.
 
 ```sh
 powershell -NoProfile -ExecutionPolicy Bypass -File .agents/skills/verify-swift/drive.ps1 -Exe "$X" -AppArgs "--home $P/home --snap $P/snap \"$P/home/sample/Morning Lake.mp4\"" -Steps "wait 2000;key 73;wait 500;key 120;close"
@@ -75,6 +75,9 @@ powershell -NoProfile -ExecutionPolicy Bypass -File .agents/skills/verify-swift/
 | Step | Does |
 | --- | --- |
 | `down x y`, `move x y`, `up x y` | The mouse, in pixels of the window's inside. The window is 1376 by 862 points: multiply by the display's scale |
+| `click x y` | A single click, far enough from the next one in time |
+| `mdown x y`, `mup x y` | The middle button, with `move` between |
+| `wheel x y -120`, `hwheel x y 120` | One click of the wheel down, or to the right, at that place |
 | `key 32` | A key by its Windows code: 32 Space, 13 Enter, 27 Escape, 46 Delete, 120 F9 |
 | `type some words` | Text, sent as characters. Click the field first |
 | `dialog C:\full\path.mp4`, `dialog cancel` | Waits for a system dialog and answers it |

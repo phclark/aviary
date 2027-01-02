@@ -5,6 +5,15 @@ fn strip(mut v: ui.View<Msg>, s: App, p: Plan) {
     let f = s.foot()
     let r = s.reach()
     glass(mut v, "strip glass", s, 4, f.box, if f.tight { 16.0 } else { 20.0 })
+    // The row of buttons scrolls the timeline too. This lies under the buttons, so they keep their clicks.
+    let under = v.style(ui.Style { bg: .Some(ui.Color.clear()) })
+    v.stack("strip wheel", shell.at(f.box)) { mut v =>
+        v.col("area", ui.Box { w: shell.pt(f.box.w), h: shell.pt(f.box.h), style: under }) { mut _v => }
+        v.on_input_masked(ui.InputMask.of(.Wheel).with(.Down), |move ev| match ev.kind {
+            .Wheel { dx, dy, precise } => ui.Reply<Msg>.Send(Msg.Strip { grab: rolled(dx, dy, precise, ev.mods), x: f.box.x + ev.x, y: f.top })
+            _ => .Take
+        })
+    }
     let y = f.row
     let wide = p.w > 700.0
     shell.words(mut v, "clock", shell.Area { x: f.pad, y: y - 12.0, w: 170.0, h: 24.0 }, if p.w > 710.0 { "${clock(s.t)}  /  ${clock(s.length)}" } else { clock(s.t) }, 13.0, .Medium, shell.ink(shell.TEXT), .Left)
@@ -49,8 +58,12 @@ fn strip(mut v: ui.View<Msg>, s: App, p: Plan) {
     if head >= f.pad - 0.5 && head <= f.end + 0.5 {
         let white = ui.Style { bg: .Some(shell.ink(shell.TEXT)) }
         shell.fill(mut v, "playhead", shell.Area { x: head - 1.0, y: f.texts - 13.0, w: 2.0, h: bottom - 6.0 - f.texts + 13.0 }, white)
-        shell.fill(mut v, "playhead top", shell.Area { x: head - 4.0, y: f.texts - 16.0, w: 8.0, h: 10.0 }, ui.Style { bg: .Some(shell.ink(shell.TEXT)), radius: 3.0 })
+        shell.fill(mut v, "playhead top", shell.Area { x: head - 5.5, y: f.texts - 18.0, w: 11.0, h: 13.0 }, ui.Style { bg: .Some(shell.ink(shell.TEXT)), radius: 3.0 })
     }
+    for (name, bar) in [("bar", if s.bar() is .Some(k) { Option<shell.Area>.Some(k.0) } else { Option<shell.Area>.None }), ("texts bar", s.side_bar(.Text)), ("sounds bar", s.side_bar(.Track))] {
+        if bar is .Some(a) { shell.fill(mut v, name, a, ui.Style { radius: 1.5, bg: .Some(shell.veil(0xffffff, 0.45)) }) }
+    }
+    shell.guide_at(mut v, "ruler note", shell.Area { x: f.pad, y: f.top + 1.0, w: f.end - f.pad, h: f.texts - f.top - 3.0 }, s.ruler_note())
     // Over everything it answers for, so the playhead never gets in the way.
     let clear = v.style(ui.Style { bg: .Some(ui.Color.clear()) })
     let touch = shell.Area { x: f.box.x, y: f.top + 1.0, w: f.box.w, h: f.box.y + f.box.h - f.top - 1.0 }
@@ -58,16 +71,17 @@ fn strip(mut v: ui.View<Msg>, s: App, p: Plan) {
         let on = v.scope_id().child("area")
         v.col("area", ui.Box { w: shell.pt(touch.w), h: shell.pt(touch.h), style: clear }) { mut _v => }
         v.on_input_masked(ui.InputMask.pointer().with(.Wheel), |move ev| {
+            let (x, y) = (touch.x + ev.x, touch.y + ev.y)
             let grab: Option<Grab> = match ev.kind {
-                .Down { button, clicks } => if button == .Left { .Some(Grab.Down { clicks: s.taps.clicks(on, ev, clicks) }) } else if button == .Right { .Some(Grab.Menu) } else { .None }
-                .Move => if s.pull.hold == .None { return over(s, s.under(touch.x + ev.x, touch.y + ev.y)) } else { .Some(Grab.Move) }
+                .Down { button, clicks } => match button { .Left => .Some(Grab.Down { clicks: s.taps.clicks(on, ev, clicks) }), .Right => .Some(Grab.Menu), .Middle => .Some(Grab.Middle) }
+                .Move => if s.pull.hold == .None { return over(s, s.under(x, y)) } else { .Some(Grab.Move) }
                 .Leave => { return over(s, .None) }
-                .Up { button } => if button == .Left { .Some(Grab.Up) } else { .None }
+                .Up { button } => if button == .Right { .None } else { .Some(Grab.Up) }
                 .Cancel => .Some(Grab.Up)
-                .Wheel { dx, dy, precise } => { let k: f32 = if precise { 60.0 } else { 40.0 }; .Some(Grab.Wheel { dx: dx / k, dy: dy / k, shift: ev.mods.shift }) }
+                .Wheel { dx, dy, precise } => .Some(rolled(dx, dy, precise, ev.mods))
                 _ => .None
             }
-            if grab is .Some(g) { ui.Reply<Msg>.Send(Msg.Strip { grab: g, x: touch.x + ev.x, y: touch.y + ev.y }) } else { ui.Reply<Msg>.Pass }
+            if grab is .Some(g) { ui.Reply<Msg>.Send(Msg.Strip { grab: g, x, y }) } else { ui.Reply<Msg>.Pass }
         })
     }
     if s.p.texts.len() == 0 && film { shell.press(mut v, "add first text", "Add text", shell.Area { x: f.pad + 2.0, y: f.texts, w: 82.0, h: f.line }, 12.5, ui.Color.clear(), shell.TEXT, .AddText) }
@@ -76,7 +90,7 @@ fn strip(mut v: ui.View<Msg>, s: App, p: Plan) {
     let side = f.end + 15.0
     let high = f.line * f.rows.to_f32()
     tool(mut v, s, "add text", "Add text", side, f.texts + high / 2.0, std.num.min(30.0, high + 2.0), "type", false, s.p.clips.len() > 0, .AddText, "Add Text")
-    tool(mut v, s, "add media", "Add media", side, f.lane + f.tall / 2.0, 30.0, "plus", false, true, .Open, "Open Media…")
+    tool(mut v, s, "add media", "Add media", side, f.lane + f.tall / 2.0, 30.0, "plus", false, true, .Open, "Add Media…")
     tool(mut v, s, "add audio", "Add audio", side, f.low + f.each * f.seen.to_f32() / 2.0 - 1.0, 30.0, "music-2", false, true, .AddAudio, "Add Audio…")
     let staged = s.staged()
     let now = if staged is .Some(q) { q.clone() } else { s.p.clone() }
@@ -107,15 +121,27 @@ fn strip(mut v: ui.View<Msg>, s: App, p: Plan) {
     }
 }
 
-/// The words of each text on its bar.
+/// A turn of the wheel in points. A wheel that clicks goes further than its few points say, and the systems
+/// count them differently. Two fingers go as far as they move.
+priv fn rolled(dx: f32, dy: f32, precise: bool, mods: ui.Mods) -> Grab {
+    let k: f32 = if precise { 1.0 } else if std.os.target() is .MacOs { NOTCH / 40.0 } else { NOTCH / 24.0 }
+    .Wheel { dx: dx * k, dy: dy * k, up: mods.opt, zoom: mods.cmd || mods.ctrl, fine: precise }
+}
+
+/// The words of each text on its bar, at its left end. Beside a bar that is too short for them.
 priv fn words_on(mut v: ui.View<Msg>, s: App, f: Foot, r: Reach, texts: Vec<Text>) {
-    let rows = text_rows(texts)
     for i in 0..texts.len() {
-        let top = s.text_top(f, rows, i) ?? { continue }
+        let top = s.text_top(f, i) ?? { continue }
         let (a, b) = (std.num.max(r.x(texts[i].start), f.pad), std.num.min(r.x(texts[i].end()), f.end))
-        if b - a < 40.0 { continue }
-        let words = if s.lane == .Text && s.index == i && s.wording is .Some(w) { w.words.clone() } else { texts[i].words.clone() }
-        shell.words(mut v, "text bar ${i}", shell.Area { x: a + 13.0, y: top, w: b - a - 24.0, h: f.line - 2.0 }, shell.short(words, std.num.max(5, ((b - a - 26.0) / 7.2).to_u64())), 11.5, .Semi, shell.ink(shell.TEXT), .Left)
+        if b < f.pad || a > f.end { continue }
+        let words = if s.lane == .Text && s.landed() == i && s.wording is .Some(w) { w.words.clone() } else { texts[i].words.clone() }
+        words = words.trim().replace("\n", " ")
+        if words == "" { words = "No words" }
+        let inside = b - a >= 64.0
+        let x = if inside { a + 13.0 } else { b + 6.0 }
+        let room = if inside { b - a - 24.0 } else { std.num.min(f.end - x, 160.0) }
+        if room < 36.0 { continue }
+        shell.words(mut v, "text bar ${i}", shell.Area { x, y: top, w: room, h: f.line - 2.0 }, shell.short(words, std.num.max(5, (room / 7.2).to_u64())), 11.5, .Semi, shell.ink(if inside { shell.TEXT } else { shell.MUTED }), .Left)
     }
 }
 
@@ -124,7 +150,7 @@ priv fn words_on(mut v: ui.View<Msg>, s: App, f: Foot, r: Reach, texts: Vec<Text
 priv fn handles(mut v: ui.View<Msg>, s: App, f: Foot, r: Reach, p: Project) {
     if s.playing { return }
     if s.hover is .Some(h) { if s.pull.hold == .None && !(h.0 == s.lane && h.1 == s.index) { ends(mut v, s, f, r, p, h.0, h.1, false) } }
-    if s.any() { ends(mut v, s, f, r, p, s.lane, s.index, true) }
+    if s.any() { ends(mut v, s, f, r, p, s.lane, s.landed(), true) }
 }
 
 priv fn ends(mut v: ui.View<Msg>, s: App, f: Foot, r: Reach, p: Project, lane: Lane, i: u64, on: bool) {
@@ -137,7 +163,7 @@ priv fn ends(mut v: ui.View<Msg>, s: App, f: Foot, r: Reach, p: Project, lane: L
         }
         .Text => {
             if i >= p.texts.len() { return }
-            let top = s.text_top(f, text_rows(p.texts), i) ?? { return }
+            let top = s.text_top(f, i) ?? { return }
             (p.texts[i].start, p.texts[i].end(), top, f.line - 2.0)
         }
     }

@@ -15,6 +15,9 @@ public static class W {
  [DllImport("user32.dll")] public static extern IntPtr GetDlgItem(IntPtr h, int id);
  [DllImport("user32.dll")] public static extern bool PostMessage(IntPtr h, uint m, IntPtr w, IntPtr l);
  [DllImport("user32.dll",CharSet=CharSet.Unicode)] public static extern IntPtr SendMessage(IntPtr h, uint m, IntPtr w, string l);
+ public struct PT { public int X; public int Y; }
+ [DllImport("user32.dll")] public static extern bool ClientToScreen(IntPtr h, ref PT p);
+ public static int[] Origin(IntPtr h){var p=new PT();ClientToScreen(h,ref p);return new int[]{p.X,p.Y};}
  public static string Cls(IntPtr h){var s=new StringBuilder(200);GetClassName(h,s,200);return s.ToString();}
  public static string Txt(IntPtr h){var s=new StringBuilder(400);GetWindowText(h,s,400);return s.ToString();}
  public static List<IntPtr> Tops(uint pid){var r=new List<IntPtr>();EnumWindows((h,l)=>{uint p;GetWindowThreadProcessId(h,out p);if(p==pid&&IsWindowVisible(h))r.Add(h);return true;},IntPtr.Zero);return r;}
@@ -32,6 +35,11 @@ foreach($s in $Steps.Split(';')){
  switch($a[0]){
   'move' { [void][W]::PostMessage($main,0x200,[IntPtr]$btn,(XY $n[0] $n[1])); Start-Sleep -Milliseconds 60 }
   'down' { $btn=1; [void][W]::PostMessage($main,0x200,[IntPtr]0,(XY $n[0] $n[1])); Start-Sleep -Milliseconds 60; [void][W]::PostMessage($main,0x201,[IntPtr]1,(XY $n[0] $n[1])); Start-Sleep -Milliseconds 80 }
+  'click' { [void][W]::PostMessage($main,0x200,[IntPtr]0,(XY $n[0] $n[1])); Start-Sleep -Milliseconds 60; [void][W]::PostMessage($main,0x201,[IntPtr]1,(XY $n[0] $n[1])); Start-Sleep -Milliseconds 60; [void][W]::PostMessage($main,0x202,[IntPtr]0,(XY $n[0] $n[1])); Start-Sleep -Milliseconds 620 }
+  'mdown' { $btn=16; [void][W]::PostMessage($main,0x200,[IntPtr]0,(XY $n[0] $n[1])); Start-Sleep -Milliseconds 60; [void][W]::PostMessage($main,0x207,[IntPtr]16,(XY $n[0] $n[1])); Start-Sleep -Milliseconds 60 }
+  'mup' { $btn=0; [void][W]::PostMessage($main,0x208,[IntPtr]0,(XY $n[0] $n[1])); Start-Sleep -Milliseconds 120 }
+  'wheel' { $o=[W]::Origin($main); [void][W]::PostMessage($main,0x200,[IntPtr]0,(XY $n[0] $n[1])); Start-Sleep -Milliseconds 40; $m=0; if($n.Length -gt 3){$m=[int]$n[3]}; $w=([long][int]$n[2] -shl 16) -bor $m; [void][W]::PostMessage($main,0x20A,[IntPtr]$w,(XY ([int]$n[0]+$o[0]) ([int]$n[1]+$o[1]))); Start-Sleep -Milliseconds 40 }
+  'hwheel' { $o=[W]::Origin($main); [void][W]::PostMessage($main,0x200,[IntPtr]0,(XY $n[0] $n[1])); Start-Sleep -Milliseconds 40; $w=([long][int]$n[2] -shl 16); [void][W]::PostMessage($main,0x20E,[IntPtr]$w,(XY ([int]$n[0]+$o[0]) ([int]$n[1]+$o[1]))); Start-Sleep -Milliseconds 40 }
   'up' { $btn=0; [void][W]::PostMessage($main,0x202,[IntPtr]0,(XY $n[0] $n[1])); Start-Sleep -Milliseconds 120 }
   'key' { [void][W]::PostMessage($main,0x100,[IntPtr][int]$n[0],[IntPtr]1); Start-Sleep -Milliseconds 40; [void][W]::PostMessage($main,0x101,[IntPtr][int]$n[0],[IntPtr]0xC0000001L); Start-Sleep -Milliseconds 60 }
   'type' { foreach($c in $r.ToCharArray()){ [void][W]::PostMessage($main,0x102,[IntPtr][int]$c,[IntPtr]1) } }

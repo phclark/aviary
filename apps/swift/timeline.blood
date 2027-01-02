@@ -8,7 +8,9 @@ const OUTSIDE: f32 = 6.0
 
 fn App.zoom_to(mut s: App, n: f64) {
     s.view.zoom = std.num.clamp(n, 1.0, 64.0)
-    s.view.left = std.num.max(0.0, s.t - s.span() / s.view.zoom * 0.5)
+    let r = s.reach()
+    s.view.left = std.num.clamp(s.t - r.span * 0.5, 0.0, std.num.max(0.0, s.span() - r.span))
+    s.loose = false
 }
 
 /// What the timeline shows without magnifying: the movie, any text that comes after it, and some room at the
@@ -22,12 +24,13 @@ fn App.reach(s: App) -> Reach { reach(s.view, s.foot(), s.span(), s.pull.more) }
 
 /// The first sound track on show, and the lowest row of texts.
 fn App.first(s: App, f: Foot) -> u64 { std.num.min(s.view.first, s.p.tracks.len() - std.num.min(s.p.tracks.len(), f.seen)) }
-fn App.lowest(s: App, f: Foot, rows: u64) -> u64 { std.num.min(s.view.up, rows - std.num.min(rows, f.rows)) }
-/// The top of a text's row, or nothing while that row is scrolled away.
-fn App.text_top(s: App, f: Foot, rows: Vec<u64>, i: u64) -> Option<f32> {
-    let low = s.lowest(f, rows_in(rows))
-    if rows[i] < low || rows[i] >= low + f.rows { return .None }
-    .Some(f.texts + (f.rows - 1 - (rows[i] - low)).to_f32() * f.line)
+fn App.lowest(s: App, f: Foot) -> u64 { std.num.min(s.view.up, s.p.texts.len() - std.num.min(s.p.texts.len(), f.rows)) }
+/// The top of a text's row, or nothing while that row is scrolled away. Each text has its own, counted from
+/// the film up in the order in which they lie over each other.
+fn App.text_top(s: App, f: Foot, i: u64) -> Option<f32> {
+    let low = s.lowest(f)
+    if i < low || i >= low + f.rows { return .None }
+    .Some(f.texts + (f.rows - 1 - (i - low)).to_f32() * f.line)
 }
 
 /// Scrolls the selected sound or text into its row.
@@ -38,8 +41,7 @@ fn App.reveal(mut s: App) {
         if s.index < first { s.view.first = s.index } else if s.index >= first + f.seen { s.view.first = s.index + 1 - f.seen }
     }
     if s.lane == .Text && s.index < s.p.texts.len() {
-        let rows = text_rows(s.p.texts)
-        let (low, at) = (s.lowest(f, rows_in(rows)), rows[s.index])
+        let (low, at) = (s.lowest(f), s.index)
         if at < low { s.view.up = at } else if at >= low + f.rows { s.view.up = at + 1 - f.rows }
     }
 }
@@ -60,9 +62,8 @@ priv fn App.in_row(s: App, y: f32) -> Vec<Spotted> {
         let c = s.p.tracks[i]
         if y >= top && y < top + f.each - 3.0 { out.push(Spotted { lane: .Track, i, a: r.x(c.offset), b: r.x(c.offset + c.seconds()) }) }
     }
-    let rows = text_rows(s.p.texts)
     for i in 0..s.p.texts.len() {
-        if s.text_top(f, rows, i) is .Some(top) { if y >= top && y < top + f.line { out.push(Spotted { lane: .Text, i, a: r.x(s.p.texts[i].start), b: r.x(s.p.texts[i].end()) }) } }
+        if s.text_top(f, i) is .Some(top) { if y >= top && y < top + f.line { out.push(Spotted { lane: .Text, i, a: r.x(s.p.texts[i].start), b: r.x(s.p.texts[i].end()) }) } }
     }
     move out
 }
@@ -86,7 +87,26 @@ fn App.under(s: App, x: f32, y: f32) -> Option<(Lane, u64, Hold)> {
 }
 
 /// How far the drag has gone, in seconds. It is measured in time, so it stays right while the timeline scrolls.
-fn App.pulled(s: App) -> f64 { if s.pull.moved { s.reach().at(s.pull.to) - s.pull.at } else { 0.0 } }
+fn App.pulled(s: App) -> f64 {
+    if !s.pull.moved { return 0.0 }
+    let r = s.reach()
+    let by = r.at(s.pull.to) - s.pull.at
+    // A text that goes to another row keeps its time, unless it is clearly dragged along as well.
+    if s.lane == .Text && s.pull.hold == .Move && (by * r.scale).abs() < (if s.rank() is .Some(_) { 10.0 } else { 3.0 }) { 0.0 } else { by }
+}
+
+/// The place in the order that a text dragged up or down would get.
+fn App.rank(s: App) -> Option<u64> {
+    let p = s.pull
+    if p.hold != .Move || !p.moved || s.lane != .Text { return .None }
+    let f = s.foot()
+    if (p.y - p.y0).abs() < f.line * 0.6 { return .None }
+    let down = std.num.clamp(((p.y - f.texts) / f.line).floor(), 0.0, (f.rows - 1).to_f32()).to_u64()
+    let k = std.num.min(s.lowest(f) + f.rows - 1 - down, s.p.texts.len() - 1)
+    if k == s.index { .None } else { .Some(k) }
+}
+/// The place of the selected item in the project as it would be.
+fn App.landed(s: App) -> u64 { s.rank() ?? s.index }
 
 /// The place a dragged clip would land on, when it would move at all.
 fn App.landing(s: App) -> Option<u64> {
@@ -101,6 +121,7 @@ fn App.staged(s: App) -> Option<Project> {
     if !s.pull.moved || !s.any() || !(h == .TrimStart || h == .TrimEnd || h == .Move && s.lane != .Clip) { return .None }
     let p = s.p.clone()
     p.pull(s.lane, s.index, h, s.pulled())
+    if s.rank() is .Some(to) { let _ = p.edit_text(s.index, .Move { to }) }
     .Some(move p)
 }
 
@@ -137,7 +158,7 @@ fn App.laid(s: App, p: Project) -> Vec<(f64, f64)> {
 /// What the note beside the pointer says during a drag.
 fn App.pull_note(s: App) -> str {
     if s.staged() is .Some(p) {
-        if s.pull.hold == .Move { return "from ${plain(hundredth(if s.lane == .Text { p.texts[s.index].start } else { p.tracks[s.index].offset }))} s" }
+        if s.pull.hold == .Move { return "from ${plain(hundredth(if s.lane == .Text { p.texts[s.landed()].start } else { p.tracks[s.index].offset }))} s" }
         if s.lane == .Text { return "${plain(hundredth(p.texts[s.index].length))} s" }
         let c = if s.lane == .Track { p.tracks[s.index].clone() } else { p.clips[s.index].clone() }
         return "${plain(hundredth(c.seconds()))} s${if !c.photo() && c.begin <= 0.0 && c.end >= c.length { ", all of it" } else { "" }}"
@@ -161,17 +182,18 @@ fn App.strip(mut s: App, g: Grab, x: f32, y: f32) {
     let r = s.reach()
     match g {
         .Down { .. } | .Menu => {
-            s.pause()
-            s.finish()
             let at = r.at(x)
-            let hit = s.under(x, y)
+            let bar = s.hold_at(x, y)
+            let hit = if bar == .Bar || bar == .TextBar || bar == .TrackBar || y < f.texts { Option<(Lane, u64, Hold)>.None } else { s.under(x, y) }
+            if g == .Menu || hit is .Some(_) || bar == .Seek { s.pause(); s.finish() }
             match hit {
                 .Some(h) => {
                     s.choose(h.0, h.1)
                     s.seek(r.seconds(x, s.length), false)
-                    s.pull = Pull { hold: h.2, from: x, to: x, at }
+                    s.pull = Pull { hold: h.2, from: x, to: x, y0: y, y, at }
                 }
-                .None => { s.pull = Pull { hold: .Seek, from: x, to: x, at }; if y >= f.texts && s.lane != .Clip { s.fall_back() }; s.seek(r.seconds(x, s.length), true) }
+                // A drag moves the timeline. Only a click that doesn't move goes there, when it is let go.
+                .None => s.pull = Pull { hold: bar, from: x, to: x, y0: y, y, at: if bar == .Seek { at } else { r.left }, row: s.row_now(bar == .TrackBar) }
             }
             if g == .Menu {
                 s.pull = Pull {}
@@ -181,37 +203,40 @@ fn App.strip(mut s: App, g: Grab, x: f32, y: f32) {
         .Move => {
             if s.pull.hold == .None { return }
             s.pull.to = x
-            if (x - s.pull.from).abs() >= 3.0 { s.pull.moved = true }
-            if s.pull.hold == .Seek { s.seek(r.seconds(x, s.length), true) }
+            s.pull.y = y
+            let free = s.pull.middle || s.pull.hold == .TextBar || s.pull.hold == .TrackBar || s.pull.hold == .Move && s.lane == .Text
+            if (x - s.pull.from).abs() >= 3.0 || free && (y - s.pull.y0).abs() >= 3.0 { s.pull.moved = true }
+            if !s.pull.moved { return }
+            if s.pull.hold == .Seek { s.seek(r.seconds(x, s.length), true) } else { s.haul() }
         }
         .Up => {
-            let (h, by, to) = (s.pull.hold, s.pulled(), s.landing())
-            let moved = s.pull.moved
+            let (h, by, to, row) = (s.pull.hold, s.pulled(), s.landing(), s.rank())
+            let (moved, middle) = (s.pull.moved, s.pull.middle)
             s.pull = Pull {}
             s.view.left = s.reach().left
-            if h == .None || h == .Seek || !moved { return }
+            if h == .Pan && !moved && !middle {
+                s.pause()
+                s.finish()
+                if y >= f.texts && s.lane != .Clip { s.fall_back() }
+                s.seek(r.seconds(x, s.length), true)
+            }
+            if !moved || !(h == .Move || h == .TrimStart || h == .TrimEnd) { return }
             if s.lane == .Clip && h == .Move { if to is .Some(k) { s.edit(.Move { to: k }) }; return }
-            s.drop(h, by)
+            s.drop(h, by, row)
         }
-        .Wheel { dx, dy, shift } => {
-            let by = if shift { dy } else { dx }
-            if by != 0.0 { s.view.left = std.num.clamp(r.left + by.to_f64() * r.span * 0.12, 0.0, std.num.max(0.0, s.span() - r.span)) }
-            if shift || dy == 0.0 { return }
-            let step: i64 = if dy > 0.0 { 1 } else { -1 }
-            let rows = rows_in(text_rows(s.p.texts))
-            if y >= f.low && s.p.tracks.len() > f.seen { s.view.first = std.num.clamp(s.first(f).to_i64() + step, 0, (s.p.tracks.len() - f.seen).to_i64()).to_u64() }
-            else if y >= f.texts && y < f.lane && rows > f.rows { s.view.up = std.num.clamp(s.lowest(f, rows).to_i64() - step, 0, (rows - f.rows).to_i64()).to_u64() }
-            else { s.zoom_to(s.view.zoom * (1.3f64).pow(0.0 - dy.to_f64())) }
-        }
+        .Middle => s.pull = Pull { hold: .Pan, from: x, to: x, y0: y, y, at: r.left, row: s.row_now(y >= f.low), middle: true }
+        .Wheel { dx, dy, up, zoom, fine } => s.roll(dx, dy, up, zoom, fine, x, y)
     }
 }
 
 /// Makes one edit of a drag that has ended.
-priv fn App.drop(mut s: App, h: Hold, by: f64) {
+priv fn App.drop(mut s: App, h: Hold, by: f64, row: Option<u64>) {
     let p = s.p.clone()
     p.pull(s.lane, s.index, h, by)
+    if row is .Some(to) { let _ = p.edit_text(s.index, .Move { to }) }
     if p == s.p { return }
     let before = std.mem.replace(mut s.p, move p)
+    if row is .Some(to) { s.index = to }
     s.record(move before)
     s.settle()
     s.reveal()
@@ -223,12 +248,26 @@ priv fn App.drop(mut s: App, h: Hold, by: f64) {
     s.follow = true
 }
 
+/// Scrolls the rows of texts while one is held above or below them. True when it did.
+priv fn App.creep_up(mut s: App) -> bool {
+    let (p, f) = (s.pull, s.foot())
+    let up = if p.y < f.texts { 1.0f32 } else if p.y > f.lane { -1.0 } else { 0.0 }
+    if p.hold != .Move || s.lane != .Text || !p.moved || up == 0.0 { s.climbed = s.now; return false }
+    if s.now - s.climbed < 160_000_000 { return false }
+    s.climbed = s.now
+    let was = s.view.up
+    s.climb(.Text, 0.0 - up * f.line)
+    s.view.up != was
+}
+
 /// Scrolls the timeline while something is dragged past its end. True when it did.
 fn App.creep(mut s: App) -> bool {
+    let climbed = s.creep_up()
     let p = s.pull
     let f = s.foot()
+    if !(p.hold == .Seek || p.hold == .Move || p.hold == .TrimStart || p.hold == .TrimEnd) { return false }
     let over = if p.to > f.end - 3.0 { p.to - f.end + 3.0 } else if p.to < f.pad + 3.0 { p.to - f.pad - 3.0 } else { 0.0 }
-    if p.hold == .None || !p.moved || over == 0.0 { s.crept = s.now; return false }
+    if p.hold == .None || !p.moved || over == 0.0 { s.crept = s.now; return climbed }
     let passed = std.num.min(s.now - s.crept, 50_000_000).to_f64() / 1.0e9
     s.crept = s.now
     let r = s.reach()
@@ -238,9 +277,9 @@ fn App.creep(mut s: App) -> bool {
         // Past the end only as long as the item still follows.
         let longer = p.hold == .TrimEnd || p.hold == .Move && s.lane != .Clip
         if longer { if s.staged() is .Some(q) { if s.last_end(q) >= r.at(p.to) - 0.2 { s.pull.more = std.num.max(p.more, r.left + step + r.span - end) } } }
-        if r.left + r.span >= end + s.pull.more - 0.0001 { return false }
-    } else if r.left <= 0.0 { return false }
-    s.view.left = std.num.clamp(r.left + step, 0.0, std.num.max(0.0, end + s.pull.more - r.span))
+        if r.left + r.span >= end + s.pull.more - 0.0001 { return climbed }
+    } else if r.left <= 0.0 { return climbed }
+    s.view.left = std.num.clamp(r.left + step, 0.0, std.num.max(std.num.max(0.0, r.left), end + s.pull.more - r.span))
     if p.hold == .Seek { s.seek(s.reach().seconds(p.to, s.length), true) }
     true
 }

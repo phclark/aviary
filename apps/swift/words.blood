@@ -77,24 +77,6 @@ fn Project.lift_titles(mut p: Project) {
     }
 }
 
-/// The row each text has on the timeline, counted from the film up. Texts that overlap in time get rows of
-/// their own. Later ones lie over earlier ones in the picture.
-fn text_rows(texts: Vec<Text>) -> Vec<u64> {
-    let out: Vec<u64> = []
-    for i in 0..texts.len() {
-        let row: u64 = 0
-        loop {
-            let free = true
-            for k in 0..i { if out[k] == row && texts[k].start < texts[i].end() - 0.0001 && texts[i].start < texts[k].end() - 0.0001 { free = false; break } }
-            if free { break }
-            row += 1
-        }
-        out.push(row)
-    }
-    move out
-}
-fn rows_in(rows: Vec<u64>) -> u64 { let n: u64 = 0; for r in rows { n = std.num.max(n, r + 1) }; n }
-
 pub enum TextAct {
     Add { item: Text }
     Delete
@@ -103,6 +85,9 @@ pub enum TextAct {
     Duplicate
     /// Seconds after its start.
     Split { at: f64 }
+    /// To another place in the order. Later ones lie over earlier ones in the picture, and above them on the
+    /// timeline, where each text has a row of its own.
+    Move { to: u64 }
 }
 
 /// Makes one edit to a text and returns which one is selected then. Nothing when it isn't possible.
@@ -114,7 +99,7 @@ fn Project.edit_text(mut p: Project, i: u64, move act: TextAct) -> Option<u64> {
         .Add { item } => { p.texts.push(move item); to = n }
         .Delete => { let _ = try p.texts.remove(i); to = if i > 0 && i == p.texts.len() { i - 1 } else { i } }
         .Update { item } => p.texts[i] = move item
-        .Duplicate => { let twin = p.texts[i].clone(); twin.start = twin.end(); p.texts.push(move twin); to = n }
+        .Duplicate => { let twin = p.texts[i].clone(); twin.start = twin.end(); p.texts.insert(i + 1, move twin) ?? (); to = i + 1 }
         .Split { at } => {
             let right = p.texts[i].clone()
             if at < SHORTEST || at > right.length - SHORTEST { return .None }
@@ -123,8 +108,16 @@ fn Project.edit_text(mut p: Project, i: u64, move act: TextAct) -> Option<u64> {
             right.fade_in = 0.0
             p.texts[i].length = at
             p.texts[i].fade_out = 0.0
-            p.texts.push(move right)
-            to = n
+            // Right over the first half, so that whatever lay over the whole text still does.
+            p.texts.insert(i + 1, move right) ?? ()
+            to = i + 1
+        }
+        .Move { to: k } => {
+            if k >= n || k == i { return .None }
+            let t = p.texts[i].clone()
+            let _ = try p.texts.remove(i)
+            p.texts.insert(k, move t) ?? ()
+            to = k
         }
     }
     p.settle()

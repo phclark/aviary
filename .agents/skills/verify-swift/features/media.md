@@ -12,7 +12,7 @@ Bring videos, photos and sounds into the movie.
 
 ## How to get to it (user POV)
 
-- Choose **File → Open Media…**, **Open Folder…**, **Add Audio…** or **Try Sample**, or drop files on the window.
+- Choose **File → Add Media…**, **Add Folder…**, **Add Audio…** or **Try Sample**, or drop files on the window.
 - An empty project says how to add media. The plus sign at the end of the clips and the note under it open the same dialogs.
 - **View → All Media**, or the button with four squares.
 

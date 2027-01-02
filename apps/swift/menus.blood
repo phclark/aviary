@@ -19,12 +19,12 @@ fn App.menus(s: App) -> Vec<shell.Menu<Msg>> {
     let steps = clips && !s.crop.on
     let c = s.selected() ?? Clip {}
     let file: Vec<shell.Item<Msg>> = [
-        shell.entry("Open Media…", shell.Keys.Main { ch: key("o") }, true, Msg.Open)
-        shell.entry("Open Folder…", shell.Keys.MainShift { ch: key("o") }, true, Msg.OpenFolder)
+        shell.entry("Add Media…", shell.Keys.MainShift { ch: key("i") }, true, Msg.Open)
+        shell.entry("Add Folder…", shell.Keys.MainShift { ch: key("f") }, true, Msg.OpenFolder)
         shell.entry("Add Audio…", .None, true, Msg.AddAudio)
         shell.gap<Msg>()
         shell.entry("New Project", shell.Keys.Main { ch: key("n") }, true, Msg.New)
-        shell.entry("Open Project…", .None, true, Msg.OpenProject)
+        shell.entry("Open Project…", shell.Keys.Main { ch: key("o") }, true, Msg.OpenProject)
         shell.entry("Resume Draft", .None, s.left.len() > 0 && !any, Msg.Resume)
         shell.entry("Try Sample", .None, true, Msg.Sample)
         shell.entry("Save Project", shell.Keys.Main { ch: key("s") }, any, Msg.Save { choose: false })
@@ -59,6 +59,8 @@ fn App.menus(s: App) -> Vec<shell.Menu<Msg>> {
         shell.entry("Reset Clip", .None, some && !write, Msg.ResetClip)
         shell.gap<Msg>()
         shell.entry("Add Text", shell.Keys.Plain { ch: key("t") }, steps, Msg.AddText)
+        shell.entry("Bring Text Forward", shell.Keys.Main { ch: key("]") }, write && s.index + 1 < s.p.texts.len(), Msg.Later)
+        shell.entry("Send Text Back", shell.Keys.Main { ch: key("[") }, write && s.index > 0, Msg.Earlier)
         shell.option("Bold", shell.Keys.Main { ch: key("b") }, write, write && t.bold, Msg.Style { mark: .Bold })
         shell.option("Italic", shell.Keys.Main { ch: key("i") }, write, write && t.italic, Msg.Style { mark: .Italic })
         shell.option("Underline", shell.Keys.Main { ch: key("u") }, write, write && t.underline, Msg.Style { mark: .Underline })
@@ -133,5 +135,5 @@ test "every action has a menu row, and no name or shortcut is used twice" {
         assert !used.contains(it.keys.label())
         used.push(it.keys.label())
     } }
-    for need in ["Open Media…", "Open Folder…", "Add Audio…", "Open Project…", "Try Sample", "Resume Draft", "Save Project As…", "Close Project", "Export Video…", "Split", "Clip Settings", "Add Text", "Bold", "Crop", "Resize", "Auto", "Adjust", "Styles", "Sidebar", "Compare with Original", "Previous Clip", "Flip Upside Down", "Match All Clips", "Reset Picture", "All Media", "Full Screen", "Portrait Movie"] { assert labels.contains(need) }
+    for need in ["Add Media…", "Add Folder…", "Add Audio…", "Open Project…", "Try Sample", "Resume Draft", "Save Project As…", "Close Project", "Export Video…", "Split", "Clip Settings", "Add Text", "Bold", "Crop", "Resize", "Auto", "Adjust", "Styles", "Sidebar", "Compare with Original", "Previous Clip", "Flip Upside Down", "Match All Clips", "Reset Picture", "All Media", "Full Screen", "Portrait Movie"] { assert labels.contains(need) }
 }
